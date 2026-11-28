@@ -772,6 +772,7 @@ pub(crate) fn run_restore_provider(
             if target_mode == RestoreTargetMode::Create && connection.file_path().is_some() {
                 connection.user = None;
                 connection.password = None;
+                connection.use_file_arg_for_spaced_path();
             }
             // Загрузка снимка подменяет базу целиком: фаза критическая, как у `restore-ib`
             // агента. Снятый посреди записи Конфигуратор оставил бы базу в состоянии,

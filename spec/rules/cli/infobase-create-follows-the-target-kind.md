@@ -20,6 +20,7 @@ check:
   - tests/cli_infobase_recreate.rs::a_file_base_can_be_created_empty_without_source_sets
   - tests/cli_infobase_recreate.rs::a_cf_creates_a_file_base_without_source_sets
   - tests/cli_infobase_recreate.rs::a_dt_creates_a_file_base_without_source_sets
+  - tests/cli_infobase_recreate.rs::creating_from_dt_passes_a_spaced_file_target_as_one_platform_path
   - tests/cli_infobase_recreate.rs::new_file_base_modes_refuse_an_existing_base_and_keep_its_owner
   - tests/cli_infobase_recreate.rs::invalid_new_file_base_arguments_are_refused_before_platform
   - tests/cli_infobase_recreate.rs::file_creation_refuses_a_target_in_its_own_memory_before_platform
