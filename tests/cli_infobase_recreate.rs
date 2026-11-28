@@ -69,10 +69,14 @@ impl Stand {
     }
 
     fn without_source_sets() -> Self {
+        Self::without_source_sets_at("ib")
+    }
+
+    fn without_source_sets_at(base_name: &str) -> Self {
         let root = tempdir().expect("tempdir");
         let platform = compile_fake_creator(&root.path().join("platform"));
         let work = root.path().join("work");
-        let base = root.path().join("ib");
+        let base = root.path().join(base_name);
         let config = root.path().join("v8project.yaml");
         fs::write(
             &config,
@@ -95,7 +99,14 @@ impl Stand {
     }
 
     fn owner_marker(&self) -> PathBuf {
-        self.root.path().join(".ib.v8-runner.owners.json")
+        let name = self
+            .base
+            .file_name()
+            .expect("file base name")
+            .to_string_lossy();
+        self.root
+            .path()
+            .join(format!(".{name}.v8-runner.owners.json"))
     }
 
     fn assert_creation_preview_is_read_only(&self, args: &[&str]) {
@@ -211,6 +222,55 @@ fn a_dt_creates_a_file_base_without_source_sets() {
     let calls = fs::read_to_string(stand.calls()).expect("platform calls");
     assert!(calls.contains("\"/RestoreIB\""), "{calls}");
     assert!(!calls.contains("/LoadConfigFromFiles"), "{calls}");
+}
+
+#[test]
+fn creating_from_dt_passes_a_spaced_file_target_as_one_platform_path() {
+    for value in ["Новая ИБ", r#""Новая ИБ""#] {
+        let stand = Stand::without_source_sets_at("Новая ИБ");
+        fs::write(
+            stand.root.path().join("v8project.local.yaml"),
+            format!("infobases:\n  origin:\n    connection: 'File={value}'\n    user: restored\n    password: synthetic\n"),
+        )
+        .unwrap();
+        let input = stand.root.path().join("снимок с данными.dt");
+        fs::write(&input, b"database image").unwrap();
+        let args = ["--input", input.to_str().unwrap()];
+        stand.assert_creation_preview_is_read_only(&args);
+
+        let output = stand.run(&args, false);
+        assert!(output.status.success(), "{}", envelope(&output));
+        let calls = fs::read_to_string(stand.calls()).unwrap();
+        let platform_args: Vec<String> = serde_json::from_str(calls.trim()).unwrap();
+        let file_arg = platform_args
+            .windows(2)
+            .find(|pair| pair[0] == "/F")
+            .map(|pair| Path::new(&pair[1]))
+            .expect("one file path argument must follow /F");
+        assert!(file_arg.is_absolute(), "{platform_args:?}");
+        // The macOS temporary directory can be spelled /var or /private/var.
+        assert_eq!(
+            fs::canonicalize(file_arg).expect("platform file path"),
+            fs::canonicalize(&stand.base).expect("fixture file path"),
+            "{platform_args:?}"
+        );
+        assert!(!platform_args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "/N" | "/P" | "/IBConnectionString")));
+        assert_eq!(fs::read(&input).unwrap(), b"database image");
+        assert_eq!(stand.read("1Cv8.1CD"), "database image");
+
+        // A distinct image would overwrite the created file if the second call reopened it.
+        let owner = fs::read(stand.owner_marker()).unwrap();
+        let other_input = stand.root.path().join("other.dt");
+        fs::write(&other_input, b"another image").unwrap();
+        let refused = stand.run(&["--input", other_input.to_str().unwrap()], false);
+        assert_eq!(refused.status.code(), Some(2), "{}", envelope(&refused));
+        assert_eq!(envelope(&refused)["error"]["code"], "invalid_argument");
+        assert_eq!(fs::read_to_string(stand.calls()).unwrap(), calls);
+        assert_eq!(fs::read(stand.owner_marker()).unwrap(), owner);
+        assert_eq!(stand.read("1Cv8.1CD"), "database image");
+    }
 }
 
 #[test]

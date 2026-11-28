@@ -20,7 +20,7 @@ impl V8Connection {
         }
         Self {
             raw: format!("/F {path}"),
-            connection_args: vec!["/F".to_owned(), path],
+            connection_args: file_args(path),
             direct_gate: false,
             user: None,
             password: None,
@@ -49,6 +49,21 @@ impl V8Connection {
             direct_gate: false,
             user: None,
             password: None,
+        }
+    }
+
+    /// Pass the path of a plain `File=` address separately to the Configurator.
+    /// Extra connection options and raw arguments keep their original form.
+    pub(crate) fn use_file_arg_for_spaced_path(&mut self) {
+        let Some(parameters) = declared_parameters(&self.raw) else {
+            return;
+        };
+        let [(name, value)] = parameters.as_slice() else {
+            return;
+        };
+        let path = unquote_connection_value(value);
+        if name == "file" && path.chars().any(char::is_whitespace) {
+            self.connection_args = file_args(path.to_owned());
         }
     }
 
@@ -462,6 +477,10 @@ pub fn unquote_connection_value(value: &str) -> &str {
             .unwrap_or(value);
     };
     inner
+}
+
+fn file_args(path: String) -> Vec<String> {
+    vec!["/F".to_owned(), path]
 }
 
 fn file_path_from_args(args: &[String]) -> Option<&str> {
