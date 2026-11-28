@@ -242,10 +242,16 @@ fn creating_from_dt_passes_a_spaced_file_target_as_one_platform_path() {
         assert!(output.status.success(), "{}", envelope(&output));
         let calls = fs::read_to_string(stand.calls()).unwrap();
         let platform_args: Vec<String> = serde_json::from_str(calls.trim()).unwrap();
-        assert!(
-            platform_args
-                .windows(2)
-                .any(|pair| { pair[0] == "/F" && Path::new(&pair[1]) == stand.base }),
+        let file_arg = platform_args
+            .windows(2)
+            .find(|pair| pair[0] == "/F")
+            .map(|pair| Path::new(&pair[1]))
+            .expect("one file path argument must follow /F");
+        assert!(file_arg.is_absolute(), "{platform_args:?}");
+        // The macOS temporary directory can be spelled /var or /private/var.
+        assert_eq!(
+            fs::canonicalize(file_arg).expect("platform file path"),
+            fs::canonicalize(&stand.base).expect("fixture file path"),
             "{platform_args:?}"
         );
         assert!(!platform_args
