@@ -578,10 +578,15 @@ pub fn control_character(raw: &str) -> Option<char> {
 pub(crate) fn connection_segment(key: &str, value: &str) -> String {
     let needs_quotes = value.contains([';', '"']) || value.trim() != value;
     if needs_quotes {
-        format!("{key}=\"{}\"", value.replace('"', "\"\""))
+        format!("{key}={}", quote_1c_argument(value))
     } else {
         format!("{key}={value}")
     }
+}
+
+/// Encode one quoted value in the 1C grammar, where a literal quote is doubled.
+pub(super) fn quote_1c_argument(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 /// Файловая база по пути — одно имя у всех, кто её называет.

@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::domain::launch::LaunchVia;
 use crate::domain::runner::LaunchClientModeRequest;
 use crate::domain::runner::{launch_key_alias_matches, LaunchOptions};
-use crate::platform::connection::V8Connection;
+use crate::platform::connection::{quote_1c_argument, V8Connection};
 use crate::platform::process::{
     ProcessError, ProcessExecutionPolicy, ProcessRequest, ProcessRunner,
 };
@@ -291,11 +291,10 @@ pub fn build_launch_command(
 /// empty, with a tab or a line break — is framed here (measured on macOS
 /// 8.3.27, `references/1c/confirmed-runtime-measurements.md`).
 pub fn encode_launch_parameter(value: &str) -> String {
-    let escaped = value.replace('"', "\"\"");
     if cfg!(windows) || !value.contains(' ') {
-        format!("\"{escaped}\"")
+        quote_1c_argument(value)
     } else {
-        escaped
+        value.replace('"', "\"\"")
     }
 }
 

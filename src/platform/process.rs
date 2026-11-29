@@ -1215,13 +1215,41 @@ pub(super) fn spawn_child(
 #[cfg(windows)]
 fn append_args(cmd: &mut Command, args: &[Cow<'_, str>], raw: &[usize]) {
     use std::os::windows::process::CommandExt;
+    let connection = windows_1c_connection_value(args);
     for (index, arg) in args.iter().enumerate() {
         if raw.contains(&index) {
             cmd.raw_arg(arg.as_ref());
+        } else if connection == Some(index) && arg.contains('"') {
+            // 1C reads the native command line. MSVC's \" would split the inner
+            // File value even though the connection itself was parsed correctly.
+            cmd.raw_arg(super::connection::quote_1c_argument(arg));
         } else {
             cmd.arg(arg.as_ref());
         }
     }
+}
+
+#[cfg(windows)]
+fn windows_1c_connection_value(args: &[Cow<'_, str>]) -> Option<usize> {
+    let (mode, parameters) = args.split_first()?;
+    if !matches!(mode.as_ref(), "DESIGNER" | "ENTERPRISE") {
+        return None;
+    }
+    // The Designer, client and managed agent builders put the address first.
+    // Look there, before credentials and arbitrary startup arguments.
+    let startup_flags = parameters
+        .iter()
+        .take_while(|arg| {
+            matches!(
+                arg.as_ref(),
+                "/DisableStartupDialogs" | "/DisableStartupMessages"
+            )
+        })
+        .count();
+    let switch = parameters.get(startup_flags)?.strip_prefix(['/', '-'])?;
+    switch
+        .eq_ignore_ascii_case("IBConnectionString")
+        .then_some(startup_flags + 2)
 }
 
 #[cfg(not(windows))]
@@ -2411,6 +2439,35 @@ mod tests {
             encoded,
             "without the verbatim mark std quoting rewrites the argument"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_quoted_ibconnectionstring_reaches_the_windows_platform_with_doubled_quotes() {
+        let mut echo = std::process::Command::new("cmd.exe");
+        echo.args(["/d", "/c", "echo"]);
+        let args = [
+            "DESIGNER",
+            "/DisableStartupDialogs",
+            "/DisableStartupMessages",
+            "/IBConnectionString",
+            r#"File="E:\parent;copy\db";Locale=ru;"#,
+            "/Out",
+            r"E:\scratch\probe.log",
+        ]
+        .map(std::borrow::Cow::Borrowed);
+        super::append_args(&mut echo, &args, &[]);
+        let output = echo.output().expect("cmd runs");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            concat!(
+                r#"DESIGNER /DisableStartupDialogs /DisableStartupMessages /IBConnectionString "#,
+                r#""File=""E:\parent;copy\db"";Locale=ru;" /Out E:\scratch\probe.log"#
+            )
+        );
+        let later_value = ["ENTERPRISE", "/F", r"E:\db", "/P", "/IBConnectionString"]
+            .map(std::borrow::Cow::Borrowed);
+        assert_eq!(super::windows_1c_connection_value(&later_value), None);
     }
 
     /// Запущенный процесс — работа команды, чем бы он ни кончился. Отказ до запуска — отмена,
