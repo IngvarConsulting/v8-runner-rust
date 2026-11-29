@@ -21,6 +21,15 @@ check:
   - tests/cli_infobase_recreate.rs::a_cf_creates_a_file_base_without_source_sets
   - tests/cli_infobase_recreate.rs::a_dt_creates_a_file_base_without_source_sets
   - tests/cli_infobase_recreate.rs::creating_from_dt_passes_a_spaced_file_target_as_one_platform_path
+  - tests/cli_infobase_recreate.rs::a_dt_restore_replaces_only_the_file_address_and_preserves_platform_options
+  - tests/cli_infobase_recreate.rs::a_dt_restore_refuses_ambiguous_or_redirected_addresses_before_the_platform
+  - tests/cli_infobase_recreate.rs::a_dt_restore_with_safe_raw_options_uses_only_its_own_license_log_and_masks_credentials
+  - tests/cli_infobase_recreate.rs::a_failed_dt_restore_can_be_retried_at_the_same_target_without_publishing_partial_files
+  - tests/cli_infobase_recreate.rs::a_dt_restore_never_overwrites_a_late_foreign_base_or_a_conflicting_sidecar
+  - tests/cli_infobase_recreate.rs::a_dt_restore_refuses_publication_if_the_selected_path_junction_changes
+  - src/use_cases/init_project/dt_publication.rs::published_guard_pins_both_new_and_existing_target_markers_until_drop
+  - src/use_cases/init_project/dt_publication.rs::staged_dt_inherits_the_same_dacl_as_fresh_creation_in_both_targets
+  - src/use_cases/init_project/dt_publication.rs::mismatched_integrity_policy_refuses_before_moving_the_staged_tree
   - tests/cli_infobase_recreate.rs::new_file_base_modes_refuse_an_existing_base_and_keep_its_owner
   - tests/cli_infobase_recreate.rs::invalid_new_file_base_arguments_are_refused_before_platform
   - tests/cli_infobase_recreate.rs::file_creation_refuses_a_target_in_its_own_memory_before_platform
@@ -64,10 +73,40 @@ check:
 ИБ с применённой конфигурацией, `--input <файл.dt>` — файловую ИБ из снимка с данными.
 Команда не требует наборов исходников и не импортирует рабочую область EDT.
 Эти режимы взаимоисключаются друг с другом, с `--from` и с `--recreate`.
-Входной файл остаётся неизменным. Отсутствие цели повторно проверяется под замком,
-прежде чем запустить платформу или изменить метку владельца. После создания из CF
-или DT память об исходниках прежней базы не используется. Если исполнитель оставил
-частично созданную ИБ, ответ называет её, а прежняя память очищается.
+Входной файл остаётся неизменным. Отсутствие базы повторно проверяется под замком
+перед запуском платформы. Каталог без `1Cv8.1CD` допустим. После успешного создания
+из CF или DT память об исходниках прежней базы очищается. При сбое прямого создания
+оставшаяся частичная ИБ названа в ответе, и память прежней базы очищается.
+
+На Windows для `infobase create --input <файл.dt>` Конфигуратор восстанавливает снимок
+в приватном промежуточном каталоге на томе цели. Раннер заменяет ровно один файловый путь
+в `File=…` или `/F <путь>`, сохраняя известные параметры платформы (например,
+`Locale`, `DBFormat` и `DBPageSize` в строке, `/L` и `/VL` в аргументах).
+Неоднозначные адреса, неизвестные ключи, дополнительные операции и подмена `/Out`
+получают отказ до запуска Конфигуратора.
+Публикация начинается после успешного
+восстановления и проверки файла базы. Для отсутствующего каталога переносится целое дерево.
+В существующий каталог без базы переносятся записи верхнего уровня, причём `1Cv8.1CD` идёт
+последним. При совпадении имени публикация отказывает. Это сохраняет и прежние файлы,
+и записи, появившиеся в каталоге во время команды. При откате раннер трогает только
+записи, принадлежность которых этой публикации подтверждена.
+
+Пока Конфигуратор восстанавливает снимок, доступ к промежуточному дереву ограничен
+его владельцем и SYSTEM. При публикации раннер применяет к созданным файлам и каталогам
+те же наследуемые права доступа (DACL), которые Windows дала бы при создании в итоговой
+папке. Раннер не меняет права существующей папки и её соседних файлов. Если не удаётся
+сопоставить владельца, группу или обязательную метку целостности, перенос не начинается.
+При сбое применения прав после переноса раннер сообщает, что ИБ установлена, и
+сохраняет прежнюю метку владельца и память.
+
+До публикации отказ или подтверждённая отмена оставляет итоговую цель, её владельца
+и память в прежнем состоянии. После подтверждённого совпадения опубликованной ИБ с выбранной целью раннер учитывает
+владение и очищает прежнюю память под удерживаемыми дескрипторами каталога и `1Cv8.1CD`.
+Если публикация состоялась, а привязка не подтверждена, ответ предупреждает об этом и
+оставляет метку и память прежними. При неподтверждённом исходе переноса ответ называет
+цель и сохранённую стадию. Если отмена приходит во время публикации, она откладывается
+до её завершения или отката. При невозможности полной уборки или подтверждения состояния
+цели ответ называет известные остатки и сообщает, требуется ли проверка перед повтором.
 
 Исходники проекта EDT сперва переводятся в XML
 (`INV.CLI.A-FILE-BASE-OF-AN-EDT-PROJECT-IS-ASSEMBLED-FROM-ITS-SOURCES`). Чего правило не

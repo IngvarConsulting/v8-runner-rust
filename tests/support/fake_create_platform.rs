@@ -5,6 +5,21 @@
 
 use std::path::PathBuf;
 
+fn restore_companions(dir: &std::path::Path) {
+    for directory in ["1Cv8Log", "1Cv8FTxt"] {
+        std::fs::create_dir(dir.join(directory)).expect("restore companion directory");
+    }
+    for (path, bytes) in [
+        ("1Cv8.1CL", "restore lock"),
+        ("1Cv8snc.1CD", "restore sessions"),
+        ("1Cv8tmp.1CD.cfl", "restore temporary state"),
+        ("1Cv8Log/1Cv8.lgf", "restore event log"),
+        ("1Cv8FTxt/1Cv8.dat", "restore full text index"),
+    ] {
+        std::fs::write(dir.join(path), bytes).expect("restore companion");
+    }
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(calls) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_CALLS") {
@@ -45,11 +60,34 @@ fn main() {
             if std::env::var_os("V8_RUNNER_FAKE_RESTORE_PARTIAL").is_some() {
                 std::fs::create_dir_all(&dir).expect("partial infobase dir");
                 std::fs::write(dir.join("1Cv8.1CD"), b"partial").expect("partial base");
+                if std::env::var_os("V8_RUNNER_FAKE_RESTORE_COMPANIONS").is_some() {
+                    restore_companions(&dir);
+                }
             }
             std::process::exit(code.parse().expect("fixture exit code"));
         }
         std::fs::create_dir_all(&dir).expect("infobase dir");
         std::fs::copy(image, dir.join("1Cv8.1CD")).expect("restore DT");
+        if std::env::var_os("V8_RUNNER_FAKE_RESTORE_COMPANIONS").is_some() {
+            restore_companions(&dir);
+        }
+        if let Ok(address) = std::env::var("V8_RUNNER_FAKE_RESTORE_RENDEZVOUS") {
+            use std::io::Read as _;
+            use std::net::TcpStream;
+            use std::time::Duration;
+
+            let address = address.parse().expect("loopback rendezvous address");
+            let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+                .expect("signal that the stage is populated");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let mut released = [0];
+            stream
+                .read_exact(&mut released)
+                .expect("wait for the foreign writer");
+            assert_eq!(released, *b"1");
+        }
         return;
     }
     let Some(at) = arguments.iter().position(|arg| arg == "CREATEINFOBASE") else {

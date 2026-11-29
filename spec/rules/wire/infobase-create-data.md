@@ -7,6 +7,7 @@ check:
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/cli_init.rs::init_dry_run_plans_the_infobase_without_creating_it
   - tests/cli_infobase_recreate.rs::creating_from_dt_reports_only_an_exact_current_designer_license_failure
+  - tests/cli_infobase_recreate.rs::a_dt_restore_with_safe_raw_options_uses_only_its_own_license_log_and_masks_credentials
   - tests/cli_infobase_copy.rs::debugging_on_a_copy_of_the_base_leaves_the_neighbour_untouched
   - tests/cli_infobase_copy.rs::a_preview_names_the_snapshot_and_a_wrong_source_is_refused
   - tests/cli_infobase_recreate.rs::a_recreated_file_base_is_new_and_keeps_a_foreign_file
@@ -28,10 +29,24 @@ check:
 **Что изменила версия 7.** При создании новой файловой ИБ командой `infobase create --input <файл.dt>`
 код отказа остаётся `platform_failure`. Необязательное `data.platform_cause: "platform_license_unavailable"`
 появляется при коде 1 у Конфигуратора и точной записи об отсутствии лицензии в свежем
-`/Out` именно этого `/RestoreIB`. Поле не меняет код выхода раннера, квитанцию запуска
-и наблюдение о частично созданной ИБ. Если в адресе есть дополнительные аргументы командной
-строки, журнал отсутствует, неполон или неоднозначен, поля нет. Текст и реквизиты в это поле
-не попадают. [Граница распознавания](../platform/prose-debt-only-shrinks.md).
+`/Out` именно этого `/RestoreIB`. Код выхода раннера и квитанция запуска сохраняются.
+Windows-вариант с промежуточным каталогом допускает проверенные аргументы, которые
+не могут подменить операцию или её `/Out`. При неподтверждённом источнике, отсутствующем,
+неполном или неоднозначном журнале поля нет. Текст и реквизиты в это поле не попадают. [Граница распознавания](../platform/prose-debt-only-shrinks.md).
+
+На Windows при `infobase create --input <файл.dt>` шаг создания подтверждает успех после
+публикации восстановленной базы. Значение `provider_dispatched: true` при отказе означает,
+что Конфигуратор получил работу в промежуточном каталоге. Отказ до публикации сохраняет
+итоговую цель и оставляет `data.platform_cause` доступным при подтверждённой ошибке лицензии.
+Если публикация или уборка оставила файлы, ответ различает остаток промежуточного каталога и
+неподтверждённое состояние цели. Отмена до публикации отвечает `cancelled`, когда её конец
+подтверждён. При отмене во время публикации ответ показывает фактический исход после завершения
+или отката. Если перенос подтверждён, а связь итогового файла с выбранной целью не
+доказана, успешный шаг публикации сопровождается предупреждением о сохранённых метке
+владельца и памяти. Если перенос подтверждён, но применить права итоговой папки не удалось, шаг отказывает,
+называет установленную ИБ и сообщает, что метка владельца и память остались прежними.
+Если сам исход переноса не установлен, шаг отказывает и называет
+целевой каталог и сохранённую стадию. [Правило создания](../cli/infobase-create-follows-the-target-kind.md).
 
 У `infobase create --from` форма называет источник копии — поле `source`: имя базы-источника
 в местном слое (`infobase`) и абсолютный путь образа DT под `workPath` (`snapshot`); под

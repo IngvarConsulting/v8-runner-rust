@@ -38,6 +38,8 @@ use crate::use_cases::throwaway_infobase::{edt_sources_to_xml, EdtConversion};
 use crate::use_cases::tool_extension;
 
 pub(crate) mod copy;
+#[cfg(windows)]
+mod dt_publication;
 pub(crate) mod file_seed;
 mod recreate;
 

@@ -76,7 +76,14 @@ impl Stand {
     }
 
     fn without_source_sets_at(base_name: &str) -> Self {
-        let root = tempdir().expect("tempdir");
+        let root = if cfg!(windows) && base_name.contains(' ') {
+            tempfile::Builder::new()
+                .prefix("runner DT fixture ")
+                .tempdir()
+        } else {
+            tempdir()
+        }
+        .expect("tempdir");
         let platform = compile_fake_creator(&root.path().join("platform"));
         let work = root.path().join("work");
         let base = root.path().join(base_name);
@@ -170,6 +177,53 @@ fn envelope(output: &Output) -> Value {
     })
 }
 
+#[cfg(windows)]
+fn restore_targets(stand: &Stand) -> Vec<PathBuf> {
+    fs::read_to_string(stand.calls())
+        .expect("platform calls")
+        .lines()
+        .map(|line| serde_json::from_str::<Vec<String>>(line).expect("recorded platform argv"))
+        .map(|args| {
+            assert!(args.iter().any(|arg| arg == "/RestoreIB"), "{args:?}");
+            let file = args
+                .windows(2)
+                .find(|pair| {
+                    pair[0].eq_ignore_ascii_case("/F") || pair[0].eq_ignore_ascii_case("-F")
+                })
+                .map(|pair| pair[1].as_str())
+                .or_else(|| {
+                    args.windows(2)
+                        .find(|pair| pair[0] == "/IBConnectionString")
+                        .and_then(|pair| pair[1].strip_prefix("File="))
+                })
+                .map(PathBuf::from)
+                .expect("private file restore address");
+            assert_private_restore_target(stand, &file);
+            file
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn assert_private_restore_target(stand: &Stand, file: &Path) {
+    assert!(file.is_absolute(), "{file:?}");
+    assert_ne!(file, stand.base, "{file:?}");
+    assert_eq!(file.file_name().and_then(|name| name.to_str()), Some("ib"));
+    let stage = file.parent().expect("private stage");
+    assert!(
+        stage
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".v8-runner-dt-"),
+        "{stage:?}"
+    );
+    assert_eq!(
+        fs::canonicalize(stage.parent().expect("stage parent")).unwrap(),
+        fs::canonicalize(stand.base.parent().expect("target parent")).unwrap()
+    );
+}
+
 #[test]
 fn a_file_base_can_be_created_empty_without_source_sets() {
     let stand = Stand::without_source_sets();
@@ -215,26 +269,31 @@ fn a_cf_creates_a_file_base_without_source_sets() {
 
 #[test]
 fn a_dt_creates_a_file_base_without_source_sets() {
-    let stand = Stand::without_source_sets();
-    let input = stand.root.path().join("snapshot input.dt");
-    fs::write(&input, b"database image").unwrap();
-    let args = ["--input", input.to_str().unwrap()];
-    stand.assert_creation_preview_is_read_only(&args);
+    for empty_directory_exists in [false, true] {
+        let stand = Stand::without_source_sets();
+        let input = stand.root.path().join("snapshot input.dt");
+        fs::write(&input, b"database image").unwrap();
+        let args = ["--input", input.to_str().unwrap()];
+        stand.assert_creation_preview_is_read_only(&args);
+        if empty_directory_exists {
+            fs::create_dir(&stand.base).unwrap();
+        }
 
-    let output = stand
-        .command(&args)
-        .env("V8_RUNNER_FAKE_RESTORE_OUT", LICENSE_UNAVAILABLE)
-        .output()
-        .expect("run v8-runner");
-    let result = envelope(&output);
-    assert!(output.status.success(), "{result}");
-    assert_eq!(result["command"], "infobase create");
-    assert!(result["data"].get("platform_cause").is_none(), "{result}");
-    assert_eq!(stand.read("1Cv8.1CD"), "database image");
-    assert_eq!(fs::read(input).unwrap(), b"database image");
-    let calls = fs::read_to_string(stand.calls()).expect("platform calls");
-    assert!(calls.contains("\"/RestoreIB\""), "{calls}");
-    assert!(!calls.contains("/LoadConfigFromFiles"), "{calls}");
+        let output = stand
+            .command(&args)
+            .env("V8_RUNNER_FAKE_RESTORE_OUT", LICENSE_UNAVAILABLE)
+            .output()
+            .expect("run v8-runner");
+        let result = envelope(&output);
+        assert!(output.status.success(), "{result}");
+        assert_eq!(result["command"], "infobase create");
+        assert!(result["data"].get("platform_cause").is_none(), "{result}");
+        assert_eq!(stand.read("1Cv8.1CD"), "database image");
+        assert_eq!(fs::read(input).unwrap(), b"database image");
+        let calls = fs::read_to_string(stand.calls()).expect("platform calls");
+        assert!(calls.contains("\"/RestoreIB\""), "{calls}");
+        assert!(!calls.contains("/LoadConfigFromFiles"), "{calls}");
+    }
 }
 
 #[test]
@@ -303,14 +362,20 @@ fn creating_from_dt_reports_only_an_exact_current_designer_license_failure() {
 
     let local = stand.root.path().join("v8project.local.yaml");
     let plain_profile = fs::read(&local).unwrap();
+    #[cfg(windows)]
+    let extra = "/Out foreign.log";
+    #[cfg(not(windows))]
+    let extra = "/DisableStartupMessages";
     fs::write(
         &local,
         format!(
-            "infobases:\n  origin:\n    connection: '/F \"{}\" /DisableStartupMessages'\n",
+            "infobases:\n  origin:\n    connection: '/F \"{}\" {extra}'\n",
             stand.base.display()
         ),
     )
     .unwrap();
+    #[cfg(windows)]
+    let calls_before = fs::read(stand.calls()).unwrap();
     let raw = stand
         .command(&args)
         .env("V8_RUNNER_FAKE_RESTORE_EXIT", "1")
@@ -318,6 +383,14 @@ fn creating_from_dt_reports_only_an_exact_current_designer_license_failure() {
         .output()
         .expect("run with extra raw arguments");
     let json = envelope(&raw);
+    #[cfg(windows)]
+    {
+        assert_eq!(raw.status.code(), Some(2), "{json}");
+        assert_eq!(json["error"]["code"], "invalid_argument", "{json}");
+        assert_eq!(json["data"]["provider_dispatched"], false, "{json}");
+        assert_eq!(fs::read(stand.calls()).unwrap(), calls_before);
+    }
+    #[cfg(not(windows))]
     assert_eq!(json["error"]["code"], "platform_failure", "{json}");
     assert!(json["data"].get("platform_cause").is_none(), "{json}");
     fs::write(&local, plain_profile).unwrap();
@@ -336,11 +409,24 @@ fn creating_from_dt_reports_only_an_exact_current_designer_license_failure() {
         json["data"]["platform_cause"],
         "platform_license_unavailable"
     );
-    assert!(json["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("incomplete creation"));
-    assert_eq!(stand.read("1Cv8.1CD"), "partial");
+    #[cfg(windows)]
+    {
+        assert!(!stand.base.join("1Cv8.1CD").exists(), "{json}");
+        let targets = restore_targets(&stand);
+        let stage = targets.last().expect("private restore path");
+        assert!(
+            !stage.parent().unwrap().exists(),
+            "completed failure left its private stage: {json}"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete creation"));
+        assert_eq!(stand.read("1Cv8.1CD"), "partial");
+    }
     assert!(!stand.owner_marker().exists());
 }
 
@@ -368,7 +454,16 @@ fn creating_from_dt_passes_a_spaced_file_target_as_one_platform_path() {
             .map(|pair| Path::new(&pair[1]))
             .expect("one file path argument must follow /F");
         assert!(file_arg.is_absolute(), "{platform_args:?}");
+        #[cfg(windows)]
+        {
+            assert_private_restore_target(&stand, file_arg);
+            assert!(
+                file_arg.to_string_lossy().contains(' '),
+                "{platform_args:?}"
+            );
+        }
         // The macOS temporary directory can be spelled /var or /private/var.
+        #[cfg(not(windows))]
         assert_eq!(
             fs::canonicalize(file_arg).expect("platform file path"),
             fs::canonicalize(&stand.base).expect("fixture file path"),
@@ -393,6 +488,407 @@ fn creating_from_dt_passes_a_spaced_file_target_as_one_platform_path() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_replaces_only_the_file_address_and_preserves_platform_options() {
+    for (connection, declared) in [
+        (
+            r#"Locale=ru_RU; File="Новая ИБ"; DBFormat=8.3.8; DBPageSize=8k;"#,
+            true,
+        ),
+        (
+            r#"/L en /F "Новая ИБ" /VL ru_RU /WA- /N "synthetic user" /P "test secret""#,
+            false,
+        ),
+        (r#"/Len /F "Новая ИБ" /VLru_RU /ONormal"#, false),
+    ] {
+        let stand = Stand::without_source_sets_at("Новая ИБ");
+        fs::write(
+            stand.root.path().join("v8project.local.yaml"),
+            format!("infobases:\n  origin:\n    connection: '{connection}'\n"),
+        )
+        .unwrap();
+        let input = stand.root.path().join("снимок с данными.dt");
+        fs::write(&input, b"database image").unwrap();
+        let args = ["--input", input.to_str().unwrap()];
+        stand.assert_creation_preview_is_read_only(&args);
+        let output = stand.run(&args, false);
+        assert!(output.status.success(), "{}", envelope(&output));
+
+        let calls = fs::read_to_string(stand.calls()).unwrap();
+        let argv: Vec<String> = serde_json::from_str(calls.trim()).unwrap();
+        let path = restore_targets(&stand).pop().unwrap();
+        assert!(!path.parent().unwrap().exists());
+        fn value_after<'a>(argv: &'a [String], key: &str) -> Option<&'a str> {
+            argv.windows(2)
+                .find(|pair| pair[0] == key)
+                .map(|pair| pair[1].as_str())
+        }
+        assert_eq!(value_after(&argv, "/F"), path.to_str());
+        if declared {
+            let expected = format!(
+                r#"File="{}";Locale=ru_RU;DBFormat=8.3.8;DBPageSize=8k"#,
+                path.display()
+            );
+            let connection_index = argv
+                .iter()
+                .position(|arg| arg == "/IBConnectionString")
+                .unwrap();
+            let file_index = argv.iter().position(|arg| arg == "/F").unwrap();
+            assert!(connection_index < file_index);
+            assert_eq!(
+                value_after(&argv, "/IBConnectionString"),
+                Some(expected.as_str())
+            );
+        } else if connection.starts_with("/Len") {
+            assert_eq!(value_after(&argv, "/IBConnectionString"), None);
+            for option in ["/Len", "/VLru_RU", "/ONormal"] {
+                assert!(argv.iter().any(|arg| arg == option), "{argv:?}");
+            }
+        } else {
+            assert_eq!(value_after(&argv, "/IBConnectionString"), None);
+            assert_eq!(value_after(&argv, "/L"), Some("en"));
+            assert_eq!(value_after(&argv, "/VL"), Some("ru_RU"));
+            assert_eq!(value_after(&argv, "/N"), Some("synthetic user"));
+            assert_eq!(value_after(&argv, "/P"), Some("test secret"));
+            assert!(argv.iter().any(|arg| arg == "/WA-"));
+        }
+        assert_eq!(argv.iter().filter(|arg| arg.as_str() == "/Out").count(), 1);
+        assert_eq!(fs::read(&input).unwrap(), b"database image");
+        assert_eq!(stand.read("1Cv8.1CD"), "database image");
+        assert!(stand.owner_marker().is_file());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_refuses_ambiguous_or_redirected_addresses_before_the_platform() {
+    let stand = Stand::without_source_sets_at("Новая ИБ");
+    let input = stand.root.path().join("test.dt");
+    let local = stand.root.path().join("v8project.local.yaml");
+    fs::write(&input, b"database image").unwrap();
+
+    for connection in [
+        r#"File="Новая ИБ";File=other"#,
+        r#"File="Новая ИБ";Srvr=other;Ref=work"#,
+        r#"/F "Новая ИБ" /F other"#,
+        r#"/F "Новая ИБ" /P /F other"#,
+        r#"/F "Новая ИБ" /RestoreIB other.dt"#,
+        r#"/F "Новая ИБ" /Out other.log"#,
+        r#"/F "Новая ИБ" /L"#,
+        r#"/F "Новая ИБ" /LoadCfg other.cf"#,
+        r#"/F "Новая ИБ" /NoTruncate"#,
+        r#"/F "Новая ИБ" /Nuser"#,
+        r#"/F "Новая ИБ" /Psecret"#,
+        r#"/F "Новая ИБ" /UCcode"#,
+        r#"/F "Новая ИБ" /P " /Out""#,
+    ] {
+        fs::write(
+            &local,
+            format!("infobases:\n  origin:\n    connection: '{connection}'\n"),
+        )
+        .unwrap();
+        let args = ["--input", input.to_str().unwrap()];
+        for preview in [false, true] {
+            let mut args = args.to_vec();
+            if preview {
+                args.push("--dry-run");
+            }
+            let output = stand.run(&args, false);
+            let json = envelope(&output);
+            assert_eq!(output.status.code(), Some(2), "{connection}: {json}");
+            assert_eq!(json["error"]["code"], "invalid_argument", "{json}");
+            assert_eq!(json["data"]["provider_dispatched"], false, "{json}");
+            assert!(!stand.calls().exists(), "{connection}");
+            assert!(!stand.base.exists(), "{connection}");
+            assert!(!stand.owner_marker().exists(), "{connection}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_with_safe_raw_options_uses_only_its_own_license_log_and_masks_credentials() {
+    let stand = Stand::without_source_sets();
+    fs::write(
+        stand.root.path().join("v8project.local.yaml"),
+        r#"infobases:
+  origin:
+    connection: '/F ib /N "synthetic user" /P "test secret"'
+"#,
+    )
+    .unwrap();
+    let input = stand.root.path().join("test.dt");
+    fs::write(&input, b"database image").unwrap();
+    let output = stand
+        .command(&["--input", input.to_str().unwrap()])
+        .env("V8_RUNNER_FAKE_RESTORE_EXIT", "1")
+        .env("V8_RUNNER_FAKE_RESTORE_OUT", LICENSE_UNAVAILABLE)
+        .env(
+            "V8_RUNNER_FAKE_RESTORE_STDIO",
+            "synthetic user: test secret",
+        )
+        .output()
+        .unwrap();
+    let json = envelope(&output);
+    assert_eq!(output.status.code(), Some(4), "{json}");
+    assert_eq!(json["error"]["code"], "platform_failure", "{json}");
+    assert_eq!(
+        json["data"]["platform_cause"], "platform_license_unavailable",
+        "{json}"
+    );
+    assert!(!json.to_string().contains("synthetic user"), "{json}");
+    assert!(!json.to_string().contains("test secret"), "{json}");
+    assert!(!stand.base.exists());
+    assert!(!stand.owner_marker().exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_dt_restore_can_be_retried_at_the_same_target_without_publishing_partial_files() {
+    let stand = Stand::without_source_sets_at("Новая ИБ");
+    fs::create_dir(&stand.base).unwrap();
+    fs::write(stand.base.join("notes.txt"), b"operator notes").unwrap();
+    let neighbor = stand.root.path().join("neighbor.txt");
+    fs::write(&neighbor, b"neighbor data").unwrap();
+    let input = stand.root.path().join("снимок с данными.dt");
+    fs::write(&input, b"original image").unwrap();
+    let args = ["--input", input.to_str().unwrap()];
+    let unchanged_outside = || {
+        assert_eq!(fs::read(&input).unwrap(), b"original image");
+        assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor data");
+        assert_eq!(stand.read("notes.txt"), "operator notes");
+    };
+
+    for attempt in 1..=3 {
+        let output = stand
+            .command(&args)
+            .env("V8_RUNNER_FAKE_RESTORE_EXIT", "1")
+            .env("V8_RUNNER_FAKE_RESTORE_OUT", LICENSE_UNAVAILABLE)
+            .env("V8_RUNNER_FAKE_RESTORE_PARTIAL", "1")
+            .env("V8_RUNNER_FAKE_RESTORE_COMPANIONS", "1")
+            .output()
+            .expect("run v8-runner");
+        let result = envelope(&output);
+        assert_eq!(output.status.code(), Some(4), "{result}");
+        assert_eq!(result["error"]["code"], "platform_failure");
+        assert_eq!(result["data"]["provider_dispatched"], true);
+        assert_eq!(
+            result["data"]["platform_cause"], "platform_license_unavailable",
+            "attempt {attempt}: {result}"
+        );
+        assert!(!stand.owner_marker().exists());
+        let names: Vec<_> = fs::read_dir(&stand.base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["notes.txt"], "{result}");
+        unchanged_outside();
+    }
+
+    let output = stand
+        .command(&args)
+        .env("V8_RUNNER_FAKE_RESTORE_COMPANIONS", "1")
+        .output()
+        .expect("retry v8-runner");
+    let result = envelope(&output);
+    assert!(output.status.success(), "{result}");
+    for (path, bytes) in [
+        ("1Cv8.1CD", "original image"),
+        ("1Cv8.1CL", "restore lock"),
+        ("1Cv8snc.1CD", "restore sessions"),
+        ("1Cv8tmp.1CD.cfl", "restore temporary state"),
+        ("1Cv8Log/1Cv8.lgf", "restore event log"),
+        ("1Cv8FTxt/1Cv8.dat", "restore full text index"),
+    ] {
+        assert_eq!(stand.read(path), bytes, "{path}");
+    }
+    assert!(stand.owner_marker().is_file());
+    unchanged_outside();
+    let targets = restore_targets(&stand);
+    assert_eq!(targets.len(), 4);
+    let unique_targets: std::collections::HashSet<_> = targets.iter().collect();
+    assert_eq!(unique_targets.len(), targets.len(), "{targets:?}");
+}
+
+#[cfg(windows)]
+fn change_target_after_fake_restore(command: &mut Command, change: impl FnOnce() + Send) -> Output {
+    use std::io::{ErrorKind, Write as _};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback rendezvous");
+    command.env(
+        "V8_RUNNER_FAKE_RESTORE_RENDEZVOUS",
+        listener.local_addr().unwrap().to_string(),
+    );
+    listener.set_nonblocking(true).unwrap();
+    std::thread::scope(|scope| {
+        let competitor = scope.spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _peer)) => break stream,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "fake restore never finished populating the stage"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("restore rendezvous failed: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            change();
+            stream.write_all(b"1").expect("release fake platform");
+        });
+        let output = command.output();
+        competitor.join().expect("concurrent target change");
+        output.expect("run v8-runner")
+    })
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_never_overwrites_a_late_foreign_base_or_a_conflicting_sidecar() {
+    for (collision, late) in [("1Cv8.1CD", true), ("1Cv8.1CL", false), ("1Cv8.1CL", true)] {
+        let stand = Stand::without_source_sets_at("Новая ИБ");
+        fs::create_dir(&stand.base).unwrap();
+        fs::write(stand.base.join("notes.txt"), b"operator notes").unwrap();
+        let conflict_path = stand.base.join(collision);
+        if !late {
+            fs::write(&conflict_path, b"foreign contents").unwrap();
+        }
+        let input = stand.root.path().join("снимок с данными.dt");
+        fs::write(&input, b"original image").unwrap();
+        let mut command = stand.command(&["--input", input.to_str().unwrap()]);
+        command.env("V8_RUNNER_FAKE_RESTORE_COMPANIONS", "1");
+        let output = if late {
+            change_target_after_fake_restore(&mut command, || {
+                use std::io::Write as _;
+
+                let mut foreign = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&conflict_path)
+                    .expect("final target stays free while the stage is populated");
+                foreign.write_all(b"foreign contents").unwrap();
+            })
+        } else {
+            command.output().expect("run v8-runner")
+        };
+        let result = envelope(&output);
+        assert!(
+            !output.status.success(),
+            "{collision}, late={late}: {result}"
+        );
+        assert_eq!(fs::read(conflict_path).unwrap(), b"foreign contents");
+        assert_eq!(stand.read("notes.txt"), "operator notes");
+        assert_eq!(fs::read(input).unwrap(), b"original image");
+        assert!(!stand.owner_marker().exists(), "{result}");
+        let mut remaining: Vec<_> = fs::read_dir(&stand.base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        remaining.sort_unstable();
+        assert_eq!(remaining, [collision, "notes.txt"], "{result}");
+        if late {
+            assert_eq!(restore_targets(&stand).len(), 1, "{result}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_refuses_publication_if_the_selected_path_junction_changes() {
+    let mut stand = Stand::without_source_sets();
+    let original_parent = stand.root.path().join("original parent");
+    let foreign_parent = stand.root.path().join("foreign parent");
+    let alias = stand.root.path().join("selected parent");
+    stand.base = original_parent.join("ib");
+    let foreign_base = foreign_parent.join("ib");
+    let logical_base = alias.join("ib");
+    fs::create_dir_all(&stand.base).unwrap();
+    fs::create_dir_all(&foreign_base).unwrap();
+    fs::write(stand.base.join("notes.txt"), b"original notes").unwrap();
+    fs::write(foreign_base.join("1Cv8.1CD"), b"foreign base").unwrap();
+    fs::write(foreign_base.join("notes.txt"), b"foreign notes").unwrap();
+    let owner_file = ".ib.v8-runner.owners.json";
+    let foreign_owner = foreign_parent.join(owner_file);
+    let owner_contents = br#"{"version":2,"owners":[]}"#;
+    fs::write(&foreign_owner, owner_contents).unwrap();
+    junction::create(&original_parent, &alias).expect("junction to original parent");
+
+    let profile = stand.root.path().join("v8project.local.yaml");
+    let recipe = format!(
+        "infobases:\n  origin:\n    connection: 'File={}'\n",
+        logical_base.display()
+    );
+    fs::write(&profile, &recipe).unwrap();
+    let input = stand.root.path().join("snapshot input.dt");
+    fs::write(&input, b"staged image").unwrap();
+    let mut command = stand.command(&["--input", input.to_str().unwrap()]);
+    command.env("V8_RUNNER_FAKE_RESTORE_COMPANIONS", "1");
+    let output = change_target_after_fake_restore(&mut command, || {
+        fs::remove_dir(&alias).expect("remove only the old junction");
+        junction::create(&foreign_parent, &alias).expect("junction to foreign parent");
+    });
+
+    let result = envelope(&output);
+    assert_eq!(output.status.code(), Some(3), "{result}");
+    assert_eq!(result["error"]["code"], "runtime_failure", "{result}");
+    assert_eq!(result["data"]["provider_dispatched"], true, "{result}");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the configured file address changed during DT publication"),
+        "{result}"
+    );
+    assert_eq!(
+        fs::canonicalize(&logical_base).unwrap(),
+        fs::canonicalize(&foreign_base).unwrap()
+    );
+    assert_eq!(stand.read("notes.txt"), "original notes");
+    assert_eq!(
+        fs::read(foreign_base.join("1Cv8.1CD")).unwrap(),
+        b"foreign base"
+    );
+    assert_eq!(
+        fs::read(foreign_base.join("notes.txt")).unwrap(),
+        b"foreign notes"
+    );
+    assert_eq!(
+        fs::read(logical_base.join("1Cv8.1CD")).unwrap(),
+        b"foreign base"
+    );
+    assert!(!original_parent.join(owner_file).exists());
+    assert_eq!(fs::read(&foreign_owner).unwrap(), owner_contents);
+    assert_eq!(fs::read(alias.join(owner_file)).unwrap(), owner_contents);
+    assert_eq!(fs::read(&profile).unwrap(), recipe.as_bytes());
+    assert_eq!(fs::read(&input).unwrap(), b"staged image");
+
+    let names_in = |path: &Path| {
+        let mut names: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(names_in(&stand.base), ["notes.txt"]);
+    assert_eq!(names_in(&foreign_base), ["1Cv8.1CD", "notes.txt"]);
+    let targets = restore_targets(&stand);
+    assert_eq!(targets.len(), 1);
+    let stage = targets[0].parent().unwrap();
+    assert!(!stage.exists(), "confirmed refusal left '{stage:?}'");
+    junction::delete(&alias).expect("remove test junction");
+}
+
 #[test]
 fn new_file_base_modes_refuse_an_existing_base_and_keep_its_owner() {
     let stand = Stand::without_source_sets();
@@ -412,8 +908,11 @@ fn new_file_base_modes_refuse_an_existing_base_and_keep_its_owner() {
     let input = stand.root.path().join("configuration.cf");
     fs::write(&input, b"configuration package").unwrap();
     let input_args = ["--input", input.to_str().unwrap()];
+    let image = stand.root.path().join("snapshot input.dt");
+    fs::write(&image, b"database image").unwrap();
+    let image_args = ["--input", image.to_str().unwrap()];
 
-    for args in [&["--empty"][..], &input_args] {
+    for args in [&["--empty"][..], &input_args, &image_args] {
         let output = stand.run(args, false);
         let result = envelope(&output);
         assert!(!output.status.success(), "{result}");

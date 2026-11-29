@@ -764,30 +764,14 @@ pub(crate) fn run_restore_provider(
         Provider::Agent => agent::restore_snapshot(context, config, executable, source_file),
         Provider::Designer => {
             let executable = executable_of(executable).map_err(CommandFailure::without_deferral)?;
-            let runner = crate::platform::process::ProcessExecutor;
-            let log = provider_log_path(config, "infobase-restore")
-                .map_err(CommandFailure::without_deferral)?;
-            let mut connection = config.v8_connection();
-            // При создании файловой ИБ пользователи появятся только после загрузки DT.
-            if target_mode == RestoreTargetMode::Create && connection.file_path().is_some() {
-                connection.user = None;
-                connection.password = None;
-                connection.use_file_arg_for_spaced_path();
-            }
-            // Загрузка снимка подменяет базу целиком: фаза критическая, как у `restore-ib`
-            // агента. Снятый посреди записи Конфигуратор оставил бы базу в состоянии,
-            // которое не назовёт никто.
-            DesignerDsl::new(
-                executable.to_path_buf(),
-                connection,
-                &runner,
-                Some(log),
+            run_designer_restore(
+                config,
+                config.v8_connection(),
+                executable,
+                source_file,
+                target_mode,
                 context.process_policy(InterruptionSafetyClass::CriticalNonAbortable, None),
             )
-            .restore_infobase(source_file)
-            // Отказ раннера фактом отсрочки не владеет: процесс, отложивший отмену,
-            // отвечает результатом, а не ошибкой.
-            .map_err(|error| CommandFailure::without_deferral(AppError::from(error)))
         }
         Provider::Ibcmd => {
             let executable = executable_of(executable).map_err(CommandFailure::without_deferral)?;
@@ -806,6 +790,39 @@ pub(crate) fn run_restore_provider(
             .map_err(CommandFailure::without_deferral)
         }
     }
+}
+
+pub(crate) fn run_designer_restore(
+    config: &AppConfig,
+    mut connection: crate::platform::connection::V8Connection,
+    executable: &Path,
+    source_file: &Path,
+    target_mode: RestoreTargetMode,
+    policy: crate::platform::process::ProcessExecutionPolicy,
+) -> Result<PlatformCommandResult, CommandFailure> {
+    let runner = crate::platform::process::ProcessExecutor;
+    let log =
+        provider_log_path(config, "infobase-restore").map_err(CommandFailure::without_deferral)?;
+    // При создании файловой ИБ пользователи появятся только после загрузки DT.
+    if target_mode == RestoreTargetMode::Create && connection.file_path().is_some() {
+        connection.user = None;
+        connection.password = None;
+        connection.use_file_arg_for_spaced_path();
+    }
+    // Загрузка снимка подменяет базу целиком: фаза критическая, как у `restore-ib`
+    // агента. Снятый посреди записи Конфигуратор оставил бы базу в состоянии,
+    // которое не назовёт никто.
+    DesignerDsl::new(
+        executable.to_path_buf(),
+        connection,
+        &runner,
+        Some(log),
+        policy,
+    )
+    .restore_infobase(source_file)
+    // Отказ раннера фактом отсрочки не владеет: процесс, отложивший отмену,
+    // отвечает результатом, а не ошибкой.
+    .map_err(|error| CommandFailure::without_deferral(AppError::from(error)))
 }
 
 fn restore_failure(

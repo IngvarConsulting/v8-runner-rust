@@ -67,6 +67,44 @@ impl V8Connection {
         }
     }
 
+    /// A file target whose path can be replaced without changing the operation or its log.
+    #[cfg(windows)]
+    pub(crate) fn dt_restore_address(&self) -> Option<DtRestoreAddress<'_>> {
+        if self.direct_gate {
+            return None;
+        }
+        if self.raw.starts_with(['/', '-']) {
+            return DtRestoreAddress::raw(self);
+        }
+        let mut file = false;
+        let mut options = Vec::new();
+        let mut sensitive_values = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for part in declared_parts(&self.raw) {
+            let (key, value) = declared_parameter(part)?;
+            if !is_unambiguous_dt_value(value, key.as_str()) || !seen.insert(key.clone()) {
+                return None;
+            }
+            match key.as_str() {
+                "file" if !unquote_connection_value(value).trim().is_empty() => {
+                    file = true;
+                    continue;
+                }
+                "usr" | "pwd" => sensitive_values.push(unquote_connection_value(value)),
+                "locale" | "dbformat" | "dbpagesize" | "disstt" | "licdstr" | "prmod" => {}
+                _ if key.strip_prefix('z').is_some_and(|index| {
+                    !index.is_empty() && index.bytes().all(|digit| digit.is_ascii_digit())
+                }) => {}
+                _ => return None,
+            }
+            options.push(part);
+        }
+        file.then_some(DtRestoreAddress {
+            form: DtRestoreAddressForm::Declared(options),
+            sensitive_values,
+        })
+    }
+
     /// Build CLI arguments for a V8 utility launch.
     pub fn args(&self) -> Vec<String> {
         let mut args = self.connection_args.clone();
@@ -323,6 +361,165 @@ impl V8Connection {
     }
 }
 
+/// Validated address and options for one staged Configurator restore.
+#[cfg(windows)]
+pub(crate) struct DtRestoreAddress<'a> {
+    form: DtRestoreAddressForm<'a>,
+    sensitive_values: Vec<&'a str>,
+}
+
+#[cfg(windows)]
+enum DtRestoreAddressForm<'a> {
+    Declared(Vec<&'a str>),
+    Raw {
+        original: &'a V8Connection,
+        file_path_index: usize,
+    },
+}
+
+#[cfg(windows)]
+impl<'a> DtRestoreAddress<'a> {
+    fn raw(connection: &'a V8Connection) -> Option<Self> {
+        let mut args = connection.connection_args.iter().enumerate();
+        let mut file_path_index = None;
+        let mut sensitive_values = Vec::new();
+        while let Some((_, flag)) = args.next() {
+            let name = flag.strip_prefix(['/', '-'])?.to_ascii_lowercase();
+            match name.as_str() {
+                "wa"
+                | "wa+"
+                | "wa-"
+                | "disablestartupdialogs"
+                | "disablestartupmessages"
+                | "useprivilegedmode" => continue,
+                "f" | "l" | "vl" | "o" | "n" | "p" | "uc" => {}
+                _ if is_glued_dt_switch(&name) => continue,
+                _ => return None,
+            }
+            let (index, value) = args.next()?;
+            if value.trim().is_empty() || value.trim_start().starts_with(['/', '-']) {
+                return None;
+            }
+            match name.as_str() {
+                "f" if file_path_index.is_none() => file_path_index = Some(index),
+                "f" => return None,
+                "n" | "p" | "uc" => sensitive_values.push(value.as_str()),
+                _ => {}
+            }
+        }
+        Some(Self {
+            form: DtRestoreAddressForm::Raw {
+                original: connection,
+                file_path_index: file_path_index?,
+            },
+            sensitive_values,
+        })
+    }
+
+    pub(crate) fn at(&self, path: &std::path::Path) -> Option<V8Connection> {
+        let path_text = path.to_str()?;
+        match &self.form {
+            DtRestoreAddressForm::Declared(options) if options.is_empty() => {
+                Some(V8Connection::for_file(path))
+            }
+            DtRestoreAddressForm::Declared(options) => {
+                if path_text.contains([';', '"']) {
+                    return None;
+                }
+                let tail = options.join(";");
+                let spaced = path_text.chars().any(char::is_whitespace);
+                let raw = if spaced {
+                    format!(r#"File="{path_text}";{tail}"#)
+                } else {
+                    format!("File={path_text};{tail}")
+                };
+                let mut connection = V8Connection::from_connection_string(&raw);
+                if spaced {
+                    // Windows Designer did not reliably read spaced File= by itself (#832).
+                    // The documented later /F overrides File with the very same stage path.
+                    connection
+                        .connection_args
+                        .extend(file_args(path_text.to_owned()));
+                }
+                Some(connection)
+            }
+            DtRestoreAddressForm::Raw {
+                original,
+                file_path_index,
+            } => {
+                let mut connection = (**original).clone();
+                connection.connection_args[*file_path_index] = path_text.to_owned();
+                connection.user = None;
+                connection.password = None;
+                Some(connection)
+            }
+        }
+    }
+
+    pub(crate) fn sensitive_values(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.sensitive_values
+            .iter()
+            .copied()
+            .filter(|value| !value.is_empty())
+    }
+}
+
+// Only admit glued spellings with a recognizable value. An arbitrary prefix match
+// would also take operation switches such as /LoadCfg, /Out or /NoTruncate.
+#[cfg(windows)]
+fn is_glued_dt_switch(name: &str) -> bool {
+    if let Some(language) = name.strip_prefix('l') {
+        return matches!(
+            language,
+            "ar" | "az"
+                | "bg"
+                | "de"
+                | "el"
+                | "en"
+                | "es"
+                | "fr"
+                | "hu"
+                | "hy"
+                | "it"
+                | "ka"
+                | "kk"
+                | "lt"
+                | "lv"
+                | "pl"
+                | "pt_br"
+                | "ro"
+                | "ru"
+                | "tk"
+                | "tr"
+                | "uk"
+                | "vi"
+                | "zh"
+        );
+    }
+    if let Some(locale) = name.strip_prefix("vl") {
+        let letters =
+            |value: &str| value.len() == 2 && value.bytes().all(|ch| ch.is_ascii_alphabetic());
+        let Some((language, region)) = locale.split_once(['_', '-']) else {
+            return letters(locale);
+        };
+        return letters(language)
+            && (letters(region)
+                || (region.len() == 3 && region.bytes().all(|ch| ch.is_ascii_digit())));
+    }
+    matches!(name, "onormal" | "olow")
+}
+
+#[cfg(windows)]
+fn is_unambiguous_dt_value(value: &str, key: &str) -> bool {
+    match value.as_bytes().first().copied() {
+        Some(quote @ (b'\'' | b'"')) => {
+            let inner = unquote_connection_value(value);
+            inner.len() < value.len() && !inner.as_bytes().contains(&quote)
+        }
+        _ => !value.contains('"') && (key == "file" || !value.ends_with('\'')),
+    }
+}
+
 /// Реквизиты создания базы в кластере, которых нет в строке подключения: СУБД, её
 /// учётная запись, национальные настройки и администратор кластера.
 /// Без `Debug`: в структуре пароли СУБД и администратора кластера.
@@ -450,11 +647,13 @@ fn declared_server_address(raw: &str) -> Option<DeclaredServerAddress> {
 /// Один разбор на все вопросы к строке, чтобы `File = …` не читался одним местом как
 /// файловый адрес, а другим — как серверный.
 pub fn declared_parameters(raw: &str) -> Option<Vec<(String, &str)>> {
+    declared_parts(raw).map(declared_parameter).collect()
+}
+
+fn declared_parts(raw: &str) -> impl Iterator<Item = &str> {
     raw.split(';')
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .map(declared_parameter)
-        .collect()
 }
 
 /// Одна часть объявленной формы: ключ строчными без пробелов, значение без пробелов
