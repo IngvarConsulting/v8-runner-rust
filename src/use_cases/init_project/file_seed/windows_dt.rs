@@ -8,8 +8,8 @@ use super::record_created_metadata;
 use crate::config::model::AppConfig;
 use crate::domain::infobase_export::RestoreTargetMode;
 use crate::domain::init::CreatePlatformCause;
-use crate::platform::connection::V8Connection;
 use crate::platform::designer::restore_creation_platform_cause;
+use crate::platform::secrets::mask_text;
 use crate::support::error::AppError;
 use crate::support::temp::windows_private_temp_dir;
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
@@ -21,12 +21,17 @@ use crate::use_cases::provider_selection::SelectedProvider;
 use crate::use_cases::staged_publication::interruption_before_publish;
 
 pub(super) fn validate_address(config: &AppConfig) -> Result<(), AppError> {
-    if !config.v8_connection().is_plain_file_address() {
-        return Err(AppError::Validation(
-            "staged DT creation requires a plain File= address or one /F path".into(),
-        ));
-    }
-    Ok(())
+    config
+        .v8_connection()
+        .dt_restore_address()
+        .map(|_| ())
+        .ok_or_else(invalid_address)
+}
+
+fn invalid_address() -> AppError {
+    AppError::Validation(
+        "staged DT creation requires exactly one File= or /F address, with supported platform options and without another operation or output path".into(),
+    )
 }
 
 pub(super) fn restore(
@@ -46,15 +51,23 @@ pub(super) fn restore(
     let parent = target
         .parent()
         .ok_or_else(|| AppError::Validation("the file infobase has no parent directory".into()))?;
+    let original = config.v8_connection();
+    let address = original.dt_restore_address().ok_or_else(invalid_address)?;
+    let mut secrets = infobase_secrets(config);
+    secrets.extend(address.sensitive_values());
     let observed = dt_publication::observe(target)?;
-    let stage_path = windows_private_temp_dir(parent, ".v8-runner-dt-")
-        .map_err(|error| AppError::Runtime(format!("cannot prepare the DT stage: {error}")))?
-        .leave();
+    let stage = windows_private_temp_dir(parent, ".v8-runner-dt-")
+        .map_err(|error| AppError::Runtime(format!("cannot prepare the DT stage: {error}")))?;
+    let staged_base = stage.path().join("ib");
+    let connection = address.at(&staged_base).ok_or_else(|| {
+        AppError::Validation(
+            "the DT stage path cannot be represented in this connection form".into(),
+        )
+    })?;
+    let stage_path = stage.leave();
     let stage = dt_publication::pin_stage(&stage_path).map_err(|error| {
         error.with_context(format!("DT stage retained at '{}'", stage_path.display()))
     })?;
-    let staged_base = stage_path.join("ib");
-    let connection = V8Connection::for_file(&staged_base);
     stage.verify()?;
     let platform = run_designer_restore(
         config,
@@ -77,14 +90,16 @@ pub(super) fn restore(
     let mut uncertain_publication = false;
     let answer = platform
         .map_err(|failure| failure.into_error("infobase create"))
-        .and_then(|result| {
+        .and_then(|mut result| {
             deferrals.note_result("staged DT restore", &result);
             if result.process.outcome().is_err() {
                 *cause = restore_creation_platform_cause(&result, &connection);
-                return Err(failed_create(&result, &infobase_secrets(config)));
+                return Err(failed_create(&result, &secrets));
             }
             let marker = infobase_marker_path(&staged_base);
             if !marker.is_file() {
+                result.process.stdout = mask_text(&result.process.stdout, &secrets);
+                result.process.stderr = mask_text(&result.process.stderr, &secrets);
                 return Err(missing_infobase_marker_error(
                     "DT restoration did not produce its staged marker file",
                     &marker,

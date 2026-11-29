@@ -187,10 +187,14 @@ fn restore_targets(stand: &Stand) -> Vec<PathBuf> {
             assert!(args.iter().any(|arg| arg == "/RestoreIB"), "{args:?}");
             let file = args
                 .windows(2)
-                .find_map(|pair| match pair[0].as_str() {
-                    "/F" => Some(pair[1].as_str()),
-                    "/IBConnectionString" => pair[1].strip_prefix("File="),
-                    _ => None,
+                .find(|pair| {
+                    pair[0].eq_ignore_ascii_case("/F") || pair[0].eq_ignore_ascii_case("-F")
+                })
+                .map(|pair| pair[1].as_str())
+                .or_else(|| {
+                    args.windows(2)
+                        .find(|pair| pair[0] == "/IBConnectionString")
+                        .and_then(|pair| pair[1].strip_prefix("File="))
                 })
                 .map(PathBuf::from)
                 .expect("private file restore address");
@@ -358,10 +362,14 @@ fn creating_from_dt_reports_only_an_exact_current_designer_license_failure() {
 
     let local = stand.root.path().join("v8project.local.yaml");
     let plain_profile = fs::read(&local).unwrap();
+    #[cfg(windows)]
+    let extra = "/Out foreign.log";
+    #[cfg(not(windows))]
+    let extra = "/DisableStartupMessages";
     fs::write(
         &local,
         format!(
-            "infobases:\n  origin:\n    connection: '/F \"{}\" /DisableStartupMessages'\n",
+            "infobases:\n  origin:\n    connection: '/F \"{}\" {extra}'\n",
             stand.base.display()
         ),
     )
@@ -478,6 +486,161 @@ fn creating_from_dt_passes_a_spaced_file_target_as_one_platform_path() {
         assert_eq!(fs::read(stand.owner_marker()).unwrap(), owner);
         assert_eq!(stand.read("1Cv8.1CD"), "database image");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_replaces_only_the_file_address_and_preserves_platform_options() {
+    for (connection, declared) in [
+        (
+            r#"Locale=ru_RU; File="Новая ИБ"; DBFormat=8.3.8; DBPageSize=8k;"#,
+            true,
+        ),
+        (
+            r#"/L en /F "Новая ИБ" /VL ru_RU /WA- /N "synthetic user" /P "test secret""#,
+            false,
+        ),
+        (r#"/Len /F "Новая ИБ" /VLru_RU /ONormal"#, false),
+    ] {
+        let stand = Stand::without_source_sets_at("Новая ИБ");
+        fs::write(
+            stand.root.path().join("v8project.local.yaml"),
+            format!("infobases:\n  origin:\n    connection: '{connection}'\n"),
+        )
+        .unwrap();
+        let input = stand.root.path().join("снимок с данными.dt");
+        fs::write(&input, b"database image").unwrap();
+        let args = ["--input", input.to_str().unwrap()];
+        stand.assert_creation_preview_is_read_only(&args);
+        let output = stand.run(&args, false);
+        assert!(output.status.success(), "{}", envelope(&output));
+
+        let calls = fs::read_to_string(stand.calls()).unwrap();
+        let argv: Vec<String> = serde_json::from_str(calls.trim()).unwrap();
+        let path = restore_targets(&stand).pop().unwrap();
+        assert!(!path.parent().unwrap().exists());
+        fn value_after<'a>(argv: &'a [String], key: &str) -> Option<&'a str> {
+            argv.windows(2)
+                .find(|pair| pair[0] == key)
+                .map(|pair| pair[1].as_str())
+        }
+        assert_eq!(value_after(&argv, "/F"), path.to_str());
+        if declared {
+            let expected = format!(
+                r#"File="{}";Locale=ru_RU;DBFormat=8.3.8;DBPageSize=8k"#,
+                path.display()
+            );
+            let connection_index = argv
+                .iter()
+                .position(|arg| arg == "/IBConnectionString")
+                .unwrap();
+            let file_index = argv.iter().position(|arg| arg == "/F").unwrap();
+            assert!(connection_index < file_index);
+            assert_eq!(
+                value_after(&argv, "/IBConnectionString"),
+                Some(expected.as_str())
+            );
+        } else if connection.starts_with("/Len") {
+            assert_eq!(value_after(&argv, "/IBConnectionString"), None);
+            for option in ["/Len", "/VLru_RU", "/ONormal"] {
+                assert!(argv.iter().any(|arg| arg == option), "{argv:?}");
+            }
+        } else {
+            assert_eq!(value_after(&argv, "/IBConnectionString"), None);
+            assert_eq!(value_after(&argv, "/L"), Some("en"));
+            assert_eq!(value_after(&argv, "/VL"), Some("ru_RU"));
+            assert_eq!(value_after(&argv, "/N"), Some("synthetic user"));
+            assert_eq!(value_after(&argv, "/P"), Some("test secret"));
+            assert!(argv.iter().any(|arg| arg == "/WA-"));
+        }
+        assert_eq!(argv.iter().filter(|arg| arg.as_str() == "/Out").count(), 1);
+        assert_eq!(fs::read(&input).unwrap(), b"database image");
+        assert_eq!(stand.read("1Cv8.1CD"), "database image");
+        assert!(stand.owner_marker().is_file());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_refuses_ambiguous_or_redirected_addresses_before_the_platform() {
+    let stand = Stand::without_source_sets_at("Новая ИБ");
+    let input = stand.root.path().join("test.dt");
+    let local = stand.root.path().join("v8project.local.yaml");
+    fs::write(&input, b"database image").unwrap();
+
+    for connection in [
+        r#"File="Новая ИБ";File=other"#,
+        r#"File="Новая ИБ";Srvr=other;Ref=work"#,
+        r#"/F "Новая ИБ" /F other"#,
+        r#"/F "Новая ИБ" /P /F other"#,
+        r#"/F "Новая ИБ" /RestoreIB other.dt"#,
+        r#"/F "Новая ИБ" /Out other.log"#,
+        r#"/F "Новая ИБ" /L"#,
+        r#"/F "Новая ИБ" /LoadCfg other.cf"#,
+        r#"/F "Новая ИБ" /NoTruncate"#,
+        r#"/F "Новая ИБ" /Nuser"#,
+        r#"/F "Новая ИБ" /Psecret"#,
+        r#"/F "Новая ИБ" /UCcode"#,
+        r#"/F "Новая ИБ" /P " /Out""#,
+    ] {
+        fs::write(
+            &local,
+            format!("infobases:\n  origin:\n    connection: '{connection}'\n"),
+        )
+        .unwrap();
+        let args = ["--input", input.to_str().unwrap()];
+        for preview in [false, true] {
+            let mut args = args.to_vec();
+            if preview {
+                args.push("--dry-run");
+            }
+            let output = stand.run(&args, false);
+            let json = envelope(&output);
+            assert_eq!(output.status.code(), Some(2), "{connection}: {json}");
+            assert_eq!(json["error"]["code"], "invalid_argument", "{json}");
+            assert_eq!(json["data"]["provider_dispatched"], false, "{json}");
+            assert!(!stand.calls().exists(), "{connection}");
+            assert!(!stand.base.exists(), "{connection}");
+            assert!(!stand.owner_marker().exists(), "{connection}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_with_safe_raw_options_uses_only_its_own_license_log_and_masks_credentials() {
+    let stand = Stand::without_source_sets();
+    fs::write(
+        stand.root.path().join("v8project.local.yaml"),
+        r#"infobases:
+  origin:
+    connection: '/F ib /N "synthetic user" /P "test secret"'
+"#,
+    )
+    .unwrap();
+    let input = stand.root.path().join("test.dt");
+    fs::write(&input, b"database image").unwrap();
+    let output = stand
+        .command(&["--input", input.to_str().unwrap()])
+        .env("V8_RUNNER_FAKE_RESTORE_EXIT", "1")
+        .env("V8_RUNNER_FAKE_RESTORE_OUT", LICENSE_UNAVAILABLE)
+        .env(
+            "V8_RUNNER_FAKE_RESTORE_STDIO",
+            "synthetic user: test secret",
+        )
+        .output()
+        .unwrap();
+    let json = envelope(&output);
+    assert_eq!(output.status.code(), Some(4), "{json}");
+    assert_eq!(json["error"]["code"], "platform_failure", "{json}");
+    assert_eq!(
+        json["data"]["platform_cause"], "platform_license_unavailable",
+        "{json}"
+    );
+    assert!(!json.to_string().contains("synthetic user"), "{json}");
+    assert!(!json.to_string().contains("test secret"), "{json}");
+    assert!(!stand.base.exists());
+    assert!(!stand.owner_marker().exists());
 }
 
 #[cfg(windows)]

@@ -817,12 +817,15 @@ pub(crate) fn restore_creation_platform_cause(
     result: &PlatformCommandResult,
     connection: &V8Connection,
 ) -> Option<CreatePlatformCause> {
-    const LICENSE_UNAVAILABLE: &str = "Не найдена лицензия. Не обнаружен ключ защиты программы или полученная программная лицензия!";
-    if !result.process.outcome().is_err_and(|code| code.get() == 1) {
+    // Raw arguments that can supply another operation or /Out do not establish provenance.
+    let owns_log = connection.file_path().is_some() && connection.infobase_args().len() == 2;
+    #[cfg(windows)]
+    let owns_log = owns_log || connection.dt_restore_address().is_some();
+    if !owns_log {
         return None;
     }
-    // Raw arguments that can supply another operation or /Out do not establish provenance.
-    if connection.file_path().is_none() || connection.infobase_args().len() != 2 {
+    const LICENSE_UNAVAILABLE: &str = "Не найдена лицензия. Не обнаружен ключ защиты программы или полученная программная лицензия!";
+    if !result.process.outcome().is_err_and(|code| code.get() == 1) {
         return None;
     }
     let log = result.platform_log.as_deref()?;

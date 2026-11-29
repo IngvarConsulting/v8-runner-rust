@@ -1,7 +1,9 @@
 //! Publish a completed Windows DT restore without replacing another filesystem object.
 
 use std::ffi::{c_void, OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+#[cfg(test)]
+use std::fs;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -21,12 +23,15 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-    SYNCHRONIZE,
+    READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 
 use crate::support::error::AppError;
 use crate::support::path::open_file_identity;
+
+mod permissions;
+use permissions::DestinationPermissions;
 
 const DATABASE: &str = "1Cv8.1CD";
 const STAGE_CLEANUP_ACCESS: u32 =
@@ -174,7 +179,8 @@ fn publish_phase(
         None => {
             let stage = open_directory(stage_base, OpenFor::MoveDirectory)
                 .map_err(|error| access_error(stage_base, error))?;
-            validate_stage(stage_base)?;
+            let permissions = DestinationPermissions::prepare(&observed.parent, [&stage])
+                .map_err(|error| access_error(stage_base, error))?;
             // The directory rename can fail if a descendant handle remains open on Windows.
             // Capture the identity first and reopen by the resulting directory after commit.
             let staged_identity = {
@@ -185,19 +191,16 @@ fn publish_phase(
             check_directory_binding(stage_base, &stage)?;
             check_directory_binding(parent_of(target)?, &observed.parent)?;
             require_absent(target)?;
+            permissions
+                .check_parent(&observed.parent)
+                .map_err(|error| access_error(target, error))?;
             move_entry(&stage, &observed.parent, basename(target)?, target)?;
-            let marker = (|| {
-                let marker = open_child(&stage, OsStr::new(DATABASE), OpenFor::Move)
-                    .map_err(|error| access_error(&target.join(DATABASE), error))?;
-                if staged_identity != checked_marker_identity(&marker, target)? {
-                    return Err(changed_marker(target));
-                }
-                Ok(marker)
-            })();
-            match marker {
-                Ok(marker) => (stage, marker),
-                Err(error) => return Ok(Publication::Unbound(error)),
-            }
+            // Carry the same marker handle through permission changes and metadata.
+            let marker = permissions
+                .apply(&observed.parent, [&stage], Some(&staged_identity))
+                .map_err(|error| installed_permissions_error(target, error))?
+                .ok_or_else(|| changed_marker(target))?;
+            (stage, marker)
         }
         Some(directory) => {
             check_directory_binding(target, &directory)?;
@@ -222,21 +225,16 @@ fn publish_into_existing(
     target: &Path,
     directory: &File,
 ) -> Result<File, MoveFailure> {
-    let stage = open_directory(stage_base, OpenFor::Parent)
+    let stage = open_directory(stage_base, OpenFor::StageEntries)
         .map_err(|error| access_error(stage_base, error))?;
-    validate_stage(stage_base)?;
-    let mut entries = fs::read_dir(stage_base)
-        .and_then(|entries| {
-            entries
-                .map(|entry| {
-                    let entry = entry?;
-                    let file = open_path(&entry.path(), OpenFor::Move)?;
+    let mut entries = child_names(&stage)
+        .and_then(|names| {
+            names
+                .into_iter()
+                .map(|name| {
+                    let file = open_child(&stage, &name, OpenFor::Move)?;
                     let kind = node_kind(&file)?;
-                    Ok(Entry {
-                        name: entry.file_name(),
-                        file,
-                        kind,
-                    })
+                    Ok(Entry { name, file, kind })
                 })
                 .collect::<io::Result<Vec<_>>>()
         })
@@ -257,6 +255,14 @@ fn publish_into_existing(
         require_absent(&target.join(&entry.name))?;
     }
     let marker = entries.swap_remove(marker_index);
+    let staged_roots = || {
+        entries
+            .iter()
+            .map(|entry| &entry.file)
+            .chain([&marker.file])
+    };
+    let permissions = DestinationPermissions::prepare(directory, staged_roots())
+        .map_err(|error| access_error(stage_base, error))?;
     for (index, entry) in entries.iter().enumerate() {
         let destination = target.join(&entry.name);
         let moved = check_directory_binding(target, directory)
@@ -274,6 +280,11 @@ fn publish_into_existing(
     }
     let destination = target.join(DATABASE);
     let committed = check_directory_binding(target, directory)
+        .and_then(|()| {
+            permissions
+                .check_parent(directory)
+                .map_err(|error| access_error(target, error))
+        })
         .map_err(MoveFailure::from)
         .and_then(|()| move_entry(&marker.file, directory, OsStr::new(DATABASE), &destination));
     if let Err(failure) = committed {
@@ -281,6 +292,9 @@ fn publish_into_existing(
             &entries, &stage, stage_base, target, failure,
         ));
     }
+    permissions
+        .apply(directory, staged_roots(), None)
+        .map_err(|error| installed_permissions_error(target, error))?;
     Ok(marker.file)
 }
 
@@ -362,29 +376,6 @@ fn move_entry(
     }
 }
 
-fn validate_stage(stage: &Path) -> Result<(), AppError> {
-    let marker = stage.join(DATABASE);
-    match inspect(&marker) {
-        Ok(NodeKind::Regular) => {}
-        Ok(NodeKind::Directory) => return Err(missing_database(stage)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(missing_database(stage));
-        }
-        Err(error) => return Err(access_error(&marker, error)),
-    }
-    let mut directories = vec![stage.to_path_buf()];
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(&directory).map_err(|error| access_error(&directory, error))? {
-            let entry = entry.map_err(|error| access_error(&directory, error))?;
-            let path = entry.path();
-            if inspect(&path).map_err(|error| access_error(&path, error))? == NodeKind::Directory {
-                directories.push(path);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn missing_database(stage: &Path) -> AppError {
     AppError::Runtime(format!(
         "DT staging directory '{}' did not contain a regular {DATABASE}",
@@ -464,6 +455,13 @@ fn publication_error(path: &Path, error: io::Error) -> AppError {
     ))
 }
 
+fn installed_permissions_error(target: &Path, error: io::Error) -> AppError {
+    AppError::Runtime(format!(
+        "DT was installed at '{}' but its destination permissions could not be applied: {error}; ownership and exchange memory were left unchanged",
+        target.display()
+    ))
+}
+
 fn access_error(path: &Path, error: io::Error) -> AppError {
     if error.kind() == io::ErrorKind::InvalidInput {
         return AppError::Validation(format!(
@@ -481,6 +479,7 @@ fn access_error(path: &Path, error: io::Error) -> AppError {
 enum OpenFor {
     Inspect,
     Parent,
+    StageEntries,
     Move,
     MoveDirectory,
     Cleanup,
@@ -495,12 +494,31 @@ fn file_access(purpose: OpenFor) -> (u32, u32) {
         // Allow writes to the directory but exclude delete sharing so the observed location
         // cannot be renamed or replaced while the handle lives.
         OpenFor::Parent => (
-            FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+            FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
         ),
-        OpenFor::Move => (DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ),
+        OpenFor::StageEntries => (
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        ),
+        OpenFor::Move => (
+            DELETE
+                | FILE_LIST_DIRECTORY
+                | FILE_READ_ATTRIBUTES
+                | FILE_TRAVERSE
+                | READ_CONTROL
+                | WRITE_DAC
+                | SYNCHRONIZE,
+            FILE_SHARE_READ,
+        ),
         OpenFor::MoveDirectory => (
-            DELETE | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE,
+            DELETE
+                | FILE_LIST_DIRECTORY
+                | FILE_READ_ATTRIBUTES
+                | FILE_TRAVERSE
+                | READ_CONTROL
+                | WRITE_DAC
+                | SYNCHRONIZE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
         ),
         // The directory itself stays pinned while child creation and writes remain available.
@@ -515,10 +533,6 @@ fn open_path(path: &Path, purpose: OpenFor) -> io::Result<File> {
         .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-}
-
-fn inspect(path: &Path) -> io::Result<NodeKind> {
-    node_kind(&open_path(path, OpenFor::Inspect)?)
 }
 
 fn open_directory(path: &Path, purpose: OpenFor) -> io::Result<File> {
@@ -900,6 +914,167 @@ mod tests {
                 b"restored bytes"
             );
         }
+    }
+
+    #[test]
+    fn staged_dt_inherits_the_same_dacl_as_fresh_creation_in_both_targets() {
+        fn tree(root: &Path) {
+            fs::create_dir_all(root.join("log/nested")).unwrap();
+            fs::write(root.join(DATABASE), b"restored bytes").unwrap();
+            fs::write(root.join("log/nested/item"), b"log bytes").unwrap();
+            fs::write(root.join("log/header"), b"log header").unwrap();
+        }
+
+        fn dacl(path: &Path) -> String {
+            use windows_sys::Win32::Foundation::LocalFree;
+            use windows_sys::Win32::Security::Authorization::{
+                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo,
+                SDDL_REVISION_1, SE_FILE_OBJECT,
+            };
+            use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+            let file = OpenOptions::new()
+                .access_mode(windows_sys::Win32::Storage::FileSystem::READ_CONTROL)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap();
+            let mut descriptor = null_mut();
+            let mut string = null_mut();
+            let mut size = 0u32;
+            // SAFETY: the handle is live and all used output pointers refer to writable storage.
+            unsafe {
+                assert_eq!(
+                    GetSecurityInfo(
+                        file.as_raw_handle(),
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION,
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                        &mut descriptor,
+                    ),
+                    0
+                );
+                assert_ne!(
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                        descriptor,
+                        SDDL_REVISION_1,
+                        DACL_SECURITY_INFORMATION,
+                        &mut string,
+                        &mut size,
+                    ),
+                    0
+                );
+                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(
+                    string,
+                    (size - 1) as usize,
+                ));
+                LocalFree(string.cast());
+                LocalFree(descriptor);
+                sddl
+            }
+        }
+
+        // Exercise default-token inheritance as well as inherited denies, file-only,
+        // directory-only, no-propagate, inherit-only and a Creator Owner ACE.
+        let policies = [
+            concat!(
+                "D:P(D;OICI;GW;;;AN)(A;OICI;FA;;;SY)(A;OICI;FA;;;OW)",
+                "(A;OICI;FA;;;CO)(A;OIIO;FR;;;WD)(A;CINP;FR;;;BG)"
+            ),
+            "D:P(A;;FA;;;SY)(A;;FA;;;OW)",
+        ];
+        for (existing, policy) in [false, true]
+            .into_iter()
+            .flat_map(|existing| policies.into_iter().map(move |policy| (existing, policy)))
+        {
+            let root = tempfile::tempdir().unwrap();
+            let parent = root.path().join("destination");
+            let target = parent.join("target");
+            let control = parent.join("ordinary");
+            create_policy_directory(&parent, policy);
+            if existing {
+                create_policy_directory(&target, policy);
+                create_policy_directory(&control, policy);
+                fs::write(target.join("neighbour"), b"foreign").unwrap();
+            }
+            tree(&control);
+            let before = existing.then(|| (dacl(&target), dacl(&target.join("neighbour"))));
+
+            let private =
+                crate::support::temp::windows_private_temp_dir(&parent, ".private-").unwrap();
+            let staged = private.path().join("ib");
+            tree(&staged);
+            assert!(dacl(private.path()).starts_with("D:P"));
+            assert_ne!(dacl(&staged.join(DATABASE)), dacl(&control.join(DATABASE)));
+
+            let observed = observe(&target).unwrap();
+            assert!(matches!(
+                publish(&staged, &target, observed).unwrap(),
+                Publication::Bound(_)
+            ));
+            for relative in [
+                DATABASE,
+                "log",
+                "log/header",
+                "log/nested",
+                "log/nested/item",
+            ] {
+                assert_eq!(
+                    dacl(&target.join(relative)),
+                    dacl(&control.join(relative)),
+                    "{relative}, existing={existing}, policy={policy}"
+                );
+            }
+            if let Some((directory, neighbour)) = before {
+                assert_eq!(dacl(&target), directory);
+                assert_eq!(dacl(&target.join("neighbour")), neighbour);
+                assert_eq!(fs::read(target.join("neighbour")).unwrap(), b"foreign");
+            } else {
+                assert_eq!(dacl(&target), dacl(&control));
+            }
+        }
+    }
+
+    fn create_policy_directory(path: &Path, sddl: &str) {
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
+        let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let result = crate::support::temp::with_security(sddl, |security| {
+            // SAFETY: name is null-terminated and the attributes remain live in the callback.
+            unsafe { CreateDirectoryW(name.as_ptr(), security) }
+        })
+        .unwrap();
+        assert_ne!(result, 0, "{}", io::Error::last_os_error());
+    }
+
+    #[test]
+    fn mismatched_integrity_policy_refuses_before_moving_the_staged_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let private =
+            crate::support::temp::windows_private_temp_dir(root.path(), ".private-").unwrap();
+        let staged = private.path().join("ib");
+        fs::create_dir(&staged).unwrap();
+        fs::write(staged.join(DATABASE), b"restored bytes").unwrap();
+        fs::write(staged.join("log"), b"log bytes").unwrap();
+        create_policy_directory(
+            &target,
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;OW)S:(ML;OICI;NXNW;;;ME)",
+        );
+        fs::write(target.join("neighbour"), b"foreign").unwrap();
+        let observed = observe(&target).unwrap();
+
+        let error = publish(&staged, &target, observed).err().unwrap();
+        assert!(
+            error.to_string().contains("mandatory integrity label"),
+            "{error}"
+        );
+        assert!(!target.join(DATABASE).exists());
+        assert!(!target.join("log").exists());
+        assert_eq!(fs::read(target.join("neighbour")).unwrap(), b"foreign");
+        assert_eq!(fs::read(staged.join(DATABASE)).unwrap(), b"restored bytes");
     }
 
     #[test]
