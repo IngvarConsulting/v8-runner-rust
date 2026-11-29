@@ -1,9 +1,10 @@
 use std::path::Path;
 
-use super::super::dt_publication;
+use super::super::dt_publication::{self, Publication};
 use super::super::{
     failed_create, infobase_marker_path, infobase_secrets, missing_infobase_marker_error,
 };
+use super::record_created_metadata;
 use crate::config::model::AppConfig;
 use crate::domain::infobase_export::RestoreTargetMode;
 use crate::domain::init::CreatePlatformCause;
@@ -11,9 +12,11 @@ use crate::platform::connection::V8Connection;
 use crate::platform::designer::restore_creation_platform_cause;
 use crate::support::error::AppError;
 use crate::support::temp::windows_private_temp_dir;
-use crate::use_cases::context::ExecutionContext;
+use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::infobase_export::run_designer_restore;
-use crate::use_cases::interruption::{deferred_interruption_warning_for_command, Deferrals};
+use crate::use_cases::interruption::{
+    deferred_interruption_warning_after, deferred_interruption_warning_for_command, Deferrals,
+};
 use crate::use_cases::provider_selection::SelectedProvider;
 use crate::use_cases::staged_publication::interruption_before_publish;
 
@@ -54,12 +57,12 @@ pub(super) fn restore(
     let connection = V8Connection::for_file(&staged_base);
     stage.verify()?;
     let platform = run_designer_restore(
-        context,
         config,
         connection.clone(),
         binary,
         source,
         RestoreTargetMode::Create,
+        context.process_policy(InterruptionSafetyClass::CriticalNonAbortable, None),
     );
     let platform = match platform {
         // With no result after dispatch the platform has not proved its stage is safe to remove.
@@ -71,6 +74,7 @@ pub(super) fn restore(
         }
         outcome => outcome,
     };
+    let mut uncertain_publication = false;
     let answer = platform
         .map_err(|failure| failure.into_error("infobase create"))
         .and_then(|result| {
@@ -91,27 +95,62 @@ pub(super) fn restore(
                 return Err(error);
             }
             let published = context.run_no_process_critical_phase(|| {
+                require_selected_target(config, target)?;
                 stage.verify()?;
-                dt_publication::publish(&staged_base, target, &observed)
+                dt_publication::publish(&staged_base, target, observed)
             });
             let warning = |action, interruption| {
                 deferred_interruption_warning_for_command(action, context.command(), interruption)
             };
             match published {
-                Ok(result) => Ok(result
-                    .deferred_interruption
-                    .map(|interruption| warning("staged DT publication completed", interruption))
-                    .into_iter()
-                    .collect::<Vec<_>>()),
-                Err(error) => Err(match context.interruption() {
-                    Some(interruption) => error.with_context(warning(
-                        "staged DT publication ended after failure",
-                        interruption,
-                    )),
+                Ok(result) => {
+                    let mut warnings: Vec<_> = result
+                        .deferred_interruption
+                        .map(|interruption| {
+                            warning("staged DT publication completed", interruption)
+                        })
+                        .into_iter()
+                        .collect();
+                    match result.value {
+                        Publication::Bound(guard) => {
+                            let bound = guard
+                                .verify()
+                                .and_then(|()| require_selected_target(config, target))
+                                .and_then(|()| bind_metadata_config(config, target));
+                            match bound {
+                                Ok(bound) => warnings.extend(record_created_metadata(&bound, false)),
+                                Err(error) => warnings.push(metadata_not_recorded(&error)),
+                            }
+                        }
+                        Publication::Unbound(error) => warnings.push(metadata_not_recorded(&error)),
+                        Publication::Uncertain(error) => {
+                            uncertain_publication = true;
+                            let failure = error.with_context(format!(
+                                "DT publication outcome was not established; inspect target '{}' and retained stage '{}'",
+                                target.display(),
+                                stage_path.display()
+                            ));
+                            return Err(match warnings.pop() {
+                                Some(warning) => failure.with_context(warning),
+                                None => failure,
+                            });
+                        }
+                    }
+                    Ok(warnings)
+                }
+                Err(error) => Err(match deferred_interruption_warning_after(
+                    context,
+                    "staged DT publication ended after failure",
+                ) {
+                    Some(warning) => error.with_context(warning),
                     None => error,
                 }),
             }
         });
+
+    if uncertain_publication {
+        return answer;
+    }
 
     let cleanup = stage.cleanup().map_err(|error| {
         format!(
@@ -127,4 +166,29 @@ pub(super) fn restore(
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(cleanup)) => Err(error.with_context(cleanup)),
     }
+}
+
+fn require_selected_target(config: &AppConfig, target: &Path) -> Result<(), AppError> {
+    let current = config.v8_connection().file_infobase_dir(&config.base_path);
+    if current.as_deref() == Some(target) {
+        return Ok(());
+    }
+    Err(AppError::Runtime(
+        "the configured file address changed during DT publication".into(),
+    ))
+}
+
+fn bind_metadata_config(config: &AppConfig, target: &Path) -> Result<AppConfig, AppError> {
+    let path = target.to_str().ok_or_else(|| {
+        AppError::Runtime("the published file address cannot be represented as /F".into())
+    })?;
+    // Keep the logical origin/settings and use the proved physical address for updates.
+    let mut bound = config.clone();
+    bound.infobase.connection = format!("/F \"{path}\"");
+    require_selected_target(&bound, target)?;
+    Ok(bound)
+}
+
+fn metadata_not_recorded(error: &AppError) -> String {
+    format!("the DT was published but ownership and exchange memory were left unchanged: {error}")
 }

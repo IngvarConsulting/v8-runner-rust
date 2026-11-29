@@ -549,6 +549,47 @@ fn a_failed_dt_restore_can_be_retried_at_the_same_target_without_publishing_part
 }
 
 #[cfg(windows)]
+fn change_target_after_fake_restore(command: &mut Command, change: impl FnOnce() + Send) -> Output {
+    use std::io::{ErrorKind, Write as _};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback rendezvous");
+    command.env(
+        "V8_RUNNER_FAKE_RESTORE_RENDEZVOUS",
+        listener.local_addr().unwrap().to_string(),
+    );
+    listener.set_nonblocking(true).unwrap();
+    std::thread::scope(|scope| {
+        let competitor = scope.spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _peer)) => break stream,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "fake restore never finished populating the stage"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("restore rendezvous failed: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            change();
+            stream.write_all(b"1").expect("release fake platform");
+        });
+        let output = command.output();
+        competitor.join().expect("concurrent target change");
+        output.expect("run v8-runner")
+    })
+}
+
+#[cfg(windows)]
 #[test]
 fn a_dt_restore_never_overwrites_a_late_foreign_base_or_a_conflicting_sidecar() {
     for (collision, late) in [("1Cv8.1CD", true), ("1Cv8.1CL", false), ("1Cv8.1CL", true)] {
@@ -564,53 +605,19 @@ fn a_dt_restore_never_overwrites_a_late_foreign_base_or_a_conflicting_sidecar() 
         let mut command = stand.command(&["--input", input.to_str().unwrap()]);
         command.env("V8_RUNNER_FAKE_RESTORE_COMPANIONS", "1");
         let output = if late {
-            use std::io::{ErrorKind, Write as _};
-            use std::net::TcpListener;
-            use std::time::{Duration, Instant};
+            change_target_after_fake_restore(&mut command, || {
+                use std::io::Write as _;
 
-            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback rendezvous");
-            command.env(
-                "V8_RUNNER_FAKE_RESTORE_RENDEZVOUS",
-                listener.local_addr().unwrap().to_string(),
-            );
-            listener.set_nonblocking(true).unwrap();
-            std::thread::scope(|scope| {
-                let competitor = scope.spawn(|| {
-                    let deadline = Instant::now() + Duration::from_secs(20);
-                    let mut stream = loop {
-                        match listener.accept() {
-                            Ok((stream, _peer)) => break stream,
-                            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                                assert!(
-                                    Instant::now() < deadline,
-                                    "fake restore never finished populating the stage"
-                                );
-                                std::thread::sleep(Duration::from_millis(10));
-                            }
-                            Err(error) => panic!("restore rendezvous failed: {error}"),
-                        }
-                    };
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_write_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
-                    let mut foreign = fs::OpenOptions::new()
-                        .create_new(true)
-                        .write(true)
-                        .open(&conflict_path)
-                        .expect("final target stays free while the stage is populated");
-                    foreign.write_all(b"foreign contents").unwrap();
-                    drop(foreign);
-                    stream.write_all(b"1").expect("release fake platform");
-                });
-                let output = command.output();
-                competitor.join().expect("foreign writer");
-                output
+                let mut foreign = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&conflict_path)
+                    .expect("final target stays free while the stage is populated");
+                foreign.write_all(b"foreign contents").unwrap();
             })
         } else {
-            command.output()
-        }
-        .expect("run v8-runner");
+            command.output().expect("run v8-runner")
+        };
         let result = envelope(&output);
         assert!(
             !output.status.success(),
@@ -630,6 +637,93 @@ fn a_dt_restore_never_overwrites_a_late_foreign_base_or_a_conflicting_sidecar() 
             assert_eq!(restore_targets(&stand).len(), 1, "{result}");
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_dt_restore_refuses_publication_if_the_selected_path_junction_changes() {
+    let mut stand = Stand::without_source_sets();
+    let original_parent = stand.root.path().join("original parent");
+    let foreign_parent = stand.root.path().join("foreign parent");
+    let alias = stand.root.path().join("selected parent");
+    stand.base = original_parent.join("ib");
+    let foreign_base = foreign_parent.join("ib");
+    let logical_base = alias.join("ib");
+    fs::create_dir_all(&stand.base).unwrap();
+    fs::create_dir_all(&foreign_base).unwrap();
+    fs::write(stand.base.join("notes.txt"), b"original notes").unwrap();
+    fs::write(foreign_base.join("1Cv8.1CD"), b"foreign base").unwrap();
+    fs::write(foreign_base.join("notes.txt"), b"foreign notes").unwrap();
+    let owner_file = ".ib.v8-runner.owners.json";
+    let foreign_owner = foreign_parent.join(owner_file);
+    let owner_contents = br#"{"version":2,"owners":[]}"#;
+    fs::write(&foreign_owner, owner_contents).unwrap();
+    junction::create(&original_parent, &alias).expect("junction to original parent");
+
+    let profile = stand.root.path().join("v8project.local.yaml");
+    let recipe = format!(
+        "infobases:\n  origin:\n    connection: 'File={}'\n",
+        logical_base.display()
+    );
+    fs::write(&profile, &recipe).unwrap();
+    let input = stand.root.path().join("snapshot input.dt");
+    fs::write(&input, b"staged image").unwrap();
+    let mut command = stand.command(&["--input", input.to_str().unwrap()]);
+    command.env("V8_RUNNER_FAKE_RESTORE_COMPANIONS", "1");
+    let output = change_target_after_fake_restore(&mut command, || {
+        fs::remove_dir(&alias).expect("remove only the old junction");
+        junction::create(&foreign_parent, &alias).expect("junction to foreign parent");
+    });
+
+    let result = envelope(&output);
+    assert_eq!(output.status.code(), Some(3), "{result}");
+    assert_eq!(result["error"]["code"], "runtime_failure", "{result}");
+    assert_eq!(result["data"]["provider_dispatched"], true, "{result}");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the configured file address changed during DT publication"),
+        "{result}"
+    );
+    assert_eq!(
+        fs::canonicalize(&logical_base).unwrap(),
+        fs::canonicalize(&foreign_base).unwrap()
+    );
+    assert_eq!(stand.read("notes.txt"), "original notes");
+    assert_eq!(
+        fs::read(foreign_base.join("1Cv8.1CD")).unwrap(),
+        b"foreign base"
+    );
+    assert_eq!(
+        fs::read(foreign_base.join("notes.txt")).unwrap(),
+        b"foreign notes"
+    );
+    assert_eq!(
+        fs::read(logical_base.join("1Cv8.1CD")).unwrap(),
+        b"foreign base"
+    );
+    assert!(!original_parent.join(owner_file).exists());
+    assert_eq!(fs::read(&foreign_owner).unwrap(), owner_contents);
+    assert_eq!(fs::read(alias.join(owner_file)).unwrap(), owner_contents);
+    assert_eq!(fs::read(&profile).unwrap(), recipe.as_bytes());
+    assert_eq!(fs::read(&input).unwrap(), b"staged image");
+
+    let names_in = |path: &Path| {
+        let mut names: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(names_in(&stand.base), ["notes.txt"]);
+    assert_eq!(names_in(&foreign_base), ["1Cv8.1CD", "notes.txt"]);
+    let targets = restore_targets(&stand);
+    assert_eq!(targets.len(), 1);
+    let stage = targets[0].parent().unwrap();
+    assert!(!stage.exists(), "confirmed refusal left '{stage:?}'");
+    junction::delete(&alias).expect("remove test junction");
 }
 
 #[test]

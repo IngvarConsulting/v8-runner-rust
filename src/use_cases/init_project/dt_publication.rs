@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    RtlNtStatusToDosError, ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, UNICODE_STRING,
+    RtlNtStatusToDosError, ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, STATUS_PENDING, STATUS_SUCCESS,
+    UNICODE_STRING, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileRenameInfo,
+    FileDispositionInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
@@ -22,6 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
     SYNCHRONIZE,
 };
+use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 
 use crate::support::error::AppError;
 use crate::support::path::open_file_identity;
@@ -60,7 +62,7 @@ impl StageRoot {
                 stack.pop();
                 continue;
             };
-            let child = open_child(parent, &name)?;
+            let child = open_child(parent, &name, OpenFor::Cleanup)?;
             let attributes = file_info(&child)?.dwFileAttributes;
             if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
                 == FILE_ATTRIBUTE_DIRECTORY
@@ -82,18 +84,51 @@ pub(super) struct Target {
     directory: Option<File>,
 }
 
+pub(super) enum Publication {
+    Bound(Published),
+    // The database was installed. A follow-up observation could not establish that the
+    // final marker was still our marker, so metadata must be left alone.
+    Unbound(AppError),
+    // A native forward or rollback rename has no confirmed completion. The caller keeps
+    // both locations and must leave their metadata alone.
+    Uncertain(AppError),
+}
+
+pub(super) struct Published {
+    path: PathBuf,
+    parent: File,
+    directory: File,
+    marker: File,
+}
+
+impl Published {
+    pub(super) fn verify(&self) -> Result<(), AppError> {
+        check_directory_binding(parent_of(&self.path)?, &self.parent)?;
+        check_directory_binding(&self.path, &self.directory)?;
+        let named = open_child(&self.directory, OsStr::new(DATABASE), OpenFor::Inspect)
+            .map_err(|error| access_error(&self.path.join(DATABASE), error))?;
+        if checked_marker_identity(&named, &self.path)?
+            != checked_marker_identity(&self.marker, &self.path)?
+        {
+            return Err(changed_marker(&self.path));
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn observe(target: &Path) -> Result<Target, AppError> {
     let parent = parent_of(target)?;
     let parent =
         open_directory(parent, OpenFor::Parent).map_err(|error| access_error(parent, error))?;
-    let directory = match open_directory(target, OpenFor::Parent) {
-        Ok(directory) => {
-            require_absent(&target.join(DATABASE))?;
-            Some(directory)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(access_error(target, error)),
-    };
+    let directory =
+        match open_child(&parent, basename(target)?, OpenFor::Parent).and_then(require_directory) {
+            Ok(directory) => {
+                require_absent(&target.join(DATABASE))?;
+                Some(directory)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(access_error(target, error)),
+        };
     Ok(Target {
         path: target.to_path_buf(),
         parent,
@@ -101,34 +136,92 @@ pub(super) fn observe(target: &Path) -> Result<Target, AppError> {
     })
 }
 
-pub(super) fn publish(stage_base: &Path, target: &Path, observed: &Target) -> Result<(), AppError> {
+pub(super) fn publish(
+    stage_base: &Path,
+    target: &Path,
+    observed: Target,
+) -> Result<Publication, AppError> {
+    match publish_phase(stage_base, target, observed) {
+        Ok(outcome) => Ok(outcome),
+        Err(MoveFailure::Refused(error)) => Err(error),
+        Err(MoveFailure::Uncertain(error)) => Ok(Publication::Uncertain(error)),
+    }
+}
+
+enum MoveFailure {
+    Refused(AppError),
+    Uncertain(AppError),
+}
+
+impl From<AppError> for MoveFailure {
+    fn from(error: AppError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+fn publish_phase(
+    stage_base: &Path,
+    target: &Path,
+    observed: Target,
+) -> Result<Publication, MoveFailure> {
     if target != observed.path.as_path() {
         return Err(AppError::Runtime(
             "DT publication target differs from the path observed before restore".into(),
-        ));
+        )
+        .into());
     }
-    match &observed.directory {
+    let (directory, marker) = match observed.directory {
         None => {
-            let stage = open_directory(stage_base, OpenFor::Move)
+            let stage = open_directory(stage_base, OpenFor::MoveDirectory)
                 .map_err(|error| access_error(stage_base, error))?;
             validate_stage(stage_base)?;
+            // The directory rename can fail if a descendant handle remains open on Windows.
+            // Capture the identity first and reopen by the resulting directory after commit.
+            let staged_identity = {
+                let marker = open_child(&stage, OsStr::new(DATABASE), OpenFor::Move)
+                    .map_err(|error| access_error(&stage_base.join(DATABASE), error))?;
+                checked_marker_identity(&marker, stage_base)?
+            };
             check_directory_binding(stage_base, &stage)?;
             check_directory_binding(parent_of(target)?, &observed.parent)?;
             require_absent(target)?;
-            rename_no_replace(&stage, target).map_err(|error| publication_error(target, error))
+            move_entry(&stage, &observed.parent, basename(target)?, target)?;
+            let marker = (|| {
+                let marker = open_child(&stage, OsStr::new(DATABASE), OpenFor::Move)
+                    .map_err(|error| access_error(&target.join(DATABASE), error))?;
+                if staged_identity != checked_marker_identity(&marker, target)? {
+                    return Err(changed_marker(target));
+                }
+                Ok(marker)
+            })();
+            match marker {
+                Ok(marker) => (stage, marker),
+                Err(error) => return Ok(Publication::Unbound(error)),
+            }
         }
         Some(directory) => {
-            check_directory_binding(target, directory)?;
-            publish_into_existing(stage_base, target, directory)
+            check_directory_binding(target, &directory)?;
+            let marker = publish_into_existing(stage_base, target, &directory)?;
+            (directory, marker)
         }
-    }
+    };
+    let published = Published {
+        path: observed.path,
+        parent: observed.parent,
+        directory,
+        marker,
+    };
+    Ok(match published.verify() {
+        Ok(()) => Publication::Bound(published),
+        Err(error) => Publication::Unbound(error),
+    })
 }
 
 fn publish_into_existing(
     stage_base: &Path,
     target: &Path,
     directory: &File,
-) -> Result<(), AppError> {
+) -> Result<File, MoveFailure> {
     let stage = open_directory(stage_base, OpenFor::Parent)
         .map_err(|error| access_error(stage_base, error))?;
     validate_stage(stage_base)?;
@@ -150,12 +243,12 @@ fn publish_into_existing(
         .map_err(|error| access_error(stage_base, error))?;
 
     // The inventory must contain a regular marker, held with the same exclusion as its peers.
-    if !entries
+    let Some(marker_index) = entries
         .iter()
-        .any(|entry| entry.name == OsStr::new(DATABASE) && entry.kind == NodeKind::Regular)
-    {
-        return Err(missing_database(stage_base));
-    }
+        .position(|entry| entry.name == OsStr::new(DATABASE) && entry.kind == NodeKind::Regular)
+    else {
+        return Err(missing_database(stage_base).into());
+    };
     check_directory_binding(stage_base, &stage)?;
     check_directory_binding(target, directory)?;
     // Refuse known collisions before the first mutation. The rename itself protects against
@@ -163,24 +256,32 @@ fn publish_into_existing(
     for entry in &entries {
         require_absent(&target.join(&entry.name))?;
     }
-    entries.sort_by_key(|entry| entry.name == OsStr::new(DATABASE));
+    let marker = entries.swap_remove(marker_index);
     for (index, entry) in entries.iter().enumerate() {
         let destination = target.join(&entry.name);
-        let moved = check_directory_binding(target, directory).and_then(|()| {
-            rename_no_replace(&entry.file, &destination)
-                .map_err(|error| publication_error(&destination, error))
-        });
-        if let Err(cause) = moved {
-            return Err(rollback(
+        let moved = check_directory_binding(target, directory)
+            .map_err(MoveFailure::from)
+            .and_then(|()| move_entry(&entry.file, directory, &entry.name, &destination));
+        if let Err(failure) = moved {
+            return Err(rollback_confirmed_failure(
                 &entries[..index],
                 &stage,
                 stage_base,
                 target,
-                cause,
+                failure,
             ));
         }
     }
-    Ok(())
+    let destination = target.join(DATABASE);
+    let committed = check_directory_binding(target, directory)
+        .map_err(MoveFailure::from)
+        .and_then(|()| move_entry(&marker.file, directory, OsStr::new(DATABASE), &destination));
+    if let Err(failure) = committed {
+        return Err(rollback_confirmed_failure(
+            &entries, &stage, stage_base, target, failure,
+        ));
+    }
+    Ok(marker.file)
 }
 
 struct Entry {
@@ -189,13 +290,16 @@ struct Entry {
     kind: NodeKind,
 }
 
-fn rollback(
+fn rollback_confirmed_failure(
     published: &[Entry],
     stage: &File,
     stage_path: &Path,
     target: &Path,
-    cause: AppError,
-) -> AppError {
+    failure: MoveFailure,
+) -> MoveFailure {
+    let MoveFailure::Refused(cause) = failure else {
+        return failure;
+    };
     let mut retained = Vec::new();
     for entry in published.iter().rev() {
         let path = target.join(&entry.name);
@@ -203,13 +307,21 @@ fn rollback(
             NodeKind::Regular => {
                 // Use the original moved handle. A path lookup could resolve to another writer's
                 // replacement. The handle excludes additional write/delete access throughout.
-                let reversed = check_directory_binding(stage_path, stage).and_then(|()| {
-                    let destination = stage_path.join(&entry.name);
-                    rename_no_replace(&entry.file, &destination)
-                        .map_err(|error| publication_error(&destination, error))
-                });
-                if let Err(error) = reversed {
-                    retained.push(format!("'{}' ({error})", path.display()));
+                let destination = stage_path.join(&entry.name);
+                let reversed = check_directory_binding(stage_path, stage)
+                    .map_err(MoveFailure::from)
+                    .and_then(|()| move_entry(&entry.file, stage, &entry.name, &destination));
+                match reversed {
+                    Ok(()) => {}
+                    Err(MoveFailure::Refused(error)) => {
+                        retained.push(format!("'{}' ({error})", path.display()));
+                    }
+                    Err(MoveFailure::Uncertain(error)) => {
+                        return MoveFailure::Uncertain(error.with_context(format!(
+                            "DT publication failed ({cause}); rollback stopped at '{}' after an unconfirmed rename",
+                            path.display()
+                        )));
+                    }
                 }
             }
             NodeKind::Directory => {
@@ -220,13 +332,33 @@ fn rollback(
             }
         }
     }
-    if retained.is_empty() {
+    MoveFailure::Refused(if retained.is_empty() {
         cause
     } else {
         cause.with_context(format!(
             "DT publication did not finish; inspect retained entries before retrying: {}",
             retained.join(", ")
         ))
+    })
+}
+
+fn move_entry(
+    source: &File,
+    directory: &File,
+    name: &OsStr,
+    destination: &Path,
+) -> Result<(), MoveFailure> {
+    match rename_no_replace(source, directory, name) {
+        Ok(()) => Ok(()),
+        Err(NativeRenameFailure::Refused(error)) => {
+            Err(MoveFailure::Refused(publication_error(destination, error)))
+        }
+        Err(NativeRenameFailure::Uncertain(error)) => {
+            Err(MoveFailure::Uncertain(AppError::Runtime(format!(
+                "cannot confirm the DT rename to '{}': {error}",
+                destination.display()
+            ))))
+        }
     }
 }
 
@@ -260,6 +392,24 @@ fn missing_database(stage: &Path) -> AppError {
     ))
 }
 
+fn checked_marker_identity(
+    marker: &File,
+    base: &Path,
+) -> Result<crate::support::path::FilesystemObjectIdentity, AppError> {
+    let path = base.join(DATABASE);
+    if node_kind(marker).map_err(|error| access_error(&path, error))? != NodeKind::Regular {
+        return Err(missing_database(base));
+    }
+    open_file_identity(marker).map_err(|error| access_error(&path, error))
+}
+
+fn changed_marker(base: &Path) -> AppError {
+    AppError::Runtime(format!(
+        "cannot bind the installed marker '{}' to the restored infobase",
+        base.join(DATABASE).display()
+    ))
+}
+
 fn require_absent(path: &Path) -> Result<(), AppError> {
     match path.symlink_metadata() {
         Ok(_) => Err(collision(path)),
@@ -290,6 +440,11 @@ fn parent_of(path: &Path) -> Result<&Path, AppError> {
         .ok_or_else(|| {
             AppError::Validation(format!("'{}' has no parent directory", path.display()))
         })
+}
+
+fn basename(path: &Path) -> Result<&OsStr, AppError> {
+    path.file_name()
+        .ok_or_else(|| AppError::Validation(format!("'{}' has no file name", path.display())))
 }
 
 fn collision(path: &Path) -> AppError {
@@ -327,11 +482,12 @@ enum OpenFor {
     Inspect,
     Parent,
     Move,
+    MoveDirectory,
     Cleanup,
 }
 
-fn open_path(path: &Path, purpose: OpenFor) -> io::Result<File> {
-    let (access, share) = match purpose {
+fn file_access(purpose: OpenFor) -> (u32, u32) {
+    match purpose {
         OpenFor::Inspect => (
             FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -342,10 +498,18 @@ fn open_path(path: &Path, purpose: OpenFor) -> io::Result<File> {
             FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
         ),
-        OpenFor::Move => (DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ),
+        OpenFor::Move => (DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ),
+        OpenFor::MoveDirectory => (
+            DELETE | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        ),
         // The directory itself stays pinned while child creation and writes remain available.
         OpenFor::Cleanup => (STAGE_CLEANUP_ACCESS, FILE_SHARE_READ | FILE_SHARE_WRITE),
-    };
+    }
+}
+
+fn open_path(path: &Path, purpose: OpenFor) -> io::Result<File> {
+    let (access, share) = file_access(purpose);
     OpenOptions::new()
         .access_mode(access)
         .share_mode(share)
@@ -358,7 +522,10 @@ fn inspect(path: &Path) -> io::Result<NodeKind> {
 }
 
 fn open_directory(path: &Path, purpose: OpenFor) -> io::Result<File> {
-    let file = open_path(path, purpose)?;
+    open_path(path, purpose).and_then(require_directory)
+}
+
+fn require_directory(file: File) -> io::Result<File> {
     if node_kind(&file)? != NodeKind::Directory {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -501,20 +668,37 @@ unsafe extern "system" {
         share_access: u32,
         options: u32,
     ) -> NTSTATUS;
+    fn NtSetInformationFile(
+        file_handle: HANDLE,
+        io_status: *mut IoStatusBlock,
+        information: *mut c_void,
+        length: u32,
+        class: i32,
+    ) -> NTSTATUS;
 }
 
-fn open_child(parent: &File, name: &OsStr) -> io::Result<File> {
-    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0020;
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid stage child name");
-    let mut wide: Vec<_> = name.encode_wide().collect();
+fn component_wide(name: &OsStr) -> io::Result<Vec<u16>> {
+    let wide: Vec<_> = name.encode_wide().collect();
     if wide.is_empty()
+        || wide == [b'.' as u16]
+        || wide == [b'.' as u16; 2]
         || wide
             .iter()
             .any(|&unit| matches!(unit, 0 | 0x2f | 0x3a | 0x5c))
     {
-        return Err(invalid());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one Windows file name",
+        ));
     }
+    Ok(wide)
+}
+
+fn open_child(parent: &File, name: &OsStr, purpose: OpenFor) -> io::Result<File> {
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0020;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid stage child name");
+    let mut wide = component_wide(name)?;
     let length = u16::try_from(wide.len() * size_of::<u16>()).map_err(|_| invalid())?;
     let name = UNICODE_STRING {
         Length: length,
@@ -534,24 +718,20 @@ fn open_child(parent: &File, name: &OsStr) -> io::Result<File> {
         status_or_pointer: 0,
         information: 0,
     };
+    let (access, share) = file_access(purpose);
     // SAFETY: the initialized ABI structs, counted string, and observed parent handle
     // outlive this synchronous call. The output handle is consumed only on success.
     let result = unsafe {
         NtOpenFile(
             &mut handle,
-            STAGE_CLEANUP_ACCESS | SYNCHRONIZE,
+            access | SYNCHRONIZE,
             &attributes,
             &mut status,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            share,
             FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
         )
     };
-    if result < 0 {
-        // SAFETY: this maps the NTSTATUS returned above, without touching a pointer.
-        return Err(io::Error::from_raw_os_error(
-            unsafe { RtlNtStatusToDosError(result) } as i32,
-        ));
-    }
+    native_status(result)?;
     if handle.is_null() {
         return Err(io::Error::other(
             "NtOpenFile succeeded without returning a handle",
@@ -559,6 +739,21 @@ fn open_child(parent: &File, name: &OsStr) -> io::Result<File> {
     }
     // SAFETY: a successful NtOpenFile call transfers exactly one handle to the caller.
     Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+fn native_status(status: NTSTATUS) -> io::Result<()> {
+    if status == STATUS_SUCCESS {
+        Ok(())
+    } else if status < 0 {
+        // SAFETY: this maps a returned NTSTATUS without touching a pointer.
+        Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ))
+    } else {
+        Err(io::Error::other(format!(
+            "unconfirmed Windows I/O status {status:#010x}"
+        )))
+    }
 }
 
 fn mark_deleted(file: &File) -> io::Result<()> {
@@ -578,26 +773,35 @@ fn mark_deleted(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// FileRenameInfo with an absolute path, ReplaceIfExists=FALSE and RootDirectory=NULL.
-fn rename_no_replace(source: &File, destination: &Path) -> io::Result<()> {
-    let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
-    if !destination.is_absolute() || name.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected an absolute Windows destination path",
-        ));
-    }
+/// Win32's SetFileInformationByHandle does not support a RootDirectory for rename.
+/// NtSetInformationFile binds the no-replace operation to the held directory and basename.
+fn rename_no_replace(
+    source: &File,
+    directory: &File,
+    name: &OsStr,
+) -> Result<(), NativeRenameFailure> {
+    const FILE_RENAME_INFORMATION_CLASS: i32 = 10;
+    let name = component_wide(name).map_err(NativeRenameFailure::Refused)?;
     let name_bytes = name.len() * size_of::<u16>();
     let size = size_of::<FILE_RENAME_INFO>() + name_bytes + size_of::<u16>();
-    let size_arg = u32::try_from(size)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Windows path too long"))?;
+    let size_arg = u32::try_from(size).map_err(|_| {
+        NativeRenameFailure::Refused(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows file name too long",
+        ))
+    })?;
     let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
     let base = buffer.as_mut_ptr();
     let info = base.cast::<FILE_RENAME_INFO>();
     // SAFETY: the zeroed buffer is aligned for FILE_RENAME_INFO and allocated for the header,
-    // UTF-16 name and terminator. Zero sets ReplaceIfExists to FALSE and RootDirectory to
-    // NULL. The caller holds the source and the validated destination directory open.
+    // UTF-16 name and terminator. Zero sets ReplaceIfExists to FALSE. Both synchronous
+    // handles and the initialized I/O status block outlive the call.
+    let mut status = Box::new(IoStatusBlock {
+        status_or_pointer: STATUS_PENDING as usize,
+        information: 0,
+    });
     let moved = unsafe {
+        (&raw mut (*info).RootDirectory).write(directory.as_raw_handle());
         (&raw mut (*info).FileNameLength).write(name_bytes as u32);
         let name_buffer = base
             .cast::<u8>()
@@ -605,23 +809,149 @@ fn rename_no_replace(source: &File, destination: &Path) -> io::Result<()> {
             .cast::<u16>();
         name.as_ptr()
             .copy_to_nonoverlapping(name_buffer, name.len());
-        SetFileInformationByHandle(
+        NtSetInformationFile(
             source.as_raw_handle(),
-            FileRenameInfo,
+            status.as_mut(),
             base.cast(),
             size_arg,
+            FILE_RENAME_INFORMATION_CLASS,
         )
     };
-    if moved == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    if moved != STATUS_PENDING {
+        return completed_rename(moved);
     }
+    // Move handles are synchronous and carry SYNCHRONIZE. If the driver nevertheless defers
+    // completion, do not return success or free either buffer while the operation is pending.
+    // SAFETY: the source handle is live and owned by this call's caller for the whole wait.
+    let waited = unsafe { WaitForSingleObject(source.as_raw_handle(), INFINITE) };
+    if waited == WAIT_OBJECT_0 {
+        // SAFETY: the pointed-to word lives in our allocation. Windows signals the source
+        // handle after writing the completion status; the volatile read also observes it.
+        let completed =
+            unsafe { (&raw const status.status_or_pointer).read_volatile() } as NTSTATUS;
+        if completed != STATUS_PENDING {
+            return completed_rename(completed);
+        }
+    }
+    std::mem::forget(status);
+    std::mem::forget(buffer);
+    Err(NativeRenameFailure::Uncertain(io::Error::other(
+        "the Windows operation is still pending or its final status cannot be read",
+    )))
+}
+
+#[derive(Debug)]
+enum NativeRenameFailure {
+    Refused(io::Error),
+    Uncertain(io::Error),
+}
+
+fn completed_rename(status: NTSTATUS) -> Result<(), NativeRenameFailure> {
+    native_status(status).map_err(|error| {
+        if status < 0 {
+            NativeRenameFailure::Refused(error)
+        } else {
+            NativeRenameFailure::Uncertain(error)
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_guard_pins_both_new_and_existing_target_markers_until_drop() {
+        for existing in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let stage = root.path().join("stage");
+            let target = root.path().join("target");
+            let marker = target.join(DATABASE);
+            fs::create_dir(&stage).unwrap();
+            fs::write(stage.join(DATABASE), b"restored bytes").unwrap();
+            if existing {
+                fs::create_dir(&target).unwrap();
+            }
+            let original =
+                crate::support::path::filesystem_object_identity(&stage.join(DATABASE)).unwrap();
+
+            let observed = observe(&target).unwrap();
+            let committed = publish(&stage, &target, observed).unwrap();
+            let published = match committed {
+                Publication::Bound(published) => published,
+                Publication::Unbound(error) => panic!("could not bind the committed base: {error}"),
+                Publication::Uncertain(error) => panic!("publication was unconfirmed: {error}"),
+            };
+            published.verify().unwrap();
+            assert!(fs::rename(&marker, target.join("other")).is_err());
+            assert!(fs::write(&marker, b"another process").is_err());
+            assert!(fs::rename(&target, root.path().join("moved")).is_err());
+            assert_eq!(fs::read(&marker).unwrap(), b"restored bytes");
+            assert_eq!(
+                crate::support::path::filesystem_object_identity(&marker).unwrap(),
+                original
+            );
+
+            drop(published);
+            fs::rename(&marker, target.join("other")).unwrap();
+            fs::rename(&target, root.path().join("moved")).unwrap();
+            assert_eq!(
+                fs::read(root.path().join("moved/other")).unwrap(),
+                b"restored bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn publication_collision_is_precommit_and_preserves_the_foreign_marker() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let target = root.path().join("target");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(stage.join(DATABASE), b"staged").unwrap();
+        let observed = observe(&target).unwrap();
+        fs::write(target.join(DATABASE), b"foreign").unwrap();
+
+        assert!(publish(&stage, &target, observed).is_err());
+        assert_eq!(fs::read(stage.join(DATABASE)).unwrap(), b"staged");
+        assert_eq!(fs::read(target.join(DATABASE)).unwrap(), b"foreign");
+    }
+
+    #[test]
+    fn indeterminate_forward_rename_does_not_attempt_rollback() {
+        assert!(matches!(
+            completed_rename(STATUS_PENDING),
+            Err(NativeRenameFailure::Uncertain(_))
+        ));
+        let root = tempfile::tempdir().unwrap();
+        let stage_path = root.path().join("stage");
+        let target_path = root.path().join("target");
+        fs::create_dir(&stage_path).unwrap();
+        fs::create_dir(&target_path).unwrap();
+        fs::write(target_path.join("first"), b"already moved").unwrap();
+        let stage = open_directory(&stage_path, OpenFor::Parent).unwrap();
+        let first = Entry {
+            name: "first".into(),
+            file: open_path(&target_path.join("first"), OpenFor::Move).unwrap(),
+            kind: NodeKind::Regular,
+        };
+
+        let failure = rollback_confirmed_failure(
+            &[first],
+            &stage,
+            &stage_path,
+            &target_path,
+            MoveFailure::Uncertain(AppError::Runtime("mock pending move".into())),
+        );
+
+        assert!(matches!(failure, MoveFailure::Uncertain(_)));
+        assert_eq!(
+            fs::read(target_path.join("first")).unwrap(),
+            b"already moved"
+        );
+        assert!(!stage_path.join("first").exists());
+    }
 
     #[test]
     fn pinned_stage_accepts_child_writes_and_cleanup_stays_inside_the_original_directory() {
@@ -658,7 +988,7 @@ mod tests {
         let before =
             open_file_identity(&open_directory(&foreign, OpenFor::Inspect).unwrap()).unwrap();
         check_directory_binding(root.path(), &parent).unwrap();
-        assert!(rename_no_replace(&staged, &foreign).is_err());
+        assert!(rename_no_replace(&staged, &parent, OsStr::new("foreign")).is_err());
         let after =
             open_file_identity(&open_directory(&foreign, OpenFor::Inspect).unwrap()).unwrap();
         assert_eq!(before, after);
@@ -690,19 +1020,22 @@ mod tests {
         });
         for entry in &entries {
             check_directory_binding(&target_path, &target).unwrap();
-            rename_no_replace(&entry.file, &target_path.join(&entry.name)).unwrap();
+            rename_no_replace(&entry.file, &target, &entry.name).unwrap();
         }
         fs::write(target_path.join("log/foreign"), b"externally added").unwrap();
         let collision = target_path.join(DATABASE);
         fs::write(&collision, b"foreign base").unwrap();
 
-        let error = rollback(
+        let failure = rollback_confirmed_failure(
             &entries,
             &stage,
             &stage_path,
             &target_path,
-            super::collision(&collision),
+            MoveFailure::Refused(super::collision(&collision)),
         );
+        let MoveFailure::Refused(error) = failure else {
+            panic!("rollback returned an unconfirmed outcome");
+        };
         assert!(error.to_string().contains("inspect retained entries"));
         assert_eq!(fs::read(stage_path.join("companion")).unwrap(), b"owned");
         assert!(!target_path.join("companion").exists());

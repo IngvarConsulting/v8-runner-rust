@@ -280,32 +280,16 @@ impl FileCreation {
                             &result,
                         ));
                     }
-                    Vec::new()
+                    record_created_metadata(config, matches!(self.seed, Seed::Empty))
                 }
             };
-            let mut warnings = match record_created_file_owner(config) {
-                Ok(warnings) => warnings
-                    .into_iter()
-                    .map(|warning| warning.message().to_owned())
-                    .collect(),
-                Err(error) => vec![format!(
-                    "the infobase was created but ownership was not recorded: {error}"
-                )],
-            };
-            warnings.extend(staging_warnings);
-            let forgotten = forget_base_memory(config);
-            if let Some(failure) = forgotten {
-                warnings.push(failure);
-            } else if matches!(self.seed, Seed::Empty) {
-                warnings.extend(remember_created_base(config, None));
-            }
             Ok(StepOutcome::ok(
                 "infobase",
                 "create",
                 started,
                 format!("infobase created {contents}: {}", marker.display()),
             )
-            .with_warnings(&warnings))
+            .with_warnings(&staging_warnings))
         })
         .map_err(|error| {
             if !staged_dt && context.work().given() && marker.exists() {
@@ -395,6 +379,24 @@ impl FileCreation {
         deferrals.note_result(INFOBASE_CREATE, &result);
         Ok(result)
     }
+}
+
+fn record_created_metadata(config: &AppConfig, empty: bool) -> Vec<String> {
+    let mut warnings = match record_created_file_owner(config) {
+        Ok(warnings) => warnings
+            .into_iter()
+            .map(|warning| warning.message().to_owned())
+            .collect(),
+        Err(error) => vec![format!(
+            "the infobase was created but ownership was not recorded: {error}"
+        )],
+    };
+    if let Some(failure) = forget_base_memory(config) {
+        warnings.push(failure);
+    } else if empty {
+        warnings.extend(remember_created_base(config, None));
+    }
+    warnings
 }
 
 fn resolved_path(path: &Path) -> Result<PathBuf, AppError> {

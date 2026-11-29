@@ -765,12 +765,12 @@ pub(crate) fn run_restore_provider(
         Provider::Designer => {
             let executable = executable_of(executable).map_err(CommandFailure::without_deferral)?;
             run_designer_restore(
-                context,
                 config,
                 config.v8_connection(),
                 executable,
                 source_file,
                 target_mode,
+                context.process_policy(InterruptionSafetyClass::CriticalNonAbortable, None),
             )
         }
         Provider::Ibcmd => {
@@ -793,12 +793,12 @@ pub(crate) fn run_restore_provider(
 }
 
 pub(crate) fn run_designer_restore(
-    context: &ExecutionContext,
     config: &AppConfig,
     mut connection: crate::platform::connection::V8Connection,
     executable: &Path,
     source_file: &Path,
     target_mode: RestoreTargetMode,
+    policy: crate::platform::process::ProcessExecutionPolicy,
 ) -> Result<PlatformCommandResult, CommandFailure> {
     let runner = crate::platform::process::ProcessExecutor;
     let log =
@@ -817,7 +817,7 @@ pub(crate) fn run_designer_restore(
         connection,
         &runner,
         Some(log),
-        context.process_policy(InterruptionSafetyClass::CriticalNonAbortable, None),
+        policy,
     )
     .restore_infobase(source_file)
     // Отказ раннера фактом отсрочки не владеет: процесс, отложивший отмену,

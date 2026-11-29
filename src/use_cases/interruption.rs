@@ -415,7 +415,7 @@ pub(crate) fn interruption_before_safe_point(
         .map(SafePointCancel::into_error)
 }
 
-/// Предупреждение об отмене, которую команда отложила до конца успешной операции.
+/// Предупреждение об отмене, которую команда отложила до конца критической фазы.
 pub(crate) fn deferred_interruption_warning_after(
     context: &ExecutionContext,
     completed_action: &str,

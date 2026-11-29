@@ -23,6 +23,8 @@ check:
   - tests/cli_infobase_recreate.rs::creating_from_dt_passes_a_spaced_file_target_as_one_platform_path
   - tests/cli_infobase_recreate.rs::a_failed_dt_restore_can_be_retried_at_the_same_target_without_publishing_partial_files
   - tests/cli_infobase_recreate.rs::a_dt_restore_never_overwrites_a_late_foreign_base_or_a_conflicting_sidecar
+  - tests/cli_infobase_recreate.rs::a_dt_restore_refuses_publication_if_the_selected_path_junction_changes
+  - src/use_cases/init_project/dt_publication.rs::published_guard_pins_both_new_and_existing_target_markers_until_drop
   - tests/cli_infobase_recreate.rs::new_file_base_modes_refuse_an_existing_base_and_keep_its_owner
   - tests/cli_infobase_recreate.rs::invalid_new_file_base_arguments_are_refused_before_platform
   - tests/cli_infobase_recreate.rs::file_creation_refuses_a_target_in_its_own_memory_before_platform
@@ -83,8 +85,11 @@ check:
 записи, принадлежность которых этой публикации подтверждена.
 
 До публикации отказ или подтверждённая отмена оставляет итоговую цель, её владельца
-и память в прежнем состоянии. После успешной публикации раннер учитывает владение
-и очищает прежнюю память. Если отмена приходит во время публикации, она откладывается
+и память в прежнем состоянии. После подтверждённого совпадения опубликованной ИБ с выбранной целью раннер учитывает
+владение и очищает прежнюю память под удерживаемыми дескрипторами каталога и `1Cv8.1CD`.
+Если публикация состоялась, а привязка не подтверждена, ответ предупреждает об этом и
+оставляет метку и память прежними. При неподтверждённом исходе переноса ответ называет
+цель и сохранённую стадию. Если отмена приходит во время публикации, она откладывается
 до её завершения или отката. При невозможности полной уборки или подтверждения состояния
 цели ответ называет известные остатки и сообщает, требуется ли проверка перед повтором.
 
