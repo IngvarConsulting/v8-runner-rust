@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::change_detection::analyzer::{ChangeKind, FileChange};
 use crate::change_detection::scanner::{self, ScanScope};
+use crate::domain::source_set::SourceSetContext;
 use crate::support::path::{
     canonical_caseless, is_safe_path_segment, nearest_existing_canonical_path,
 };
@@ -66,7 +67,7 @@ const METADATA_TYPES: &[(&str, &str)] = &[
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// Decision made by [`decide`].
+/// Decision made by the source load planner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadDecision {
     /// Load only the listed files.
@@ -75,9 +76,17 @@ pub enum LoadDecision {
     Full,
 }
 
-/// Decide whether a partial or full load is appropriate for `changes`.
-pub fn decide(changes: &[FileChange], source_root: &Path) -> LoadDecision {
-    decide_in_scope(changes, source_root, &[], ScanScope::Push)
+/// Decide whether a partial or full load is appropriate for this source set.
+pub(crate) fn decide_for_source_set(
+    changes: &[FileChange],
+    context: &SourceSetContext,
+) -> LoadDecision {
+    decide_in_scope(
+        changes,
+        context.path(),
+        &[],
+        ScanScope::for_context(context),
+    )
 }
 
 /// Список частичной загрузки сборки: каталоги раннера под корнем в него не входят.
@@ -159,7 +168,10 @@ pub fn relative_paths(paths: &[PathBuf], source_root: &Path) -> std::io::Result<
 /// Files the agent may need in addition to a partial list that explicitly names
 /// Configuration.xml. The platform reads declared objects from the source
 /// directory even when their files do not appear in the partial list.
-pub(crate) fn root_dependencies(source_root: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn root_dependencies(
+    source_root: &Path,
+    excluded: &[PathBuf],
+) -> io::Result<Vec<PathBuf>> {
     let root_real = std::fs::canonicalize(source_root)?;
     let invalid = |path: &Path| {
         io::Error::new(
@@ -190,6 +202,12 @@ pub(crate) fn root_dependencies(source_root: &Path) -> io::Result<Vec<PathBuf>> 
         }
         let group = source_root.join(directory);
         let descriptor = group.join(format!("{name}.xml"));
+        if excluded
+            .iter()
+            .any(|directory| descriptor.starts_with(directory))
+        {
+            return Err(invalid(&descriptor));
+        }
         push_file_if_safe(&mut paths, &descriptor, source_root, &root_real)
             .ok_or_else(|| invalid(&descriptor))?;
         let payload = group.join(name);
@@ -198,7 +216,7 @@ pub(crate) fn root_dependencies(source_root: &Path) -> io::Result<Vec<PathBuf>> 
             &payload,
             source_root,
             &root_real,
-            &[],
+            excluded,
             ScanScope::Push,
         )
         .ok_or_else(|| invalid(&payload))?;
@@ -209,7 +227,7 @@ pub(crate) fn root_dependencies(source_root: &Path) -> io::Result<Vec<PathBuf>> 
         &root_payload,
         source_root,
         &root_real,
-        &[],
+        excluded,
         ScanScope::Push,
     )
     .ok_or_else(|| invalid(&root_payload))?;
@@ -250,7 +268,7 @@ fn expand_files(
             if paths.len() == before {
                 return None;
             }
-            for descriptor in ancestor_xml_descriptors(Some(&path), source_root) {
+            for descriptor in ancestor_xml_descriptors(Some(&path), source_root, scope) {
                 push_file_if_safe_if_exists(&mut paths, &descriptor, source_root, &root_real)?;
             }
             needs_root = true;
@@ -270,7 +288,14 @@ fn expand_files(
                 )?;
             }
             let descriptors = ModuleDescriptors::of(change.kind, relative);
-            push_with_descriptors(&mut paths, path, descriptors, source_root, &root_real)?;
+            push_with_descriptors(
+                &mut paths,
+                path,
+                descriptors,
+                source_root,
+                &root_real,
+                scope,
+            )?;
         }
     }
 
@@ -572,8 +597,10 @@ fn module_loads_alone(relative: &Path) -> bool {
 /// (`INV.USE-CASES.A-CHANGED-MODULE-LOADS-WITHOUT-ITS-DESCRIPTION`).
 pub(crate) fn with_module_descriptors(
     paths: &[PathBuf],
-    source_root: &Path,
+    context: &SourceSetContext,
 ) -> Result<Vec<PathBuf>, DescriptorWidening> {
+    let source_root = context.path();
+    let scope = ScanScope::for_context(context);
     let root_real = canonicalize_existing(source_root)
         .ok_or_else(|| DescriptorWidening::Missing(source_root.to_path_buf()))?;
     let mut widened = Vec::with_capacity(paths.len());
@@ -584,7 +611,7 @@ pub(crate) fn with_module_descriptors(
             return Err(DescriptorWidening::Missing(path.clone()));
         }
         if is_bsl(path) {
-            for descriptor in owner_descriptors(path, source_root) {
+            for descriptor in owner_descriptors(path, source_root, scope) {
                 push_file_if_safe_if_exists(&mut widened, &descriptor, source_root, &root_real)
                     .ok_or(DescriptorWidening::Rejected(descriptor))?;
             }
@@ -611,13 +638,14 @@ fn push_with_descriptors(
     descriptors: ModuleDescriptors,
     source_root: &Path,
     root_real: &Path,
+    scope: ScanScope,
 ) -> Option<()> {
     // Both direct changes and expanded entries have already passed the path guard.
     if !path.is_file() {
         return None;
     }
     if is_bsl(&path) && descriptors == ModuleDescriptors::Owners {
-        for descriptor in owner_descriptors(&path, source_root) {
+        for descriptor in owner_descriptors(&path, source_root, scope) {
             push_file_if_safe_if_exists(paths, &descriptor, source_root, root_real)?;
         }
     }
@@ -626,10 +654,25 @@ fn push_with_descriptors(
 }
 
 /// The sibling `<module>.xml` of a `.bsl` and every descriptor up the tree, existing or not.
-fn owner_descriptors(module: &Path, source_root: &Path) -> impl Iterator<Item = PathBuf> {
-    sibling_xml(module)
-        .into_iter()
-        .chain(ancestor_xml_descriptors(module.parent(), source_root))
+fn owner_descriptors(
+    module: &Path,
+    source_root: &Path,
+    scope: ScanScope,
+) -> impl Iterator<Item = PathBuf> {
+    let sibling = sibling_xml(module).filter(|path| admits_descriptor(path, source_root, scope));
+    sibling.into_iter().chain(ancestor_xml_descriptors(
+        module.parent(),
+        source_root,
+        scope,
+    ))
+}
+
+/// Omit out-of-scope files before probing synthetic descriptors. Paths outside
+/// the root still go through the existing path guard.
+fn admits_descriptor(path: &Path, source_root: &Path, scope: ScanScope) -> bool {
+    path.strip_prefix(source_root)
+        .ok()
+        .is_none_or(|relative| scope.admits_relative_file(relative))
 }
 
 fn push_file_if_safe(
@@ -698,7 +741,7 @@ fn canonicalize_existing(path: &Path) -> Option<PathBuf> {
 }
 
 /// Пойдёт ли следующая выгрузка по прежней описи полной после частичной загрузки списка
-/// `paths` (из [`decide`], которым `push` строит список) под корнем `source_root` (#646). По документации платформы
+/// `paths` (из планировщика, которым `push` строит список) под корнем `source_root` (#646). По документации платформы
 /// (8.5.1, 2.17.4) полной выгрузку делают удаление и переименование объекта, переименование
 /// конфигурации и изменение `Ext/Predefined.xml` или `Ext/Flowchart.xml`. Первые три в списке
 /// всегда несут корневой `Configuration.xml`: частичная загрузка без него их не принимает. Он же
@@ -759,7 +802,11 @@ fn sibling_xml(bsl: &Path) -> Option<PathBuf> {
     Some(parent.join(format!("{stem}.xml")))
 }
 
-fn ancestor_xml_descriptors(mut current: Option<&Path>, source_root: &Path) -> Vec<PathBuf> {
+fn ancestor_xml_descriptors(
+    mut current: Option<&Path>,
+    source_root: &Path,
+    scope: ScanScope,
+) -> Vec<PathBuf> {
     let mut descriptors = Vec::new();
 
     while let Some(dir) = current {
@@ -767,7 +814,10 @@ fn ancestor_xml_descriptors(mut current: Option<&Path>, source_root: &Path) -> V
             break;
         }
 
-        descriptors.push(dir.with_extension("xml"));
+        let descriptor = dir.with_extension("xml");
+        if admits_descriptor(&descriptor, source_root, scope) {
+            descriptors.push(descriptor);
+        }
         current = dir.parent();
     }
 
@@ -776,15 +826,22 @@ fn ancestor_xml_descriptors(mut current: Option<&Path>, source_root: &Path) -> V
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use tempfile::tempdir;
 
     use super::{
-        decide, decide_build, dump_element, dump_element_and_part, next_dump_goes_full,
-        relative_paths, root_dependencies, write_list_file, LoadDecision, RunnerDirs,
+        decide_build, decide_for_source_set, dump_element, dump_element_and_part,
+        next_dump_goes_full, relative_paths, root_dependencies, write_list_file, LoadDecision,
+        RunnerDirs,
     };
     use crate::change_detection::analyzer::{ChangeKind, FileChange};
+    use crate::domain::source_set::SourceSetContext;
+
+    fn decide(changes: &[FileChange], source_root: &Path) -> LoadDecision {
+        let context = SourceSetContext::new("main", source_root.to_path_buf(), "designer-main");
+        decide_for_source_set(changes, &context)
+    }
 
     /// Владелец файла выгрузки — самый глубокий элемент, который раннер узнаёт по пути
     /// (`INV.USE-CASES.THE-DUMP-MODE-IS-FORECAST-IN-THE-SAME-COMMAND`).
@@ -1037,6 +1094,29 @@ mod tests {
         );
 
         assert_eq!(decision, LoadDecision::Partial(vec![module, xml]));
+    }
+
+    #[test]
+    fn root_project_files_do_not_enter_partial_lists_as_module_descriptors() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        let foreign = write_source(root, "Ext.xml", "project file");
+        let nested = write_source(root, "Ext/ManagedApplicationModule.xml", "<xml/>");
+        let module = write_source(root, "Ext/ManagedApplicationModule.bsl", "module");
+        let context = SourceSetContext::new("main", root.to_path_buf(), "designer-main");
+        let changes = [change(&module, ChangeKind::Modified)];
+        assert_eq!(
+            decide_for_source_set(&changes, &context),
+            sorted(vec![foreign, nested.clone(), module.clone()]),
+        );
+
+        let context = context.with_project_root_designer();
+        let expected = sorted(vec![nested, module.clone()]);
+        assert_eq!(decide_for_source_set(&changes, &context), expected);
+        assert_eq!(
+            super::with_module_descriptors(&[module], &context).map(LoadDecision::Partial),
+            Ok(expected),
+        );
     }
 
     fn write_source(root: &std::path::Path, name: &str, content: &str) -> PathBuf {
@@ -1364,7 +1444,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::with_module_descriptors(&lone, root).map(LoadDecision::Partial),
+            super::with_module_descriptors(
+                &lone,
+                &SourceSetContext::new("main", root.to_path_buf(), "designer-main"),
+            )
+            .map(LoadDecision::Partial),
             Ok(sorted(vec![
                 common,
                 module,
@@ -1438,14 +1522,14 @@ mod tests {
         write_source(root, "Enums/Items.xml", "<xml/>");
         write_source(root, "v8project.local.yaml", "local-only");
 
-        let mut dependencies = root_dependencies(root).expect("stage dependencies");
+        let mut dependencies = root_dependencies(root, &[]).expect("stage dependencies");
         dependencies.sort_unstable();
         dependencies.dedup();
         let mut expected = vec![descriptor.clone(), module, root_module];
         expected.sort_unstable();
         assert_eq!(dependencies, expected);
         std::fs::remove_file(descriptor).expect("remove required descriptor");
-        assert!(root_dependencies(root).is_err());
+        assert!(root_dependencies(root, &[]).is_err());
     }
 
     #[test]
@@ -1453,7 +1537,8 @@ mod tests {
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/designer");
         for set in ["configuration", "extension"] {
-            let paths = root_dependencies(&fixture.join(set)).expect("all declarations resolve");
+            let paths =
+                root_dependencies(&fixture.join(set), &[]).expect("all declarations resolve");
             assert!(paths.len() > 3, "{set}");
         }
     }

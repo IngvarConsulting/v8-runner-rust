@@ -1329,9 +1329,13 @@ impl AgentSession {
         })
     }
 
-    /// Локальный каталог целиком — на сторону точки входа (символические ссылки
-    /// разыменовываются).
-    pub fn sftp_put_dir(&mut self, local: &Path, remote: &str) -> Result<(), AgentError> {
+    /// Локальный каталог — на сторону точки входа. Выбранные ссылки разыменовываются.
+    pub fn sftp_put_dir(
+        &mut self,
+        local: &Path,
+        remote: &str,
+        includes: &impl Fn(&Path, bool) -> std::io::Result<bool>,
+    ) -> Result<(), AgentError> {
         self.sftp_mkdir_all(remote)?;
         let entries = std::fs::read_dir(local).map_err(|error| AgentError::Exchange {
             path: remote.to_owned(),
@@ -1345,8 +1349,15 @@ impl AgentSession {
             let name = entry.file_name().to_string_lossy().into_owned();
             let child_remote = format!("{remote}/{name}");
             let child_local = entry.path();
-            if child_local.is_dir() {
-                self.sftp_put_dir(&child_local, &child_remote)?;
+            let directory = child_local.is_dir();
+            if !includes(&child_local, directory).map_err(|error| AgentError::Exchange {
+                path: child_remote.clone(),
+                detail: format!("cannot verify source '{}': {error}", child_local.display()),
+            })? {
+                continue;
+            }
+            if directory {
+                self.sftp_put_dir(&child_local, &child_remote, includes)?;
             } else {
                 self.sftp_put_file(&child_local, &child_remote)?;
             }

@@ -386,6 +386,7 @@ impl IgnoreCheck<'_> {
             self.view.ignore_case,
             memory,
         );
+        let input = input.with_project_root_designer(self.context.is_project_root_designer());
         let place = self
             .context
             .storage_path(self.work_path)
@@ -510,7 +511,7 @@ fn observe_by_git<'m>(
     git: &mut GitSource<'_, '_>,
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<(Vec<ObservedFile>, Matched<'m>), ObserveError> {
-    let observed = git.observe(context.path(), interrupted)?;
+    let observed = git.observe(context.path(), ScanScope::for_context(context), interrupted)?;
     let matched = Matched::new(&observed, spelling);
     for relative in snapshot.entries.keys() {
         if matched.seen.contains(relative.as_str())
@@ -669,7 +670,7 @@ fn load_bound_snapshot(
     context: &SourceSetContext,
     storage: &HashStorage,
 ) -> Result<Option<StorageSnapshot>, ChangeDetectionError> {
-    let Some(snapshot) = readable(context, storage, storage.load_snapshot())? else {
+    let Some(mut snapshot) = readable(context, storage, storage.load_snapshot())? else {
         return Ok(None);
     };
     check_bound(
@@ -679,7 +680,19 @@ fn load_bound_snapshot(
         snapshot.identity.as_deref(),
     )?;
     // Memory written before #575 compares with nothing (`INV.USE-CASES.WHAT-COUNTS-AS-MEMORY-OF-THE-BASE`).
-    Ok(Some(snapshot).filter(|snapshot| !snapshot.is_legacy()))
+    if snapshot.is_legacy() {
+        return Ok(None);
+    }
+    if context.is_project_root_designer() {
+        // Older runners could have stored project files as sources. Narrowing the
+        // selection is not a deletion from the configuration; do not plan a load
+        // or rewrite memory simply because those entries are no longer sources.
+        let scope = ScanScope::for_context(context);
+        snapshot
+            .entries
+            .retain(|relative, _| scope.admits_relative_file(Path::new(relative)));
+    }
+    Ok(Some(snapshot))
 }
 
 /// [`load_bound_snapshot`] without the file rows, for a commit that names only the rows it
@@ -880,7 +893,9 @@ pub fn commit_full_from_git(
     if !context.persists_snapshot() {
         return Ok(true);
     }
-    let observed = match git.observe(context.path(), &mut || false) {
+    let observed = match git.observe(context.path(), ScanScope::for_context(context), &mut || {
+        false
+    }) {
         Ok(observed) => observed,
         Err(ObserveError::Interrupted) => return Err(ChangeDetectionError::Interrupted),
         Err(ObserveError::Unusable { reason, detail }) => {
@@ -917,7 +932,9 @@ pub fn full_snapshot_by_git(
     prepared: &FullSnapshot,
     mut git: GitSource<'_, '_>,
 ) -> Result<Option<FullSnapshot>, ChangeDetectionError> {
-    let observed = match git.observe(context.path(), &mut || false) {
+    let observed = match git.observe(context.path(), ScanScope::for_context(context), &mut || {
+        false
+    }) {
         Ok(observed) => observed,
         Err(ObserveError::Interrupted) => return Err(ChangeDetectionError::Interrupted),
         Err(ObserveError::Unusable { reason, detail }) => {
@@ -963,7 +980,9 @@ pub fn prepare_source_snapshot_from(
     source: ChangeSource<'_, '_>,
 ) -> Result<FullSnapshot, ChangeDetectionError> {
     if let ChangeSource::Git(mut git) = source {
-        match git.observe(context.path(), &mut || false) {
+        match git.observe(context.path(), ScanScope::for_context(context), &mut || {
+            false
+        }) {
             Ok(observed) => {
                 return Ok(FullSnapshot {
                     snapshot: observed
@@ -1100,14 +1119,15 @@ fn scan_sources(
     excluded: &[std::path::PathBuf],
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<scanner::ScanSnapshot, ScanError> {
-    scanner::scan_in_scope(path, excluded, interrupted, scan_scope(context))
+    scanner::scan_in_scope(path, excluded, interrupted, ScanScope::for_context(context))
 }
 
-fn scan_scope(context: &SourceSetContext) -> ScanScope {
-    if context.is_build_memory() {
-        ScanScope::Build
-    } else {
-        ScanScope::Push
+fn dump_listing_scope(context: &SourceSetContext) -> ScanScope {
+    // DumpFact reports what was rewritten in the physical tree, even when a
+    // file alongside the source payload is irrelevant to exchange memory.
+    match ScanScope::for_context(context) {
+        ScanScope::ProjectRootPush => ScanScope::Push,
+        scope => scope,
     }
 }
 
@@ -1184,7 +1204,7 @@ pub fn list_before_dump(
         context.path(),
         &excluded,
         &mut || interrupted(),
-        scan_scope(context),
+        dump_listing_scope(context),
     );
     if let Err(error) = &listed {
         tracing::debug!(
@@ -1235,7 +1255,7 @@ pub fn list_after_dump(
         context.path(),
         &excluded,
         &mut || interrupted(),
-        scan_scope(context),
+        dump_listing_scope(context),
     )
     .map(|listed| DumpListing {
         files: listed.files,
@@ -1357,6 +1377,7 @@ pub fn observe_dump_writes(
     let Some(summary) = load_bound_summary(context, &storage)? else {
         return Ok(writes(None));
     };
+    let scope = ScanScope::for_context(context);
     let after: HashSet<&str> = listed
         .files
         .iter()
@@ -1365,14 +1386,17 @@ pub fn observe_dump_writes(
     let removed: Vec<String> = watch
         .before
         .keys()
-        .filter(|rel_path| !after.contains(rel_path.as_str()))
+        .filter(|rel_path| {
+            scope.admits_relative_file(Path::new(rel_path)) && !after.contains(rel_path.as_str())
+        })
         .cloned()
         .collect();
     let written: Vec<scanner::Candidate> = listed
         .files
         .into_iter()
         .filter(|file| {
-            file.mtime_ns >= watch.started_ns
+            scope.admits_relative_file(Path::new(&file.rel_path))
+                && file.mtime_ns >= watch.started_ns
                 // Не позже отметки конца: на Windows время файла идёт тиками системных часов
                 // (~15 мс), и последняя запись платформы ложится в тот же тик, что и отметка.
                 // Правка в этот же тик запоминается как запись — это окно и остаётся за #170.
@@ -1616,7 +1640,7 @@ mod tests {
         rescan_and_commit_full, watch_before_dump, AnalysisOutcome, ChangeDetectionError,
         ChangeKind, FileChange,
     };
-    use crate::change_detection::partial_load::decide;
+    use crate::change_detection::partial_load::decide_for_source_set;
     use crate::domain::source_set::SourceSetContext;
     use std::collections::HashSet;
     use std::fs::File;
@@ -1685,7 +1709,8 @@ mod tests {
             path: module,
             kind: ChangeKind::Modified,
         }];
-        let decision = decide(&changes, &root);
+        let context = SourceSetContext::new("main", root, "designer-main");
+        let decision = decide_for_source_set(&changes, &context);
         assert!(matches!(
             decision,
             crate::change_detection::partial_load::LoadDecision::Partial(_)

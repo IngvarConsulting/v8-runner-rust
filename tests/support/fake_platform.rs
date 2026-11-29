@@ -105,8 +105,8 @@ fn main() {
         .iter()
         .any(|argument| argument == "/GetConfigGenerationID");
     if ibcmd_generation || designer_generation {
-        let mut token = std::env::var("V8_RUNNER_FAKE_PLATFORM_GENERATION")
-            .unwrap_or_else(|_| "1".repeat(40));
+        let mut token =
+            std::env::var("V8_RUNNER_FAKE_PLATFORM_GENERATION").unwrap_or_else(|_| "1".repeat(40));
         if let (Ok(after), Some(path)) = (
             std::env::var("V8_RUNNER_FAKE_PLATFORM_GENERATION_AFTER_DUMP"),
             std::env::var_os("V8_RUNNER_FAKE_PLATFORM_CALLS"),
@@ -175,7 +175,18 @@ fn main() {
         return;
     }
 
-    if arguments.iter().any(|arg| arg == "/LoadConfigFromFiles") {
+    if arguments
+        .iter()
+        .any(|arg| arg == "/LoadConfigFromFiles" || arg == "/UpdateDBCfg")
+    {
+        if let Some((list, captured)) = arguments
+            .windows(2)
+            .find(|pair| pair[0] == "-listFile")
+            .map(|pair| &pair[1])
+            .zip(std::env::var_os("V8_RUNNER_FAKE_PLATFORM_LOAD_LIST"))
+        {
+            fs::copy(list, captured).expect("capture partial load list");
+        }
         if let Some(log) = platform_log {
             write_artifact(Path::new(log), b"platform log");
         }

@@ -1463,17 +1463,75 @@ pub(crate) fn stage_dir(
     handle: &mut AgentHandle,
     exchange: &Exchange,
     relative: &str,
-    local: &Path,
+    source: &crate::domain::source_set::SourceSetContext,
     dirs: RunnerDirs<'_>,
 ) -> Result<String, AppError> {
+    let local = source.path();
     match exchange {
         Exchange::Dir(user_dir) => expose_dir(user_dir, relative, local, dirs),
-        Exchange::Sftp => handle
-            .ssh()?
-            .sftp_put_dir(local, relative)
-            .map(|()| relative.to_owned())
-            .map_err(AppError::from),
+        Exchange::Sftp => {
+            let root_real = mixed_project_root(source)?;
+            let excluded = if root_real.is_some() {
+                crate::change_detection::runner_dirs::runner_dirs_inside(local, dirs)
+            } else {
+                Vec::new()
+            };
+            handle
+                .ssh()?
+                .sftp_put_dir(local, relative, &|path, directory| {
+                    let Some(root_real) = &root_real else {
+                        return Ok(true);
+                    };
+                    if excluded.iter().any(|dir| path == dir)
+                        || !crate::change_detection::scanner::project_root_transfer_entry(
+                            local, path, directory,
+                        )
+                    {
+                        return Ok(false);
+                    }
+                    check_project_source_alias(local, root_real, path, directory, dirs)
+                })
+                .map(|()| relative.to_owned())
+                .map_err(AppError::from)
+        }
     }
+}
+
+fn mixed_project_root(
+    source: &crate::domain::source_set::SourceSetContext,
+) -> Result<Option<PathBuf>, AppError> {
+    source
+        .is_project_root_designer()
+        .then(|| source.path().canonicalize())
+        .transpose()
+        .map_err(|error| {
+            AppError::SourceLoadNotStarted(format!(
+                "cannot resolve project source root '{}': {error}",
+                source.path().display()
+            ))
+        })
+}
+
+/// Keep links to source payload, without letting an alias reintroduce excluded files.
+fn check_project_source_alias(
+    root: &Path,
+    root_real: &Path,
+    path: &Path,
+    directory: bool,
+    dirs: RunnerDirs<'_>,
+) -> std::io::Result<bool> {
+    let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+    let real = path.canonicalize()?;
+    if real == root_real.join(relative) {
+        return Ok(true);
+    }
+    Ok(
+        crate::change_detection::runner_dirs::runner_dir_holding(&real, dirs).is_none()
+            && (!real.starts_with(root_real)
+                || crate::change_detection::scanner::project_root_transfer_entry(
+                    root_real, &real, directory,
+                )),
+    )
 }
 
 /// По SFTP передаём файлы списка и корневые описатели. Когда сам корень в
@@ -1483,13 +1541,14 @@ pub(crate) fn stage_dir_partially(
     handle: &mut AgentHandle,
     exchange: &Exchange,
     relative: &str,
-    local: &Path,
+    source: &crate::domain::source_set::SourceSetContext,
     files: &[PathBuf],
     dirs: RunnerDirs<'_>,
 ) -> Result<String, AppError> {
-    let Exchange::Sftp = exchange else {
-        return stage_dir(handle, exchange, relative, local, dirs);
-    };
+    let local = source.path();
+    if let Exchange::Dir(user_dir) = exchange {
+        return expose_dir(user_dir, relative, local, dirs);
+    }
     use crate::change_detection::partial_load::{
         relative_paths, root_dependencies, CONFIGURATION_XML,
     };
@@ -1497,8 +1556,13 @@ pub(crate) fn stage_dir_partially(
     let configuration = local.join(CONFIGURATION_XML);
     let mut selected = files.to_vec();
     if files.contains(&configuration) {
+        let excluded = if source.is_project_root_designer() {
+            crate::change_detection::runner_dirs::runner_dirs_inside(local, dirs)
+        } else {
+            Vec::new()
+        };
         selected.extend(
-            root_dependencies(local)
+            root_dependencies(local, &excluded)
                 .map_err(|error| AppError::SourceLoadNotStarted(error.to_string()))?,
         );
     }
@@ -1507,6 +1571,24 @@ pub(crate) fn stage_dir_partially(
     selected.dedup();
     let paths = relative_paths(&selected, local)
         .map_err(|error| AppError::SourceLoadNotStarted(error.to_string()))?;
+    if let Some(root_real) = mixed_project_root(source)? {
+        for path in &paths {
+            let absolute = local.join(path);
+            let allowed = check_project_source_alias(local, &root_real, &absolute, false, dirs)
+                .map_err(|error| {
+                    AppError::SourceLoadNotStarted(format!(
+                        "cannot verify source '{}': {error}",
+                        absolute.display()
+                    ))
+                })?;
+            if !allowed {
+                return Err(AppError::SourceLoadNotStarted(format!(
+                    "source '{}' refers to an excluded project file",
+                    absolute.display()
+                )));
+            }
+        }
+    }
     let session = handle.ssh()?;
     session.sftp_mkdir_all(relative).map_err(AppError::from)?;
     for inside in paths {
