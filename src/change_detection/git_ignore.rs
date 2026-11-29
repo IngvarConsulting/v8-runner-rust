@@ -413,7 +413,7 @@ fn glob_to_regex(pattern: &str) -> String {
 /// Version of what a [`CheckInput`] describes. Raise it with every change of the matching
 /// ([`IgnoreRules`]), of [`dump_samples`] or of the paths a check is tried on: builds of one
 /// version share their records, and a record of the old answer must not be taken.
-const CHECK_FORMAT: u32 = 1;
+const CHECK_FORMAT: u32 = 2;
 
 /// A rules file younger than this may still change within the same time stamp and size — FAT
 /// keeps the time in steps of two seconds — so a check that read it is not recorded (#645).
@@ -429,6 +429,7 @@ pub(crate) struct CheckInput {
     runner: String,
     root: String,
     ignore_case: bool,
+    project_root_designer: bool,
     runner_dirs: Vec<String>,
     sources: Vec<SourceStamp>,
     memory: MemoryStamp,
@@ -525,11 +526,17 @@ impl CheckInput {
             runner: env!("CARGO_PKG_VERSION").to_owned(),
             root: root.to_owned(),
             ignore_case,
+            project_root_designer: false,
             runner_dirs: runner_dirs.to_vec(),
             sources,
             memory,
         };
         (input, settled)
+    }
+
+    pub(crate) fn with_project_root_designer(mut self, enabled: bool) -> Self {
+        self.project_root_designer = enabled;
+        self
     }
 
     /// The same input tried on another memory.
@@ -616,6 +623,7 @@ impl CheckRecord {
             recorded.ignore_case,
             to.clone(),
         );
+        let now = now.with_project_root_designer(recorded.project_root_designer);
         if !settled || now != recorded.clone().with_memory(to) {
             return;
         }

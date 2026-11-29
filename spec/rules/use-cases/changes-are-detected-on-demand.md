@@ -33,6 +33,7 @@ check:
   - src/use_cases/source_changes.rs::a_set_in_a_submodule_is_read_file_by_file
   - src/use_cases/source_changes.rs::a_nested_repository_inside_the_set_is_read_file_by_file
   - src/use_cases/source_changes.rs::git_and_scan_snapshots_agree
+  - tests/cli_infobase_cross_platform.rs::a_root_designers_push_skips_project_files_and_old_rows_but_keeps_dump_resources
   - src/platform/git.rs::a_cancelled_git_query_ends_git_and_answers_interrupted
   - src/platform/git.rs::the_worktree_answer_is_parsed_from_ls_files_and_status
   - src/platform/git.rs::a_cancelled_status_leaves_no_index_lock
@@ -95,6 +96,14 @@ EDT читаются всегда: в базу идёт их копия под `
 
 Ответ `status` и `push` называет путь каждого разобранного набора
 (`CTR.WIRE.STATUS-DATA`, `CTR.WIRE.PUSH-DATA`).
+
+Для иерархической конфигурации или расширения DESIGNER с набором в корне проекта
+из файлов верхнего уровня исходником считается только `Configuration.xml`.
+Вложенные ресурсы отбираются по прежним правилам обхода. Git и файловый обход
+применяют один предикат. Старые записи соседних файлов игнорируются при сравнении
+после проверки привязки памяти, поэтому переход не создаёт событий удаления.
+Превью память не пишет. Физическая инвентаризация, которой `pull` определяет,
+что платформа переписала, сохраняет прежний охват.
 
 Анализ решения перед загрузкой замечает отмену между файлами и до и после чтения
 очередного блока. Это кооперативная проверка, не гарантия срока прерывания блокирующего

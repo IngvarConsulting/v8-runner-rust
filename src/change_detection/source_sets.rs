@@ -27,6 +27,8 @@ impl<'a> SourceSetsService<'a> {
     pub fn designer_contexts(&self) -> Vec<SourceSetContext> {
         let base_path = absolutize_path(&self.config.base_path);
         let work_path = absolutize_path(&self.config.work_path);
+        let project =
+            (self.config.format == SourceFormat::Designer).then(|| source_identity(&base_path));
         let memory = self.base_memory();
 
         self.config
@@ -42,7 +44,8 @@ impl<'a> SourceSetsService<'a> {
                         &ss.name,
                     ),
                 };
-                self.designer_context(ss, path, memory, &source_identity(&ss.root_in(&base_path)))
+                let identity = source_identity(&ss.root_in(&base_path));
+                self.designer_context(ss, path, memory, &identity, project.as_deref())
             })
             .collect()
     }
@@ -62,11 +65,14 @@ impl<'a> SourceSetsService<'a> {
             .find(|set| set.name == name)?;
         let base_path = absolutize_path(&self.config.base_path);
         let memory = self.base_memory();
+        let project =
+            (self.config.format == SourceFormat::Designer).then(|| source_identity(&base_path));
         Some(self.designer_context(
             source_set,
             source_set.root_in(&base_path),
             memory.as_ref(),
             &crate::support::path::snapshot_path_identity(canonical_root),
+            project.as_deref(),
         ))
     }
 
@@ -76,13 +82,21 @@ impl<'a> SourceSetsService<'a> {
         path: PathBuf,
         memory: Option<&BaseMemory>,
         source_identity: &str,
+        project_identity: Option<&str>,
     ) -> SourceSetContext {
+        let project_root =
+            !source_set.purpose.is_external() && project_identity == Some(source_identity);
         let context = SourceSetContext::new(
             &source_set.name,
             path,
             format!("designer-{}", source_set.name),
         )
         .with_local_path(&self.config.local_path);
+        let context = if project_root {
+            context.with_project_root_designer()
+        } else {
+            context
+        };
         if source_set.purpose.is_external() {
             return context;
         }

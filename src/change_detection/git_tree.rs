@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::change_detection::file_state::mtime_nanos;
-use crate::change_detection::scanner;
+use crate::change_detection::scanner::{self, ScanScope};
 use crate::domain::git_worktree::{GitIndexEntry, GitWorktree, ScanReason};
 
 /// Why the caller's blob hasher gave no ids.
@@ -110,6 +110,7 @@ impl<'v, 'h> GitSource<'v, 'h> {
     pub(super) fn observe(
         &mut self,
         set_root: &Path,
+        scope: ScanScope,
         interrupted: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<ObservedFile>, ObserveError> {
         let unusable =
@@ -129,7 +130,14 @@ impl<'v, 'h> GitSource<'v, 'h> {
             let Some(below) = self.below_root(&entry.path) else {
                 continue;
             };
-            if !scanner::is_push_source_rel_path(below) {
+            let selected = if matches!(scope, ScanScope::ProjectRootPush)
+                && entry.mode == GitIndexEntry::GITLINK_MODE
+            {
+                scanner::is_push_source_rel_path(&format!("{below}/x"), scope)
+            } else {
+                scanner::is_push_source_rel_path(below, scope)
+            };
+            if !selected {
                 continue;
             }
             if entry.mode == GitIndexEntry::GITLINK_MODE {
@@ -159,7 +167,7 @@ impl<'v, 'h> GitSource<'v, 'h> {
             if path.ends_with('/') {
                 // With `--untracked-files=all` git names a directory only for a nested
                 // repository, whose files it does not list.
-                if scanner::is_push_source_rel_path(&format!("{below}/x")) {
+                if scanner::is_push_source_rel_path(&format!("{below}/x"), scope) {
                     return Err(unusable(
                         ScanReason::NestedRepository,
                         format!("'{path}' is a repository inside the set"),
@@ -167,7 +175,7 @@ impl<'v, 'h> GitSource<'v, 'h> {
                 }
                 continue;
             }
-            if scanner::is_push_source_rel_path(below) {
+            if scanner::is_push_source_rel_path(below, scope) {
                 to_hash.push(below.to_owned());
             }
         }

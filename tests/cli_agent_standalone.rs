@@ -370,6 +370,70 @@ fn a_build_travels_through_sftp() {
     );
 }
 
+#[test]
+fn a_full_push_of_the_project_root_through_sftp_sends_only_dump_files() {
+    let mut harness = harness_with_channel(Channel::Sftp);
+    let sources = harness.dir.path().join("mixed-project");
+    fs::create_dir_all(sources.join("Ext/build/target")).expect("nested dump directory");
+
+    let original = fs::read_to_string(&harness.config_path).expect("stand config");
+    let sets = "    path: project/configuration\n  - name: Зонд\n    type: EXTENSION\n    path: project/ext\n";
+    assert!(
+        original.contains(sets),
+        "fixture must declare its two default sets"
+    );
+    harness.config_path = sources.join("v8project.yaml");
+    fs::write(
+        &harness.config_path,
+        original.replace(sets, "    path: .\n"),
+    )
+    .expect("root set");
+    fs::write(sources.join("v8project.local.yaml"), "{}\n").expect("local project file");
+    fs::write(sources.join(".gitignore"), "# project-only\n").expect("gitignore");
+    fs::write(sources.join("keep-local.txt"), b"project-only").expect("project note");
+    fs::write(sources.join("Configuration.xml"), b"<Configuration/>").expect("root descriptor");
+    fs::write(
+        sources.join("Ext/ManagedApplicationModule.bsl"),
+        b"// module",
+    )
+    .expect("module");
+    fs::write(sources.join("Ext/build/Template.txt"), b"template").expect("nested text resource");
+    fs::write(sources.join("Ext/build/target/Resource.bin"), b"binary").expect("nested binary");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("Template.txt", sources.join("Ext/build/Linked.txt"))
+            .expect("nested source link");
+        std::os::unix::fs::symlink(
+            "../../v8project.local.yaml",
+            sources.join("Ext/build/LocalAlias.txt"),
+        )
+        .expect("link to a project file");
+    }
+
+    let (code, payload) = run(&harness, &["push", "main", "--force"]);
+
+    assert_eq!(code, 0, "{payload}\n{:?}", commands(&harness));
+    assert_eq!(payload["data"]["steps"][0]["mode"], "full", "{payload}");
+    let writes = sftp_lines(&harness);
+    let mut sent = writes
+        .iter()
+        .filter_map(|line| line.strip_prefix("sftp write build/"))
+        .map(|line| line.split_once("/00-main/").expect(line).1)
+        .collect::<Vec<_>>();
+    sent.sort_unstable();
+
+    let mut expected = vec![
+        "Configuration.xml",
+        "Ext/ManagedApplicationModule.bsl",
+        "Ext/build/Template.txt",
+        "Ext/build/target/Resource.bin",
+    ];
+    #[cfg(unix)]
+    expected.push("Ext/build/Linked.txt");
+    expected.sort_unstable();
+    assert_eq!(sent, expected, "{writes:?}");
+}
+
 /// Частичная сборка по SFTP не возит набор целиком: на сервер уходят корневые описатели,
 /// изменённые файлы и список — и ничего больше.
 #[test]

@@ -1,4 +1,5 @@
 use sha1::{Digest, Sha1};
+use std::ffi::OsStr;
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,8 @@ use thiserror::Error;
 use walkdir::WalkDir;
 
 use crate::change_detection::file_state::{mtime_nanos, MtimeError};
+use crate::change_detection::partial_load::CONFIGURATION_XML;
+use crate::domain::source_set::SourceSetContext;
 
 #[derive(Debug, Error)]
 pub enum ScanError {
@@ -48,6 +51,21 @@ const IGNORED_DIRS: &[&str] = &[
 const IGNORED_FILES: &[&str] = &["ConfigDumpInfo.xml"];
 /// Name prefix of the file an incremental dump writes into the tree to read its clock.
 pub(crate) const DUMP_START_PROBE: &str = ".v8-runner-dump-start-";
+
+/// The root-file rule for a full SFTP transfer of a hierarchical project-root set.
+pub(crate) fn project_root_transfer_entry(root: &Path, path: &Path, directory: bool) -> bool {
+    let at_root = path.parent() == Some(root);
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    if directory {
+        return !at_root
+            || !name
+                .to_str()
+                .is_some_and(|name| is_ignored_dir_name(name, ScanScope::Push));
+    }
+    ScanScope::ProjectRootPush.admits_file_at_depth(name, at_root)
+}
 
 /// An ignored file, or the temporary file of its atomic replacement left by a killed process.
 fn is_ignored_file(name: &str) -> bool {
@@ -121,7 +139,34 @@ fn is_build_artifact(path: &Path, name: &str) -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum ScanScope {
     Push,
+    ProjectRootPush,
     Build,
+}
+
+impl ScanScope {
+    pub(super) fn for_context(context: &SourceSetContext) -> Self {
+        if context.is_build_memory() {
+            Self::Build
+        } else if context.is_project_root_designer() {
+            Self::ProjectRootPush
+        } else {
+            Self::Push
+        }
+    }
+
+    /// Hierarchical dumps put Configuration.xml at the root and other payload
+    /// in subdirectories. Project files alongside the descriptor are outside the dump.
+    fn admits_file_at_depth(self, name: &OsStr, top_level: bool) -> bool {
+        !matches!(self, Self::ProjectRootPush)
+            || !top_level
+            || name.eq_ignore_ascii_case(OsStr::new(CONFIGURATION_XML))
+    }
+
+    pub(super) fn admits_relative_file(self, relative: &Path) -> bool {
+        relative.file_name().is_some_and(|name| {
+            self.admits_file_at_depth(name, relative.parent() == Some(Path::new("")))
+        })
+    }
 }
 
 /// Hash every selected regular file, including equal-size edits with exactly the old
@@ -265,9 +310,10 @@ impl TreeWalk<'_> {
             let path = entry.path();
             let file_type = entry.file_type().map_err(walk_error)?;
             let name = entry.file_name();
-            let name = name.to_str();
             if file_type.is_dir()
-                && (name.is_some_and(|name| is_ignored_dir_name(name, self.scope))
+                && (name
+                    .to_str()
+                    .is_some_and(|name| is_ignored_dir_name(name, self.scope))
                     || self.excluded.contains(&path))
             {
                 continue;
@@ -282,9 +328,7 @@ impl TreeWalk<'_> {
                 // but still permits the same fresh full load that the platform handled before.
                 into.has_links = true;
             }
-            if !file_type.is_file()
-                || name.is_some_and(|name| !selects_file_name(&path, name, self.root, self.scope))
-            {
+            if !file_type.is_file() || !selects_file_name(&path, &name, self.root, self.scope) {
                 continue;
             }
             // A selected entry is a regular file, never a link, so the listing's own metadata
@@ -731,17 +775,19 @@ pub(super) fn source_entries<'a>(
 }
 
 pub(super) fn is_source_file(entry: &walkdir::DirEntry, root: &Path, scope: ScanScope) -> bool {
-    entry.file_type().is_file()
-        && entry
-            .file_name()
-            .to_str()
-            .is_none_or(|name| selects_file_name(entry.path(), name, root, scope))
+    entry.file_type().is_file() && selects_file_name(entry.path(), entry.file_name(), root, scope)
 }
 
 /// The file-name half of [`is_source_file`]: whether a regular file `name` at `path` is a source.
-fn selects_file_name(path: &Path, name: &str, root: &Path, scope: ScanScope) -> bool {
+fn selects_file_name(path: &Path, name: &OsStr, root: &Path, scope: ScanScope) -> bool {
+    if !scope.admits_file_at_depth(name, path.parent() == Some(root)) {
+        return false;
+    }
+    let Some(name) = name.to_str() else {
+        return true;
+    };
     match scope {
-        ScanScope::Push => !is_ignored_file(name),
+        ScanScope::Push | ScanScope::ProjectRootPush => !is_ignored_file(name),
         ScanScope::Build => {
             !(path.parent() == Some(root) && is_ignored_file(name) || is_build_artifact(path, name))
         }
@@ -760,19 +806,20 @@ fn is_ignored_dir(entry: &walkdir::DirEntry, scope: ScanScope) -> bool {
 /// walk selects: the same name predicates as [`source_entries`] and [`is_source_file`], so a
 /// listing that comes from git selects exactly what the walk selects (#575). Every component
 /// but the last names a directory below the root. Links and `workPath` are the caller's.
-pub(super) fn is_push_source_rel_path(rel: &str) -> bool {
+pub(super) fn is_push_source_rel_path(rel: &str, scope: ScanScope) -> bool {
     let mut parts = rel.split('/');
     let Some(name) = parts.next_back() else {
         return false;
     };
     !name.is_empty()
+        && scope.admits_file_at_depth(OsStr::new(name), !rel.contains('/'))
         && !is_ignored_file(name)
         && !parts.any(|dir| is_ignored_dir_name(dir, ScanScope::Push))
 }
 
 fn is_ignored_dir_name(name: &str, scope: ScanScope) -> bool {
     match scope {
-        ScanScope::Push => IGNORED_DIRS.contains(&name),
+        ScanScope::Push | ScanScope::ProjectRootPush => IGNORED_DIRS.contains(&name),
         // A metadata object can itself be named build, target, temp, or tmp.
         ScanScope::Build => matches!(name, ".git" | ".gradle" | ".build" | ".yaxunit" | ".local"),
     }

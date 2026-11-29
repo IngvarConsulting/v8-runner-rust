@@ -643,11 +643,9 @@ fn literal_pathspec(relative: &str, exclude: bool) -> String {
     } else {
         "top,literal"
     };
-    if relative.is_empty() {
-        format!(":({magic}).")
-    } else {
-        format!(":({magic}){relative}")
-    }
+    // An empty suffix selects the worktree root. A literal dot would select
+    // an entry named "." and yield an empty answer for the whole project.
+    format!(":({magic}){relative}")
 }
 
 /// Настройки и файлы правил игнорирования рабочей копии `toplevel` — без её файлов: что нужно,

@@ -229,24 +229,23 @@ impl SourceSetLoader for AgentLoader {
             let with_descriptors;
             let partial_paths = match (partial_paths, &exchange) {
                 (Some(paths), Exchange::Sftp) => {
-                    with_descriptors =
-                        partial_load::with_module_descriptors(paths, source_context.path())
-                            .map_err(|error| {
-                                AppError::SourceLoadNotStarted(match error {
-                                    partial_load::DescriptorWidening::Missing(path) => format!(
-                                        "'{}' of the partial load for source-set '{}' was \
+                    with_descriptors = partial_load::with_module_descriptors(paths, source_context)
+                        .map_err(|error| {
+                            AppError::SourceLoadNotStarted(match error {
+                                partial_load::DescriptorWidening::Missing(path) => format!(
+                                    "'{}' of the partial load for source-set '{}' was \
                                          removed after the load was planned",
-                                        path.display(),
-                                        source_set.name
-                                    ),
-                                    partial_load::DescriptorWidening::Rejected(path) => format!(
-                                        "descriptor '{}' of the partial load for source-set \
+                                    path.display(),
+                                    source_set.name
+                                ),
+                                partial_load::DescriptorWidening::Rejected(path) => format!(
+                                    "descriptor '{}' of the partial load for source-set \
                                          '{}' failed the path check",
-                                        path.display(),
-                                        source_set.name
-                                    ),
-                                })
-                            })?;
+                                    path.display(),
+                                    source_set.name
+                                ),
+                            })
+                        })?;
                     Some(with_descriptors.as_slice())
                 }
                 (paths, _) => paths,
@@ -258,7 +257,7 @@ impl SourceSetLoader for AgentLoader {
                     handle,
                     &exchange,
                     &relative,
-                    source_context.path(),
+                    source_context,
                     paths,
                     RunnerDirs::of(config),
                 ),
@@ -266,7 +265,7 @@ impl SourceSetLoader for AgentLoader {
                     handle,
                     &exchange,
                     &relative,
-                    source_context.path(),
+                    source_context,
                     RunnerDirs::of(config),
                 ),
             };

@@ -44,6 +44,7 @@ pub struct SourceSetContext {
     /// `localPath` проекта набора: под корнем набора он не исходник. `None` — контекст собран
     /// без настроек.
     local_path: Option<PathBuf>,
+    project_root_designer: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +91,7 @@ impl SourceSetContext {
             storage_key,
             memory: SnapshotMemory::Shared,
             local_path: None,
+            project_root_designer: false,
         }
     }
 
@@ -97,6 +99,16 @@ impl SourceSetContext {
     pub fn with_local_path(mut self, local_path: &Path) -> Self {
         self.local_path = Some(local_path.to_path_buf());
         self
+    }
+
+    /// The hierarchical configuration dump shares its root with the project.
+    pub(crate) fn with_project_root_designer(mut self) -> Self {
+        self.project_root_designer = true;
+        self
+    }
+
+    pub(crate) fn is_project_root_designer(&self) -> bool {
+        self.project_root_designer
     }
 
     pub fn local_path(&self) -> Option<&Path> {

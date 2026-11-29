@@ -4,6 +4,8 @@ check:
   - src/change_detection/partial_load.rs::decide_loads_changed_configuration_xml_partially
   - src/change_detection/partial_load.rs::decide_includes_existing_payloads_of_an_added_object
   - src/change_detection/partial_load.rs::agent_root_dependencies_include_declared_payloads_only
+  - src/change_detection/partial_load.rs::root_project_files_do_not_enter_partial_lists_as_module_descriptors
+  - tests/cli_agent_standalone.rs::a_full_push_of_the_project_root_through_sftp_sends_only_dump_files
   - tests/cli_agent_standalone.rs::a_partial_root_load_through_sftp_stages_dependencies_outside_the_load_list
   - src/change_detection/partial_load.rs::decide_expands_changed_directory_to_files_with_descriptors
   - src/change_detection/partial_load.rs::decide_loads_root_instead_of_deleted_object_files
@@ -30,6 +32,10 @@ check:
 аргументами и при отказе ОС запустить слишком длинную команду сообщает о лимите.
 Порога числа файлов в раннере нет. Список не делится на порции, чтобы сохранить
 атомарность операции под хранилищем.
+
+Для иерархического набора в корне проекта файлы-соседи `Configuration.xml` исключены
+и при добавлении описаний к частичному списку. Полная загрузка этого набора по SFTP
+сохраняет вложенное дерево выгрузки и применяет тот же отбор к файлам верхнего уровня.
 [Замеры](../../../references/1c/confirmed-runtime-measurements.md#частичная-загрузка-структурных-изменений).
 
 Полная загрузка остаётся при пустом снимке файлов, по `push --full` и `push --force`,

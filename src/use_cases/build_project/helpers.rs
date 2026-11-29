@@ -128,7 +128,7 @@ pub(super) fn plan_configurator_load_step(
         .expect("every source-set must have an analysis result")?;
     Ok(plan_configurator_load_from_analysis(
         source_set,
-        source_context.path(),
+        source_context,
         outcome,
     ))
 }
@@ -227,14 +227,14 @@ pub(super) fn plan_generated_designer_load_step(
     let outcome = analyzer::analyze_context(designer_context, work_path, interrupted).outcome?;
     Ok(plan_generated_designer_load_from_analysis(
         source_set,
-        designer_context.path(),
+        designer_context,
         outcome,
     ))
 }
 
 fn plan_configurator_load_from_analysis(
     source_set: &SourceSetConfig,
-    context_path: &Path,
+    source_context: &SourceSetContext,
     outcome: AnalysisOutcome,
 ) -> StepPlan {
     match outcome {
@@ -274,7 +274,7 @@ fn plan_configurator_load_from_analysis(
             log_change_analysis(source_set.name.as_str(), &changes);
             plan_partial_or_full_load(
                 source_set,
-                context_path,
+                source_context,
                 changes,
                 prepared,
                 LoadPlanSource::Configurator,
@@ -285,7 +285,7 @@ fn plan_configurator_load_from_analysis(
 
 fn plan_generated_designer_load_from_analysis(
     source_set: &SourceSetConfig,
-    context_path: &Path,
+    source_context: &SourceSetContext,
     outcome: AnalysisOutcome,
 ) -> StepPlan {
     match outcome {
@@ -325,7 +325,7 @@ fn plan_generated_designer_load_from_analysis(
             log_change_analysis(source_set.name.as_str(), &changes);
             plan_partial_or_full_load(
                 source_set,
-                context_path,
+                source_context,
                 changes,
                 prepared,
                 LoadPlanSource::GeneratedDesigner,
@@ -362,7 +362,7 @@ impl LoadPlanSource {
 
 fn plan_partial_or_full_load(
     source_set: &SourceSetConfig,
-    context_path: &Path,
+    source_context: &SourceSetContext,
     changes: Vec<analyzer::FileChange>,
     prepared: PreparedStateUpdate,
     source: LoadPlanSource,
@@ -372,7 +372,7 @@ fn plan_partial_or_full_load(
     let decision = if edt_extension || nothing_to_compare(&changes, &prepared) {
         LoadDecision::Full
     } else {
-        partial_load::decide(&changes, context_path)
+        partial_load::decide_for_source_set(&changes, source_context)
     };
 
     match decision {

@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -65,6 +67,226 @@ fn run_json(config: &Path, arguments: &[&str]) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).expect("JSON envelope")
+}
+
+#[test]
+fn a_root_designers_push_skips_project_files_and_old_rows_but_keeps_dump_resources() {
+    let stand = tempdir().expect("test stand");
+    let platform = compile_fake_designer(&stand.path().join("platform"));
+    let payloads = [
+        "Ext/ManagedApplicationModule.bsl",
+        "Ext/ParentConfigurations.bin",
+        "CommonTemplates/Help/Ext/Template.txt",
+        "CommonTemplates/Layout/Ext/Template.xml",
+    ];
+
+    for (case, path, git) in [
+        ("root-scan", ".", false),
+        ("root-git", ".", true),
+        ("subdir", "src", false),
+    ] {
+        let root = stand.path().join(case);
+        let project = root.join("project");
+        let sources = if path == "." {
+            project.clone()
+        } else {
+            project.join(path)
+        };
+        let ib = root.join("ib");
+        fs::create_dir_all(&sources).expect("sources");
+        fs::create_dir_all(&ib).expect("infobase directory");
+        fs::write(ib.join("1Cv8.1CD"), "fake database").expect("fake base");
+
+        let config = project.join("v8project.yaml");
+        let local = project.join("v8project.local.yaml");
+        let yaml = format!(
+            "workPath: '{}'
+format: DESIGNER
+providers:
+  push: designer
+source-set:
+  - name: main
+    type: CONFIGURATION
+    path: {path}
+tools:
+  platform:
+    path: '{}'
+",
+            root.join("work").display(),
+            platform.display(),
+        );
+        let local_yaml = format!(
+            "infobases:
+  origin:
+    connection: 'File={}'
+",
+            ib.display()
+        );
+        fs::write(&config, &yaml).expect("project config");
+        fs::write(&local, &local_yaml).expect("local config");
+        fs::write(project.join(".gitignore"), "# initial\n").expect("gitignore");
+        fs::write(sources.join("keep-local.txt"), "initial").expect("local note");
+        fs::write(sources.join("Configuration.xml"), "<Configuration/>\n").expect("descriptor");
+        if path == "." {
+            // Module descriptor expansion would otherwise infer this project file from Ext/.
+            fs::write(sources.join("Ext.xml"), "<ProjectSettings/>\n").expect("project XML");
+        }
+        for relative in payloads {
+            let file = sources.join(relative);
+            fs::create_dir_all(file.parent().expect("payload directory")).expect("directory");
+            fs::write(file, b"initial").expect("dump payload");
+        }
+        if git {
+            support::commit_sources(&project);
+        }
+
+        let calls = root.join("platform.calls");
+        let list = root.join("partial-list.txt");
+        let run = |mode: &[&str]| {
+            let output = support::v8_runner_command()
+                .current_dir(&project)
+                .arg("--config")
+                .arg(&config)
+                .args(["--infobase", "origin", "--json-message", "push", "main"])
+                .args(mode)
+                .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &calls)
+                .env("V8_RUNNER_FAKE_PLATFORM_LOAD_LIST", &list)
+                .output()
+                .expect("run push");
+            assert!(
+                output.status.success(),
+                "{case}: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<Value>(&output.stdout).expect("JSON envelope")
+        };
+
+        let seed = run(&["--force"]);
+        assert_eq!(seed["data"]["steps"][0]["mode"], "full", "{case}: {seed}");
+        let memory = project.join(".local/infobases/origin/hashes/main.redb");
+        if path == "." {
+            // Simulate old memory, preserving the real set binding, generation and hash kind.
+            // The missing row would look like a deletion and force a full load if compared.
+            let database = redb::Database::open(&memory).expect("memory database");
+            let tx = database.begin_write().expect("seed old rows");
+            {
+                let mut times = tx
+                    .open_table(redb::TableDefinition::<&str, u64>::new("files_mtime"))
+                    .expect("mtime table");
+                let mut hashes = tx
+                    .open_table(redb::TableDefinition::<&str, &str>::new("files_hash"))
+                    .expect("hash table");
+                for sibling in [
+                    ".gitignore",
+                    "v8project.yaml",
+                    "v8project.local.yaml",
+                    "keep-local.txt",
+                    "retired-project.txt",
+                ] {
+                    times.insert(sibling, 0).expect("old mtime");
+                    hashes
+                        .insert(sibling, "0123456789abcdef0123456789abcdef01234567")
+                        .expect("old hash");
+                }
+            }
+            tx.commit().expect("remember legacy rows");
+        }
+
+        fs::write(
+            &config,
+            format!(
+                "{yaml}# edited
+"
+            ),
+        )
+        .expect("edit project config");
+        fs::write(
+            &local,
+            format!(
+                "{local_yaml}# edited
+"
+            ),
+        )
+        .expect("edit local config");
+        fs::write(
+            project.join(".gitignore"),
+            "# edited\n/retired-project.txt\n",
+        )
+        .expect("edit gitignore");
+        fs::write(sources.join("keep-local.txt"), "edited note").expect("edit local note");
+        for relative in payloads {
+            fs::write(sources.join(relative), b"edited payload").expect("edit dump payload");
+        }
+
+        if git {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(["status", "--porcelain=v2", "--", "."])
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .output()
+                .expect("read fixture Git status");
+            assert!(status.status.success(), "{:?}", status.stderr);
+            let changed = String::from_utf8(status.stdout).expect("UTF-8 fixture paths");
+            for path in payloads {
+                assert!(
+                    changed.lines().any(|line| line.ends_with(path)),
+                    "{path}: {changed}"
+                );
+            }
+        }
+
+        let memory_before_preview = fs::read(&memory).expect("initial memory");
+        let calls_before_preview = fs::read(&calls).expect("initial platform calls");
+        let mut expected = payloads
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>();
+        if path == "src" {
+            expected.push("keep-local.txt".to_owned());
+        }
+        expected.sort_unstable();
+
+        let preview = run(&["--dry-run"]);
+        assert_eq!(
+            preview["data"]["steps"][0]["mode"]["partial"]["file_count"],
+            expected.len(),
+            "{case}: {preview}",
+        );
+        assert_eq!(
+            preview["data"]["detection"]["main"]["path"],
+            if git { "git" } else { "scan" },
+            "{case}: {preview}",
+        );
+        assert_eq!(
+            preview["data"]["provider_dispatched"], false,
+            "{case}: {preview}"
+        );
+        assert_eq!(
+            fs::read(&memory).expect("memory after preview"),
+            memory_before_preview
+        );
+        assert_eq!(
+            fs::read(&calls).expect("calls after preview"),
+            calls_before_preview
+        );
+
+        let actual = run(&[]);
+        assert_eq!(
+            actual["data"]["steps"][0]["mode"]["partial"]["file_count"],
+            expected.len(),
+            "{case}: {actual}",
+        );
+        let contents = fs::read_to_string(&list).expect("fake Designer received the load list");
+        let mut delivered = contents
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .map(|line| line.replace('\\', "/"))
+            .collect::<Vec<_>>();
+        delivered.sort_unstable();
+        assert_eq!(delivered, expected, "{case}: exact load list");
+    }
 }
 
 #[test]
