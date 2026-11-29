@@ -8,6 +8,9 @@ use std::process::{Command, Output};
 use serde_json::Value;
 use tempfile::tempdir;
 
+const LICENSE_UNAVAILABLE: &str =
+    "Не найдена лицензия. Не обнаружен ключ защиты программы или полученная программная лицензия!";
+
 fn compile_fake_creator(target_dir: &Path) -> PathBuf {
     fs::create_dir_all(target_dir).expect("platform dir");
     let target = target_dir.join(format!("1cv8{}", std::env::consts::EXE_SUFFIX));
@@ -129,7 +132,7 @@ impl Stand {
         self.root.path().join("calls.log")
     }
 
-    fn run(&self, extra: &[&str], fail: bool) -> Output {
+    fn command(&self, extra: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_v8-runner"));
         command
             .arg("--config")
@@ -137,6 +140,11 @@ impl Stand {
             .args(["--json-message", "infobase", "create"])
             .args(extra)
             .env("V8_RUNNER_FAKE_PLATFORM_CALLS", self.calls());
+        command
+    }
+
+    fn run(&self, extra: &[&str], fail: bool) -> Output {
+        let mut command = self.command(extra);
         if fail {
             command.env("V8_RUNNER_FAKE_CREATE_FAIL", "1");
         }
@@ -213,15 +221,127 @@ fn a_dt_creates_a_file_base_without_source_sets() {
     let args = ["--input", input.to_str().unwrap()];
     stand.assert_creation_preview_is_read_only(&args);
 
-    let output = stand.run(&args, false);
+    let output = stand
+        .command(&args)
+        .env("V8_RUNNER_FAKE_RESTORE_OUT", LICENSE_UNAVAILABLE)
+        .output()
+        .expect("run v8-runner");
     let result = envelope(&output);
     assert!(output.status.success(), "{result}");
     assert_eq!(result["command"], "infobase create");
+    assert!(result["data"].get("platform_cause").is_none(), "{result}");
     assert_eq!(stand.read("1Cv8.1CD"), "database image");
     assert_eq!(fs::read(input).unwrap(), b"database image");
     let calls = fs::read_to_string(stand.calls()).expect("platform calls");
     assert!(calls.contains("\"/RestoreIB\""), "{calls}");
     assert!(!calls.contains("/LoadConfigFromFiles"), "{calls}");
+}
+
+#[test]
+fn creating_from_dt_reports_only_an_exact_current_designer_license_failure() {
+    let license = LICENSE_UNAVAILABLE;
+    let stand = Stand::without_source_sets();
+    let input = stand
+        .root
+        .path()
+        .join(format!("quote {license} in input.dt"));
+    fs::write(&input, b"database image").unwrap();
+    let args = ["--input", input.to_str().unwrap()];
+    stand.assert_creation_preview_is_read_only(&args);
+
+    let log = stand
+        .root
+        .path()
+        .join("work/logs/platform/infobase-restore.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let exact = format!("\u{feff}{license}\r\n");
+    let ambiguous = format!("{license}\r\nНеопределена информационная база\r\n");
+    let embedded = format!("Ошибка чтения файла [{license}]\r\n");
+    for (name, current_log, code, expected_cause) in [
+        ("exact", Some(exact.as_str()), "1", true),
+        ("ambiguous", Some(ambiguous.as_str()), "1", false),
+        ("embedded", Some(embedded.as_str()), "1", false),
+        ("incomplete", Some("Не найдена лицензия."), "1", false),
+        ("empty", Some(""), "1", false),
+        ("abnormal exit", Some(license), "101", false),
+        ("stdio and stale log only", None, "1", false),
+    ] {
+        fs::write(&log, license).unwrap();
+        let mut command = stand.command(&args);
+        command
+            .env("V8_RUNNER_FAKE_RESTORE_EXIT", code)
+            .env("V8_RUNNER_FAKE_RESTORE_STDIO", license);
+        if let Some(current_log) = current_log {
+            command.env("V8_RUNNER_FAKE_RESTORE_OUT", current_log);
+        }
+        let output = command.output().expect("run v8-runner");
+        let json = envelope(&output);
+        assert_eq!(output.status.code(), Some(4), "{name}: {json}");
+        assert_eq!(json["error"]["code"], "platform_failure", "{name}: {json}");
+        assert_eq!(json["data"]["provider"]["selected"], "designer", "{name}");
+        assert_eq!(json["data"]["provider_dispatched"], true, "{name}");
+        assert_eq!(json["data"]["steps"][0]["status"], "failed", "{name}");
+        if expected_cause {
+            assert_eq!(
+                json["data"]["platform_cause"], "platform_license_unavailable",
+                "{name}: {json}"
+            );
+            assert!(json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("exit code 1"));
+        } else {
+            assert!(
+                json["data"].get("platform_cause").is_none(),
+                "{name}: {json}"
+            );
+        }
+        assert!(!stand.base.join("1Cv8.1CD").exists(), "{name}: {json}");
+        assert!(!stand.owner_marker().exists(), "{name}: {json}");
+        assert_eq!(fs::read(&input).unwrap(), b"database image");
+    }
+
+    let local = stand.root.path().join("v8project.local.yaml");
+    let plain_profile = fs::read(&local).unwrap();
+    fs::write(
+        &local,
+        format!(
+            "infobases:\n  origin:\n    connection: '/F \"{}\" /DisableStartupMessages'\n",
+            stand.base.display()
+        ),
+    )
+    .unwrap();
+    let raw = stand
+        .command(&args)
+        .env("V8_RUNNER_FAKE_RESTORE_EXIT", "1")
+        .env("V8_RUNNER_FAKE_RESTORE_OUT", license)
+        .output()
+        .expect("run with extra raw arguments");
+    let json = envelope(&raw);
+    assert_eq!(json["error"]["code"], "platform_failure", "{json}");
+    assert!(json["data"].get("platform_cause").is_none(), "{json}");
+    fs::write(&local, plain_profile).unwrap();
+
+    let output = stand
+        .command(&args)
+        .env("V8_RUNNER_FAKE_RESTORE_EXIT", "1")
+        .env("V8_RUNNER_FAKE_RESTORE_OUT", license)
+        .env("V8_RUNNER_FAKE_RESTORE_PARTIAL", "1")
+        .output()
+        .expect("run v8-runner");
+    let json = envelope(&output);
+    assert_eq!(output.status.code(), Some(4), "{json}");
+    assert_eq!(json["error"]["code"], "platform_failure");
+    assert_eq!(
+        json["data"]["platform_cause"],
+        "platform_license_unavailable"
+    );
+    assert!(json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("incomplete creation"));
+    assert_eq!(stand.read("1Cv8.1CD"), "partial");
+    assert!(!stand.owner_marker().exists());
 }
 
 #[test]

@@ -40,3 +40,8 @@ check:
 Для CLI `infobase check` узкое исключение задаёт [CTR.WIRE.INFOBASE-CHECK-DATA](../wire/infobase-check-data.md).
 Точные измеренные сигнатуры приватного `/Out` разделяют причины уже установленного отказа.
 Страж закрепляет ровно эти строки в `INFOBASE_CHECK_OUT_SIGNATURES`.
+
+Для создания новой файловой ИБ из DT исключение задаёт [CTR.WIRE.INFOBASE-CREATE-DATA](../wire/infobase-create-data.md).
+После кода 1 точная полная запись свежего `/Out` текущего `/RestoreIB` уточняет причину уже
+установленного отказа. Страж закрепляет её в `FILE_DT_CREATE_OUT_SIGNATURES`.
+Запись подтверждена на [Windows, 8.3.27](../../../references/1c/confirmed-runtime-measurements.md#отказ-лицензии-при-восстановлении-dt-на-windows).

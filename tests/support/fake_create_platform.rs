@@ -33,6 +33,21 @@ fn main() {
             })
             .expect("a file restore target");
         let dir = PathBuf::from(path);
+        if let Ok(log) = std::env::var("V8_RUNNER_FAKE_RESTORE_OUT") {
+            let file = value_after("/Out").expect("Designer /Out");
+            std::fs::write(file, log).expect("write /Out");
+        }
+        if let Ok(message) = std::env::var("V8_RUNNER_FAKE_RESTORE_STDIO") {
+            println!("{message}");
+            eprintln!("{message}");
+        }
+        if let Ok(code) = std::env::var("V8_RUNNER_FAKE_RESTORE_EXIT") {
+            if std::env::var_os("V8_RUNNER_FAKE_RESTORE_PARTIAL").is_some() {
+                std::fs::create_dir_all(&dir).expect("partial infobase dir");
+                std::fs::write(dir.join("1Cv8.1CD"), b"partial").expect("partial base");
+            }
+            std::process::exit(code.parse().expect("fixture exit code"));
+        }
         std::fs::create_dir_all(&dir).expect("infobase dir");
         std::fs::copy(image, dir.join("1Cv8.1CD")).expect("restore DT");
         return;
