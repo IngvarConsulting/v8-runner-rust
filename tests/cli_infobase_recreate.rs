@@ -562,15 +562,77 @@ fn a_dt_restore_replaces_only_the_file_address_and_preserves_platform_options() 
 
 #[cfg(windows)]
 #[test]
+fn a_dt_restore_accepts_quoted_file_addresses_with_semicolons() {
+    for (folder, connection, tail) in [
+        ("База;повтор", r#"File="База;повтор""#, None),
+        (
+            r"Родитель;часть\База",
+            r#"File="Родитель;часть\База";Locale=ru;"#,
+            Some("Locale=ru"),
+        ),
+    ] {
+        let stand = Stand::without_source_sets_at(folder);
+        let parent = stand.base.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        let neighbour = parent.join("keep.txt");
+        fs::write(&neighbour, b"neighbour").unwrap();
+        fs::write(
+            stand.root.path().join("v8project.local.yaml"),
+            format!("infobases:\n  origin:\n    connection: '{connection}'\n"),
+        )
+        .unwrap();
+        let input = stand.root.path().join("snapshot.dt");
+        fs::write(&input, b"database image").unwrap();
+        let args = ["--input", input.to_str().unwrap()];
+
+        stand.assert_creation_preview_is_read_only(&args);
+        let output = stand.run(&args, false);
+        assert!(output.status.success(), "{}", envelope(&output));
+        assert_eq!(envelope(&output)["data"]["provider_dispatched"], true);
+        assert_eq!(stand.read("1Cv8.1CD"), "database image");
+        assert_eq!(fs::read(&neighbour).unwrap(), b"neighbour");
+        assert_eq!(fs::read(&input).unwrap(), b"database image");
+
+        let calls = fs::read_to_string(stand.calls()).unwrap();
+        let argv: Vec<String> = serde_json::from_str(calls.trim()).unwrap();
+        if let Some(tail) = tail {
+            let address = argv
+                .windows(2)
+                .find(|pair| pair[0] == "/IBConnectionString")
+                .map(|pair| pair[1].as_str())
+                .unwrap();
+            let (stage, options) = address
+                .strip_prefix("File=\"")
+                .and_then(|value| value.split_once("\";"))
+                .expect("quoted File followed by the original options");
+            assert_eq!(options, tail);
+            assert!(stage.contains("Родитель;часть"));
+            assert_private_restore_target(&stand, Path::new(stage));
+            assert!(!Path::new(stage).parent().unwrap().exists());
+        }
+
+        let occupied = stand.run(&args, false);
+        let refused = envelope(&occupied);
+        assert_eq!(occupied.status.code(), Some(2), "{refused}");
+        assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+        assert_eq!(fs::read_to_string(stand.calls()).unwrap(), calls);
+        assert_eq!(stand.read("1Cv8.1CD"), "database image");
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn a_dt_restore_refuses_ambiguous_or_redirected_addresses_before_the_platform() {
     let stand = Stand::without_source_sets_at("Новая ИБ");
     let input = stand.root.path().join("test.dt");
     let local = stand.root.path().join("v8project.local.yaml");
     fs::write(&input, b"database image").unwrap();
 
-    for connection in [
+    let invalid_addresses = [
         r#"File="Новая ИБ";File=other"#,
         r#"File="Новая ИБ";Srvr=other;Ref=work"#,
+        r#"File="Новая;ИБ";fIlE=other;Locale=ru"#,
+        r#"File="Новая;ИБ";Srvr=other;Ref=work"#,
         r#"/F "Новая ИБ" /F other"#,
         r#"/F "Новая ИБ" /P /F other"#,
         r#"/F "Новая ИБ" /RestoreIB other.dt"#,
@@ -582,7 +644,16 @@ fn a_dt_restore_refuses_ambiguous_or_redirected_addresses_before_the_platform() 
         r#"/F "Новая ИБ" /Psecret"#,
         r#"/F "Новая ИБ" /UCcode"#,
         r#"/F "Новая ИБ" /P " /Out""#,
-    ] {
+    ];
+    let invalid_config = [
+        r#"File="Новая;ИБ;Locale=ru"#,
+        r#"File="Новая;ИБ"tail;Locale=ru"#,
+    ];
+    for (connection, provider_dispatched) in invalid_addresses
+        .into_iter()
+        .map(|address| (address, Some(false)))
+        .chain(invalid_config.into_iter().map(|address| (address, None)))
+    {
         fs::write(
             &local,
             format!("infobases:\n  origin:\n    connection: '{connection}'\n"),
@@ -598,7 +669,11 @@ fn a_dt_restore_refuses_ambiguous_or_redirected_addresses_before_the_platform() 
             let json = envelope(&output);
             assert_eq!(output.status.code(), Some(2), "{connection}: {json}");
             assert_eq!(json["error"]["code"], "invalid_argument", "{json}");
-            assert_eq!(json["data"]["provider_dispatched"], false, "{json}");
+            assert_eq!(
+                json["data"]["provider_dispatched"].as_bool(),
+                provider_dispatched,
+                "{json}"
+            );
             assert!(!stand.calls().exists(), "{connection}");
             assert!(!stand.base.exists(), "{connection}");
             assert!(!stand.owner_marker().exists(), "{connection}");
