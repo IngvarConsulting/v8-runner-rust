@@ -10,6 +10,8 @@
 use std::ops::Range;
 use std::path::Path;
 
+use super::connection::{closing_quote_start, declared_parts};
+
 /// Значение, которое встаёт на место секрета.
 const MASKED_VALUE: &str = "***";
 
@@ -275,12 +277,21 @@ fn segment_ranges(arg: &str, hidden: Hidden) -> Vec<Range<usize>> {
     for segment in found {
         if let Some(separator) = segment.find('=') {
             if is_hidden_segment_key(segment[..separator].trim(), hidden) {
+                let start = offset + separator + 1;
                 let end = if balanced {
-                    offset + segment.len()
+                    let value = arg[start..].trim_start();
+                    let segment_end = offset + segment.len();
+                    if value.starts_with('\'') {
+                        // The fallback split for prose may stop inside a literal.
+                        let value_start = arg.len() - value.len();
+                        segment_end.max(value_start + quoted_value_len(value, "'"))
+                    } else {
+                        segment_end
+                    }
                 } else {
                     arg.len()
                 };
-                ranges.push(offset + separator + 1..end);
+                ranges.push(start..end);
                 if !balanced {
                     break;
                 }
@@ -298,6 +309,10 @@ fn segment_ranges(arg: &str, hidden: Hidden) -> Vec<Range<usize>> {
 /// значением, — поэтому такой аргумент разбирается так, будто кавычек в нём нет, и
 /// вызывающий узнаёт об этом вторым значением.
 fn segments(value: &str) -> (Vec<&str>, bool) {
+    if let Some(parts) = declared_parts(value) {
+        return (parts, true);
+    }
+    // Arbitrary process output and malformed arguments still need masking.
     let quoted = split(value, true);
     if quoted
         .iter()
@@ -626,34 +641,24 @@ fn hidden_key_ranges(value: &str, hidden: Hidden) -> Vec<Range<usize>> {
 /// одинарных — это кавычка, а не конец. Незакрытая кавычка тянет значение до конца:
 /// где кончается пароль, неизвестно, и хвост — всё ещё его часть.
 fn hidden_value_len(rest: &str) -> usize {
-    if rest.starts_with("\"\"") {
-        quoted_value_len(rest, "\"\"")
-    } else if rest.starts_with('"') {
-        quoted_value_len(rest, "\"")
+    let value = rest.trim_start_matches([' ', '\t']);
+    let leading = rest.len() - value.len();
+    let len = if value.starts_with("\"\"") {
+        quoted_value_len(value, "\"\"")
+    } else if value.starts_with('"') {
+        quoted_value_len(value, "\"")
+    } else if value.starts_with('\'') {
+        quoted_value_len(value, "'")
     } else {
-        rest.find(';').unwrap_or(rest.len())
-    }
+        value.find(';').unwrap_or(value.len())
+    };
+    leading + len
 }
 
 /// Длина значения, открытого кавычкой `quote`, вместе с закрывающей: `quote`, за которой
 /// идёт ещё одна `quote`, — экранированная кавычка внутри значения.
 fn quoted_value_len(rest: &str, quote: &str) -> usize {
     closing_quote_start(&rest[quote.len()..], quote).map_or(rest.len(), |end| end + 2 * quote.len())
-}
-
-/// Закрывающая кавычка в тексте после открывающей. Удвоенная входит в значение.
-fn closing_quote_start(rest: &str, quote: &str) -> Option<usize> {
-    let mut cursor = 0;
-    while let Some(found) = rest[cursor..].find(quote) {
-        let at = cursor + found;
-        let after = at + quote.len();
-        if rest[after..].starts_with(quote) {
-            cursor = after + quote.len();
-        } else {
-            return Some(at);
-        }
-    }
-    None
 }
 
 /// Ближайший скрываемый ключ строки соединения после `from`: смещение ключа и смещение
@@ -949,6 +954,23 @@ mod tests {
             assert!(!shown.contains(hidden), "{hidden} in {shown}");
         }
         assert!(shown.ends_with("SPwd=***"), "{shown}");
+    }
+
+    #[test]
+    fn masks_a_single_quoted_password_after_a_quoted_file_path() {
+        let address = "File='db;copy';Pwd='secret;tail';Locale=ru;";
+        assert_eq!(
+            mask_connection_string(address),
+            "File='db;copy';Pwd=***;Locale=ru;"
+        );
+        assert_eq!(
+            super::mask_text(&format!("Invalid address;{address}\nprovider detail"), &[]),
+            "Invalid address;File='db;copy';Pwd=***;Locale=ru;\nprovider detail"
+        );
+        assert_eq!(
+            super::mask_text("Invalid address Pwd= 'secret;tail';Locale=ru", &[]),
+            "Invalid address Pwd=***;Locale=ru"
+        );
     }
 
     #[test]

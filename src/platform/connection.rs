@@ -1,8 +1,11 @@
+use std::borrow::Cow;
+
 /// Parsed V8 connection and optional authentication parameters.
 #[derive(Debug, Clone)]
 pub struct V8Connection {
     raw: String,
     connection_args: Vec<String>,
+    declared_file_path: Option<String>,
     /// The server address denotes a standalone server's direct gate.
     pub(crate) direct_gate: bool,
     /// Optional username added as `/N <value>`.
@@ -21,6 +24,7 @@ impl V8Connection {
         Self {
             raw: format!("/F {path}"),
             connection_args: file_args(path),
+            declared_file_path: None,
             direct_gate: false,
             user: None,
             password: None,
@@ -30,7 +34,8 @@ impl V8Connection {
     /// Build a reusable connection model from a raw connection string.
     pub fn from_connection_string(raw: &str) -> Self {
         let trimmed = raw.trim();
-        let connection_args = if trimmed.starts_with('/') || trimmed.starts_with('-') {
+        let raw_arguments = trimmed.starts_with(['/', '-']);
+        let connection_args = if raw_arguments {
             split_arg_string(trimmed)
         } else if let Some(address) =
             declared_server_address(trimmed).and_then(|address| address.sole_s_argument())
@@ -43,9 +48,18 @@ impl V8Connection {
             vec!["/IBConnectionString".to_owned(), trimmed.to_owned()]
         };
 
+        let declared_file_path = if raw_arguments {
+            None
+        } else {
+            declared_parameters(trimmed)
+                .and_then(|parameters| parameters.into_iter().find(|(key, _)| key == "file"))
+                .map(|(_, value)| declared_file_value(value).into_owned())
+        };
+
         Self {
             raw: trimmed.to_owned(),
             connection_args,
+            declared_file_path,
             direct_gate: false,
             user: None,
             password: None,
@@ -61,9 +75,9 @@ impl V8Connection {
         let [(name, value)] = parameters.as_slice() else {
             return;
         };
-        let path = unquote_connection_value(value);
+        let path = declared_file_value(value);
         if name == "file" && path.chars().any(char::is_whitespace) {
-            self.connection_args = file_args(path.to_owned());
+            self.connection_args = file_args(path.into_owned());
         }
     }
 
@@ -80,7 +94,11 @@ impl V8Connection {
         let mut options = Vec::new();
         let mut sensitive_values = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for part in declared_parts(&self.raw) {
+        for part in declared_parts(&self.raw)?
+            .into_iter()
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
             let (key, value) = declared_parameter(part)?;
             if !is_unambiguous_dt_value(value, key.as_str()) || !seen.insert(key.clone()) {
                 return None;
@@ -136,23 +154,20 @@ impl V8Connection {
         self.connection_args.clone()
     }
 
-    /// Return the file-based infobase path when connection string contains `File=...`.
+    /// Return the file path without connection-string delimiters.
     pub fn file_path(&self) -> Option<&str> {
         if self.raw.starts_with('/') || self.raw.starts_with('-') {
             return file_path_from_args(&self.connection_args);
         }
 
-        declared_parameters(&self.raw)?
-            .into_iter()
-            .find(|(key, _)| key == "file")
-            .map(|(_, value)| value)
+        self.declared_file_path.as_deref()
     }
 
     /// Каталог файловой базы: относительный путь — от каталога проекта, путь через
     /// символическую ссылку — к тому же каталогу, что и прямой. `None` у серверной базы.
     pub fn file_infobase_dir(&self, base_path: &std::path::Path) -> Option<std::path::PathBuf> {
         use crate::support::path::{nearest_existing_canonical_path, resolve_from};
-        let path = std::path::Path::new(unquote_connection_value(self.file_path()?));
+        let path = std::path::Path::new(self.file_path()?);
         let absolute = resolve_from(base_path, path);
         Some(nearest_existing_canonical_path(&absolute).unwrap_or(absolute))
     }
@@ -214,7 +229,7 @@ impl V8Connection {
         }
         if file {
             self.file_path()
-                .is_some_and(|value| !unquote_connection_value(value).trim().is_empty())
+                .is_some_and(|value| !value.trim().is_empty())
         } else {
             self.cluster_address().is_some() && self.cluster_hosts().len() == 1
         }
@@ -423,17 +438,18 @@ impl<'a> DtRestoreAddress<'a> {
                 Some(V8Connection::for_file(path))
             }
             DtRestoreAddressForm::Declared(options) => {
-                if path_text.contains([';', '"']) {
+                if path_text.contains('"') {
                     return None;
                 }
                 let tail = options.join(";");
                 let spaced = path_text.chars().any(char::is_whitespace);
-                let raw = if spaced {
-                    format!(r#"File="{path_text}";{tail}"#)
+                let file = if spaced {
+                    format!(r#"File="{path_text}""#)
                 } else {
-                    format!("File={path_text};{tail}")
+                    connection_segment("File", path_text)
                 };
-                let mut connection = V8Connection::from_connection_string(&raw);
+                let mut connection =
+                    V8Connection::from_connection_string(&format!("{file};{tail}"));
                 if spaced {
                     // Windows Designer did not reliably read spaced File= by itself (#832).
                     // The documented later /F overrides File with the very same stage path.
@@ -511,6 +527,11 @@ fn is_glued_dt_switch(name: &str) -> bool {
 
 #[cfg(windows)]
 fn is_unambiguous_dt_value(value: &str, key: &str) -> bool {
+    // Only the path gains the quoted-separator form. The remaining options
+    // keep their admitted spelling for this staged write.
+    if key != "file" && value.contains(';') {
+        return false;
+    }
     match value.as_bytes().first().copied() {
         Some(quote @ (b'\'' | b'"')) => {
             let inner = unquote_connection_value(value);
@@ -554,7 +575,7 @@ pub fn control_character(raw: &str) -> Option<char> {
 
 /// Часть `ключ=значение` строки подключения. Значение с `;`, кавычкой или пробелом по
 /// краям берётся в двойные кавычки, внутренняя кавычка удваивается; остальное идёт как есть.
-fn connection_segment(key: &str, value: &str) -> String {
+pub(crate) fn connection_segment(key: &str, value: &str) -> String {
     let needs_quotes = value.contains([';', '"']) || value.trim() != value;
     if needs_quotes {
         format!("{key}=\"{}\"", value.replace('"', "\"\""))
@@ -643,17 +664,64 @@ fn declared_server_address(raw: &str) -> Option<DeclaredServerAddress> {
 
 /// Параметры объявленной формы строки подключения — `ключ=значение` через `;`: ключ
 /// строчными и без пробелов вокруг, значение без пробелов по краям, пустые части
-/// (завершающая `;`) пропущены. `None` — часть без `=`: такую строку платформа не разберёт.
+/// (завершающая `;`) пропущены. Неполные параметры и незакрытые кавычки дают `None`.
 /// Один разбор на все вопросы к строке, чтобы `File = …` не читался одним местом как
 /// файловый адрес, а другим — как серверный.
 pub fn declared_parameters(raw: &str) -> Option<Vec<(String, &str)>> {
-    declared_parts(raw).map(declared_parameter).collect()
+    declared_parts(raw)?
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .map(declared_parameter)
+        .collect()
 }
 
-fn declared_parts(raw: &str) -> impl Iterator<Item = &str> {
-    raw.split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
+/// Preserve each spelling and split only outside a quoted value.
+pub(crate) fn declared_parts(mut rest: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    loop {
+        let end = declared_part_end(rest)?;
+        parts.push(&rest[..end]);
+        if end == rest.len() {
+            return Some(parts);
+        }
+        rest = &rest[end + 1..];
+    }
+}
+
+fn declared_part_end(raw: &str) -> Option<usize> {
+    let key_end = raw.find(['=', ';']).unwrap_or(raw.len());
+    let (key, rest) = raw.split_at(key_end);
+    let key = key.trim();
+    let Some(value) = rest.strip_prefix('=') else {
+        return key.is_empty().then_some(key_end);
+    };
+    if key.is_empty() || key.contains(['"', '\'']) {
+        return None;
+    }
+    let value = value.trim_start();
+    let Some(quote) = value.get(..1).filter(|first| matches!(*first, "\"" | "'")) else {
+        let end = value.find(';').unwrap_or(value.len());
+        return Some(raw.len() - value.len() + end);
+    };
+    let inner = &value[quote.len()..];
+    let close = closing_quote_start(inner, quote)?;
+    let tail = inner[close + quote.len()..].trim_start();
+    (tail.is_empty() || tail.starts_with(';')).then_some(raw.len() - tail.len())
+}
+
+/// Find the closing delimiter after the opening one. A doubled delimiter is part of the value.
+pub(crate) fn closing_quote_start(rest: &str, quote: &str) -> Option<usize> {
+    let mut cursor = 0;
+    while let Some(found) = rest[cursor..].find(quote) {
+        let at = cursor + found;
+        let after = at + quote.len();
+        if rest[after..].starts_with(quote) {
+            cursor = after + quote.len();
+        } else {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// Одна часть объявленной формы: ключ строчными без пробелов, значение без пробелов
@@ -676,6 +744,20 @@ pub fn unquote_connection_value(value: &str) -> &str {
             .unwrap_or(value);
     };
     inner
+}
+
+/// A declared File value becomes an OS path, with doubled delimiters decoded.
+pub(crate) fn declared_file_value(value: &str) -> Cow<'_, str> {
+    let path = unquote_connection_value(value);
+    if path.len() == value.len() {
+        return Cow::Borrowed(path);
+    }
+    let doubled = if value.starts_with('"') { "\"\"" } else { "''" };
+    if path.contains(doubled) {
+        Cow::Owned(path.replace(doubled, &doubled[..1]))
+    } else {
+        Cow::Borrowed(path)
+    }
 }
 
 fn file_args(path: String) -> Vec<String> {
@@ -893,6 +975,22 @@ mod tests {
         let connection = V8Connection::from_connection_string("Srvr=demo;File=/tmp/ib;Ref=test");
 
         assert_eq!(connection.file_path(), Some("/tmp/ib"));
+    }
+
+    #[test]
+    fn a_quoted_file_parameter_exposes_its_path_without_changing_the_native_address() {
+        for raw in [
+            r#"File="папка;часть\База";Locale=ru;"#,
+            r"Locale=ru;File='папка;часть\База'",
+        ] {
+            let connection = V8Connection::from_connection_string(raw);
+            assert_eq!(connection.file_path(), Some(r"папка;часть\База"));
+            assert_eq!(connection.args(), ["/IBConnectionString", raw]);
+            assert_eq!(
+                connection.create_infobase_arg().as_deref(),
+                Some(r"File='папка;часть\База'")
+            );
+        }
     }
 
     #[test]

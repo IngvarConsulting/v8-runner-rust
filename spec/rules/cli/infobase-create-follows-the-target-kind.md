@@ -22,6 +22,7 @@ check:
   - tests/cli_infobase_recreate.rs::a_dt_creates_a_file_base_without_source_sets
   - tests/cli_infobase_recreate.rs::creating_from_dt_passes_a_spaced_file_target_as_one_platform_path
   - tests/cli_infobase_recreate.rs::a_dt_restore_replaces_only_the_file_address_and_preserves_platform_options
+  - tests/cli_infobase_recreate.rs::a_dt_restore_accepts_quoted_file_addresses_with_semicolons
   - tests/cli_infobase_recreate.rs::a_dt_restore_refuses_ambiguous_or_redirected_addresses_before_the_platform
   - tests/cli_infobase_recreate.rs::a_dt_restore_with_safe_raw_options_uses_only_its_own_license_log_and_masks_credentials
   - tests/cli_infobase_recreate.rs::a_failed_dt_restore_can_be_retried_at_the_same_target_without_publishing_partial_files
@@ -82,6 +83,7 @@ check:
 в приватном промежуточном каталоге на томе цели. Раннер заменяет ровно один файловый путь
 в `File=…` или `/F <путь>`, сохраняя известные параметры платформы (например,
 `Locale`, `DBFormat` и `DBPageSize` в строке, `/L` и `/VL` в аргументах).
+В `File="папка;часть"` точка с запятой внутри кавычек входит в путь.
 Неоднозначные адреса, неизвестные ключи, дополнительные операции и подмена `/Out`
 получают отказ до запуска Конфигуратора.
 Публикация начинается после успешного

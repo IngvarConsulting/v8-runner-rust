@@ -40,11 +40,11 @@ fn main() {
     if let Some(image) = value_after("/RestoreIB") {
         let path = value_after("/F")
             .or_else(|| {
-                value_after("/IBConnectionString")?
-                    .strip_prefix("File=")?
-                    .split(';')
-                    .next()
-                    .map(|path| path.trim_matches(['\'', '"']))
+                let value = value_after("/IBConnectionString")?.strip_prefix("File=")?;
+                if let Some(quoted) = value.strip_prefix('"') {
+                    return quoted.split_once('"').map(|(path, _)| path);
+                }
+                value.split(';').next()
             })
             .expect("a file restore target");
         let dir = PathBuf::from(path);

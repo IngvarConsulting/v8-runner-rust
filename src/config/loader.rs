@@ -2008,9 +2008,14 @@ fn mapping_contains_key(mapping: &serde_yaml::Mapping, key: &str) -> bool {
 }
 
 fn normalize_connection_string(connection: &str, config_dir: &Path) -> String {
+    use crate::platform::connection::{
+        connection_segment, control_character, declared_file_value, declared_parameter,
+        declared_parts,
+    };
+
     // Строку с управляющим символом разбор не трогает: обрезка частей убрала бы его с края
     // строки, а отказ ему даёт проверка формы (#638).
-    if crate::platform::connection::control_character(connection).is_some() {
+    if control_character(connection).is_some() {
         return connection.to_owned();
     }
     let trimmed = connection.trim();
@@ -2018,19 +2023,30 @@ fn normalize_connection_string(connection: &str, config_dir: &Path) -> String {
         return normalize_raw_connection_args(trimmed, config_dir);
     }
 
+    let Some(parts) = declared_parts(connection) else {
+        return connection.to_owned();
+    };
     let mut changed = false;
-    let parts: Vec<_> = connection
-        .split(';')
+    let parts: Vec<_> = parts
+        .into_iter()
         .map(|part| {
-            let part = part.trim();
-            match crate::platform::connection::declared_parameter(part) {
-                Some((key, value)) if key == "file" => {
-                    let normalized = normalize_connection_file_path(value, config_dir);
-                    changed |= normalized != value;
-                    format!("File={normalized}")
-                }
-                _ => part.to_owned(),
+            let Some((key, value)) = declared_parameter(part) else {
+                return part.to_owned();
+            };
+            if key != "file" {
+                return part.to_owned();
             }
+            let path = declared_file_value(value);
+            if path.trim().is_empty() {
+                return part.to_owned();
+            }
+            let normalized = normalize_connection_file_path(&path, config_dir);
+            let file = connection_segment("File", &normalized);
+            if file.strip_prefix("File=") == Some(value) {
+                return part.to_owned();
+            }
+            changed = true;
+            file
         })
         .collect();
 
@@ -2042,12 +2058,15 @@ fn normalize_connection_string(connection: &str, config_dir: &Path) -> String {
 }
 
 fn normalize_raw_connection_args(connection: &str, config_dir: &Path) -> String {
+    use crate::platform::connection::unquote_connection_value;
+
     let mut args = crate::platform::connection::split_arg_string(connection);
     let mut changed = false;
     let mut index = 0;
     while index + 1 < args.len() {
         if args[index].eq_ignore_ascii_case("/f") || args[index].eq_ignore_ascii_case("-f") {
-            let normalized = normalize_connection_file_path(&args[index + 1], config_dir);
+            let path = unquote_connection_value(args[index + 1].trim());
+            let normalized = normalize_connection_file_path(path, config_dir);
             changed |= normalized != args[index + 1];
             args[index + 1] = normalized;
             index += 2;
@@ -2064,25 +2083,9 @@ fn normalize_raw_connection_args(connection: &str, config_dir: &Path) -> String 
 }
 
 fn normalize_connection_file_path(path: &str, config_dir: &Path) -> String {
-    let path = path.trim();
-    let path = strip_matching_quotes(path).unwrap_or(path);
     resolve_from(config_dir, Path::new(path))
         .display()
         .to_string()
-}
-
-fn strip_matching_quotes(value: &str) -> Option<&str> {
-    if value.len() < 2 {
-        return None;
-    }
-
-    let quote = value.as_bytes()[0];
-    let last = *value.as_bytes().last()?;
-    if (quote == b'\'' || quote == b'"') && quote == last {
-        Some(&value[1..value.len() - 1])
-    } else {
-        None
-    }
 }
 
 fn join_arg_string(args: &[String]) -> String {
@@ -3297,6 +3300,32 @@ source-set:
             assert_eq!(
                 runtime.snapshot_identity(&config.base_path),
                 absolute.snapshot_identity(&config.base_path)
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_path_keeps_its_semicolons_when_resolved_from_yaml() {
+        let root = tempdir().expect("tempdir");
+        let project = root.path().join("project;copy");
+        for (connection, name) in [
+            ("File=db;Locale=ru;", "db"),
+            (r#"File="db;copy";Locale=ru;"#, "db;copy"),
+            (r#"File='db";copy';Locale=ru;"#, r#"db";copy"#),
+        ] {
+            let expected = project.join(name);
+            let normalized = super::normalize_connection_string(connection, &project);
+            assert_eq!(
+                normalized,
+                format!(
+                    r#"File="{}";Locale=ru;"#,
+                    expected.to_string_lossy().replace('"', "\"\"")
+                )
+            );
+            assert_eq!(
+                crate::platform::connection::V8Connection::from_connection_string(&normalized)
+                    .file_path(),
+                expected.to_str()
             );
         }
     }
