@@ -11,8 +11,8 @@ use crate::change_detection::source_sets::SourceSetsService;
 use crate::config::model::AppConfig;
 use crate::domain::capability::{Operation, Provider, ProviderReceipt, TargetKind};
 use crate::domain::infobase_export::RestoreTargetMode;
-use crate::domain::init::InitResult;
-use crate::platform::designer::DesignerDsl;
+use crate::domain::init::{CreatePlatformCause, InitResult};
+use crate::platform::designer::{restore_creation_platform_cause, DesignerDsl};
 use crate::platform::locator::UtilityType;
 use crate::platform::result::PlatformCommandResult;
 use crate::platform::utilities::PlatformUtilities;
@@ -155,11 +155,20 @@ impl FileCreation {
     ) -> UseCaseResult<InitResult> {
         let started = Instant::now();
         let mut receipt = None;
+        let mut platform_cause = None;
         let step = self
-            .run(context, config, dry_run, started, &mut receipt)
+            .run(
+                context,
+                config,
+                dry_run,
+                started,
+                &mut receipt,
+                &mut platform_cause,
+            )
             .unwrap_or_else(|error| StepOutcome::failed("infobase", "create", started, error));
         let mut result = init_result(started, vec![step.step], step.error.is_none());
         result.provider = receipt;
+        result.platform_cause = platform_cause;
         match step.error {
             Some(error) => Err(InitExecutionFailure::with_payload(error, result)),
             None => Ok(result),
@@ -173,6 +182,7 @@ impl FileCreation {
         dry_run: bool,
         started: Instant,
         receipt: &mut Option<ProviderReceipt>,
+        platform_cause: &mut Option<CreatePlatformCause>,
     ) -> Result<StepOutcome, AppError> {
         // The CLI holds the workspace, memory and file-base locks here during execution.
         self.require_absent_target()?;
@@ -229,6 +239,15 @@ impl FileCreation {
                 &marker,
                 deferrals,
             )?;
+            if matches!(
+                (&self.seed, selected.provider),
+                (Seed::Dt(_), Provider::Designer)
+            ) {
+                *platform_cause = restore_creation_platform_cause(&result, &config.v8_connection());
+            }
+            if !matches!(self.seed, Seed::Empty) {
+                ensure_created(&result, &marker, &infobase_secrets(config))?;
+            }
             if !marker.is_file() {
                 return Err(missing_infobase_marker_error(
                     "infobase creation did not produce marker file",
@@ -345,7 +364,6 @@ impl FileCreation {
             }
         };
         deferrals.note_result(INFOBASE_CREATE, &result);
-        ensure_created(&result, marker, &infobase_secrets(config))?;
         Ok(result)
     }
 }

@@ -1,5 +1,12 @@
 {
   "$defs": {
+    "CreatePlatformCause": {
+      "description": "Машинная причина уже установленного сбоя платформы.",
+      "enum": [
+        "platform_license_unavailable"
+      ],
+      "type": "string"
+    },
     "InitSource": {
       "additionalProperties": false,
       "description": "База-источник копии и снимок, из которого создана новая база.",
@@ -465,6 +472,17 @@
     },
     "ok": {
       "type": "boolean"
+    },
+    "platform_cause": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CreatePlatformCause"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Подтверждённая причина отказа Конфигуратора при создании файловой ИБ из DT."
     },
     "provider": {
       "anyOf": [

@@ -480,6 +480,7 @@ fn init_result(started: Instant, steps: Vec<InitStep>, ok: bool) -> InitResult {
         provider: None,
         ok,
         provider_dispatched: false,
+        platform_cause: None,
         steps,
         source: None,
         removed: None,

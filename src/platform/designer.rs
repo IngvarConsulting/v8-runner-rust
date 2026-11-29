@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::domain::init::CreatePlatformCause;
 use crate::domain::syntax::SyntaxCheckStatus;
 use crate::platform::connection::{ClusterInfobaseCreation, V8Connection};
 use crate::platform::process::{
@@ -809,6 +810,24 @@ impl<'a> DesignerDsl<'a> {
             platform_log_read_error,
         })
     }
+}
+
+/// Match the complete /Out of the failed RestoreIB before its evidence becomes diagnostic prose.
+pub(crate) fn restore_creation_platform_cause(
+    result: &PlatformCommandResult,
+    connection: &V8Connection,
+) -> Option<CreatePlatformCause> {
+    const LICENSE_UNAVAILABLE: &str = "Не найдена лицензия. Не обнаружен ключ защиты программы или полученная программная лицензия!";
+    if !result.process.outcome().is_err_and(|code| code.get() == 1) {
+        return None;
+    }
+    // Raw arguments that can supply another operation or /Out do not establish provenance.
+    if connection.file_path().is_none() || connection.infobase_args().len() != 2 {
+        return None;
+    }
+    let log = result.platform_log.as_deref()?;
+    let log = log.strip_prefix('\u{feff}').unwrap_or(log).trim();
+    (log == LICENSE_UNAVAILABLE).then_some(CreatePlatformCause::PlatformLicenseUnavailable)
 }
 
 #[cfg(test)]

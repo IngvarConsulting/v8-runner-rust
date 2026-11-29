@@ -15,6 +15,9 @@ pub struct InitResult {
     ///
     /// Always present, so an absent field never has to be read as "no work was given".
     pub provider_dispatched: bool,
+    /// Подтверждённая причина отказа Конфигуратора при создании файловой ИБ из DT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_cause: Option<CreatePlatformCause>,
     pub steps: Vec<InitStep>,
     /// Источник копии у `infobase create --from`: база, с которой снят образ, и путь снимка.
     /// Без `--from` поля нет.
@@ -25,6 +28,13 @@ pub struct InitResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<Vec<RemovedEntry>>,
     pub duration_ms: u64,
+}
+
+/// Машинная причина уже установленного сбоя платформы.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CreatePlatformCause {
+    PlatformLicenseUnavailable,
 }
 
 /// Одна часть старой базы у `infobase create --recreate`.

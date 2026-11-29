@@ -103,6 +103,12 @@ const INFOBASE_CHECK_OUT_SIGNATURES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Measured signature in the fresh /Out of an unsuccessful creation from DT.
+const FILE_DT_CREATE_OUT_SIGNATURES: &[(&str, &str)] = &[(
+    "src/platform/designer.rs",
+    "Не найдена лицензия. Не обнаружен ключ защиты программы или полученная программная лицензия!",
+)];
+
 /// Prose that labels text the runner passes through, and never decides what it does.
 ///
 /// The distinction is DEC.2026-09-12.A-LABEL-MAY-ONLY-MAKE-A-VERDICT-STRICTER's, and it is narrow. A label is admitted only where all three
@@ -430,6 +436,7 @@ fn tool_prose_never_decides_and_the_declared_debt_only_shrinks() {
         .iter()
         .chain(IBCMD_SESSION_INPUT_MARKERS)
         .chain(INFOBASE_CHECK_OUT_SIGNATURES)
+        .chain(FILE_DT_CREATE_OUT_SIGNATURES)
         .map(|(file, literal)| ((*file).to_owned(), (*literal).to_owned()))
         .collect::<BTreeSet<_>>();
 

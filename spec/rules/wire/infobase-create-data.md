@@ -1,11 +1,12 @@
 ---
 id: CTR.WIRE.INFOBASE-CREATE-DATA
-version: 6
+version: 7
 artifact: docs/schemas/command-data/infobase-create.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/cli_init.rs::init_dry_run_plans_the_infobase_without_creating_it
+  - tests/cli_infobase_recreate.rs::creating_from_dt_reports_only_an_exact_current_designer_license_failure
   - tests/cli_infobase_copy.rs::debugging_on_a_copy_of_the_base_leaves_the_neighbour_untouched
   - tests/cli_infobase_copy.rs::a_preview_names_the_snapshot_and_a_wrong_source_is_refused
   - tests/cli_infobase_recreate.rs::a_recreated_file_base_is_new_and_keeps_a_foreign_file
@@ -23,6 +24,14 @@ check:
 Под превью шаг, который был бы выполнен, отвечает `status: planned`, а `provider_dispatched` —
 `false`: план построен, платформа найдена, но ничего не создано. Что значит признак, говорит
 [общее правило](provider-dispatched-says-whether-an-executor-got-work.md).
+
+**Что изменила версия 7.** При создании новой файловой ИБ командой `infobase create --input <файл.dt>`
+код отказа остаётся `platform_failure`. Необязательное `data.platform_cause: "platform_license_unavailable"`
+появляется при коде 1 у Конфигуратора и точной записи об отсутствии лицензии в свежем
+`/Out` именно этого `/RestoreIB`. Поле не меняет код выхода раннера, квитанцию запуска
+и наблюдение о частично созданной ИБ. Если в адресе есть дополнительные аргументы командной
+строки, журнал отсутствует, неполон или неоднозначен, поля нет. Текст и реквизиты в это поле
+не попадают. [Граница распознавания](../platform/prose-debt-only-shrinks.md).
 
 У `infobase create --from` форма называет источник копии — поле `source`: имя базы-источника
 в местном слое (`infobase`) и абсолютный путь образа DT под `workPath` (`snapshot`); под
