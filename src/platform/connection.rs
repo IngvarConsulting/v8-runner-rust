@@ -67,6 +67,16 @@ impl V8Connection {
         }
     }
 
+    /// Whether the file address can be replaced without discarding provider options.
+    #[cfg(windows)]
+    pub(crate) fn is_plain_file_address(&self) -> bool {
+        if let Some(parameters) = declared_parameters(&self.raw) {
+            return matches!(parameters.as_slice(), [(key, _)] if key == "file");
+        }
+        matches!(self.connection_args.as_slice(), [switch, _]
+            if switch.eq_ignore_ascii_case("/F") || switch.eq_ignore_ascii_case("-F"))
+    }
+
     /// Build CLI arguments for a V8 utility launch.
     pub fn args(&self) -> Vec<String> {
         let mut args = self.connection_args.clone();

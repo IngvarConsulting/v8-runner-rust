@@ -14,6 +14,12 @@ impl PrivateTempDir {
         self.path.as_deref().expect("private temp dir is open")
     }
 
+    /// Keep staging data when a platform process may still be using it.
+    #[cfg(windows)]
+    pub(crate) fn leave(mut self) -> PathBuf {
+        self.path.take().expect("private temp dir is open")
+    }
+
     /// Report cleanup failures instead of silently leaving a full CFE behind.
     pub fn close(self) -> std::io::Result<()> {
         self.close_waiting_for_windows_sharing(Duration::ZERO)
@@ -92,7 +98,10 @@ pub fn private_temp_dir(work_path: &Path, prefix: &str) -> std::io::Result<Priva
 }
 
 #[cfg(windows)]
-fn windows_private_temp_dir(root: &Path, prefix: &str) -> std::io::Result<PrivateTempDir> {
+pub(crate) fn windows_private_temp_dir(
+    root: &Path,
+    prefix: &str,
+) -> std::io::Result<PrivateTempDir> {
     for _ in 0..8 {
         let path = root.join(format!("{prefix}{}", uuid::Uuid::new_v4()));
         match create_private_dir(&path) {

@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[cfg(windows)]
+mod windows_dt;
+
 use super::{
     create_file_infobase, create_from_dt_plan, designer_log_file, ensure_created,
     existing_file_infobase, infobase_marker_path, infobase_secrets, init_result,
@@ -205,6 +208,15 @@ impl FileCreation {
         )?;
         skipped.extend(selected.receipt.skipped.iter().cloned());
         *receipt = Some(selected.receipt.clone().with_skipped(skipped));
+        let staged_dt = cfg!(windows)
+            && matches!(
+                (&self.seed, selected.provider),
+                (Seed::Dt(_), Provider::Designer)
+            );
+        #[cfg(windows)]
+        if staged_dt {
+            windows_dt::validate_address(config)?;
+        }
         let contents = match &self.seed {
             Seed::Empty => "empty".to_owned(),
             Seed::Cf(path) => format!("with applied configuration from '{}'", path.display()),
@@ -231,30 +243,46 @@ impl FileCreation {
         settle_live_agents(config, INFOBASE_CREATE, LiveAgents::Remove)?;
         let marker = infobase_marker_path(&self.target);
         let (step, deferrals) = collecting_deferrals(|deferrals| {
-            let result = self.create(
-                context,
-                config,
-                &mut utilities,
-                &selected,
-                &marker,
-                deferrals,
-            )?;
-            if matches!(
-                (&self.seed, selected.provider),
-                (Seed::Dt(_), Provider::Designer)
-            ) {
-                *platform_cause = restore_creation_platform_cause(&result, &config.v8_connection());
-            }
-            if !matches!(self.seed, Seed::Empty) {
-                ensure_created(&result, &marker, &infobase_secrets(config))?;
-            }
-            if !marker.is_file() {
-                return Err(missing_infobase_marker_error(
-                    "infobase creation did not produce marker file",
-                    &marker,
-                    &result,
-                ));
-            }
+            let staging_warnings = match (&self.seed, selected.provider) {
+                #[cfg(windows)]
+                (Seed::Dt(input), Provider::Designer) => windows_dt::restore(
+                    context,
+                    config,
+                    &selected,
+                    &self.target,
+                    input,
+                    deferrals,
+                    platform_cause,
+                )?,
+                _ => {
+                    let result = self.create_into_target(
+                        context,
+                        config,
+                        &mut utilities,
+                        &selected,
+                        &marker,
+                        deferrals,
+                    )?;
+                    if matches!(
+                        (&self.seed, selected.provider),
+                        (Seed::Dt(_), Provider::Designer)
+                    ) {
+                        *platform_cause =
+                            restore_creation_platform_cause(&result, &config.v8_connection());
+                    }
+                    if !matches!(self.seed, Seed::Empty) {
+                        ensure_created(&result, &marker, &infobase_secrets(config))?;
+                    }
+                    if !marker.is_file() {
+                        return Err(missing_infobase_marker_error(
+                            "infobase creation did not produce marker file",
+                            &marker,
+                            &result,
+                        ));
+                    }
+                    Vec::new()
+                }
+            };
             let mut warnings = match record_created_file_owner(config) {
                 Ok(warnings) => warnings
                     .into_iter()
@@ -264,6 +292,7 @@ impl FileCreation {
                     "the infobase was created but ownership was not recorded: {error}"
                 )],
             };
+            warnings.extend(staging_warnings);
             let forgotten = forget_base_memory(config);
             if let Some(failure) = forgotten {
                 warnings.push(failure);
@@ -279,7 +308,7 @@ impl FileCreation {
             .with_warnings(&warnings))
         })
         .map_err(|error| {
-            if context.work().given() && marker.exists() {
+            if !staged_dt && context.work().given() && marker.exists() {
                 let details = format!(
                     "the target '{}' contains files from this incomplete creation",
                     self.target.display()
@@ -296,7 +325,7 @@ impl FileCreation {
         Ok(step.with_warnings(&deferrals))
     }
 
-    fn create(
+    fn create_into_target(
         &self,
         context: &ExecutionContext,
         config: &AppConfig,
