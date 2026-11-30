@@ -285,3 +285,81 @@ impl<'m> Spelling<'m> {
             .copied()
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::{GitSource, GitWorktree, ScanScope};
+    use crate::change_detection::scanner;
+    use crate::domain::git_worktree::GitIndexEntry;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn root_service_aliases_are_selected_the_same_way_by_git_and_scan() {
+        let dir = tempdir().expect("fixture");
+        let spellings = [[".GIT", ".BUILD"], [".GiT", ".BuIlD"], [".git", ".build"]];
+        for (index, names) in spellings.into_iter().enumerate() {
+            let root = dir.path().join(index.to_string());
+            fs::create_dir(&root).expect("source root");
+            fs::write(root.join("Configuration.xml"), b"config").expect("descriptor");
+            let mut expected = vec!["Configuration.xml".to_owned()];
+            let mut view = GitWorktree::default();
+            for (name, service) in names.into_iter().zip([".git", ".build"]) {
+                let actual = root.join(name);
+                fs::create_dir(&actual).expect("directory");
+                let lowercase = root.join(service);
+                let keep = !lowercase.exists();
+                if keep {
+                    // The filesystem can hold both physical directories.
+                    fs::create_dir(&lowercase).expect("separate service directory");
+                    fs::write(lowercase.join("excluded"), b"service").expect("service file");
+                }
+                let relative = format!("{name}/sample.bsl");
+                fs::write(root.join(&relative), b"source").expect("fixture file");
+                if keep {
+                    expected.push(relative.clone());
+                }
+                view.index.push(GitIndexEntry {
+                    path: relative,
+                    mode: 0o100644,
+                    oid: "example".to_owned(),
+                    stage: 0,
+                    flagged: false,
+                });
+            }
+            view.index.push(GitIndexEntry {
+                path: "Configuration.xml".to_owned(),
+                mode: 0o100644,
+                oid: "example".to_owned(),
+                stage: 0,
+                flagged: false,
+            });
+            expected.sort_unstable();
+            view.index
+                .sort_unstable_by(|left, right| left.path.cmp(&right.path));
+
+            let scope = ScanScope::ProjectRootPush;
+            let listed = scanner::list_in_scope(&root, &[], &mut || false, scope).expect("scan");
+            let walked: Vec<_> = listed.files.into_iter().map(|file| file.rel_path).collect();
+            assert_eq!(walked, expected, "{names:?}");
+
+            for ignore_case in [false, true] {
+                view.ignore_case = ignore_case;
+                let mut source = GitSource {
+                    view: &view,
+                    root: String::new(),
+                    runner_dirs: Vec::new(),
+                    hash_blobs: &mut |_, _| panic!("clean index entries need no hash"),
+                    record_ignore_check: false,
+                };
+                let observed = source
+                    .observe(&root, scope, &mut || false)
+                    .expect("git listing");
+                let from_git: Vec<_> = observed.into_iter().map(|file| file.rel_path).collect();
+                assert_eq!(
+                    from_git, expected,
+                    "{names:?}, core.ignorecase={ignore_case}"
+                );
+            }
+        }
+    }
+}
