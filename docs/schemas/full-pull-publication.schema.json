@@ -153,6 +153,24 @@
             "owners"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Designer exports in an empty infobase and may substitute configuration reference types.",
+          "properties": {
+            "code": {
+              "const": "external_reference_types_may_change",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -373,7 +391,8 @@
             "invalid_argument",
             "unsupported_value",
             "runtime_failure",
-            "platform_failure"
+            "platform_failure",
+            "target_exists"
           ],
           "type": "string"
         },

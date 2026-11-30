@@ -245,6 +245,9 @@ pub enum ConvertScopeRequest {
     SourceSet {
         name: String,
     },
+    External {
+        path: String,
+    },
     /// Файл пакета `.cf` или `.cfe`, названный на месте набора.
     Package {
         path: String,
@@ -252,20 +255,38 @@ pub enum ConvertScopeRequest {
 }
 
 impl ConvertScopeRequest {
-    /// Охват по аргументам командной строки: позиционное значение с расширением `.cf` или
-    /// `.cfe` (без учёта регистра) — файл пакета, иное — набор; прежний ключ
-    /// `--source-set` всегда называет набор.
-    pub fn from_arguments(positional: Option<&str>, previous_key: Option<&str>) -> Self {
+    /// CF/CFE всегда называют файл. У EPF/ERF точное имя объявленного набора имеет
+    /// приоритет; путь с каталогом однозначно называет файл. `--source-set` всегда выбирает набор.
+    pub fn from_arguments(
+        positional: Option<&str>,
+        previous_key: Option<&str>,
+        declared: &[crate::config::model::SourceSetConfig],
+    ) -> Self {
         match (positional, previous_key) {
             (Some(value), _) if names_a_package_file(value) => Self::Package {
                 path: value.to_owned(),
             },
+            (Some(value), _)
+                if names_an_external_file(value)
+                    && !declared.iter().any(|set| set.name == value) =>
+            {
+                Self::External {
+                    path: value.to_owned(),
+                }
+            }
             (Some(name), _) | (None, Some(name)) => Self::SourceSet {
                 name: name.to_owned(),
             },
             (None, None) => Self::All,
         }
     }
+}
+
+fn names_an_external_file(value: &str) -> bool {
+    std::path::Path::new(value)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("epf") || ext.eq_ignore_ascii_case("erf"))
 }
 
 fn names_a_package_file(value: &str) -> bool {
@@ -897,35 +918,42 @@ mod tests {
     };
     use crate::use_cases::result::UseCaseErrorKind;
 
-    /// Позиционное значение с расширением `.cf` или `.cfe` — файл пакета, иное — набор;
-    /// прежний ключ `--source-set` называет набор при любом имени.
+    /// Расширения файлов распознаются без учёта регистра. Прежний ключ всегда выбирает набор.
     #[test]
-    fn a_cf_or_cfe_argument_names_a_package_file_and_anything_else_a_set() {
+    fn convert_distinguishes_package_files_external_files_and_explicit_set_names() {
         use super::ConvertScopeRequest;
         for file in ["main.cf", "build/ext.CFE", "a.b.cfe"] {
             assert_eq!(
-                ConvertScopeRequest::from_arguments(Some(file), None),
+                ConvertScopeRequest::from_arguments(Some(file), None, &[]),
                 ConvertScopeRequest::Package {
+                    path: file.to_owned()
+                }
+            );
+        }
+        for file in ["tool.EpF", "./report.ERF"] {
+            assert_eq!(
+                ConvertScopeRequest::from_arguments(Some(file), None, &[]),
+                ConvertScopeRequest::External {
                     path: file.to_owned()
                 }
             );
         }
         for set in ["main", "ext-sales", "main.cfg", "cf"] {
             assert_eq!(
-                ConvertScopeRequest::from_arguments(Some(set), None),
+                ConvertScopeRequest::from_arguments(Some(set), None, &[]),
                 ConvertScopeRequest::SourceSet {
                     name: set.to_owned()
                 }
             );
         }
         assert_eq!(
-            ConvertScopeRequest::from_arguments(None, Some("legacy.cf")),
+            ConvertScopeRequest::from_arguments(None, Some("legacy.cf"), &[]),
             ConvertScopeRequest::SourceSet {
                 name: "legacy.cf".to_owned()
             }
         );
         assert_eq!(
-            ConvertScopeRequest::from_arguments(None, None),
+            ConvertScopeRequest::from_arguments(None, None, &[]),
             ConvertScopeRequest::All
         );
     }

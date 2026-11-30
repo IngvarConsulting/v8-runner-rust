@@ -48,6 +48,7 @@ impl From<UseCaseErrorKind> for McpBusinessErrorKind {
             | UseCaseErrorKind::TimedOut => Self::Platform,
             UseCaseErrorKind::Validation
             | UseCaseErrorKind::SourceSetIgnoredByGit
+            | UseCaseErrorKind::TargetExists
             | UseCaseErrorKind::WorkPathOnAnotherVolume => Self::Validation,
             UseCaseErrorKind::Runtime => Self::Runtime,
             UseCaseErrorKind::Platform
@@ -103,6 +104,7 @@ impl McpBusinessError {
             | UseCaseErrorKind::TimedOut => McpErrorCode::PlatformFailure,
             UseCaseErrorKind::Validation
             | UseCaseErrorKind::SourceSetIgnoredByGit
+            | UseCaseErrorKind::TargetExists
             | UseCaseErrorKind::WorkPathOnAnotherVolume => McpErrorCode::InvalidArgument,
             UseCaseErrorKind::Runtime => McpErrorCode::RuntimeFailure,
             // Словарь MCP уже: брошенную команду агента называет текст отказа.

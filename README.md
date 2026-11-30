@@ -96,7 +96,7 @@ Mac на Intel не поддерживается с 0.17.2: соберите и�
 | Состояние | `status`, `diff`, `platforms` | Связь каталога и базы, изменения версий объектов, найденные платформы |
 | Сеансы | `sessions list`, `terminate`, `deny`, `allow` | Сеансы выбранной базы и окно обслуживания в кластере |
 | Проверка | `check`, `test` | Проверка конфигурации, YAxUnit и Vanessa Automation |
-| Файлы и пакеты | `pull`, `download`, `convert`, `upload`, `make` / `artifacts` | Выгружает исходники, собирает, конвертирует и загружает `.cf`, `.cfe`, `.epf`, `.erf` |
+| Файлы и пакеты | `pull`, `download`, `convert`, `upload`, `make` / `artifacts` | Собирает и загружает `.cf`, `.cfe`, `.epf`, `.erf`. Команда `convert` выгружает EPF/ERF в новый каталог XML/BSL через временную базу |
 | Проверка подключения | `infobase check` | Проверяет вход в выбранную базу и сообщает версию клиента 1С |
 | Образ базы | `infobase dump`, `infobase restore` | Сохраняет базу с данными в `.dt` и загружает из него |
 | Стенд | `dbms`, `standalone`, `cluster`, `web`, `agent`, `publish` | PostgreSQL, автономный сервер, кластер и агент Конфигуратора раннера, веб-публикация |

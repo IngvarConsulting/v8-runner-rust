@@ -4126,8 +4126,17 @@ fn execute_convert(
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
-    let request = map_convert_request(args, dry_run);
-    if let Err(error) = convert_sources::preflight_validate(config, &request) {
+    let request = map_convert_request(config, args, dry_run);
+    if matches!(request.scope, ConvertScopeRequest::External { .. }) {
+        use crate::domain::warning::{CodedWarning, Warning};
+        presenter.note_leading_warning(
+            "convert",
+            &Warning::Coded(CodedWarning::external_reference_types_may_change()),
+        );
+    }
+    if let Err(error) =
+        convert_sources::preflight_validate(config, &request, clean_before_execution)
+    {
         return Err(render_pre_dispatch_error(
             presenter,
             CommandName::Convert,
@@ -5040,11 +5049,12 @@ pub(super) fn map_dump_request(
     })
 }
 
-fn map_convert_request(args: &ConvertArgs, dry_run: bool) -> ConvertRequest {
+fn map_convert_request(config: &AppConfig, args: &ConvertArgs, dry_run: bool) -> ConvertRequest {
     ConvertRequest {
         scope: ConvertScopeRequest::from_arguments(
             args.input.as_deref(),
             args.previous_source_set.as_deref(),
+            &config.source_sets,
         ),
         to: args.to,
         output_root: args.output.clone(),
@@ -6516,6 +6526,7 @@ fn render_convert_direction(direction: ConvertDirection) -> &'static str {
         ConvertDirection::DesignerToPackage => "designer-to-package",
         ConvertDirection::EdtToPackage => "edt-to-package",
         ConvertDirection::PackageToDesigner => "package-to-designer",
+        ConvertDirection::ExternalToDesigner => "external-to-designer",
     }
 }
 
@@ -6524,6 +6535,7 @@ fn render_convert_scope(scope: ConvertScope, source_set: Option<&str>) -> String
         (ConvertScope::All, _) => "all source-sets".to_owned(),
         (ConvertScope::Single, Some(source_set)) => format!("source-set {source_set}"),
         (ConvertScope::Single, None) => "single source-set".to_owned(),
+        (ConvertScope::External, _) => "external file".to_owned(),
         (ConvertScope::Package, _) => "package file".to_owned(),
     }
 }

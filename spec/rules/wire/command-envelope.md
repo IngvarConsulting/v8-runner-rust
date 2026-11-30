@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.COMMAND-ENVELOPE
-version: 10
+version: 11
 artifact: docs/schemas/command-envelope.schema.json
 check:
   - tests/contract_envelope.rs::a_successful_command_answers_in_the_pinned_envelope_form
@@ -171,6 +171,8 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 **Что изменила версия 8.** Добавлены коды `infobase_not_found` и `connection_failed` для [проверки подключения](infobase-check-data.md).
 
 **Что изменила версия 9.** `infobase check` различает `credentials_rejected` рода `platform` (выход 4) и `infobase_designer_busy` рода `workspace` (выход 3) на обеих целях по [правилу проверки входа](infobase-check-data.md).
+
+**Что изменила версия 11.** Выгрузка внешнего файла в занятую цель возвращает код `target_exists` рода `validation` и код выхода 2. Предпросмотр, исполнение и отказ после определения внешнего файла содержат предупреждение `external_reference_types_may_change` в `warning_details` и его текст в `warnings`.
 
 **Что изменила версия 10.** `debug-server start` различает недоступный внешний
 адрес и ответ без подтверждения выбранной ИБ. Эти отказы относятся к роду

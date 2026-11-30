@@ -1229,6 +1229,65 @@ pub fn remove_link(link: &Path) -> std::io::Result<()> {
     std::fs::remove_file(link).or_else(|_| std::fs::remove_dir(link))
 }
 
+/// Publishes a prepared directory by a single, same-filesystem rename. An occupied target,
+/// including an empty directory, causes the rename to fail without consuming the stage.
+pub fn publish_new_dir(staging_dir: &Path, target_dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+        let wide_path = |path: &Path| -> std::io::Result<Vec<u16>> {
+            let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+            if units.contains(&0) {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            units.push(0);
+            Ok(units)
+        };
+        let from = wide_path(staging_dir)?;
+        let to = wide_path(target_dir)?;
+        // SAFETY: both buffers remain NUL-terminated and live through the call.
+        // Zero flags request a rename without replacing or copying across volumes.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let from = CString::new(staging_dir.as_os_str().as_bytes())?;
+        let to = CString::new(target_dir.as_os_str().as_bytes())?;
+        #[cfg(target_os = "linux")]
+        // SAFETY: the kernel receives two live C strings and valid directory sentinels.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        // SAFETY: both C strings remain live through the exclusive rename.
+        let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+        if result == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (staging_dir, target_dir);
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
 pub fn replace_dir_atomically(
     staging_dir: &Path,
     target_dir: &Path,
@@ -1717,6 +1776,36 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use tempfile::tempdir;
+
+    #[test]
+    fn new_directory_publication_moves_the_complete_tree_to_the_free_name() {
+        let dir = tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        let target = dir.path().join("published");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("receipt.xml"), b"verified").unwrap();
+
+        super::publish_new_dir(&stage, &target).unwrap();
+        assert!(!stage.try_exists().unwrap());
+        assert_eq!(fs::read(target.join("receipt.xml")).unwrap(), b"verified");
+    }
+
+    #[test]
+    fn new_directory_publication_preserves_a_late_empty_target() {
+        let dir = tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        let target = dir.path().join("published");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("receipt.xml"), b"verified").unwrap();
+        assert!(!target.try_exists().unwrap());
+
+        // A competing publisher claims the name after validation, before the final rename.
+        fs::create_dir(&target).unwrap();
+        let failure = super::publish_new_dir(&stage, &target).unwrap_err();
+        assert_eq!(failure.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(fs::read(stage.join("receipt.xml")).unwrap(), b"verified");
+    }
 
     #[test]
     fn parallel_removal_removes_a_deep_tree_and_tolerates_what_is_not_there() {

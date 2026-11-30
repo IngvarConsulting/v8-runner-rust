@@ -79,6 +79,7 @@ pub enum ErrorCode {
     SourceSetIgnoredByGit,
     /// Каталог набора и `workPath` на разных томах: выгрузка не начинается; род `validation`.
     WorkPathOnAnotherVolume,
+    TargetExists,
 }
 
 impl ErrorKind {
@@ -150,6 +151,7 @@ impl ErrorCode {
             Self::LiveAgentOff => "live_agent_off",
             Self::LiveAgentJob => "live_agent_job",
             Self::SourceSetIgnoredByGit => "source_set_ignored_by_git",
+            Self::TargetExists => "target_exists",
             Self::WorkPathOnAnotherVolume => "work_path_on_another_volume",
         }
     }
@@ -187,6 +189,7 @@ impl ErrorCode {
         Self::LiveAgentJob,
         Self::SourceSetIgnoredByGit,
         Self::WorkPathOnAnotherVolume,
+        Self::TargetExists,
     ];
 }
 
@@ -470,20 +473,23 @@ mod schema_tests {
 
         // Каждый производитель — по примеру: код на проводе берётся из сериализации, а не из
         // таблицы, которую можно забыть поправить.
-        let produced = [CodedWarning::InfobaseOfAnotherCopy {
-            message: "push writes the infobase '/srv/ib' of another working copy".to_owned(),
-            name: Some("origin".to_owned()),
-            address: "file:/srv/ib".to_owned(),
-            owners: vec![HolderStatus {
-                project: "/home/dev/other".into(),
-                host: Some("dev-box".to_owned()),
-                since: chrono::DateTime::parse_from_rfc3339("2026-10-01T09:00:00Z")
-                    .expect("since")
-                    .to_utc(),
-                this_copy: false,
-                this_machine: true,
-            }],
-        }];
+        let produced = [
+            CodedWarning::InfobaseOfAnotherCopy {
+                message: "push writes the infobase '/srv/ib' of another working copy".to_owned(),
+                name: Some("origin".to_owned()),
+                address: "file:/srv/ib".to_owned(),
+                owners: vec![HolderStatus {
+                    project: "/home/dev/other".into(),
+                    host: Some("dev-box".to_owned()),
+                    since: chrono::DateTime::parse_from_rfc3339("2026-10-01T09:00:00Z")
+                        .expect("since")
+                        .to_utc(),
+                    this_copy: false,
+                    this_machine: true,
+                }],
+            },
+            CodedWarning::external_reference_types_may_change(),
+        ];
         let produced_codes: Vec<String> = produced
             .iter()
             .map(|warning| {
@@ -647,6 +653,11 @@ mod schema_tests {
             (
                 UseCaseErrorKind::SourceSetIgnoredByGit,
                 "source_set_ignored_by_git",
+                "validation",
+            ),
+            (
+                UseCaseErrorKind::TargetExists,
+                "target_exists",
                 "validation",
             ),
             (

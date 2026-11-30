@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "command": "convert",
+  "duration_ms": 1,
+  "data": {
+    "ok": true,
+    "provider_dispatched": false,
+    "direction": "EXTERNAL_TO_DESIGNER",
+    "scope": "EXTERNAL",
+    "outputs": [
+      {
+        "source_path": "C:\\tmp\\issue-835-live\\inputs\\renamed.erf",
+        "target_path": "C:\\tmp\\issue-835-live\\final\\erf",
+        "input_sha256": "0dd5f29e5df37464a83e821d1593e73d099f05b4807c156216f915fbdcbf0310"
+      }
+    ],
+    "provider": {
+      "selected": "designer",
+      "origin": {
+        "kind": "default"
+      }
+    },
+    "duration_ms": 1
+  },
+  "warnings": [
+    "Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML."
+  ],
+  "warning_details": [
+    {
+      "code": "external_reference_types_may_change",
+      "message": "Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML."
+    }
+  ],
+  "steps": []
+}

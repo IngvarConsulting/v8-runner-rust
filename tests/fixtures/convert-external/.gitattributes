@@ -1,0 +1,4 @@
+# Designer receipts hash the exact bytes, including line endings.
+*.xml -text whitespace=cr-at-eol
+*.epf binary
+*.erf binary

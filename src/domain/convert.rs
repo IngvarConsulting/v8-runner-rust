@@ -16,6 +16,8 @@ pub enum ConvertDirection {
     EdtToPackage,
     /// Файл пакета `.cf` или `.cfe` — в XML платформы.
     PackageToDesigner,
+    /// A binary external processor or report exported by batch Designer.
+    ExternalToDesigner,
 }
 
 impl ConvertDirection {
@@ -35,6 +37,7 @@ pub enum ConvertScope {
     Single,
     /// Позиционный аргумент назвал файл пакета, а не набор.
     Package,
+    External,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -44,6 +47,25 @@ pub struct ConvertOutput {
     pub source_set: Option<String>,
     pub source_path: PathBuf,
     pub target_path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dump: Option<ExternalDump>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalDump {
+    pub object_type: String,
+    pub object_name: String,
+    pub descriptor: String,
+    pub files: Vec<DumpFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DumpFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
