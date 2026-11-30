@@ -33,6 +33,7 @@ check:
   - src/use_cases/source_changes.rs::a_set_in_a_submodule_is_read_file_by_file
   - src/use_cases/source_changes.rs::a_nested_repository_inside_the_set_is_read_file_by_file
   - src/use_cases/source_changes.rs::git_and_scan_snapshots_agree
+  - src/change_detection/git_tree.rs::root_service_aliases_are_selected_the_same_way_by_git_and_scan
   - tests/cli_infobase_cross_platform.rs::a_root_designers_push_skips_project_files_and_old_rows_but_keeps_dump_resources
   - src/platform/git.rs::a_cancelled_git_query_ends_git_and_answers_interrupted
   - src/platform/git.rs::the_worktree_answer_is_parsed_from_ls_files_and_status
@@ -102,6 +103,10 @@ EDT читаются всегда: в базу идёт их копия под `
 Вложенные ресурсы отбираются по прежним правилам обхода. Git и файловый обход
 применяют один предикат. Старые записи соседних файлов игнорируются при сравнении
 после проверки привязки памяти, поэтому переход не создаёт событий удаления.
+Служебные каталоги .git и .build верхнего уровня также исключаются под другим
+регистром, если файловая система подтверждает, что имена открывают тот же каталог.
+Отдельные каталоги на регистрозависимом томе остаются в наборе. Если Git с
+core.ignorecase может скрыть отдельный вариант имени .git или .build, раннер выбирает обход.
 Превью память не пишет. Физическая инвентаризация, которой `pull` определяет,
 что платформа переписала, сохраняет прежний охват.
 

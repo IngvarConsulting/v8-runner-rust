@@ -348,7 +348,7 @@ fn expand_directory(
     if directory != source_root && !std::fs::symlink_metadata(directory).ok()?.is_dir() {
         return None;
     }
-    for entry in scanner::source_entries(directory, excluded, scope) {
+    for entry in scanner::source_entries(directory, source_root, excluded, scope) {
         let entry = entry.ok()?;
         let relative = safe_relative_path(entry.path(), source_root, root_real)?;
         if scanner::is_source_file(&entry, source_root, scope) {
