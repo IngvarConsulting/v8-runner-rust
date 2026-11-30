@@ -2474,21 +2474,24 @@ fn a_taken_port_of_the_managed_agent_is_named() {
 
 #[test]
 fn infobase_check_needs_native_login_evidence_and_leaves_no_files() {
+    const FILE_ADDRESS: &str = r#"File="Тестовая БСП""#;
     let dir = temp_workspace();
     let root = dir.path();
     let config = root.join("v8project.yaml");
     let platform = root.join("8.3.27.2074");
     fs::create_dir(&platform).unwrap();
     let binary = platform.join("1cv8");
-    fs::create_dir(root.join("file base")).unwrap();
-    fs::write(root.join("file base/1Cv8.1CD"), "db").unwrap();
+    let database = root.join("Тестовая БСП");
+    fs::create_dir(&database).unwrap();
+    fs::write(database.join("1Cv8.1CD"), "db").unwrap();
     fs::write(
         &config,
-        "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: 'File=file base'\n  user: Admin\n  password: ''\ntools:\n  platform:\n    path: 8.3.27.2074\n",
+        format!("workPath: work\nformat: DESIGNER\ninfobase:\n  connection: '{FILE_ADDRESS}'\n  user: Admin\n  password: ''\ntools:\n  platform:\n    path: 8.3.27.2074\n"),
     ).unwrap();
     let run = || {
         let output = v8_runner_command()
             .current_dir(root)
+            .env("EXPECTED_DATABASE", database.canonicalize().unwrap())
             .args([
                 "--config",
                 "v8project.yaml",
@@ -2515,20 +2518,23 @@ fn infobase_check_needs_native_login_evidence_and_leaves_no_files() {
         &binary,
         r#"
 [ "$1" = DESIGNER ] || exit 20
+[ "$4" = /F ] && [ "$5" = "$EXPECTED_DATABASE" ] || exit 23
 case "$*" in *"/GetConfigGenerationID"*) ;; *) exit 21 ;; esac
 previous=''
 for argument in "$@"; do
   [ "$argument" != /P ] || exit 22
-  case "$previous" in /Out) out="$argument" ;; /IBConnectionString) address="$argument" ;; esac
+  [ "$previous" != /Out ] || out="$argument"
   previous="$argument"
 done
-case "$address" in 'File='/*'file base') ;; *) exit 23 ;; esac
 touch 1cv8u.pfl
 printf '%s\n' 76cf68b0126837418abc9e878db8df1300000000 > "$out"
 "#,
     );
     let success = run();
-    assert_eq!(success["data"]["platform_version"], "8.3.27.2074");
+    assert_eq!(
+        success["data"]["platform_version"], "8.3.27.2074",
+        "{success}"
+    );
     support::command_data::assert_data_matches_its_command_form(&success, "infobase check success");
 
     write_shell_script(&binary, "touch 1cv8u.pfl\nexit 1");
@@ -2543,8 +2549,8 @@ printf '%s\n' 76cf68b0126837418abc9e878db8df1300000000 > "$out"
     let credentials = "Пользователь ИБ не идентифицирован";
     let busy = "Ошибка блокировки информационной базы для конфигурирования.\nВозможно, информационная база уже открыта Конфигуратором.";
     let advice = "С этой информационной базой уже работает конфигуратор:";
-    for address in ["File=file base", "Srvr=cluster:1541;Ref=probe"] {
-        fs::write(&config, file_config.replace("File=file base", address)).unwrap();
+    for address in [FILE_ADDRESS, "Srvr=cluster:1541;Ref=probe"] {
+        fs::write(&config, file_config.replace(FILE_ADDRESS, address)).unwrap();
         let busy_log = if address.starts_with("File=") {
             busy.to_owned()
         } else {
@@ -2579,7 +2585,7 @@ printf '%s\n' 76cf68b0126837418abc9e878db8df1300000000 > "$out"
 
     fs::write(
         &config,
-        file_config.replace("File=file base", "/F \"file base\" /DumpIB extra.dt"),
+        file_config.replace(FILE_ADDRESS, "/F \"Тестовая БСП\" /DumpIB extra.dt"),
     )
     .unwrap();
     write_shell_script(&binary, "touch extra.dt\nexit 1");
@@ -2587,7 +2593,7 @@ printf '%s\n' 76cf68b0126837418abc9e878db8df1300000000 > "$out"
 
     fs::write(
         &config,
-        file_config.replace("File=file base", "Srvr=cluster:1541;Ref=probe"),
+        file_config.replace(FILE_ADDRESS, "Srvr=cluster:1541;Ref=probe"),
     )
     .unwrap();
     write_shell_script(
@@ -2637,7 +2643,7 @@ printf '%s\n' 76cf68b0126837418abc9e878db8df1300000000 > "$out"
     assert_eq!(fs::read_dir(root.join("work/temp")).unwrap().count(), 0);
 
     fs::write(config, file_config).unwrap();
-    fs::remove_file(root.join("file base/1Cv8.1CD")).unwrap();
+    fs::remove_file(database.join("1Cv8.1CD")).unwrap();
     fs::remove_file(binary).unwrap();
     assert_eq!(run()["error"]["code"], "infobase_not_found");
 }
