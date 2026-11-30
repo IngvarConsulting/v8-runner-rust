@@ -688,9 +688,10 @@ fn load_bound_snapshot(
         // selection is not a deletion from the configuration; do not plan a load
         // or rewrite memory simply because those entries are no longer sources.
         let scope = ScanScope::for_context(context);
+        let aliases = scanner::RootServiceAliases::for_scope(context.path(), scope);
         snapshot
             .entries
-            .retain(|relative, _| scope.admits_relative_file(Path::new(relative)));
+            .retain(|relative, _| scanner::is_push_source_rel_path(relative, scope, aliases));
     }
     Ok(Some(snapshot))
 }

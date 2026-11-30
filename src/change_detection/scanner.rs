@@ -12,6 +12,7 @@ use walkdir::WalkDir;
 use crate::change_detection::file_state::{mtime_nanos, MtimeError};
 use crate::change_detection::partial_load::CONFIGURATION_XML;
 use crate::domain::source_set::SourceSetContext;
+use crate::support::path::filesystem_object_identity;
 
 #[derive(Debug, Error)]
 pub enum ScanError {
@@ -52,8 +53,78 @@ const IGNORED_FILES: &[&str] = &["ConfigDumpInfo.xml"];
 /// Name prefix of the file an incremental dump writes into the tree to read its clock.
 pub(crate) const DUMP_START_PROBE: &str = ".v8-runner-dump-start-";
 
+/// Physical aliases of service directories in one project root.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RootServiceAliases {
+    git: bool,
+    build: bool,
+}
+
+impl RootServiceAliases {
+    pub(crate) fn detect(root: &Path) -> Self {
+        // On Windows, a canonical root also provides the extended path prefix
+        // for the native file-identity calls.
+        let Ok(root) = root.canonicalize() else {
+            return Self::default();
+        };
+        let alias = |lower, upper| {
+            let lower = root.join(lower);
+            let upper = root.join(upper);
+            // Do not follow a separate lowercase link to a user directory on a
+            // case-sensitive volume. Both spellings must name actual directories.
+            let is_dir = |path: &Path| {
+                std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+            };
+            is_dir(&lower)
+                && is_dir(&upper)
+                && matches!(
+                    (filesystem_object_identity(&lower), filesystem_object_identity(&upper)),
+                    (Ok(left), Ok(right)) if left == right
+                )
+        };
+        Self {
+            git: alias(".git", ".GIT"),
+            build: alias(".build", ".BUILD"),
+        }
+    }
+
+    pub(super) fn for_scope(root: &Path, scope: ScanScope) -> Self {
+        if matches!(scope, ScanScope::ProjectRootPush) {
+            Self::detect(root)
+        } else {
+            Self::default()
+        }
+    }
+
+    fn contains(self, name: &str) -> bool {
+        (self.git && name.eq_ignore_ascii_case(".git"))
+            || (self.build && name.eq_ignore_ascii_case(".build"))
+    }
+
+    /// Git with core.ignorecase may hide distinct directories that it compares as one.
+    pub(super) fn has_distinct_service_spelling(self, root: &Path) -> bool {
+        let distinct_spelling = |name: &OsStr, lowercase: &str, alias: bool| {
+            !alias && name != lowercase && name.eq_ignore_ascii_case(OsStr::new(lowercase))
+        };
+        !(self.git && self.build)
+            && std::fs::read_dir(root).is_ok_and(|entries| {
+                entries.filter_map(Result::ok).any(|entry| {
+                    let name = entry.file_name();
+                    (distinct_spelling(&name, ".git", self.git)
+                        || distinct_spelling(&name, ".build", self.build))
+                        && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                })
+            })
+    }
+}
+
 /// The root-file rule for a full SFTP transfer of a hierarchical project-root set.
-pub(crate) fn project_root_transfer_entry(root: &Path, path: &Path, directory: bool) -> bool {
+pub(crate) fn project_root_transfer_entry(
+    root: &Path,
+    path: &Path,
+    directory: bool,
+    service_aliases: RootServiceAliases,
+) -> bool {
     let at_root = path.parent() == Some(root);
     let Some(name) = path.file_name() else {
         return false;
@@ -62,7 +133,7 @@ pub(crate) fn project_root_transfer_entry(root: &Path, path: &Path, directory: b
         return !at_root
             || !name
                 .to_str()
-                .is_some_and(|name| is_ignored_dir_name(name, ScanScope::Push));
+                .is_some_and(|name| is_ignored_dir_name(name, ScanScope::Push, service_aliases));
     }
     ScanScope::ProjectRootPush.admits_file_at_depth(name, at_root)
 }
@@ -228,6 +299,7 @@ pub(super) fn list_in_scope(
         root,
         excluded,
         scope,
+        service_aliases: RootServiceAliases::for_scope(root, scope),
     };
     // The root is read on the calling thread, an entry at a time with the caller's predicate,
     // as a sequential walk reads it; only the directories below it go to the workers.
@@ -274,6 +346,7 @@ struct TreeWalk<'w> {
     root: &'w Path,
     excluded: &'w [PathBuf],
     scope: ScanScope,
+    service_aliases: RootServiceAliases,
 }
 
 /// What one or more directory reads found.
@@ -305,6 +378,11 @@ impl TreeWalk<'_> {
             path: dir.to_path_buf(),
             source,
         };
+        let service_aliases = if dir == self.root {
+            self.service_aliases
+        } else {
+            RootServiceAliases::default()
+        };
         for entry in std::fs::read_dir(dir).map_err(walk_error)? {
             let entry = entry.map_err(walk_error)?;
             let path = entry.path();
@@ -313,7 +391,7 @@ impl TreeWalk<'_> {
             if file_type.is_dir()
                 && (name
                     .to_str()
-                    .is_some_and(|name| is_ignored_dir_name(name, self.scope))
+                    .is_some_and(|name| is_ignored_dir_name(name, self.scope, service_aliases))
                     || self.excluded.contains(&path))
             {
                 continue;
@@ -753,24 +831,38 @@ pub(crate) fn top_level_source_entries(
         .into_iter()
         .filter_entry(move |entry| {
             entry.depth() == 0
-                || !((entry.depth() == 1 && is_ignored_dir(entry, ScanScope::Push))
+                || !((entry.depth() == 1
+                    && is_ignored_dir(entry, ScanScope::Push, RootServiceAliases::default()))
                     || excluded.iter().any(|path| path == entry.path()))
         })
 }
 
 /// The entries of a source tree, without the generated directories and `excluded`.
 pub(super) fn source_entries<'a>(
-    root: &Path,
+    start: &Path,
+    source_root: &Path,
     excluded: &'a [PathBuf],
     scope: ScanScope,
 ) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> + 'a {
-    WalkDir::new(root)
+    let scans_source_root = start == source_root;
+    let root_aliases = if scans_source_root {
+        RootServiceAliases::for_scope(source_root, scope)
+    } else {
+        RootServiceAliases::default()
+    };
+    WalkDir::new(start)
         .follow_links(false)
         .into_iter()
         .filter_entry(move |entry| {
-            entry.depth() == 0
-                || !(is_ignored_dir(entry, scope)
+            entry.depth() == 0 || {
+                let aliases = if scans_source_root && entry.depth() == 1 {
+                    root_aliases
+                } else {
+                    RootServiceAliases::default()
+                };
+                !(is_ignored_dir(entry, scope, aliases)
                     || excluded.iter().any(|path| path == entry.path()))
+            }
         })
 }
 
@@ -794,19 +886,27 @@ fn selects_file_name(path: &Path, name: &OsStr, root: &Path, scope: ScanScope) -
     }
 }
 
-fn is_ignored_dir(entry: &walkdir::DirEntry, scope: ScanScope) -> bool {
+fn is_ignored_dir(
+    entry: &walkdir::DirEntry,
+    scope: ScanScope,
+    service_aliases: RootServiceAliases,
+) -> bool {
     entry.file_type().is_dir()
         && entry
             .file_name()
             .to_str()
-            .is_some_and(|name| is_ignored_dir_name(name, scope))
+            .is_some_and(|name| is_ignored_dir_name(name, scope, service_aliases))
 }
 
 /// Whether a file below a set root, named by its path from the root with `/`, is one the push
 /// walk selects: the same name predicates as [`source_entries`] and [`is_source_file`], so a
 /// listing that comes from git selects exactly what the walk selects (#575). Every component
 /// but the last names a directory below the root. Links and `workPath` are the caller's.
-pub(super) fn is_push_source_rel_path(rel: &str, scope: ScanScope) -> bool {
+pub(super) fn is_push_source_rel_path(
+    rel: &str,
+    scope: ScanScope,
+    root_aliases: RootServiceAliases,
+) -> bool {
     let mut parts = rel.split('/');
     let Some(name) = parts.next_back() else {
         return false;
@@ -814,12 +914,21 @@ pub(super) fn is_push_source_rel_path(rel: &str, scope: ScanScope) -> bool {
     !name.is_empty()
         && scope.admits_file_at_depth(OsStr::new(name), !rel.contains('/'))
         && !is_ignored_file(name)
-        && !parts.any(|dir| is_ignored_dir_name(dir, ScanScope::Push))
+        && !parts.enumerate().any(|(depth, dir)| {
+            let aliases = if depth == 0 {
+                root_aliases
+            } else {
+                RootServiceAliases::default()
+            };
+            is_ignored_dir_name(dir, ScanScope::Push, aliases)
+        })
 }
 
-fn is_ignored_dir_name(name: &str, scope: ScanScope) -> bool {
+fn is_ignored_dir_name(name: &str, scope: ScanScope, service_aliases: RootServiceAliases) -> bool {
     match scope {
-        ScanScope::Push | ScanScope::ProjectRootPush => IGNORED_DIRS.contains(&name),
+        ScanScope::Push | ScanScope::ProjectRootPush => {
+            IGNORED_DIRS.contains(&name) || service_aliases.contains(name)
+        }
         // A metadata object can itself be named build, target, temp, or tmp.
         ScanScope::Build => matches!(name, ".git" | ".gradle" | ".build" | ".yaxunit" | ".local"),
     }
@@ -1241,7 +1350,7 @@ mod tests {
         excluded: &[std::path::PathBuf],
         scope: ScanScope,
     ) -> Vec<(String, u64)> {
-        let mut selected: Vec<(String, u64)> = super::source_entries(root, excluded, scope)
+        let mut selected: Vec<(String, u64)> = super::source_entries(root, root, excluded, scope)
             .map(|entry| entry.expect("entry"))
             .filter(|entry| super::is_source_file(entry, root, scope))
             .map(|entry| {
@@ -1270,6 +1379,7 @@ mod tests {
                     root: dir.path(),
                     excluded: &excluded,
                     scope,
+                    service_aliases: super::RootServiceAliases::for_scope(dir.path(), scope),
                 };
                 let mut top = super::DirListing::default();
                 walk.read_dir(dir.path(), &mut top, &mut || false)
@@ -1312,6 +1422,7 @@ mod tests {
                 root: &root,
                 excluded: &[],
                 scope: ScanScope::Push,
+                service_aliases: super::RootServiceAliases::default(),
             };
             let mut top = super::DirListing::default();
             walk.read_dir(&root, &mut top, &mut || false).expect("root");

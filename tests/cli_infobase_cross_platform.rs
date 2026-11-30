@@ -168,6 +168,18 @@ tools:
         if path == "." {
             // Simulate old memory, preserving the real set binding, generation and hash kind.
             // The missing row would look like a deletion and force a full load if compared.
+            let service = ".BuIlD";
+            let service_dir = project.join(service);
+            fs::create_dir(&service_dir).expect("mixed-case service folder");
+            let stale_service_file = if project.join(".build").is_dir() {
+                fs::write(service_dir.join("new.bsl"), b"cache, not a source")
+                    .expect("untracked service file");
+                Some(".BuIlD/retired.bsl")
+            } else {
+                fs::remove_dir(service_dir).expect("separate directory on this filesystem");
+                None
+            };
+
             let database = redb::Database::open(&memory).expect("memory database");
             let tx = database.begin_write().expect("seed old rows");
             {
@@ -183,7 +195,10 @@ tools:
                     "v8project.local.yaml",
                     "keep-local.txt",
                     "retired-project.txt",
-                ] {
+                ]
+                .into_iter()
+                .chain(stale_service_file)
+                {
                     times.insert(sibling, 0).expect("old mtime");
                     hashes
                         .insert(sibling, "0123456789abcdef0123456789abcdef01234567")

@@ -118,6 +118,17 @@ impl<'v, 'h> GitSource<'v, 'h> {
         let mut files: Vec<ObservedFile> = Vec::with_capacity(self.view.index.len());
         let mut to_hash: Vec<String> = Vec::new();
         let index = &self.view.index;
+        let root_aliases = scanner::RootServiceAliases::for_scope(set_root, scope);
+        if matches!(scope, ScanScope::ProjectRootPush)
+            && self.view.ignore_case
+            && root_aliases.has_distinct_service_spelling(set_root)
+        {
+            return Err(unusable(
+                ScanReason::GitFailed,
+                "git may hide a separate directory whose spelling matches .git or .build"
+                    .to_owned(),
+            ));
+        }
         let mut at = 0;
         while at < index.len() {
             let entry = &index[at];
@@ -133,9 +144,9 @@ impl<'v, 'h> GitSource<'v, 'h> {
             let selected = if matches!(scope, ScanScope::ProjectRootPush)
                 && entry.mode == GitIndexEntry::GITLINK_MODE
             {
-                scanner::is_push_source_rel_path(&format!("{below}/x"), scope)
+                scanner::is_push_source_rel_path(&format!("{below}/x"), scope, root_aliases)
             } else {
-                scanner::is_push_source_rel_path(below, scope)
+                scanner::is_push_source_rel_path(below, scope, root_aliases)
             };
             if !selected {
                 continue;
@@ -167,7 +178,7 @@ impl<'v, 'h> GitSource<'v, 'h> {
             if path.ends_with('/') {
                 // With `--untracked-files=all` git names a directory only for a nested
                 // repository, whose files it does not list.
-                if scanner::is_push_source_rel_path(&format!("{below}/x"), scope) {
+                if scanner::is_push_source_rel_path(&format!("{below}/x"), scope, root_aliases) {
                     return Err(unusable(
                         ScanReason::NestedRepository,
                         format!("'{path}' is a repository inside the set"),
@@ -175,7 +186,7 @@ impl<'v, 'h> GitSource<'v, 'h> {
                 }
                 continue;
             }
-            if scanner::is_push_source_rel_path(below, scope) {
+            if scanner::is_push_source_rel_path(below, scope, root_aliases) {
                 to_hash.push(below.to_owned());
             }
         }
@@ -283,5 +294,127 @@ impl<'m> Spelling<'m> {
             })
             .get(&path.to_lowercase())
             .copied()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{GitSource, GitWorktree, ScanScope};
+    use crate::change_detection::scanner;
+    use crate::domain::git_worktree::GitIndexEntry;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn root_service_aliases_are_selected_the_same_way_by_git_and_scan() {
+        let dir = tempdir().expect("fixture");
+        let spellings = [
+            [".GIT", ".BUILD"],
+            [".GiT", ".BuIlD"],
+            [".git", ".BUILD"],
+            [".git", ".build"],
+        ];
+        for (index, names) in spellings.into_iter().enumerate() {
+            let root = dir.path().join(index.to_string());
+            fs::create_dir(&root).expect("source root");
+            fs::write(root.join("Configuration.xml"), b"config").expect("descriptor");
+            let mut expected = vec!["Configuration.xml".to_owned()];
+            let mut view = GitWorktree::default();
+            for (name, service) in names.into_iter().zip([".git", ".build"]) {
+                let actual = root.join(name);
+                fs::create_dir(&actual).expect("directory");
+                let lowercase = root.join(service);
+                let keep = !lowercase.exists();
+                if keep {
+                    // The filesystem can hold both physical directories.
+                    fs::create_dir(&lowercase).expect("separate service directory");
+                    fs::write(lowercase.join("excluded"), b"service").expect("service file");
+                }
+                let relative = format!("{name}/sample.bsl");
+                fs::write(root.join(&relative), b"source").expect("fixture file");
+                if keep {
+                    expected.push(relative.clone());
+                }
+                view.index.push(GitIndexEntry {
+                    path: relative,
+                    mode: 0o100644,
+                    oid: "example".to_owned(),
+                    stage: 0,
+                    flagged: false,
+                });
+            }
+            view.index.push(GitIndexEntry {
+                path: "Configuration.xml".to_owned(),
+                mode: 0o100644,
+                oid: "example".to_owned(),
+                stage: 0,
+                flagged: false,
+            });
+            expected.sort_unstable();
+            view.index
+                .sort_unstable_by(|left, right| left.path.cmp(&right.path));
+
+            let scope = ScanScope::ProjectRootPush;
+            let listed = scanner::list_in_scope(&root, &[], &mut || false, scope).expect("scan");
+            let walked: Vec<_> = listed.files.into_iter().map(|file| file.rel_path).collect();
+            assert_eq!(walked, expected, "{names:?}");
+            let mut sequential: Vec<_> = scanner::source_entries(&root, &root, &[], scope)
+                .map(|entry| entry.expect("entry"))
+                .filter(|entry| scanner::is_source_file(entry, &root, scope))
+                .map(|entry| {
+                    entry
+                        .path()
+                        .strip_prefix(&root)
+                        .expect("relative")
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .collect();
+            sequential.sort_unstable();
+            assert_eq!(sequential, expected, "{names:?}");
+
+            let aliases = scanner::RootServiceAliases::detect(&root);
+            for name in names {
+                let payload = format!("{name}/sample.bsl");
+                assert_eq!(
+                    scanner::project_root_transfer_entry(&root, &root.join(name), true, aliases),
+                    expected.contains(&payload),
+                    "{name}"
+                );
+            }
+
+            for ignore_case in [false, true] {
+                view.ignore_case = ignore_case;
+                let mut source = GitSource {
+                    view: &view,
+                    root: String::new(),
+                    runner_dirs: Vec::new(),
+                    hash_blobs: &mut |paths, _| {
+                        assert!(paths.is_empty(), "unexpected paths to rehash");
+                        Ok(Vec::new())
+                    },
+                    record_ignore_check: false,
+                };
+                let observed = source.observe(&root, scope, &mut || false);
+                if ignore_case && expected.len() > 1 {
+                    assert!(matches!(
+                        observed,
+                        Err(super::ObserveError::Unusable {
+                            reason: super::ScanReason::GitFailed,
+                            ..
+                        })
+                    ));
+                    continue;
+                }
+                let from_git: Vec<_> = observed
+                    .expect("git listing")
+                    .into_iter()
+                    .map(|file| file.rel_path)
+                    .collect();
+                assert_eq!(
+                    from_git, expected,
+                    "{names:?}, core.ignorecase={ignore_case}"
+                );
+            }
+        }
     }
 }

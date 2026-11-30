@@ -1471,6 +1471,10 @@ pub(crate) fn stage_dir(
         Exchange::Dir(user_dir) => expose_dir(user_dir, relative, local, dirs),
         Exchange::Sftp => {
             let root_real = mixed_project_root(source)?;
+            let service_aliases = root_real
+                .as_deref()
+                .map(crate::change_detection::scanner::RootServiceAliases::detect)
+                .unwrap_or_default();
             let excluded = if root_real.is_some() {
                 crate::change_detection::runner_dirs::runner_dirs_inside(local, dirs)
             } else {
@@ -1484,12 +1488,22 @@ pub(crate) fn stage_dir(
                     };
                     if excluded.iter().any(|dir| path == dir)
                         || !crate::change_detection::scanner::project_root_transfer_entry(
-                            local, path, directory,
+                            local,
+                            path,
+                            directory,
+                            service_aliases,
                         )
                     {
                         return Ok(false);
                     }
-                    check_project_source_alias(local, root_real, path, directory, dirs)
+                    check_project_source_alias(
+                        local,
+                        root_real,
+                        path,
+                        directory,
+                        dirs,
+                        service_aliases,
+                    )
                 })
                 .map(|()| relative.to_owned())
                 .map_err(AppError::from)
@@ -1519,6 +1533,7 @@ fn check_project_source_alias(
     path: &Path,
     directory: bool,
     dirs: RunnerDirs<'_>,
+    service_aliases: crate::change_detection::scanner::RootServiceAliases,
 ) -> std::io::Result<bool> {
     let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
     let real = path.canonicalize()?;
@@ -1529,7 +1544,10 @@ fn check_project_source_alias(
         crate::change_detection::runner_dirs::runner_dir_holding(&real, dirs).is_none()
             && (!real.starts_with(root_real)
                 || crate::change_detection::scanner::project_root_transfer_entry(
-                    root_real, &real, directory,
+                    root_real,
+                    &real,
+                    directory,
+                    service_aliases,
                 )),
     )
 }
@@ -1572,15 +1590,24 @@ pub(crate) fn stage_dir_partially(
     let paths = relative_paths(&selected, local)
         .map_err(|error| AppError::SourceLoadNotStarted(error.to_string()))?;
     if let Some(root_real) = mixed_project_root(source)? {
+        let service_aliases =
+            crate::change_detection::scanner::RootServiceAliases::detect(&root_real);
         for path in &paths {
             let absolute = local.join(path);
-            let allowed = check_project_source_alias(local, &root_real, &absolute, false, dirs)
-                .map_err(|error| {
-                    AppError::SourceLoadNotStarted(format!(
-                        "cannot verify source '{}': {error}",
-                        absolute.display()
-                    ))
-                })?;
+            let allowed = check_project_source_alias(
+                local,
+                &root_real,
+                &absolute,
+                false,
+                dirs,
+                service_aliases,
+            )
+            .map_err(|error| {
+                AppError::SourceLoadNotStarted(format!(
+                    "cannot verify source '{}': {error}",
+                    absolute.display()
+                ))
+            })?;
             if !allowed {
                 return Err(AppError::SourceLoadNotStarted(format!(
                     "source '{}' refers to an excluded project file",
