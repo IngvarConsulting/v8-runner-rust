@@ -852,6 +852,43 @@ async fn reserved_agent_waits_for_a_new_key_after_the_previous_launch_ends() {
     assert_eq!(fingerprint_of(&second), second_fingerprint);
 }
 
+#[test]
+fn a_managed_agent_gets_a_spaced_file_path_as_one_argument() {
+    for agent_yaml in ["    live: false\n", ""] {
+        let bench = Bench::new(agent_yaml);
+        let old_ib = bench.dir.path().join("ib");
+        let ib = bench.dir.path().join("Тестовая БСП");
+        fs::rename(&old_ib, &ib).expect("move the fake infobase");
+        let config = fs::read_to_string(&bench.config_path).expect("config");
+        fs::write(
+            &bench.config_path,
+            config.replace(
+                &format!("File={}", old_ib.display()),
+                &format!("File=\"{}\"", ib.display()),
+            ),
+        )
+        .expect("configure a quoted File address");
+
+        let (code, payload) = bench.download();
+        assert_eq!(code, 0, "{payload}");
+        if agent_yaml.is_empty() && !in_a_closed_job(&payload) {
+            assert_eq!(live(&payload)["kept"], true, "{payload}");
+        }
+        let argv =
+            fs::read_to_string(bench.marks.join("designer-argv.txt")).expect("Designer argv");
+        let address = argv.split('\0').take(4).collect::<Vec<_>>();
+        assert_eq!(
+            address,
+            [
+                "DESIGNER",
+                "/F",
+                ib.to_str().expect("infobase path"),
+                "/AgentMode"
+            ]
+        );
+    }
+}
+
 /// С `live: false` команда работает с разовым агентом и снимает живого агента своей рабочей
 /// копии (`INV.CONFIG.A-LIVE-AGENT-IS-ON-UNLESS-TURNED-OFF`).
 #[test]
