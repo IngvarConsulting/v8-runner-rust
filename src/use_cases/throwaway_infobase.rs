@@ -250,7 +250,9 @@ impl FileInfobase {
     }
 
     pub(crate) fn connection(&self) -> V8Connection {
-        V8Connection::for_file(&self.database_path())
+        let mut connection = V8Connection::for_file(&self.database_path());
+        connection.use_file_arg_for_spaced_path();
+        connection
     }
 
     pub(crate) fn create(

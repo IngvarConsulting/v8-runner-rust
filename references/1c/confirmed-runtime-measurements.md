@@ -2304,6 +2304,31 @@ ibcmd infobase --data <W>/m/data2 --db-path <W>/m/ib2 config import --out=<W>/m/
 Конфигуратор работает в базе, созданной `ibcmd`, поэтому внешние наборы можно собирать и в
 ней.
 
+### `make` с пробелом в пути к базе сборки на Windows (#848)
+
+01.12.2026, Windows x64, Конфигуратор 8.5.1.1529. Синтетический проект
+`C:\tmp\v8-issue-848\Тестовый проект` содержал конфигурацию и расширение
+`Probe848` в формате DESIGNER. Выбран `providers.make: designer`.
+С `workPath` по умолчанию база создавалась в `.build/v8-runner/temp/build-infobase/ib`.
+
+До исправления оба вызова `make` завершились кодом 4 (`platform_failure`):
+`CREATEINFOBASE` создал базу, а `/LoadConfigFromFiles` для `main` получил
+`/IBConnectionString File=<путь с пробелом>`. Конфигуратор вернул 1 и
+«Неопределена информационная база». Контроль тех же исходников и команд
+с абсолютным `workPath` без пробелов дал код 0 для обоих пакетов.
+
+После передачи пути отдельным аргументом `/F` обе команды в том же проекте
+с `workPath` по умолчанию завершились кодом 0. В квитанциях выбран `designer`.
+Пакеты CF и CFE имели размер 75 431 и 4 008 байт соответственно.
+
+```powershell
+v8-runner --json-message make main --output out/after.cf
+v8-runner --json-message make Probe848 --extension Probe848 --output out/after.cfe
+```
+
+Повтор `make Probe848 --extension Probe848 --full --output out/after-fresh.cfe`
+с заново созданной сборочной базой также опубликовал CFE (4 008 байт).
+
 ## Признаки «есть непринятое» и «обновлено динамически»
 
 Замер 07.10.2026. Задача: [#412](https://github.com/IngvarConsulting/v8-runner-rust/issues/412).
