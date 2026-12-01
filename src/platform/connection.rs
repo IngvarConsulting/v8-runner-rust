@@ -35,6 +35,17 @@ impl V8Connection {
     pub fn from_connection_string(raw: &str) -> Self {
         let trimmed = raw.trim();
         let raw_arguments = trimmed.starts_with(['/', '-']);
+        let parts = if raw_arguments {
+            None
+        } else {
+            declared_parts(trimmed)
+        };
+        let file = parts.as_ref().and_then(|parts| {
+            parts.iter().copied().enumerate().find_map(|(index, part)| {
+                let (key, value) = declared_parameter(part)?;
+                (key == "file").then_some((index, value))
+            })
+        });
         let connection_args = if raw_arguments {
             split_arg_string(trimmed)
         } else if let Some(address) =
@@ -45,16 +56,24 @@ impl V8Connection {
             // (Windows, 8.3.27.1936, #55), рядом с `/S` — принимает.
             vec!["/S".to_owned(), address]
         } else {
-            vec!["/IBConnectionString".to_owned(), trimmed.to_owned()]
+            let address = match (parts, file) {
+                (Some(mut parts), Some((index, value)))
+                    if cfg!(windows)
+                        && value.chars().any(char::is_whitespace)
+                        && !value.starts_with(['"', '\'']) =>
+                {
+                    // Windows 1C requires the File value itself to be quoted.
+                    // The process layer encodes the outer argument separately.
+                    let segment = format!("File={}", quote_1c_argument(value));
+                    parts[index] = &segment;
+                    parts.join(";")
+                }
+                _ => trimmed.to_owned(),
+            };
+            vec!["/IBConnectionString".to_owned(), address]
         };
 
-        let declared_file_path = if raw_arguments {
-            None
-        } else {
-            declared_parameters(trimmed)
-                .and_then(|parameters| parameters.into_iter().find(|(key, _)| key == "file"))
-                .map(|(_, value)| declared_file_value(value).into_owned())
-        };
+        let declared_file_path = file.map(|(_, value)| declared_file_value(value).into_owned());
 
         Self {
             raw: trimmed.to_owned(),

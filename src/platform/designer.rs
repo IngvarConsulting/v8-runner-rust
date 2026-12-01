@@ -1116,6 +1116,50 @@ infobase: { connection: 'Srvr=server:1541;Ref=demo', user: Admin, password: stub
 
     #[cfg(windows)]
     #[test]
+    fn a_windows_batch_designer_receives_the_spaced_file_address() {
+        for (address, expected) in [
+            (r"File=C:\test base;", r#"File="C:\test base";"#),
+            (r#"File="C:\test base";"#, r#"File="C:\test base";"#),
+            (
+                r#"Locale=ru_RU;File=C:\test base;Z1="other;value";"#,
+                r#"Locale=ru_RU;File="C:\test base";Z1="other;value";"#,
+            ),
+        ] {
+            let runner = CapturingRunner::default();
+            let mut connection = V8Connection::from_connection_string(address);
+            connection.user = Some("Admin".to_owned());
+            connection.password = Some("secret".to_owned());
+            let designer = DesignerDsl::new(
+                "1cv8.exe".into(),
+                connection,
+                &runner,
+                None,
+                ProcessExecutionPolicy::default(),
+            );
+
+            designer
+                .dump_infobase(Path::new("backup.dt"))
+                .expect("dump");
+
+            assert_eq!(
+                &runner.0.borrow()[0].args[3..],
+                [
+                    "/IBConnectionString",
+                    expected,
+                    "/N",
+                    "Admin",
+                    "/P",
+                    "secret",
+                    "/DumpIB",
+                    "backup.dt"
+                ],
+                "{address}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn cf_exports_pass_windows_drive_paths_without_verbatim_prefix() {
         assert_cf_export_target(
             r"\\?\C:\Каталог с пробелами\конфигурация.cf",
