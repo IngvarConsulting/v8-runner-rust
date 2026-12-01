@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.COMMAND-ENVELOPE
-version: 10
+version: 11
 artifact: docs/schemas/command-envelope.schema.json
 check:
   - tests/contract_envelope.rs::a_successful_command_answers_in_the_pinned_envelope_form
@@ -117,13 +117,18 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 Предупреждение, которое вызывающий узнаёт без разбора текста, едет ещё и в `warning_details`:
 объект с `code`, `message` — та же строка, что стоит в `warnings`, — и полями своего кода.
 Порядок `warning_details` — порядок их строк в `warnings`; поля нет, когда таких
-предупреждений нет. Набор кодов закрыт, объект каждого кода закрыт, как у отказа. Код один —
-`infobase_of_another_copy`: команда записи идёт на файловой базе другой живой рабочей копии.
-Его поля: `name` — имя базы в местном слое (`null` у строки соединения), `address` — адрес без
-учётных данных, тот же, что `address` у `status`, и `owners` — живые копии-владельцы, кроме
-этой, той же записью, что `holders.owners` у `status` (`project`, `host`, `since`, `this_copy`,
-`this_machine`). Код приходит у прогона и у превью (`--dry-run`) командной строки и у
-инструмента MCP; превью у MCP нет, поэтому там — у прогона.
+предупреждений нет. Набор кодов и поля каждого кода закрыты.
+
+- `infobase_of_another_copy`: команда записи идёт на файловой базе другой живой рабочей копии.
+  Его поля: `name` — имя базы в местном слое (`null` у строки соединения), `address` — адрес без
+  учётных данных, тот же, что `address` у `status`, и `owners` — живые копии-владельцы, кроме
+  этой, той же записью, что `holders.owners` у `status` (`project`, `host`, `since`, `this_copy`,
+  `this_machine`). Код приходит у прогона и у превью (`--dry-run`) командной строки и у
+  инструмента MCP; превью у MCP нет, поэтому там — у прогона.
+- `external_reference_types_may_change` — `convert` выгружает EPF или ERF в пустой временной
+  ИБ. Платформа может заменить ссылочные типы конфигурации строками. Запись содержит только
+  `code` и `message`. Она приходит в превью, результате и отказе после определения
+  внешнего файла.
 
 **Два разных `code`.** Код отказа команды живёт в `error.code` этой формы. Код шага
 исполнителя, который едет внутри `data.execution.errors[]`, — другой словарь и другая
@@ -171,6 +176,8 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 **Что изменила версия 8.** Добавлены коды `infobase_not_found` и `connection_failed` для [проверки подключения](infobase-check-data.md).
 
 **Что изменила версия 9.** `infobase check` различает `credentials_rejected` рода `platform` (выход 4) и `infobase_designer_busy` рода `workspace` (выход 3) на обеих целях по [правилу проверки входа](infobase-check-data.md).
+
+**Что изменила версия 11.** Выгрузка внешнего файла в занятую цель возвращает код `target_exists` рода `validation` и код выхода 2. Предпросмотр, исполнение и отказ после определения внешнего файла содержат предупреждение `external_reference_types_may_change` в `warning_details` и его текст в `warnings`.
 
 **Что изменила версия 10.** `debug-server start` различает недоступный внешний
 адрес и ответ без подтверждения выбранной ИБ. Эти отказы относятся к роду

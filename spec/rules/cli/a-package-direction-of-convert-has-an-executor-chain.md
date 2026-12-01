@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.A-PACKAGE-DIRECTION-OF-CONVERT-HAS-AN-EXECUTOR-CHAIN
 check:
+  - tests/cli_convert.rs::convert_external_preview_and_live_receipts_describe_dispatched_bytes
   - tests/cli_convert.rs::convert_a_set_to_a_package_builds_it_with_ibcmd_in_the_build_infobase
   - tests/cli_convert.rs::convert_a_package_file_to_xml_exports_it_in_a_throwaway_base
   - tests/cli_convert.rs::convert_a_package_preview_dispatches_nothing
@@ -19,6 +20,8 @@ check:
 отклоняет, не называя вида базы. Для сборки `ibcmd` использует постоянную базу `make`
 (`INV.USE-CASES.IBCMD-BUILDS-A-PACKAGE-IN-THE-BUILD-INFOBASE`), для разбора —
 временную базу прогона (`INV.USE-CASES.IBCMD-EXPORTS-A-PACKAGE-IN-A-THROWAWAY-BASE`).
+
+Выгрузка одиночного внешнего файла имеет собственное направление `EXTERNAL_TO_DESIGNER`: пакетный Конфигуратор выгружает его в пустой временной базе раннера.
 
 Без `ibcmd` направление с пакетом отказывает родом `environment`
 (`INV.WIRE.A-MISSING-TOOL-IS-AN-ENVIRONMENT-FAILURE`), а квитанция называет его

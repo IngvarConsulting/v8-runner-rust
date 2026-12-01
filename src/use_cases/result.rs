@@ -62,6 +62,7 @@ pub enum UseCaseErrorKind {
     /// `workPath`, и публикация не была бы переименованием
     /// (`INV.USE-CASES.THE-DUMP-STAGE-LIES-IN-THE-WORK-PATH-ON-THE-SET-VOLUME`).
     WorkPathOnAnotherVolume,
+    TargetExists,
     InvalidOutput,
     /// Отмена оператором; место остановки говорит, оборвана ли работа исполнителя.
     Cancelled(CancelledAt),
@@ -88,9 +89,10 @@ impl UseCaseErrorKind {
             | Self::InfobaseDesignerBusy => RUNTIME_EXIT_CODE,
             Self::NonFastForward | Self::UntrackedBase => RUNTIME_EXIT_CODE,
             Self::InvalidOutput | Self::Cancelled(_) | Self::TimedOut => PLATFORM_EXIT_CODE,
-            Self::Validation | Self::SourceSetIgnoredByGit | Self::WorkPathOnAnotherVolume => {
-                VALIDATION_EXIT_CODE
-            }
+            Self::Validation
+            | Self::SourceSetIgnoredByGit
+            | Self::WorkPathOnAnotherVolume
+            | Self::TargetExists => VALIDATION_EXIT_CODE,
             Self::Runtime => RUNTIME_EXIT_CODE,
             Self::Platform
             | Self::ConnectionFailed
@@ -177,6 +179,7 @@ impl UseCaseErrorKind {
             Self::LiveAgentJob => "live_agent_job",
             Self::SourceSetIgnoredByGit => "source_set_ignored_by_git",
             Self::WorkPathOnAnotherVolume => "work_path_on_another_volume",
+            Self::TargetExists => "target_exists",
             Self::InvalidOutput => "invalid_output",
             Self::Cancelled(_) => CANCELLED_ERROR_CODE,
             Self::TimedOut => "timed_out",
@@ -209,6 +212,7 @@ impl UseCaseErrorKind {
             | Self::LiveAgentJob
             | Self::SourceSetIgnoredByGit
             | Self::WorkPathOnAnotherVolume
+            | Self::TargetExists
             | Self::Validation
             | Self::Runtime
             | Self::Platform
@@ -234,6 +238,7 @@ impl UseCaseErrorKind {
             Self::LiveAgentJob => "live agent impossible in this job",
             Self::SourceSetIgnoredByGit => "source set ignored by git",
             Self::WorkPathOnAnotherVolume => "workPath on another volume",
+            Self::TargetExists => "target already exists",
             Self::InvalidOutput => "invalid output",
             Self::Cancelled(_) => "cancelled",
             Self::TimedOut => "timed out",

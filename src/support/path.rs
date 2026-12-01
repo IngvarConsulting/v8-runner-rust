@@ -581,6 +581,30 @@ pub fn resolve_from(base: &Path, path: &Path) -> PathBuf {
     base.join(path).components().collect()
 }
 
+/// Would removing children of this directory remove an existing input or a link in its path?
+pub(crate) fn cleanup_touches_input(directory: &Path, input: &Path) -> std::io::Result<bool> {
+    let directory = nearest_existing_canonical_path(directory)?;
+    let mut pending = vec![input.to_owned()];
+    let mut checked = std::collections::HashSet::new();
+    while let Some(path) = pending.pop() {
+        if !checked.insert(path.clone()) {
+            continue;
+        }
+        if std::fs::canonicalize(&path)?.starts_with(&directory) {
+            return Ok(true);
+        }
+        if let Some(parent) = path.parent() {
+            // canonicalize() returns the endpoint. A cleanup can also unlink an
+            // intermediate link, including one reached through a relative link target.
+            if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
+                pending.push(parent.join(std::fs::read_link(&path)?));
+            }
+            pending.push(parent.to_owned());
+        }
+    }
+    Ok(false)
+}
+
 /// Абсолютный путь от рабочего каталога процесса тем же правилом, что [`resolve_from`]:
 /// абсолютный путь тоже собирается из компонентов, рабочий каталог для него не читается.
 /// Для мест, где путь ещё может прийти относительным (настройки, собранные в коде, а не

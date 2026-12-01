@@ -73,7 +73,7 @@
 
 <main class="page">
 <h1>convert</h1>
-<p class="lede">Переведите исходники между форматами Designer и EDT.</p>
+<p class="lede">Преобразуйте исходники Designer и EDT или выгрузите EPF и ERF в XML и BSL.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-convert">convert</h2>
@@ -90,9 +90,9 @@
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
 <tbody><tr data-response-class="success"><td>Исходники преобразованы</td><td><code>outputs</code> перечисляет созданные результаты.</td></tr>
-<tr data-response-class="warning"><td>Результаты созданы с предупреждением</td><td>Сбой уборки или отложенное прерывание после публикации описаны в message.</td></tr>
+<tr data-response-class="warning"><td>Результаты созданы с предупреждением</td><td>Сбой уборки или отложенное прерывание после публикации описаны в <code>message</code>. Возможная замена ссылочных типов при выгрузке внешнего файла указана в <code>warning_details</code>.</td></tr>
 <tr data-response-class="preview"><td>План подготовлен</td><td>В <code>outputs</code> будущие пути; <code>provider_dispatched: false</code>.</td></tr>
-<tr data-response-class="refusal"><td>Преобразование не разрешено</td><td>Нет подходящего набора, невалидные исходники, небезопасный выходной путь, риск потери файлов или EDT недоступен.</td></tr>
+<tr data-response-class="refusal"><td>Преобразование не разрешено</td><td>Нет подходящего набора, входные данные не прошли проверку, цель занята, есть риск потери файлов или исполнитель недоступен.</td></tr>
 <tr data-response-class="partial"><td>Не все наборы преобразованы</td><td><code>ok: false</code>; outputs может содержать уже завершённые наборы. Общий откат всех результатов не обещается.</td></tr>
 <tr data-response-class="interruption"><td>Выполнение прервано</td><td>Отмена или таймаут; проверьте outputs и message.</td></tr></tbody>
 </table></div>
@@ -113,6 +113,20 @@ ERROR: platform error: EDT conversion failed</code></pre>
 <pre data-output-example="convert-warning" data-output-schema="convert"><code>workspace: build/convert/edt-workspace
 [warning] temporary directory cleanup failed
 Convert completed with warnings</code></pre>
+<h2 class="command-variant" id="convert-external">Выгрузка EPF и ERF</h2>
+<pre data-output-command><code>v8-runner convert ./sales.epf --to xml --output ../exported/sales</code></pre>
+<p>Команда выгружает один файл внешней обработки <code>.epf</code> или отчёта <code>.erf</code> в XML и BSL. Укажите в <code>--output</code> путь к новому каталогу вне проекта. Если имя файла совпадает с именем набора, добавьте <code>./</code> или укажите полный путь к файлу.</p>
+<p>Конфигуратор читает копию бинарника в пустой временной ИБ без выполнения прикладного кода. Раннер проверяет дескриптор, объявленные формы и макеты до публикации каталога. Исходный бинарник, рабочая ИБ и файлы в уже занятой цели сохраняются. При отказе до публикации новый каталог не появляется. Занятая цель даёт <a href="glossary.html#response-target_exists"><code>target_exists</code></a>, неполная выгрузка — <code>invalid_output</code>. Ключ <code>--force</code> здесь недоступен.</p>
+<p>В JSON-ответе <code>outputs[0].input_sha256</code> содержит SHA-256 копии, которую получил Конфигуратор. В <code>outputs[0].dump</code> указаны тип и внутреннее имя из XML, относительный путь дескриптора и отсортированный список файлов с относительными путями, размерами и SHA-256.</p>
+<p>В пустой ИБ Конфигуратор может записать <code>xs:string</code> вместо ссылочного типа конфигурации, например ссылки на справочник. В JSON-ответе это отмечено кодом <code>external_reference_types_may_change</code> в <code>warning_details</code>, в том числе при предпросмотре.</p>
+<h3 id="convert-external-preview">Предпросмотр выгрузки</h3>
+<pre data-output-command><code>v8-runner convert ./sales.epf --to xml --output ../exported/sales --dry-run</code></pre>
+<p>Предпросмотр возвращает абсолютные пути входа и выхода, выбранного исполнителя и SHA-256 входа. Конфигуратор не запускается, каталог вывода не создаётся. Поле <code>dump</code> появляется после проверенной выгрузки.</p>
+<pre data-output-example="convert-external-preview" data-output-schema="convert"><code>direction: external-to-designer
+scope: external file
+provider: designer (default)
+package: C:\work\project\sales.epf -&gt; C:\work\exported\sales
+[warning] Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML.</code></pre>
 <h2 class="command-variant" id="convert-preview">convert --dry-run</h2>
 <pre data-output-command><code>v8-runner convert --dry-run</code></pre>
 <p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается; база и выходные файлы не меняются. Без <code>--dry-run</code> выполняется указанная операция.</p>
@@ -146,6 +160,41 @@ workspace: build/convert/edt-workspace</code></pre>
       "duration_ms": 0
     },
     "warnings": [],
+    "steps": []
+  },
+  "convert-external-preview": {
+    "ok": true,
+    "command": "convert",
+    "duration_ms": 1,
+    "data": {
+      "ok": true,
+      "provider_dispatched": false,
+      "direction": "EXTERNAL_TO_DESIGNER",
+      "scope": "EXTERNAL",
+      "outputs": [
+        {
+          "source_path": "C:\\work\\project\\sales.epf",
+          "target_path": "C:\\work\\exported\\sales",
+          "input_sha256": "8cd14d5e3d9434d4a6a4561779db690adf60b69fbd9278d4a6c1c5da2af1153b"
+        }
+      ],
+      "provider": {
+        "selected": "designer",
+        "origin": {
+          "kind": "default"
+        }
+      },
+      "duration_ms": 1
+    },
+    "warnings": [
+      "Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML."
+    ],
+    "warning_details": [
+      {
+        "code": "external_reference_types_may_change",
+        "message": "Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML."
+      }
+    ],
     "steps": []
   },
   "convert-example": {

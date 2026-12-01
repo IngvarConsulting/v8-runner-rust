@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::config::model::{AppConfig, SourceSetConfig, SourceSetPurpose};
+use crate::domain::convert::ExternalArtifactKind;
 use crate::domain::progress::ProgressPhase;
 use crate::platform::edt::EdtDsl;
 use crate::support::edt_project;
@@ -13,21 +14,6 @@ use crate::support::source_descriptor::{
 };
 use crate::use_cases::build_project::ensure_platform_success as ensure_build_platform_success;
 use crate::use_cases::progress::log_live_stage;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExternalArtifactKind {
-    DataProcessor,
-    Report,
-}
-
-impl ExternalArtifactKind {
-    pub const fn root_tag(self) -> &'static str {
-        match self {
-            Self::DataProcessor => "ExternalDataProcessor",
-            Self::Report => "ExternalReport",
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalArtifactDescriptor {
@@ -233,7 +219,7 @@ pub(crate) fn parse_external_descriptor(path: &Path) -> Result<ParsedExternalDes
     })
 }
 
-fn map_external_purpose(
+pub(super) fn map_external_purpose(
     purpose: SourceDescriptorPurpose,
     path: &Path,
 ) -> Result<ExternalArtifactKind, AppError> {
@@ -255,10 +241,6 @@ fn map_external_descriptor_parse_error(
     match error {
         ExternalDescriptorParseError::Xml(error) => AppError::Validation(format!(
             "failed to parse external descriptor '{}': {error}",
-            path.display()
-        )),
-        ExternalDescriptorParseError::DecodeLogicalName(error) => AppError::Validation(format!(
-            "failed to decode logical name in '{}': {error}",
             path.display()
         )),
         ExternalDescriptorParseError::MissingRootElement => {

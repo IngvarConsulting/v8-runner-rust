@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 
 use crate::config::model::{AppConfig, SourceFormat, SourceSetConfig, SourceSetPurpose};
-use crate::domain::convert::{ConvertDirection, ConvertOutput, ConvertResult, ConvertScope};
+use crate::domain::convert::{
+    ConvertDirection, ConvertOutput, ConvertResult, ConvertScope, ExternalArtifactKind,
+};
 use crate::domain::progress::ProgressPhase;
 use crate::platform::edt::EdtDsl;
 use crate::platform::edt_session::{EdtSessionHostOptions, EdtSessionManager};
@@ -27,7 +29,7 @@ use crate::use_cases::destruction_guard::{
     GuardStop, WaysOut,
 };
 use crate::use_cases::external_artifacts::{
-    discover_designer_external_artifacts, parse_external_descriptor, ExternalArtifactKind,
+    discover_designer_external_artifacts, parse_external_descriptor,
 };
 use crate::use_cases::interruption;
 use crate::use_cases::progress::log_live_stage;
@@ -35,6 +37,8 @@ use crate::use_cases::request::{ConvertRequest, ConvertScopeRequest, ConvertTo};
 use crate::use_cases::result::{stamp_dispatch, UseCaseFailure, UseCaseResult};
 use crate::use_cases::source_inventory::SourceSetInventory;
 
+mod external;
+mod external_dump;
 mod package;
 mod workspace;
 
@@ -92,8 +96,21 @@ pub fn execute(
     )
 }
 
-pub fn preflight_validate(config: &AppConfig, request: &ConvertRequest) -> Result<(), AppError> {
+pub fn preflight_validate(
+    config: &AppConfig,
+    request: &ConvertRequest,
+    clean_before_execution: bool,
+) -> Result<(), AppError> {
     let direction = resolve_direction(config, request)?;
+    if let ConvertScopeRequest::External { path } = &request.scope {
+        let paths = external::resolve(config, request, path)?;
+        if clean_before_execution {
+            paths.protect_from_cleanup(&crate::support::temp::platform_logs_path(
+                &config.work_path,
+            ))?;
+        }
+        return Ok(());
+    }
     if direction.involves_a_package() {
         package::resolve(config, request, direction).map(|_| ())
     } else {
@@ -108,6 +125,14 @@ fn resolve_direction(
     config: &AppConfig,
     request: &ConvertRequest,
 ) -> Result<ConvertDirection, AppError> {
+    if matches!(request.scope, ConvertScopeRequest::External { .. }) {
+        return match request.to {
+            None | Some(ConvertTo::Xml) => Ok(ConvertDirection::ExternalToDesigner),
+            Some(ConvertTo::Package | ConvertTo::Edt) => Err(AppError::Validation(
+                "convert <FILE.epf|FILE.erf> exports XML: use --to xml".to_owned(),
+            )),
+        };
+    }
     let package_file = matches!(request.scope, ConvertScopeRequest::Package { .. });
     match (package_file, config.format, request.to) {
         (true, _, None | Some(ConvertTo::Xml)) => Ok(ConvertDirection::PackageToDesigner),
@@ -153,6 +178,9 @@ fn run_convert_with_context(
         Err(_) if matches!(request.scope, ConvertScopeRequest::Package { .. }) => {
             ConvertDirection::PackageToDesigner
         }
+        Err(_) if matches!(request.scope, ConvertScopeRequest::External { .. }) => {
+            ConvertDirection::ExternalToDesigner
+        }
         Err(_) => direction_from_format(config.format),
     };
 
@@ -168,7 +196,7 @@ fn run_convert_with_context(
                 direction,
                 scope,
                 source_set_from_request(request),
-                Some(workspace_path),
+                (direction != ConvertDirection::ExternalToDesigner).then_some(workspace_path),
                 Vec::new(),
                 started,
                 Some(message),
@@ -191,6 +219,9 @@ fn run_convert_with_context(
                 Some(message),
             ),
         ));
+    }
+    if let ConvertScopeRequest::External { path } = &request.scope {
+        return external::run(context, config, request, path, started);
     }
     if direction.involves_a_package() {
         return package::run(context, config, request, direction, started);
@@ -250,6 +281,8 @@ fn run_convert_with_context(
                 source_set: Some(item.source_set_name.clone()),
                 source_path: item.source_path.clone(),
                 target_path: item.target_path.clone(),
+                input_sha256: None,
+                dump: None,
             })
             .collect();
         // Сторож спрашивается о каждом каталоге вывода так же, как перед заменой, но
@@ -642,6 +675,8 @@ fn execute_with_dsl(
             source_set: Some(item.source_set_name.clone()),
             source_path: item.source_path.clone(),
             target_path: item.target_path.clone(),
+            input_sha256: None,
+            dump: None,
         });
         processed_source_sets.insert(item.source_set_name.clone());
     }
@@ -688,19 +723,12 @@ fn resolve_request(
             direction,
             explicit_output_root.as_deref(),
         )?;
-        validate_convert_target(
+        let canonical_target_path = validate_convert_target(
             config,
             &target_path,
             &format!("source-set '{}'", selected_source_set.name),
             explicit_output_root.is_some(),
         )?;
-        let canonical_target_path =
-            nearest_existing_canonical_path(&target_path).map_err(|error| {
-                AppError::Runtime(format!(
-                    "failed to canonicalize convert output '{}': {error}",
-                    target_path.display()
-                ))
-            })?;
         if is_filesystem_root(&canonical_target_path) {
             return Err(AppError::Validation(
                 "convert output target must not equal filesystem root".to_owned(),
@@ -764,7 +792,7 @@ fn select_source_sets<'a>(
         ConvertScopeRequest::SourceSet { name } => SourceSetInventory::new(config)
             .named(name)
             .map(|source_set| vec![source_set]),
-        ConvertScopeRequest::Package { path } => Err(AppError::Validation(format!(
+        ConvertScopeRequest::External { path } | ConvertScopeRequest::Package { path } => Err(AppError::Validation(format!(
             "convert between EDT and Designer files takes source-sets, not the package file '{path}'"
         ))),
     }
@@ -882,10 +910,12 @@ fn validate_selected_source(
                 validate_designer_layout(path, "Designer source-set path")
             }
         }
-        ConvertDirection::PackageToDesigner => Err(AppError::Validation(format!(
-            "source-set '{}' is not the input of a package export",
-            source_set.name
-        ))),
+        ConvertDirection::ExternalToDesigner | ConvertDirection::PackageToDesigner => {
+            Err(AppError::Validation(format!(
+                "source-set '{}' is not the input of a package export",
+                source_set.name
+            )))
+        }
     }
 }
 
@@ -895,7 +925,7 @@ fn validate_convert_target(
     target_path: &Path,
     subject: &str,
     is_explicit_output: bool,
-) -> Result<(), AppError> {
+) -> Result<PathBuf, AppError> {
     let target = nearest_existing_canonical_path(target_path).map_err(|error| {
         AppError::Runtime(format!(
             "failed to canonicalize convert output '{}': {error}",
@@ -926,7 +956,7 @@ fn validate_convert_target(
         validate_explicit_convert_target_roots(config, target_path, &target)?;
     }
 
-    Ok(())
+    Ok(target)
 }
 
 fn paths_overlap(left: &Path, right: &Path) -> bool {
@@ -1414,6 +1444,7 @@ fn run_platform_conversion(
         }
         ConvertDirection::DesignerToPackage
         | ConvertDirection::EdtToPackage
+        | ConvertDirection::ExternalToDesigner
         | ConvertDirection::PackageToDesigner => Err(package_direction_without_edt(direction)),
         ConvertDirection::DesignerToEdt => {
             log_live_stage(
@@ -1499,6 +1530,7 @@ fn validate_staging_output(
         }
         ConvertDirection::DesignerToPackage
         | ConvertDirection::EdtToPackage
+        | ConvertDirection::ExternalToDesigner
         | ConvertDirection::PackageToDesigner => Err(package_direction_without_edt(direction)),
         ConvertDirection::DesignerToEdt => {
             if item.purpose.is_external() {
@@ -1596,7 +1628,9 @@ fn convert_output_path(
         .join("out")
         .join(&source_set.name)
         .join(match direction {
-            ConvertDirection::EdtToDesigner | ConvertDirection::PackageToDesigner => "designer",
+            ConvertDirection::EdtToDesigner
+            | ConvertDirection::ExternalToDesigner
+            | ConvertDirection::PackageToDesigner => "designer",
             ConvertDirection::DesignerToEdt => "edt",
             ConvertDirection::DesignerToPackage | ConvertDirection::EdtToPackage => "package",
         }))
@@ -1685,6 +1719,7 @@ fn staging_publication_dir(
         ConvertDirection::EdtToDesigner
         | ConvertDirection::DesignerToPackage
         | ConvertDirection::EdtToPackage
+        | ConvertDirection::ExternalToDesigner
         | ConvertDirection::PackageToDesigner => staging_root.to_path_buf(),
     }
 }
@@ -1701,12 +1736,15 @@ fn scope_from_request(request: &ConvertRequest) -> ConvertScope {
         ConvertScopeRequest::All => ConvertScope::All,
         ConvertScopeRequest::SourceSet { .. } => ConvertScope::Single,
         ConvertScopeRequest::Package { .. } => ConvertScope::Package,
+        ConvertScopeRequest::External { .. } => ConvertScope::External,
     }
 }
 
 fn source_set_from_request(request: &ConvertRequest) -> Option<String> {
     match &request.scope {
-        ConvertScopeRequest::All | ConvertScopeRequest::Package { .. } => None,
+        ConvertScopeRequest::All
+        | ConvertScopeRequest::External { .. }
+        | ConvertScopeRequest::Package { .. } => None,
         ConvertScopeRequest::SourceSet { name } => Some(name.clone()),
     }
 }

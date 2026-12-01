@@ -36,7 +36,7 @@ CLI help, доверяйте текущему коду и затем синхр�
 | `pull` | у файловой базы цепочка `agent` → `designer` → `ibcmd`, а без ключа `providers.pull` у полной выгрузки (`--force` или выгрузка без годного файла версий) — `ibcmd` → `agent` → `designer` (квитанция: `reason: whole`); у кластера `agent` → `designer`; при `format=EDT` агент в цепочку файловой базы и кластера не входит; у автономного сервера — `designer` по прямому шлюзу → `agent` через SSH-шлюз | Инкрементальная (без ключей), object-scoped partial (`--object`) или полная (`--force`) выгрузка; у `ibcmd` `partial` деградирует в incremental с warning; у `agent` `incremental` и `partial` обновляют цель на месте через ссылку в `AgentBaseDir`, `full` публикуется через staging; перед `incremental` агент, Конфигуратор или `ibcmd` спрашивают поколение конфигурации, и равное записанному после последней сборки или выгрузки тем же инструментом — у основной конфигурации файловой базы любым из агента, Конфигуратора и `ibcmd` — означает «выгружать нечего» (`up_to_date`, выгрузка не запускается, дерево не трогается и сторож ниже не спрашивается — незакоммиченное в каталоге такому ответу не мешает); при `format=EDT` — reverse sync через internal Designer snapshot и EDT import; до первой рабочей команды платформе любая выгрузка без `--force` — и поверх каталога, и с заменой — спрашивает git, что в каталоге цели не восстановить, и найдя незафиксированное, файл вне учёта или в игноре (кроме `ConfigDumpInfo.xml` в корне цели выгрузки в формате Конфигуратора — она пишет его заново; у reverse sync EDT и у `convert` исключения нет), отказывает и называет потери; каталог вне системы контроля версий (git не отвечает) с файлами — такой же отказ, потеря — каждый файл (отказ называет их счёт и первые имена); `pull --force` — само согласие: уничтожает найденное без копии и называет его в `data.losses` — счёт и первые двадцать путей; превью (`--dry-run`) называет потери так же |
 | `download` | у файловой базы цепочка `agent` → `designer` → `ibcmd`, у кластера `agent` → `designer`; `--state db` — те же без `agent`; у автономного сервера (`infobase.standalone`) — `designer` по прямому шлюзу → `agent` через SSH-шлюз, `--state db` — только `designer` | Выгружает working/database configuration в `.cf` или named extension в `.cfe`; раннер берёт первого готового до spawn, квитанция называет пропущенных; конфигурацию базы данных (`--state db`) выгружают `designer` (`/DumpDBCfg`) и `ibcmd` (`config save --db`), а `providers.download: agent` при ней отказывает с `capability_unavailable` до запуска; у `agent` только `working` (`config dump-cfg`), файл пишется в каталог агента и переносится в staging |
 | `infobase dump` | цепочка `agent` → `designer`; у файловой базы `ibcmd` только по `providers.infobase.dump`; у автономного сервера (`infobase.standalone`) — только `designer` по прямому шлюзу (`/DumpIB`): через SSH-шлюз `dump-ib` роняет `ibsrv` 8.3.27 | Выгружает полную ИБ в переносимый `.dt`; это не backup; `ibcmd` на POSIX перед запуском проверяет блокировку `1Cv8.1CD` (`F_GETLK`): открытый сеанс — `infobase_busy` с PID держателя (или «неизвестный держатель» у OFD-блокировки) без запуска утилиты; на Windows он отказывает до запуска, пока признак сеансов там не замерен; у `agent` — `infobase-tools dump-ib` в каталог агента и перенос в staging |
-| `convert` | EDT ↔ XML — `1cedtcli`; направления с пакетом — `ibcmd`; `ibcmd-rs` после замера [#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413) | Наборы в `.cf`/`.cfe` собираются в общей базе сборки `make`; файл пакета разбирается в XML во временной базе прогона. База проекта не нужна |
+| `convert` | EDT ↔ XML — `1cedtcli`; EPF/ERF → XML — пакетный Конфигуратор; направления с пакетом — `ibcmd`; `ibcmd-rs` после замера [#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413) | Наборы в `.cf`/`.cfe` собираются в общей базе сборки `make`; файл пакета разбирается в XML во временной базе прогона. База проекта не нужна |
 | `upload` | `format=DESIGNER`, провайдер только `designer`; у автономного сервера — по прямому шлюзу | Загрузка `.cf` / `.cfe` артефактов в ИБ. Перед `.cfe` у кластера и автономного сервера список читает исполнитель `extensions list`, секция `infobase.dbms` не нужна. Если выбранный агент не поднялся, команда отказывает с родом `environment` до загрузки |
 | `make` / `artifacts` | Конфигуратор → `ibcmd`; `.epf`/`.erf` — Конфигуратор; любой формат | Собирает пакеты из исходников в постоянной базе `workPath/temp/build-infobase/`; при повторе переводит и загружает только необходимое; `--full` пересоздаёт базу |
 | `check` | `format=DESIGNER` или `format=EDT`; у автономного сервера — `designer` по прямому шлюзу | Designer checks для `DESIGNER`, EDT `validate` для `EDT` |
@@ -1953,10 +1953,12 @@ v8-runner pull --all [--dry-run] [--force]
 ```bash
 v8-runner convert [<SET>] [--to xml|edt|package] [--output <DIR>] [--dry-run] [--force]
 v8-runner convert <FILE.cf|FILE.cfe> [--to xml] [--output <DIR>] [--dry-run] [--force]
+v8-runner convert <FILE.epf|FILE.erf> [--to xml] --output <NEW_DIR> [--dry-run]
 ```
 
 - Позиционный аргумент — набор исходников или файл пакета: значение с расширением `.cf` или
-  `.cfe` (в любом регистре) — файл, иначе набор; без него конвертируются все наборы.
+  `.cfe` (в любом регистре) — файл. Для `.epf`/`.erf` приоритет имеет точное имя
+  объявленного набора. Путь `./Report.erf` явно выбирает файл. Без аргумента конвертируются все наборы.
   Значение, которое набором не является, — validation error. Прежний ключ `--source-set`
   принимается скрыто и всегда называет набор: набор, чьё имя оканчивается на `.cf` или
   `.cfe`, называют им (`convert --source-set legacy.cf`).
@@ -1965,7 +1967,7 @@ v8-runner convert <FILE.cf|FILE.cfe> [--to xml] [--output <DIR>] [--dry-run] [--
   `1cedtcli`), файл пакета — только в `xml` (умолчание). `--to` в тот формат, в котором
   исходники уже лежат, и файл пакета в `edt` или `package` — validation error до замка.
   Направление называет `data.direction`: `DESIGNER_TO_EDT`, `EDT_TO_DESIGNER`,
-  `DESIGNER_TO_PACKAGE`, `EDT_TO_PACKAGE`, `PACKAGE_TO_DESIGNER`.
+  `DESIGNER_TO_PACKAGE`, `EDT_TO_PACKAGE`, `PACKAGE_TO_DESIGNER`, `EXTERNAL_TO_DESIGNER`.
 - Направления с пакетом исполняет `ibcmd`, указанный в квитанции `data.provider`.
   `--to package` использует базу сборки `make` под `workPath/temp/build-infobase/`.
   Разбор пакета выполняет `config export --file` во временной базе прогона
@@ -1990,7 +1992,7 @@ v8-runner convert <FILE.cf|FILE.cfe> [--to xml] [--output <DIR>] [--dry-run] [--
   системы контроля версий (git не отвечает) с файлами — такой же отказ с перечнем каждого
   файла. Превью (`--dry-run`) называет те же потери. Вывод по умолчанию под `workPath` —
   каталог раннера: его сторож не спрашивает, спрашивает только каталог, названный `--output`.
-- Наборы берёт из текущего `v8project.yaml`; произвольный путь принимается только как файл пакета.
+- Наборы берёт из текущего `v8project.yaml`. Путь к файлу принимается для CF, CFE, EPF и ERF.
 - Без `--output` публикует результат под `workPath/convert/out/<sourceSetName>/<designer|edt>/`,
   пакеты — под `workPath/convert/out/packages/<SET>.cf|.cfe`, XML файла пакета — под
   `workPath/convert/out/from-package/<имя файла с суффиксом>/` (`a.cf` и `a.cfe` каталог не
@@ -2001,7 +2003,16 @@ v8-runner convert <FILE.cf|FILE.cfe> [--to xml] [--output <DIR>] [--dry-run] [--
   --output x.cf`); с набором — сам файл пакета (суффикс обязан совпасть с видом набора) или
   каталог для него. У файла пакета `--output` — сам каталог XML. Пакет заменяет файл без вопроса к git, как у `make`; каталог XML
   спрашивает git, как остальные каталоги `convert`.
-- Публикация остаётся staged full replacement с overlap guardrails.
+- Результаты наборов и CF/CFE публикуются подготовленной заменой с проверкой пересечения путей.
+- Для одиночного EPF/ERF укажите новый каталог вывода вне проекта. Пакетный Конфигуратор
+  выгружает копию бинарника в XML/BSL через пустую временную базу. Превью сообщает пути,
+  исполнителя и SHA-256 входа. После живого прогона `outputs[0].dump` содержит тип и имя объекта,
+  относительный путь дескриптора и опись файлов с размерами и SHA-256. Формы и макеты проверяются
+  до публикации. В каждой квитанции внешнего файла есть предупреждение
+  `external_reference_types_may_change`. В пустой базе Конфигуратор может записать
+  `xs:string` вместо ссылки на справочник конфигурации. Опись подтверждает состав и байты выгрузки.
+  Занятая цель даёт `target_exists`, сбой платформы — `platform_failure`,
+  неполная выгрузка — `invalid_output`. Параметр `--force` для этой операции недоступен.
 
 ### `download`
 

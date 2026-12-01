@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.CONVERT-DIRECTION-IS-SET-BY-TO
 check:
+  - tests/cli_convert.rs::convert_external_preview_and_live_receipts_describe_dispatched_bytes
   - src/cli/args.rs::convert_to_takes_xml_edt_or_package
   - tests/cli_convert.rs::convert_without_source_set_processes_all_source_sets_into_work_path_out
   - tests/cli_convert.rs::convert_single_source_set_uses_inferred_edt_to_designer_direction
@@ -21,6 +22,7 @@ check:
 | --- | --- | --- | --- | --- |
 | наборы формата Конфигуратора | `DESIGNER_TO_EDT` | отказ | `DESIGNER_TO_EDT` | `DESIGNER_TO_PACKAGE` |
 | наборы формата EDT | `EDT_TO_DESIGNER` | `EDT_TO_DESIGNER` | отказ | `EDT_TO_PACKAGE` |
+| внешний файл .epf/.erf | `EXTERNAL_TO_DESIGNER` | `EXTERNAL_TO_DESIGNER` | отказ | отказ |
 | файл пакета | `PACKAGE_TO_DESIGNER` | `PACKAGE_TO_DESIGNER` | отказ | отказ |
 
 Отказ — род `validation` до замка и до платформы; текст называет допустимые значения

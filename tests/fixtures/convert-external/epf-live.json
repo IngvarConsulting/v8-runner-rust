@@ -1,0 +1,77 @@
+{
+  "ok": true,
+  "command": "convert",
+  "duration_ms": 4136,
+  "data": {
+    "ok": true,
+    "provider_dispatched": true,
+    "direction": "EXTERNAL_TO_DESIGNER",
+    "scope": "EXTERNAL",
+    "outputs": [
+      {
+        "source_path": "C:\\tmp\\issue-835-live\\inputs\\renamed.epf",
+        "target_path": "C:\\tmp\\issue-835-live\\final\\epf",
+        "input_sha256": "8cd14d5e3d9434d4a6a4561779db690adf60b69fbd9278d4a6c1c5da2af1153b",
+        "dump": {
+          "object_type": "ExternalDataProcessor",
+          "object_name": "ВнешняяОбработка1",
+          "descriptor": "External.xml",
+          "files": [
+            {
+              "path": "External.xml",
+              "size": 1904,
+              "sha256": "18ed68e6fab3f540ef1e2197d29f78011ef4b8b354c91c7bd07e84bb79182647"
+            },
+            {
+              "path": "External/Ext/ObjectModule.bsl",
+              "size": 113,
+              "sha256": "4f008a567b19b7cbf7dc5ca086cc01b571602d41a115646b18bb2e6776b876e3"
+            },
+            {
+              "path": "External/Forms/Форма.xml",
+              "size": 1526,
+              "sha256": "b45b9214222bd82aa37f3c395204d9964b0819a378c14034c6dc5550ba9a5b87"
+            },
+            {
+              "path": "External/Forms/Форма/Ext/Form.xml",
+              "size": 1512,
+              "sha256": "8282e24913a472975355a3237ba8d280edd5d21dfa561f12deb47e1496dc658f"
+            },
+            {
+              "path": "External/Forms/Форма/Ext/Form/Module.bsl",
+              "size": 99,
+              "sha256": "ae6effe831ed8bcad3830ce37b6c7fb6379cf97311ad4eb4e445330ce902d499"
+            },
+            {
+              "path": "External/Templates/ОсновнаяСхемаКомпоновкиДанных.xml",
+              "size": 1361,
+              "sha256": "e2381b1c5eb6dc671c70efc812c61c786e3fabccd3b99f9a291ca6b6f666db0f"
+            },
+            {
+              "path": "External/Templates/ОсновнаяСхемаКомпоновкиДанных/Ext/Template.xml",
+              "size": 930,
+              "sha256": "ed9a798c9195a70de194d31e296f466ddfe13cd442c281e8c8c06a5a0ff9ac82"
+            }
+          ]
+        }
+      }
+    ],
+    "provider": {
+      "selected": "designer",
+      "origin": {
+        "kind": "default"
+      }
+    },
+    "duration_ms": 4136
+  },
+  "warnings": [
+    "Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML."
+  ],
+  "warning_details": [
+    {
+      "code": "external_reference_types_may_change",
+      "message": "Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML."
+    }
+  ],
+  "steps": []
+}

@@ -2252,3 +2252,354 @@ fn convert_to_names_the_default_direction_explicitly() {
         "{envelope}"
     );
 }
+
+// The external conversion receives only this private input snapshot and runs against
+// a throwaway base. No application module is executed by this Designer stand-in.
+const EXTERNAL_DESIGNER: &str = r#"set -eu
+project="$(cd "$(dirname "$0")/../.." && pwd)"
+printf '%s\n' "$*" >> "$project/designer-calls"
+if [ "$1" = CREATEINFOBASE ]; then
+  db=$(printf %s "$2" | sed "s/^File='//; s/'$//")
+  mkdir -p "$db"
+  printf 'temporary database' > "$db/1Cv8.1CD"
+  exit 0
+fi
+[ "$1" = DESIGNER ]
+while [ "$#" -gt 0 ] && [ "$1" != /DumpExternalDataProcessorOrReportToFiles ]; do shift; done
+[ "$#" -ge 3 ]
+descriptor=$2
+input=$3
+# Simulate another process replacing the input after the request was prepared.
+mv "$project/renamed.epf" "$project/original"
+printf 'changed concurrently' > "$project/renamed.epf"
+cp "$input" "$project/dispatched-input"
+mv "$project/original" "$project/renamed.epf"
+if [ -f "$project/fail-dump" ]; then exit 17; fi
+if [ -f "$project/cancel-dump" ]; then kill -TERM "$PPID"; sleep 3; fi
+if [ -f "$project/race-dump" ]; then mkdir "$project/../xml"; printf mine > "$project/../xml/keep"; fi
+mkdir -p "$(dirname "$descriptor")"
+printf '%s' '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><ExternalDataProcessor><Properties><Name>InternalTool</Name></Properties><ChildObjects/></ExternalDataProcessor></MetaDataObject>' > "$descriptor"
+if [ -f "$project/bad-dump" ]; then printf '<MetaDataObject>' > "$descriptor"; fi
+module="${descriptor%.xml}/Ext/ObjectModule.bsl"
+mkdir -p "$(dirname "$module")"
+printf 'abc' > "$module"
+"#;
+
+const EXTERNAL_REFERENCE_WARNING: &str = "external_reference_types_may_change";
+
+fn assert_external_reference_warning(envelope: &Value) {
+    let warnings = envelope["warning_details"]
+        .as_array()
+        .expect("coded warnings");
+    let mut matching = warnings
+        .iter()
+        .filter(|warning| warning["code"] == EXTERNAL_REFERENCE_WARNING);
+    let warning = matching.next().expect("reference-type warning");
+    assert!(
+        matching.next().is_none(),
+        "duplicate reference-type warning"
+    );
+    let message = warning["message"].as_str().expect("warning text");
+    assert!(message.contains("xs:string"), "{message}");
+    assert!(
+        envelope["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&warning["message"]),
+        "{envelope}"
+    );
+}
+
+fn external_project() -> PackageProject {
+    let project = PackageProject::new();
+    write_script(&project.root.join("platform/bin/1cv8"), EXTERNAL_DESIGNER);
+    fs::write(project.root.join("renamed.epf"), b"abc").expect("input");
+    project
+}
+
+#[test]
+fn convert_external_preview_and_live_receipts_describe_dispatched_bytes() {
+    use sha2::{Digest, Sha256};
+
+    let project = external_project();
+    let target = project.base.join("xml");
+    let input = project.root.join("renamed.epf");
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let target_arg = target.to_str().unwrap();
+    let mut args = vec![
+        "convert",
+        "renamed.epf",
+        "--to",
+        "xml",
+        "--output",
+        target_arg,
+        "--dry-run",
+    ];
+    let (status, preview) = project.run(&args);
+    assert!(status.status.success(), "{preview}");
+    assert_external_reference_warning(&preview);
+    let data = &preview["data"];
+    assert_eq!(data["direction"], "EXTERNAL_TO_DESIGNER");
+    assert_eq!(data["scope"], "EXTERNAL");
+    assert_eq!(data["provider"]["selected"], "designer");
+    assert_eq!(data["provider_dispatched"], false);
+    assert_eq!(data["outputs"][0]["source_path"], input.to_str().unwrap());
+    assert_eq!(data["outputs"][0]["target_path"], target_arg);
+    assert_eq!(data["outputs"][0]["input_sha256"], digest);
+    assert!(data["outputs"][0].get("dump").is_none());
+    assert!(!project.root.join("designer-calls").exists());
+    assert!(!target.exists());
+
+    args.pop();
+    let (status, live) = project.run(&args);
+    assert!(status.status.success(), "{live}");
+    assert_external_reference_warning(&live);
+    assert_eq!(live["data"]["provider_dispatched"], true);
+    let receipt = &live["data"]["outputs"][0];
+    assert_eq!(receipt["input_sha256"], digest);
+    assert_eq!(
+        fs::read(project.root.join("dispatched-input")).unwrap(),
+        b"abc"
+    );
+    assert_eq!(fs::read(&input).unwrap(), b"abc");
+    let dump = &receipt["dump"];
+    assert_eq!(dump["object_type"], "ExternalDataProcessor");
+    assert_eq!(dump["object_name"], "InternalTool");
+    assert_eq!(dump["descriptor"], "External.xml");
+    let files = dump["files"].as_array().expect("sorted inventory");
+    let paths: Vec<_> = files
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["External.xml", "External/Ext/ObjectModule.bsl"]);
+    for file in files {
+        let content = fs::read(target.join(file["path"].as_str().unwrap())).unwrap();
+        assert_eq!(file["size"], content.len());
+        assert_eq!(file["sha256"], format!("{:x}", Sha256::digest(content)));
+    }
+    assert_eq!(project.bases_left(), 0);
+}
+
+#[test]
+fn cleaning_before_external_export_preserves_an_input_in_the_platform_logs() {
+    let project = external_project();
+    let logs = project.root.join("work/logs/platform");
+    fs::create_dir_all(&logs).unwrap();
+    let input = logs.join("measured.epf");
+    fs::write(&input, b"preserve").unwrap();
+    let alias = project.root.join("alias.epf");
+    std::os::unix::fs::symlink(&input, &alias).unwrap();
+    let target = project.base.join("xml");
+    let inside_link = logs.join("linked-outside.epf");
+    std::os::unix::fs::symlink(project.root.join("renamed.epf"), &inside_link).unwrap();
+    let chained = project.root.join("chained.epf");
+    std::os::unix::fs::symlink("work/logs/platform/linked-outside.epf", &chained).unwrap();
+    for (file, expected) in [
+        (&chained, b"abc".as_slice()),
+        (&input, b"preserve".as_slice()),
+        (&alias, b"preserve".as_slice()),
+        (&inside_link, b"abc".as_slice()),
+    ] {
+        let (status, refused) = project.run(&[
+            "--clean-before-execution",
+            "convert",
+            file.to_str().unwrap(),
+            "--output",
+            target.to_str().unwrap(),
+        ]);
+        assert_eq!(status.status.code(), Some(2), "{refused}");
+        assert_eq!(refused["error"]["code"], "invalid_argument");
+        assert_eq!(fs::read(file).unwrap(), expected);
+        assert!(!target.exists());
+        assert!(!project.root.join("designer-calls").exists());
+    }
+}
+
+#[test]
+fn external_output_checks_and_reports_the_resolved_destination() {
+    let project = external_project();
+    let target = project.base.join("xml");
+    let spelling = project.base.join("missing/../xml");
+    let command = [
+        "convert",
+        "renamed.epf",
+        "--output",
+        spelling.to_str().unwrap(),
+    ];
+
+    fs::create_dir(&target).unwrap();
+    let mut preview = command.to_vec();
+    preview.push("--dry-run");
+    let (status, refused) = project.run(&preview);
+    assert!(!status.status.success(), "{refused}");
+    assert_eq!(refused["error"]["code"], "target_exists");
+    fs::remove_dir(&target).unwrap();
+
+    let (status, live) = project.run(&command);
+    assert!(status.status.success(), "{live}");
+    let receipt = &live["data"]["outputs"][0];
+    assert_eq!(Path::new(receipt["target_path"].as_str().unwrap()), target);
+    assert!(target
+        .join(receipt["dump"]["descriptor"].as_str().unwrap())
+        .is_file());
+}
+
+#[test]
+fn convert_external_failures_leave_input_and_publication_target_intact() {
+    for (scenario, expected) in [
+        ("occupied", "target_exists"),
+        ("race-dump", "target_exists"),
+        ("fail-dump", "platform_failure"),
+        ("bad-dump", "invalid_output"),
+        ("cancel-dump", "cancelled"),
+    ] {
+        let project = external_project();
+        let target = project.base.join("xml");
+        if scenario == "occupied" {
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("keep"), "mine").unwrap();
+        } else {
+            fs::write(project.root.join(scenario), "").unwrap();
+        }
+        let (status, response) = project.run(&[
+            "convert",
+            "renamed.epf",
+            "--to",
+            "xml",
+            "--output",
+            target.to_str().unwrap(),
+        ]);
+        assert!(!status.status.success(), "{scenario}: {response}");
+        assert_external_reference_warning(&response);
+        assert_eq!(
+            response["error"]["code"], expected,
+            "{scenario}: {response}"
+        );
+        assert_eq!(fs::read(project.root.join("renamed.epf")).unwrap(), b"abc");
+        if scenario == "occupied" || scenario == "race-dump" {
+            assert_eq!(fs::read(target.join("keep")).unwrap(), b"mine");
+            assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        } else {
+            assert!(
+                !target.exists(),
+                "{scenario} published an incomplete directory"
+            );
+        }
+        assert_eq!(project.bases_left(), 0, "{scenario}");
+    }
+}
+
+#[test]
+fn convert_external_bare_name_prefers_the_configured_set_and_a_path_selects_the_file() {
+    let project = external_project();
+    let edt = project.root.join("platform/bin/1cedtcli");
+    write_edt_script(&edt, &project.base.join("edt-calls"));
+    write_edt_source(
+        &project.root.join("src/Report"),
+        "Report",
+        "<Configuration />",
+    );
+    let config = format!(
+        "workPath: work\nformat: EDT\nsource-set:\n  - name: Report.erf\n    type: CONFIGURATION\n    path: src/Report\ntools:\n  platform:\n    path: platform\n  edt_cli:\n    path: '{}'\n    interactive-mode: false\n",
+        edt.display()
+    );
+    fs::write(project.root.join("v8project.yaml"), config).unwrap();
+    fs::write(project.root.join("Report.erf"), "report file").unwrap();
+    let target = project.base.join("xml");
+    for (arg, direction, scope) in [
+        ("Report.erf", "EDT_TO_DESIGNER", "SINGLE"),
+        ("./Report.erf", "EXTERNAL_TO_DESIGNER", "EXTERNAL"),
+    ] {
+        let (status, response) = project.run(&[
+            "convert",
+            arg,
+            "--to",
+            "xml",
+            "--output",
+            target.to_str().unwrap(),
+            "--dry-run",
+        ]);
+        assert!(status.status.success(), "{arg}: {response}");
+        assert_eq!(response["data"]["scope"], scope);
+        assert_eq!(response["data"]["direction"], direction);
+        let receipt = &response["data"]["outputs"][0];
+        if scope == "SINGLE" {
+            assert!(!response["warning_details"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|detail| detail["code"] == EXTERNAL_REFERENCE_WARNING));
+            assert!(!response["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|text| text.as_str().unwrap().contains("xs:string")));
+            assert_eq!(receipt["source_set"], "Report.erf");
+            assert_eq!(
+                receipt["source_path"],
+                project.root.join("src/Report").to_str().unwrap()
+            );
+            assert!(response["data"].get("provider").is_none());
+        } else {
+            assert_external_reference_warning(&response);
+            assert_eq!(
+                receipt["source_path"],
+                project.root.join("Report.erf").to_str().unwrap()
+            );
+            assert_eq!(response["data"]["provider"]["selected"], "designer");
+        }
+    }
+}
+
+// Authentic 8.3.27.2490 envelopes can be consumed without a local Designer.
+// The control form is a second export of the same EPF in its referenced configuration.
+#[test]
+fn live_external_receipts_match_the_inputs_and_record_the_empty_base_type_loss() {
+    use sha2::{Digest, Sha256};
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/convert-external");
+    let empty_form = fs::read(fixtures.join("epf-form-in-empty-base.xml")).unwrap();
+    let control_form =
+        fs::read_to_string(fixtures.join("epf-form-with-referenced-configuration.xml")).unwrap();
+    let referenced_type = "<v8:Type>cfg:CatalogRef.Пользователи</v8:Type>";
+    assert!(control_form.contains(referenced_type));
+    let empty_xml = std::str::from_utf8(&empty_form).unwrap();
+    assert!(!empty_xml.contains(referenced_type));
+    assert!(empty_xml.contains("<v8:Type>xs:string</v8:Type>"));
+    for (extension, kind, name) in [
+        ("epf", "ExternalDataProcessor", "ВнешняяОбработка1"),
+        ("erf", "ExternalReport", "ВнешнийОтчет1"),
+    ] {
+        let input = fs::read(fixtures.join(format!("inputs/renamed.{extension}"))).unwrap();
+        let digest = format!("{:x}", Sha256::digest(input));
+        for mode in ["preview", "live"] {
+            let filename = format!("{extension}-{mode}.json");
+            let receipt: Value =
+                serde_json::from_slice(&fs::read(fixtures.join(&filename)).unwrap()).unwrap();
+            support::command_data::assert_data_matches_its_command_form(&receipt, &filename);
+            assert_external_reference_warning(&receipt);
+            let data = &receipt["data"];
+            assert_eq!(data["provider"]["selected"], "designer");
+            assert_eq!(data["provider_dispatched"], mode == "live");
+            let output = &data["outputs"][0];
+            assert_eq!(output["input_sha256"], digest);
+            if mode == "live" {
+                let dump = &output["dump"];
+                assert_eq!(dump["object_name"], name);
+                assert_eq!(dump["object_type"], kind);
+                if extension == "epf" {
+                    let form = dump["files"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|entry| entry["path"] == "External/Forms/Форма/Ext/Form.xml")
+                        .expect("live form in receipt");
+                    assert_eq!(form["size"], empty_form.len());
+                    assert_eq!(form["sha256"], format!("{:x}", Sha256::digest(&empty_form)));
+                }
+            } else {
+                assert!(output.get("dump").is_none());
+            }
+        }
+    }
+}

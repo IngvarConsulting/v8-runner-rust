@@ -24,12 +24,33 @@
           "const": "PACKAGE_TO_DESIGNER",
           "description": "Файл пакета `.cf` или `.cfe` — в XML платформы.",
           "type": "string"
+        },
+        {
+          "const": "EXTERNAL_TO_DESIGNER",
+          "description": "A binary external processor or report exported by batch Designer.",
+          "type": "string"
         }
       ]
     },
     "ConvertOutput": {
       "additionalProperties": false,
       "properties": {
+        "dump": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalDump"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "input_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source_path": {
           "type": "string"
         },
@@ -55,7 +76,8 @@
         {
           "enum": [
             "ALL",
-            "SINGLE"
+            "SINGLE",
+            "EXTERNAL"
           ],
           "type": "string"
         },
@@ -65,6 +87,62 @@
           "type": "string"
         }
       ]
+    },
+    "DumpFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "ExternalArtifactKind": {
+      "enum": [
+        "ExternalDataProcessor",
+        "ExternalReport"
+      ],
+      "type": "string"
+    },
+    "ExternalDump": {
+      "additionalProperties": false,
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/DumpFile"
+          },
+          "type": "array"
+        },
+        "object_name": {
+          "type": "string"
+        },
+        "object_type": {
+          "$ref": "#/$defs/ExternalArtifactKind"
+        }
+      },
+      "required": [
+        "object_type",
+        "object_name",
+        "descriptor",
+        "files"
+      ],
+      "type": "object"
     },
     "LiveAgentHolder": {
       "anyOf": [

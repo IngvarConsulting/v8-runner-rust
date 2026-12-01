@@ -96,8 +96,11 @@ impl ThrowawayInfobase {
         work_path: &Path,
         builder: Builder,
         runner: &dyn ProcessRunner,
+        protected_input: Option<&Path>,
     ) -> Result<Self, AppError> {
-        Self::create_after(context, work_path, builder, runner, cleanup_orphans)
+        Self::create_after(context, work_path, builder, runner, |root| {
+            cleanup_preserving_input(root, protected_input)
+        })
     }
 
     /// [`Self::create`] с уборкой брошенных баз `cleanup`: так проверяется, что неудачная
@@ -180,6 +183,28 @@ impl ThrowawayInfobase {
             return Err(error.with_context(warnings.join("; ")));
         }
         Ok(base)
+    }
+
+    /// Выгружает бинарный внешний объект только в собственной файловой базе прогона.
+    pub(crate) fn export_external(
+        &self,
+        context: &ExecutionContext,
+        runner: &dyn ProcessRunner,
+        input: &Path,
+        descriptor: &Path,
+    ) -> Result<PlatformCommandResult, AppError> {
+        if let Some(error) = interruption_before_safe_point(context, "external object export") {
+            return Err(error);
+        }
+        Ok(self
+            .base
+            .designer(
+                context,
+                runner,
+                Some(self.base.root().join("designer.log")),
+                InterruptionSafetyClass::GracefulThenKill,
+            )
+            .dump_external_data_processor_or_report_to_files(input, descriptor)?)
     }
 
     /// Разбирает файл пакета `.cf` или `.cfe` в XML каталога `target_dir`: `ibcmd config
@@ -476,6 +501,20 @@ pub(crate) fn edt_sources_to_xml(
 
 /// Брошенные базы прошлых прогонов: свои по описанию и имени, старше срока уборки. Чужое и
 /// свежее остаётся — сканер один на все временные следы раннера.
+fn cleanup_preserving_input(root: &Path, input: Option<&Path>) -> Result<(), AppError> {
+    if let Some(input) = input {
+        if crate::support::path::cleanup_touches_input(root, input).map_err(|error| {
+            AppError::Runtime(format!(
+                "cannot check input before stale infobase cleanup: {error}"
+            ))
+        })? {
+            // A later run can reclaim stale bases once none of them supplies the input.
+            return Ok(());
+        }
+    }
+    cleanup_orphans(root)
+}
+
 fn cleanup_orphans(root: &Path) -> Result<(), AppError> {
     cleanup_owned_orphan_files(&[root.to_path_buf()], root, IDENTITY, &[PREFIX], &[], true)
 }
@@ -607,6 +646,10 @@ mod tests {
         let root = throwaway_root(work.path()).expect("root");
         let own = root.join(format!("{PREFIX}run-1"));
         stale(&own, TempDirKind::ThrowawayInfobase, IDENTITY);
+        let input = own.join("input.epf");
+        std::fs::write(&input, b"package").unwrap();
+        super::cleanup_preserving_input(&root, Some(&input)).expect("protect input");
+        assert_eq!(std::fs::read(&input).unwrap(), b"package");
         let foreign = root.join(format!("{PREFIX}run-1-foreign"));
         stale(&foreign, TempDirKind::ThrowawayInfobase, "someone else");
         let renamed = root.join("other-run-1");

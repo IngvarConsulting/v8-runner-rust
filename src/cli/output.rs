@@ -115,6 +115,7 @@ pub(crate) const fn cli_error_contract(kind: UseCaseErrorKind) -> (ErrorCode, Er
         UseCaseErrorKind::SourceSetIgnoredByGit => {
             (ErrorCode::SourceSetIgnoredByGit, ErrorKind::Validation)
         }
+        UseCaseErrorKind::TargetExists => (ErrorCode::TargetExists, ErrorKind::Validation),
         UseCaseErrorKind::WorkPathOnAnotherVolume => {
             (ErrorCode::WorkPathOnAnotherVolume, ErrorKind::Validation)
         }

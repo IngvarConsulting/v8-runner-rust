@@ -72,7 +72,12 @@ fn remove_private_dir(path: &Path, _limit: Duration) -> std::io::Result<()> {
 }
 
 pub fn private_temp_dir(work_path: &Path, prefix: &str) -> std::io::Result<PrivateTempDir> {
-    let root = temp_root(work_path)?;
+    private_temp_dir_in(&temp_root(work_path)?, prefix)
+}
+
+/// Restrict access before writing private data; callers may choose the target volume
+/// when a verified child directory must be published by an atomic rename.
+pub(crate) fn private_temp_dir_in(root: &Path, prefix: &str) -> std::io::Result<PrivateTempDir> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -85,7 +90,7 @@ pub fn private_temp_dir(work_path: &Path, prefix: &str) -> std::io::Result<Priva
     }
     #[cfg(windows)]
     {
-        windows_private_temp_dir(&root, prefix)
+        windows_private_temp_dir(root, prefix)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -255,9 +260,14 @@ pub fn temp_root_path(work_path: &Path) -> PathBuf {
     work_path.join("temp")
 }
 
+/// Path that log cleanup empties, without creating it during validation.
+pub fn platform_logs_path(work_path: &Path) -> PathBuf {
+    work_path.join("logs").join("platform")
+}
+
 /// Return the platform log directory inside `work_path`.
 pub fn platform_logs_dir(work_path: &Path) -> std::io::Result<PathBuf> {
-    let dir = work_path.join("logs").join("platform");
+    let dir = platform_logs_path(work_path);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

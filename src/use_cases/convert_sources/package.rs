@@ -73,6 +73,8 @@ impl Item {
             source_set: self.source_set().map(ToOwned::to_owned),
             source_path: self.source_path.clone(),
             target_path: self.target_path.clone(),
+            input_sha256: None,
+            dump: None,
         }
     }
 }
@@ -340,14 +342,8 @@ fn checked_target(
     subject: &str,
     is_explicit_output: bool,
 ) -> Result<(PathBuf, String), AppError> {
-    validate_convert_target(config, target_path, subject, is_explicit_output)?;
+    let canonical = validate_convert_target(config, target_path, subject, is_explicit_output)?;
     build_infobase::reject_overlap(&config.work_path, target_path)?;
-    let canonical = nearest_existing_canonical_path(target_path).map_err(|error| {
-        AppError::Runtime(format!(
-            "failed to canonicalize convert output '{}': {error}",
-            target_path.display()
-        ))
-    })?;
     if is_filesystem_root(&canonical) {
         return Err(AppError::Validation(
             "convert output target must not equal filesystem root".to_owned(),
@@ -435,7 +431,7 @@ impl Run<'_> {
             return self.build_source_packages(resolved, &builder, runner);
         }
         let mut base =
-            ThrowawayInfobase::create(self.context, &self.config.work_path, builder, runner)
+            ThrowawayInfobase::create(self.context, &self.config.work_path, builder, runner, None)
                 .map_err(|error| self.refusal(error, Vec::new()))?;
 
         let mut outputs = Vec::new();

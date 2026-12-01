@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::config::model::{AppConfig, SourceFormat, SourceSetPurpose};
+use crate::domain::convert::ExternalArtifactKind;
 use crate::domain::dump::{
     DumpMode, DumpModeReason, DumpResult, DumpSelectorResult, ReportedDumpMode,
 };
@@ -40,7 +41,6 @@ use crate::use_cases::context::{CommandName, ExecutionContext, InterruptionSafet
 use crate::use_cases::destruction_guard::{
     guard_replacement, Destruction, DestructionConsent, Losses, WaysOut,
 };
-use crate::use_cases::external_artifacts::ExternalArtifactKind;
 use crate::use_cases::interruption;
 use crate::use_cases::progress::log_live_stage;
 use crate::use_cases::request::{DumpModeRequest, DumpRequest as DumpArgs, ForceWayOut};
@@ -1853,10 +1853,6 @@ fn parse_external_dump_descriptor(
             "failed to parse external dump xml '{}': {error}",
             path.display()
         )),
-        ExternalDescriptorParseError::DecodeLogicalName(error) => AppError::Validation(format!(
-            "failed to decode external dump logical name in '{}': {error}",
-            path.display()
-        )),
         ExternalDescriptorParseError::MissingRootElement => {
             AppError::Validation(format!("missing root XML element in '{}'", path.display()))
         }
@@ -2093,6 +2089,7 @@ mod tests {
         AppConfig, PlatformToolConfig, SourceFormat, SourceSetConfig, SourceSetPurpose,
         TestsConfig, ToolsConfig,
     };
+    use crate::domain::convert::ExternalArtifactKind;
     use crate::domain::dump::{DumpMode, DumpSelectorResult, ReportedDumpMode};
     use crate::domain::partial_dump_selector::PartialDumpSelector;
     use crate::platform::process::{
@@ -2108,7 +2105,6 @@ mod tests {
     use crate::support::path::{nearest_existing_canonical_path, stable_path_identity};
     use crate::use_cases::context::ExecutionContext;
     use crate::use_cases::destruction_guard::DestructionConsent;
-    use crate::use_cases::external_artifacts::ExternalArtifactKind;
     use crate::use_cases::request::{DumpModeRequest, DumpRequest as DumpArgs, ForceWayOut};
     use crate::use_cases::result::UseCaseErrorKind;
     use crate::use_cases::source_inventory::SourceSetInventory;

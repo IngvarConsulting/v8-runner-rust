@@ -26,12 +26,20 @@ pub enum CodedWarning {
         /// `status`.
         owners: Vec<HolderStatus>,
     },
+    /// Designer exports in an empty infobase and may substitute configuration reference types.
+    ExternalReferenceTypesMayChange { message: String },
 }
 
 impl CodedWarning {
+    pub fn external_reference_types_may_change() -> Self {
+        Self::ExternalReferenceTypesMayChange { message:
+            "Designer exports this external object in an empty infobase. References to configuration types may be replaced with xs:string in the exported XML.".to_owned() }
+    }
+
     pub fn message(&self) -> &str {
         match self {
-            Self::InfobaseOfAnotherCopy { message, .. } => message,
+            Self::InfobaseOfAnotherCopy { message, .. }
+            | Self::ExternalReferenceTypesMayChange { message } => message,
         }
     }
 
@@ -40,6 +48,7 @@ impl CodedWarning {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::InfobaseOfAnotherCopy { .. } => "infobase_of_another_copy",
+            Self::ExternalReferenceTypesMayChange { .. } => "external_reference_types_may_change",
         }
     }
 }

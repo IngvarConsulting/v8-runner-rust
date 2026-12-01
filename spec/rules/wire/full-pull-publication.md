@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.FULL-PULL-PUBLICATION
-version: 6
+version: 7
 artifact: docs/schemas/full-pull-publication.schema.json
 check:
   - src/cli/external_pull.rs::generated_publication_schema_is_current
@@ -47,6 +47,8 @@ check:
 неверный ответ или отмена до подтверждения дают `unknown` и `unchanged`.
 Подтверждённая публикация сохраняет `published`, в том числе при ошибке записи
 памяти. Состояние памяти называет результат её локального завершения.
+
+**Что изменила версия 7.** Схема терминального кадра включает общий конверт версии 11 с кодом `target_exists` и предупреждением `external_reference_types_may_change` для команды `convert`.
 
 **Что изменила версия 6.** Режим `--snapshot-only` разрешает ответ `rejected`
 на `ready` и оставляет стадию вызывающему, с `publication: not_published` и
