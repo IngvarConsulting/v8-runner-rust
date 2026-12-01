@@ -1,0 +1,385 @@
+//! Fetch a caller-selected release asset into a cache independent of the project.
+use std::fs::{self, OpenOptions};
+use std::io::{self, Cursor, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use url::Url;
+use zip::ZipArchive;
+
+use super::{
+    release_base_url, sha256, verify_asset_digest, GitHubAsset, GitHubRelease,
+    TRANSFER_IS_BOUNDED_BY_SILENCE, VANESSA_REPO, YAXUNIT_REPO,
+};
+use crate::domain::tools_download::{
+    PinnedDownloadMode, PinnedTool, PinnedToolArtifact, PinnedToolAsset, PinnedToolsDownloadResult,
+};
+use crate::platform::download;
+use crate::support::error::AppError;
+use crate::support::fs::{
+    is_plain_filesystem_entry, open_regular_file_without_following_leaf, publish_new_dir,
+    try_acquire_advisory_lock, AdvisoryLockGuard,
+};
+use crate::support::path::normalize_windows_verbatim_path;
+use crate::use_cases::context::ExecutionContext;
+use crate::use_cases::interruption::{SafePoint, SafePointCancel};
+
+const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
+const RECEIPT_FILE: &str = "asset.json";
+const VANESSA_ARCHIVE: &str = "published.zip";
+
+impl PinnedTool {
+    const fn repo(self) -> &'static str {
+        match self {
+            Self::Vanessa => VANESSA_REPO,
+            Self::Yaxunit => YAXUNIT_REPO,
+        }
+    }
+
+    fn asset_name(self, tag: &str) -> String {
+        match self {
+            Self::Vanessa => format!("vanessa-automation-single.{tag}.zip"),
+            Self::Yaxunit => format!("YAxUnit-{tag}.cfe"),
+        }
+    }
+
+    const fn artifact_name(self) -> &'static str {
+        match self {
+            Self::Vanessa => "vanessa-automation-single.epf",
+            Self::Yaxunit => "YAxUnit.cfe",
+        }
+    }
+}
+
+pub(crate) struct PinnedToolRequest<'a> {
+    pub tool: PinnedTool,
+    pub tag: &'a str,
+    pub sha256: &'a str,
+    pub workdir: &'a Path,
+}
+
+pub(crate) fn execute(
+    context: &ExecutionContext,
+    request: &PinnedToolRequest<'_>,
+) -> Result<PinnedToolsDownloadResult, AppError> {
+    validate(request)?;
+    check_cancellation(context, SafePoint::Command)?;
+    let digest = request.sha256.to_ascii_lowercase();
+    let asset_name = request.tool.asset_name(request.tag);
+    let key = sha256(format!("{}\0{}\0{digest}", request.tool.as_str(), request.tag).as_bytes());
+    let cache = cache_directory(request.workdir)?;
+    let target = cache.join(&key);
+    let _lock = lock_pin(context, &cache.join(format!("{key}.lock")))?;
+    let reused = match fs::symlink_metadata(&target) {
+        Ok(metadata) if is_plain_filesystem_entry(&metadata) && metadata.is_dir() => true,
+        Ok(_) => return Err(invalid_cache_entry(&target)),
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return Err(cache_io(&target, &error)),
+    };
+    let (asset, artifact_sha256) = if reused {
+        verified_cache_hit(context, request.tool, &target, &asset_name, &digest)?
+    } else {
+        fetch_and_publish(context, request, &cache, &target, &asset_name, &digest)?
+    };
+    Ok(PinnedToolsDownloadResult {
+        mode: PinnedDownloadMode::CacheOnly,
+        tool: request.tool,
+        tag: request.tag.to_owned(),
+        asset,
+        artifact: PinnedToolArtifact {
+            path: normalize_windows_verbatim_path(&target.join(request.tool.artifact_name())),
+            sha256: artifact_sha256,
+        },
+        reused,
+    })
+}
+
+fn validate(request: &PinnedToolRequest<'_>) -> Result<(), AppError> {
+    if !request.workdir.is_absolute() {
+        return Err(AppError::Validation(
+            "--cache-only requires an absolute --workdir".to_owned(),
+        ));
+    }
+    if request.sha256.len() != 64 || !request.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AppError::Validation(
+            "--sha256 must contain exactly 64 hexadecimal digits".to_owned(),
+        ));
+    }
+    // Both supported releases derive their asset names from a one-component tag.
+    if request.tag.is_empty()
+        || matches!(request.tag, "." | "..")
+        || request.tag.contains(['/', '\\'])
+        || request.tag.chars().any(char::is_whitespace)
+        || request.tag.chars().any(char::is_control)
+    {
+        return Err(AppError::Validation(
+            "--tag must be a nonempty release tag usable in an asset name".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn cache_directory(workdir: &Path) -> Result<PathBuf, AppError> {
+    fs::create_dir_all(workdir).map_err(|error| cache_io(workdir, &error))?;
+    let root = workdir
+        .canonicalize()
+        .map_err(|error| cache_io(workdir, &error))?;
+    let tools = root.join("tools");
+    let cache = tools.join("pinned-v1");
+    for directory in [&tools, &cache] {
+        match fs::create_dir(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(cache_io(directory, &error)),
+        }
+        let metadata =
+            fs::symlink_metadata(directory).map_err(|error| cache_io(directory, &error))?;
+        if !metadata.is_dir() || !is_plain_filesystem_entry(&metadata) {
+            return Err(invalid_cache_entry(directory));
+        }
+    }
+    Ok(cache)
+}
+
+fn lock_pin(context: &ExecutionContext, path: &Path) -> Result<AdvisoryLockGuard, AppError> {
+    let mut pending_since = None;
+    loop {
+        check_cancellation(
+            context,
+            SafePoint::Named("while waiting for the pinned tool cache"),
+        )?;
+        match try_acquire_advisory_lock(path) {
+            Ok(guard) => return Ok(guard),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                // Windows may report a lock pending removal as busy. A real holder
+                // releases the name via the same advisory lock mechanism.
+                if crate::support::fs::is_system_lock_pending_removal(&error) {
+                    let since = pending_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs(30) {
+                        return Err(cache_io(path, &error));
+                    }
+                } else {
+                    pending_since = None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(cache_io(path, &error)),
+        }
+    }
+}
+
+fn fetch_and_publish(
+    context: &ExecutionContext,
+    request: &PinnedToolRequest<'_>,
+    cache: &Path,
+    target: &Path,
+    asset_name: &str,
+    digest: &str,
+) -> Result<(PinnedToolAsset, String), AppError> {
+    let release = fetch_exact_release(context, request.tool.repo(), request.tag)?;
+    let asset = select_asset(&release, asset_name)?;
+    let id = asset
+        .id
+        .filter(|id| *id != 0)
+        .ok_or_else(|| AppError::Runtime(format!("release asset '{asset_name}' has no ID")))?;
+    let bytes = download::get_bytes(
+        &asset.browser_download_url,
+        TRANSFER_IS_BOUNDED_BY_SILENCE,
+        &context.cancellation(),
+    )
+    .map_err(AppError::from)?;
+    verify_pin(asset_name, digest, &bytes)?;
+    check_cancellation(context, SafePoint::Before("tool extraction"))?;
+
+    let stage = tempfile::Builder::new()
+        .prefix(".pinned-tool-")
+        .tempdir_in(cache)
+        .map_err(|error| cache_io(cache, &error))?;
+    let receipt = PinnedToolAsset {
+        id,
+        name: asset_name.to_owned(),
+        sha256: digest.to_owned(),
+    };
+    let artifact_sha256 = match request.tool {
+        PinnedTool::Vanessa => {
+            let epf = extract_vanessa_epf(context, &bytes)?;
+            write_stage_file(stage.path(), VANESSA_ARCHIVE, &bytes)?;
+            write_stage_file(stage.path(), request.tool.artifact_name(), &epf)?;
+            sha256(&epf)
+        }
+        PinnedTool::Yaxunit => {
+            write_stage_file(stage.path(), request.tool.artifact_name(), &bytes)?;
+            digest.to_owned()
+        }
+    };
+    let receipt_json = serde_json::to_vec(&receipt).map_err(|error| {
+        AppError::Runtime(format!("cannot encode pinned asset receipt: {error}"))
+    })?;
+    write_stage_file(stage.path(), RECEIPT_FILE, &receipt_json)?;
+    check_cancellation(context, SafePoint::Before("pinned cache publication"))?;
+    publish_new_dir(stage.path(), target).map_err(|error| cache_io(target, &error))?;
+    let _ = stage.keep();
+    Ok((receipt, artifact_sha256))
+}
+
+fn fetch_exact_release(
+    context: &ExecutionContext,
+    repository: &str,
+    tag: &str,
+) -> Result<GitHubRelease, AppError> {
+    let mut url = Url::parse(&format!(
+        "{}/repos/{repository}/releases/tags",
+        release_base_url()
+    ))
+    .map_err(|error| AppError::Runtime(format!("invalid GitHub API URL: {error}")))?;
+    url.path_segments_mut()
+        .map_err(|()| {
+            AppError::Runtime("GitHub API URL does not support path segments".to_owned())
+        })?
+        .push(tag);
+    let text = download::get_text(
+        url.as_str(),
+        TRANSFER_IS_BOUNDED_BY_SILENCE,
+        &context.cancellation(),
+    )
+    .map_err(AppError::from)?;
+    let release = serde_json::from_str::<GitHubRelease>(&text).map_err(|error| {
+        AppError::Runtime(format!("invalid GitHub release for {repository}: {error}"))
+    })?;
+    if release.tag_name != tag || release.draft {
+        return Err(AppError::Runtime(format!(
+            "GitHub did not return the published release '{tag}' for {repository}"
+        )));
+    }
+    Ok(release)
+}
+
+fn select_asset<'a>(release: &'a GitHubRelease, name: &str) -> Result<&'a GitHubAsset, AppError> {
+    let mut matches = release.assets.iter().filter(|asset| asset.name == name);
+    match (matches.next(), matches.next()) {
+        (Some(asset), None) => Ok(asset),
+        _ => Err(AppError::Runtime(format!(
+            "release '{}' does not contain exactly one asset named '{name}'",
+            release.tag_name
+        ))),
+    }
+}
+
+fn verified_cache_hit(
+    context: &ExecutionContext,
+    tool: PinnedTool,
+    target: &Path,
+    name: &str,
+    digest: &str,
+) -> Result<(PinnedToolAsset, String), AppError> {
+    let receipt_path = target.join(RECEIPT_FILE);
+    let receipt = serde_json::from_slice::<PinnedToolAsset>(&read_cache_file(
+        &receipt_path,
+        MAX_RECEIPT_BYTES,
+    )?)
+    .map_err(|_| invalid_cache_entry(&receipt_path))?;
+    if receipt.id == 0 || receipt.name != name || receipt.sha256 != digest {
+        return Err(invalid_cache_entry(&receipt_path));
+    }
+    let artifact = target.join(tool.artifact_name());
+    let artifact_bytes = read_cache_file(&artifact, MAX_ARTIFACT_BYTES)?;
+    let artifact_sha256 = match tool {
+        PinnedTool::Vanessa => {
+            let archive = read_cache_file(&target.join(VANESSA_ARCHIVE), MAX_ARTIFACT_BYTES)?;
+            verify_pin(name, digest, &archive)?;
+            let extracted = extract_vanessa_epf(context, &archive)?;
+            if extracted != artifact_bytes {
+                return Err(invalid_cache_entry(&artifact));
+            }
+            sha256(&artifact_bytes)
+        }
+        PinnedTool::Yaxunit => {
+            verify_pin(name, digest, &artifact_bytes)?;
+            digest.to_owned()
+        }
+    };
+    check_cancellation(context, SafePoint::Command)?;
+    Ok((receipt, artifact_sha256))
+}
+
+fn extract_vanessa_epf(context: &ExecutionContext, bytes: &[u8]) -> Result<Vec<u8>, AppError> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| AppError::Runtime(format!("invalid Vanessa Automation ZIP: {error}")))?;
+    let name = PinnedTool::Vanessa.artifact_name();
+    let mut epf = None;
+    for index in 0..zip.len() {
+        check_cancellation(
+            context,
+            SafePoint::Named("while extracting Vanessa Automation"),
+        )?;
+        let file = zip.by_index(index).map_err(|error| {
+            AppError::Runtime(format!("invalid Vanessa Automation ZIP entry: {error}"))
+        })?;
+        if !file.is_file()
+            || Path::new(file.name())
+                .file_name()
+                .and_then(|name| name.to_str())
+                != Some(name)
+        {
+            continue;
+        }
+        if epf.is_some() || file.size() > MAX_ARTIFACT_BYTES {
+            return Err(AppError::Runtime(format!(
+                "ambiguous or oversized '{name}' in Vanessa Automation ZIP"
+            )));
+        }
+        epf = Some(read_bounded(file, MAX_ARTIFACT_BYTES).map_err(|error| {
+            AppError::Runtime(format!(
+                "cannot extract '{name}' from Vanessa Automation ZIP: {error}"
+            ))
+        })?);
+    }
+    epf.ok_or_else(|| {
+        AppError::Runtime(format!("Vanessa Automation ZIP does not contain '{name}'"))
+    })
+}
+
+fn verify_pin(name: &str, digest: &str, bytes: &[u8]) -> Result<(), AppError> {
+    verify_asset_digest(name, Some(&format!("sha256:{digest}")), bytes)
+        .map(|_| ())
+        .map_err(|error| error.with_context("SHA-256 verification against the requested pin"))
+}
+
+fn check_cancellation(context: &ExecutionContext, point: SafePoint<'_>) -> Result<(), AppError> {
+    SafePointCancel::noticed(context, point).map_or(Ok(()), |cancel| Err(cancel.into_error()))
+}
+
+fn read_cache_file(path: &Path, limit: u64) -> Result<Vec<u8>, AppError> {
+    let file = open_regular_file_without_following_leaf(OpenOptions::new().read(true), path)
+        .map_err(|error| cache_io(path, &error))?;
+    read_bounded(file, limit).map_err(|error| cache_io(path, &error))
+}
+
+fn read_bounded(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "file exceeds size limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn write_stage_file(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<(), AppError> {
+    let path = directory.join(file_name);
+    fs::write(&path, bytes).map_err(|error| cache_io(&path, &error))
+}
+
+fn cache_io(path: &Path, error: &io::Error) -> AppError {
+    AppError::Runtime(format!("pinned tool cache '{}': {error}", path.display()))
+}
+
+fn invalid_cache_entry(path: &Path) -> AppError {
+    AppError::Runtime(format!(
+        "invalid pinned tool cache entry '{}'",
+        path.display()
+    ))
+}

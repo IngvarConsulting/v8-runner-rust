@@ -1,11 +1,12 @@
 mod support;
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -60,6 +61,7 @@ fn write_config_with_pending_va(root: &Path) -> PathBuf {
 struct FixtureServer {
     address: std::net::SocketAddr,
     shutdown: Arc<AtomicBool>,
+    connections: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -76,10 +78,13 @@ impl FixtureServer {
             .expect("fixture server nonblocking");
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_shutdown = shutdown.clone();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let thread_connections = Arc::clone(&connections);
         let thread = thread::spawn(move || {
             while !thread_shutdown.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        thread_connections.fetch_add(1, Ordering::Relaxed);
                         if stream.set_nonblocking(false).is_err() {
                             continue;
                         }
@@ -107,6 +112,7 @@ impl FixtureServer {
             Self {
                 address,
                 shutdown,
+                connections,
                 thread: Some(thread),
             },
             address.port(),
@@ -998,6 +1004,369 @@ fn tools_download_answers_in_the_form_declared_for_it() {
     let payload: Value = serde_json::from_slice(&output.stdout).expect("json envelope");
     assert_eq!(payload["command"], "tools download", "{payload}");
     assert_data_matches_its_command_form(&payload, "`tools download client-mcp`");
+}
+
+fn pinned_sha256(contents: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(contents))
+}
+
+fn write_pinned_release(
+    server_root: &Path,
+    port: u16,
+    repository: &str,
+    tag: &str,
+    asset_name: &str,
+    asset_id: u64,
+    digest: &str,
+) {
+    let tags = server_root
+        .join("repos")
+        .join(repository)
+        .join("releases")
+        .join("tags");
+    fs::create_dir_all(&tags).expect("create exact release fixture");
+    fs::write(
+        tags.join(tag),
+        json!({
+            "tag_name": tag,
+            "html_url": format!("https://example.invalid/{tag}"),
+            "zipball_url": format!("http://127.0.0.1:{port}/unused"),
+            "draft": false,
+            "prerelease": false,
+            "assets": [{
+                "id": asset_id,
+                "name": asset_name,
+                "browser_download_url": format!("http://127.0.0.1:{port}/assets/{asset_name}"),
+                "digest": format!("sha256:{digest}"),
+            }],
+        })
+        .to_string(),
+    )
+    .expect("write exact release fixture");
+}
+
+fn pinned_download_command(
+    project: &Path,
+    cache: &Path,
+    port: u16,
+    tool: &str,
+    tag: &str,
+    digest: &str,
+) -> std::process::Command {
+    let mut command = v8_runner_command();
+    command
+        .current_dir(project)
+        .env_remove("V8TR_CONFIG")
+        .env(
+            "V8TR_GITHUB_API_BASE_URL",
+            format!("http://127.0.0.1:{port}"),
+        )
+        .arg("--workdir")
+        .arg(cache)
+        .args([
+            "--json-message",
+            "tools",
+            "download",
+            tool,
+            "--cache-only",
+            "--tag",
+            tag,
+            "--sha256",
+            digest,
+        ]);
+    command
+}
+
+fn pinned_download_receipt(output: &std::process::Output) -> Value {
+    assert!(
+        output.status.success(),
+        "status={:?}\nstdout={}\nstderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).expect("JSON receipt");
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert_eq!(receipt["command"], "tools download", "{receipt}");
+    assert_eq!(receipt["data"]["mode"], "cache-only", "{receipt}");
+    assert_data_matches_its_command_form(&receipt, "`tools download --cache-only`");
+    receipt["data"].clone()
+}
+
+fn receipt_artifact_path(receipt: &Value, cache: &Path) -> PathBuf {
+    let path = PathBuf::from(
+        receipt["artifact"]["path"]
+            .as_str()
+            .expect("artifact path in receipt"),
+    );
+    assert!(path.is_absolute(), "{receipt}");
+    assert!(
+        path.canonicalize()
+            .expect("published artifact")
+            .starts_with(cache.canonicalize().expect("cache root")),
+        "{receipt}"
+    );
+    path
+}
+
+#[test]
+fn tools_download_cache_only_verifies_and_reuses_pinned_yaxunit_without_project() {
+    let dir = temp_workspace();
+    let project = dir.path().join("project");
+    let cache = dir.path().join("external cache");
+    let server_root = dir.path().join("server");
+    fs::create_dir_all(&project).expect("project directory");
+    fs::create_dir_all(server_root.join("assets")).expect("assets directory");
+    let config = project.join("v8project.yaml");
+    let local = project.join("v8project.local.yaml");
+    let malformed_yaml = b"not: [valid";
+    fs::write(&config, malformed_yaml).expect("malformed project YAML");
+    fs::write(&local, malformed_yaml).expect("malformed local YAML");
+
+    let tag = "25.12";
+    let asset_name = "YAxUnit-25.12.cfe";
+    let contents = b"pinned YAxUnit CFE";
+    let digest = pinned_sha256(contents);
+    fs::write(server_root.join("assets").join(asset_name), contents).expect("fixture CFE");
+    let (server, port) = FixtureServer::start(&server_root);
+    write_pinned_release(
+        &server_root,
+        port,
+        "bia-technologies/yaxunit",
+        tag,
+        asset_name,
+        334915768,
+        &digest,
+    );
+
+    let command = || pinned_download_command(&project, &cache, port, "yaxunit", tag, &digest);
+    let spawn = || {
+        command()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("start concurrent pinned YAxUnit download")
+    };
+    let [left, right] = [spawn(), spawn()].map(|child| {
+        pinned_download_receipt(&child.wait_with_output().expect("pinned YAxUnit download"))
+    });
+    let (first, concurrent) = if left["reused"].as_bool() == Some(false) {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert_eq!(concurrent["reused"], true);
+    assert_eq!(concurrent["asset"], first["asset"]);
+    assert_eq!(concurrent["artifact"], first["artifact"]);
+    assert_eq!(first["tool"], "yaxunit");
+    assert_eq!(first["tag"], tag);
+    assert_eq!(
+        first["asset"],
+        json!({"id": 334915768, "name": asset_name, "sha256": digest}),
+    );
+    assert_eq!(first["artifact"]["sha256"], digest);
+    assert_eq!(first["reused"], false);
+    let artifact = receipt_artifact_path(&first, &cache);
+    assert_eq!(fs::read(&artifact).expect("pinned CFE"), contents);
+
+    drop(server);
+    let repeated = pinned_download_receipt(&command().output().expect("offline YAxUnit reuse"));
+    assert_eq!(repeated["reused"], true);
+    assert_eq!(repeated["asset"], first["asset"]);
+    assert_eq!(repeated["artifact"], first["artifact"]);
+    assert_eq!(fs::read(config).expect("project YAML"), malformed_yaml);
+    assert_eq!(fs::read(local).expect("local YAML"), malformed_yaml);
+    assert_eq!(fs::read_dir(&project).expect("project contents").count(), 2);
+}
+
+#[test]
+fn tools_download_cache_only_verifies_vanessa_zip_before_extracting_and_reuses_its_epf() {
+    let dir = temp_workspace();
+    let cache = dir.path().join("external cache");
+    let server_root = dir.path().join("server");
+    let tag = "1.2.043.1";
+    let asset_name = "vanessa-automation-single.1.2.043.1.zip";
+    let zip_path = server_root.join("assets").join(asset_name);
+    let epf = b"pinned Vanessa EPF";
+    make_zip(
+        &zip_path,
+        &[
+            ("unrelated/readme.txt", "this file is not a cache artifact"),
+            (
+                "distribution/vanessa-automation-single.epf",
+                "pinned Vanessa EPF",
+            ),
+        ],
+    );
+    let zip_contents = fs::read(&zip_path).expect("fixture ZIP");
+    let zip_digest = pinned_sha256(&zip_contents);
+    let (server, port) = FixtureServer::start(&server_root);
+    write_pinned_release(
+        &server_root,
+        port,
+        "Pr-Mex/vanessa-automation-single",
+        tag,
+        asset_name,
+        352154683,
+        &zip_digest,
+    );
+
+    let run = |digest: &str| {
+        pinned_download_command(dir.path(), &cache, port, "vanessa", tag, digest)
+            .output()
+            .expect("pinned Vanessa download")
+    };
+    let first = pinned_download_receipt(&run(&zip_digest));
+    assert_eq!(first["tool"], "vanessa");
+    assert_eq!(first["tag"], tag);
+    assert_eq!(
+        first["asset"],
+        json!({"id": 352154683, "name": asset_name, "sha256": zip_digest}),
+    );
+    assert_eq!(first["artifact"]["sha256"], pinned_sha256(epf));
+    assert_eq!(first["reused"], false);
+    let artifact = receipt_artifact_path(&first, &cache);
+    assert_eq!(fs::read(&artifact).expect("pinned Vanessa EPF"), epf);
+
+    let other_digest = pinned_sha256(b"a different expected ZIP");
+    write_pinned_release(
+        &server_root,
+        port,
+        "Pr-Mex/vanessa-automation-single",
+        tag,
+        asset_name,
+        352154684,
+        &other_digest,
+    );
+    fs::write(&zip_path, b"corrupted transport payload that is not a ZIP").expect("bad payload");
+    let mismatch = run(&other_digest);
+    assert!(!mismatch.status.success());
+    let failure = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&mismatch.stdout),
+        String::from_utf8_lossy(&mismatch.stderr),
+    )
+    .to_ascii_lowercase();
+    assert!(
+        failure.contains("sha256") || failure.contains("sha-256"),
+        "digest must fail before opening the invalid ZIP: {failure}"
+    );
+
+    drop(server);
+    let repeated = pinned_download_receipt(&run(&zip_digest));
+    assert_eq!(repeated["reused"], true);
+    assert_eq!(repeated["asset"], first["asset"]);
+    assert_eq!(repeated["artifact"], first["artifact"]);
+    assert_eq!(fs::read(&artifact).expect("pinned EPF after bad pin"), epf);
+    assert!(
+        !run(&other_digest).status.success(),
+        "failed pin must not become an offline cache hit"
+    );
+
+    let cached_zip = walkdir::WalkDir::new(&cache)
+        .into_iter()
+        .map(|entry| entry.expect("cache entry"))
+        .filter(|entry| entry.file_type().is_file())
+        .find(|entry| fs::read(entry.path()).expect("cached file") == zip_contents)
+        .expect("the same pinned archive is retained for offline validation");
+    fs::write(cached_zip.path(), b"tampered Vanessa archive").expect("tampered archive");
+    assert!(
+        !run(&zip_digest).status.success(),
+        "an archive altered after download must never count as a verified cache hit"
+    );
+    fs::write(cached_zip.path(), zip_contents).expect("restore test archive");
+    fs::write(&artifact, b"tampered Vanessa EPF").expect("tampered EPF");
+    assert!(
+        !run(&zip_digest).status.success(),
+        "an EPF altered after extraction must never count as a verified cache hit"
+    );
+}
+
+#[test]
+fn tools_download_cache_only_rejects_missing_or_invalid_pin_before_creating_cache() {
+    let dir = temp_workspace();
+    let cache = dir.path().join("unused cache");
+    let (server, port) = FixtureServer::start(&dir.path().join("empty server"));
+    for pin_args in [
+        vec!["--tag", "25.12"],
+        vec![
+            "--sha256",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ],
+        vec!["--tag", "25.12", "--sha256", "not-a-digest"],
+    ] {
+        let output = v8_runner_command()
+            .current_dir(dir.path())
+            .env_remove("V8TR_CONFIG")
+            .env(
+                "V8TR_GITHUB_API_BASE_URL",
+                format!("http://127.0.0.1:{port}"),
+            )
+            .arg("--workdir")
+            .arg(&cache)
+            .args([
+                "--json-message",
+                "tools",
+                "download",
+                "yaxunit",
+                "--cache-only",
+            ])
+            .args(&pin_args)
+            .output()
+            .expect("invalid pinned download");
+        assert!(!output.status.success(), "{pin_args:?}");
+        assert!(!cache.exists(), "{pin_args:?} created a cache");
+    }
+    assert_eq!(server.connections.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn tools_download_cache_only_refuses_a_dangling_native_lock_symlink_before_network() {
+    let dir = temp_workspace();
+    let cache = dir.path().join("external cache");
+    let pinned_cache = cache.join("tools").join("pinned-v1");
+    fs::create_dir_all(&pinned_cache).expect("prepare cache");
+    let tag = "25.12";
+    let contents = b"pinned YAxUnit CFE";
+    let digest = pinned_sha256(contents);
+    let key = pinned_sha256(format!("yaxunit\0{tag}\0{digest}").as_bytes());
+    let native_lock = pinned_cache.join(format!("{key}.lock.system"));
+    let outside = dir.path().join("must-not-be-created");
+    std::os::unix::fs::symlink(&outside, &native_lock).expect("place dangling lock symlink");
+
+    let server_root = dir.path().join("server");
+    let assets = server_root.join("assets");
+    let asset_name = "YAxUnit-25.12.cfe";
+    fs::create_dir_all(&assets).expect("assets directory");
+    fs::write(assets.join(asset_name), contents).expect("fixture CFE");
+    let (server, port) = FixtureServer::start(&server_root);
+    write_pinned_release(
+        &server_root,
+        port,
+        "bia-technologies/yaxunit",
+        tag,
+        asset_name,
+        334915768,
+        &digest,
+    );
+
+    let output = pinned_download_command(dir.path(), &cache, port, "yaxunit", tag, &digest)
+        .output()
+        .expect("pinned download with a dangling native lock");
+    assert!(
+        !output.status.success(),
+        "cache must refuse the lock symlink: {}",
+        String::from_utf8_lossy(&output.stdout),
+    );
+    assert_eq!(server.connections.load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read_link(&native_lock).expect("lock symlink"), outside);
+    assert_eq!(
+        fs::symlink_metadata(&outside)
+            .expect_err("external target must stay absent")
+            .kind(),
+        std::io::ErrorKind::NotFound,
+    );
 }
 
 #[test]

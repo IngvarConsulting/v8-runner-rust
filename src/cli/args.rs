@@ -533,7 +533,7 @@ pub struct ToolsDownloadArgs {
 #[derive(Subcommand, Debug)]
 pub enum ToolsDownloadCommand {
     /// Download YAxUnit extension assets or sources
-    Yaxunit(ToolsDownloadExtensionArgs),
+    Yaxunit(ToolsDownloadYaxunitArgs),
     /// Download Vanessa Automation Single external processor
     #[command(visible_alias = "vanessa-automation-single")]
     Vanessa(ToolsDownloadToolArgs),
@@ -556,6 +556,37 @@ pub struct ToolsDownloadExtensionArgs {
 
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
+pub struct ToolsDownloadYaxunitArgs {
+    #[command(flatten)]
+    pub install: ToolsDownloadExtensionArgs,
+
+    #[command(flatten)]
+    pub pin: ToolsDownloadPinArgs,
+}
+
+#[derive(Args, Debug)]
+pub struct ToolsDownloadPinArgs {
+    /// Download an exact release into the managed cache under --workdir
+    #[arg(long)]
+    pub cache_only: bool,
+
+    /// Exact published release tag for --cache-only
+    #[arg(long)]
+    pub tag: Option<String>,
+
+    /// SHA-256 of the published asset for --cache-only
+    #[arg(long)]
+    pub sha256: Option<String>,
+}
+
+impl ToolsDownloadPinArgs {
+    pub fn requested(&self) -> bool {
+        self.cache_only || self.tag.is_some() || self.sha256.is_some()
+    }
+}
+
+#[derive(Args, Debug)]
+#[command(next_help_heading = "Command options")]
 pub struct ToolsDownloadToolArgs {
     /// Re-download managed targets created by tools download
     #[arg(long)]
@@ -564,6 +595,9 @@ pub struct ToolsDownloadToolArgs {
     /// Take the newest release including pre-releases instead of the GitHub latest release
     #[arg(long)]
     pub prerelease: bool,
+
+    #[command(flatten)]
+    pub pin: ToolsDownloadPinArgs,
 }
 
 #[derive(Args, Debug)]

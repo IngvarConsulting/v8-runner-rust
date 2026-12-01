@@ -139,7 +139,8 @@
       "test"
     ],
     "tools download": [
-      "tools-download"
+      "tools-download",
+      "tools-download-cache-only"
     ],
     "upload": [
       "upload"

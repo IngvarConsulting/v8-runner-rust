@@ -78,6 +78,7 @@ command_data_forms! {
     "clone", "clone" => crate::domain::bootstrap::BootstrapResult;
     "init", "init" => crate::domain::config_init::ConfigInitResult;
     "tools download", "tools-download" => crate::domain::tools_download::ToolsDownloadResult;
+    "tools download", "tools-download-cache-only" => crate::domain::tools_download::PinnedToolsDownloadResult;
     "infobase create", "infobase-create" => crate::domain::init::InitResult;
     "extensions", "extensions" => crate::domain::extensions::ExtensionsResult;
     "extensions", "extensions-inventory" => crate::domain::extensions::ExtensionInventoryResult;

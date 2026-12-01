@@ -73,7 +73,7 @@
 
 <main class="page">
 <h1>tools download</h1>
-<p class="lede">Скачайте инструмент и запишите его путь в настройки проекта.</p>
+<p class="lede">Скачайте инструмент для проекта или получите проверенный файл по точному тегу и SHA-256.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-tools-download">tools download yaxunit</h2>
@@ -83,7 +83,7 @@
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
-<tbody><tr data-response-class="success"><td>Инструмент скачан</td><td>destinations перечисляет файлы/каталоги; настройки проекта обновлены.</td></tr>
+<tbody><tr data-response-class="success"><td>Инструмент доступен</td><td>При установке <code>destinations</code> перечисляет файлы и каталоги, а путь записан в настройки проекта. При скачивании по пину <code>artifact</code> содержит абсолютный путь к проверенному файлу в кэше.</td></tr>
 <tr data-response-class="refusal"><td>Запрос или целевые пути не подходят</td><td>Например, выбран неподдерживаемый исполнитель либо цель содержит чужие файлы; --force не даёт права заменить чужую цель.</td></tr>
 <tr data-response-class="failure"><td>Скачивание или запись не завершились</td><td>Ошибка release/asset, сети, checksum, архива, файловой системы или обновления настроек. Отдельной формы частичного успеха нет; отказ содержит message.</td></tr>
 <tr data-response-class="interruption"><td>Выполнение прервано</td><td>Отмена или таймаут.</td></tr></tbody>
@@ -95,6 +95,14 @@
 <pre data-output-example="tools-download-variant-1" data-output-schema="tools-download"><code>tool: yaxunit
 mode: install
 Tools downloaded successfully</code></pre>
+
+<h4 id="tools-download-cache-only">Проверенный инструмент по пину</h4>
+<p><code>--cache-only</code> работает с YAxUnit и Vanessa при явном абсолютном <code>--workdir</code>.
+Тег выбирает конкретный выпуск на GitHub, а SHA-256 проверяет опубликованный ассет до записи.
+Для Vanessa квитанция указывает SHA-256 исходного ZIP и готового EPF. При повторе
+<code>reused: true</code> подтверждает повторную проверку записи кэша.</p>
+<pre data-output-command><code>v8-runner --workdir C:\cache\runner tools download yaxunit --cache-only --tag 25.12 --sha256 805a2277c997a3c24be0b0d080696479e91e4a15ed7e27aaf3991a7346522d70</code></pre>
+<pre data-output-example="tools-download-pinned" data-output-schema="tools-download-cache-only"><code>yaxunit 25.12 -&gt; C:\cache\runner\tools\pinned-v1\c221438c78d1a90f270c73a24cf9b2a485b206733f9d0f368997dfd301fa8ed8\YAxUnit.cfe</code></pre>
 
 <h4 id="tools-download-failed">Инструмент не скачан</h4>
 <p>Данные отказа содержат message. Даже если часть файлов успела появиться, отдельная форма частичного результата у команды не выдаётся.</p>
@@ -122,6 +130,28 @@ Tools downloaded successfully</code></pre>
       "config_path": "v8project.yaml",
       "local_config_path": "v8project.local.yaml",
       "duration_ms": 8421
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "tools-download-pinned": {
+    "ok": true,
+    "command": "tools download",
+    "duration_ms": 4281,
+    "data": {
+      "mode": "cache-only",
+      "tool": "yaxunit",
+      "tag": "25.12",
+      "asset": {
+        "id": 334915768,
+        "name": "YAxUnit-25.12.cfe",
+        "sha256": "805a2277c997a3c24be0b0d080696479e91e4a15ed7e27aaf3991a7346522d70"
+      },
+      "artifact": {
+        "path": "C:\\cache\\runner\\tools\\pinned-v1\\c221438c78d1a90f270c73a24cf9b2a485b206733f9d0f368997dfd301fa8ed8\\YAxUnit.cfe",
+        "sha256": "805a2277c997a3c24be0b0d080696479e91e4a15ed7e27aaf3991a7346522d70"
+      },
+      "reused": false
     },
     "warnings": [],
     "steps": []

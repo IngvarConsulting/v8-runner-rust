@@ -6,6 +6,6 @@ check:
 
 # Vanessa по умолчанию берёт latest-выпуск GitHub
 
-Без ключа `--prerelease` команда `tools download vanessa` берёт выпуск, который GitHub
+В обычном режиме установки без ключа `--prerelease` команда `tools download vanessa` берёт выпуск, который GitHub
 отдаёт как `releases/latest`; pre-release туда не попадает, даже если его версия
 больше (#160).

@@ -24,6 +24,8 @@ use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::request::ToolsDownloadRequest;
 use crate::use_cases::result::{UseCaseFailure, UseCaseResult};
 
+pub(crate) mod pinned;
+
 const LOCAL_CONFIG_SCHEMA_MODEL_LINE: &str = "# yaml-language-server: $schema=https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/v8project.local.schema.json";
 
 const YAXUNIT_REPO: &str = "bia-technologies/yaxunit";
@@ -1179,6 +1181,8 @@ impl GitHubRelease {
 
 #[derive(Debug, Deserialize)]
 struct GitHubAsset {
+    #[serde(default)]
+    id: Option<u64>,
     name: String,
     browser_download_url: String,
     /// Контрольная сумма ассета, как её публикует GitHub: `sha256:<hex>`. Поля может не
@@ -1220,12 +1224,7 @@ fn verify_asset_digest(
             "asset '{name}' carries a digest in an unsupported form: {digest}"
         )));
     };
-    let actual = {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(bytes);
-        format!("{:x}", hasher.finalize())
-    };
+    let actual = sha256(bytes);
     if actual.eq_ignore_ascii_case(expected.trim()) {
         Ok(DigestVerdict::Matched)
     } else {
@@ -1233,6 +1232,11 @@ fn verify_asset_digest(
             "asset '{name}' does not match its published sha256: expected {expected}, got {actual}"
         )))
     }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]
