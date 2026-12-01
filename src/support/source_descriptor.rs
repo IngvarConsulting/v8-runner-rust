@@ -550,15 +550,14 @@ fn read_designer_children(
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 let tag = xml_local_name(tag.name().as_ref());
                 let empty = matches!(event, Event::Empty(_));
+                if stack.len() == 2 && tag == "ChildObjects" && names.replace(Vec::new()).is_some()
+                {
+                    return None;
+                }
                 match stack.len() {
                     0 if !seen_root && !empty && tag == "MetaDataObject" => seen_root = true,
                     1 if !seen_object && !empty && tag == object_tag => seen_object = true,
                     0 | 1 => return None,
-                    2 if tag == "ChildObjects" => {
-                        if names.replace(Vec::new()).is_some() {
-                            return None;
-                        }
-                    }
                     3 if stack[2] == "ChildObjects" && keep_child(&tag) => {
                         if empty {
                             return None;
