@@ -347,8 +347,10 @@ command-specific validation, а не ослабление `push`, source `pull`,
   `AgentBaseDir`, текущий каталог, ключ хоста), вывод и замок сторожа рядом, копия раннера
   для сторожа в `bin/`. Пока живой агент жив, его сторож держит этот каталог (на Windows его
   не удалить): уборка рабочей копии начинается с `v8-runner agent stop`
-- `workPath/tools` — загрузки `tools download`: `.cfe`, EPF Vanessa и исходники
-  onec-client-mcp-devkit; после удаления их скачивает заново `tools download`
+- `workPath/tools` — обычные загрузки `tools download`: `.cfe`, EPF Vanessa и исходники
+  onec-client-mcp-devkit; после удаления их скачивает заново `tools download`.
+  Режим `--cache-only` берёт корень кэша из абсолютного `--workdir` и пропускает
+  загрузку YAML, даже если передан `--config` или задан `V8TR_CONFIG`.
 
 Память о базе лежит не здесь, а в [`localPath`](#localpath) (`localPath/infobases/<база>/`):
 удаление `workPath` её не задевает, и следующий `push` идёт по изменившемуся.

@@ -1085,6 +1085,17 @@ v8-runner tools download vanessa [--prerelease] [--force]
 v8-runner tools download client-mcp [--sources] [--force]
 ```
 
+Внешний менеджер зависимостей может скачать точный выпуск в управляемый кэш:
+
+```text
+v8-runner --workdir <абсолютный-каталог-кэша> --json-message tools download <vanessa|yaxunit> --cache-only --tag <тег> --sha256 <SHA-256>
+```
+
+Этот режим проверяет SHA-256 ZIP Vanessa до извлечения EPF или SHA-256 готового CFE
+YAxUnit. Путь и хеш готового файла возвращаются в `data.artifact`, а сведения об исходном
+ассете в `data.asset`. При повторе раннер заново проверяет кэш и возвращает `data.reused: true`.
+Для этой команды достаточно каталога кэша, она работает без проектного YAML и ИБ.
+
 - CLI-only; не публикуется как MCP tool.
 - По умолчанию берёт выпуск, который GitHub отдаёт как `releases/latest`, для выбранного
   инструмента: `bia-technologies/yaxunit`, `Pr-Mex/vanessa-automation-single` или

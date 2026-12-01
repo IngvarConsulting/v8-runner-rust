@@ -1,5 +1,5 @@
-use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Write};
+use std::fs::{File, Metadata, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -360,13 +360,9 @@ fn lock_named_system_file(path: &Path, system_path: &Path) -> std::io::Result<Fi
     loop {
         attempt += 1;
         let retry_allowed = attempt < SYSTEM_LOCK_REOPEN_ATTEMPTS;
-        let file = match OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(system_path)
-        {
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        let file = match open_regular_file_without_following_leaf(&mut options, system_path) {
             Ok(file) => file,
             Err(error) if is_pending_removal(&error) => {
                 // Windows also denies a file open when the name is a directory.
@@ -401,6 +397,47 @@ fn lock_named_system_file(path: &Path, system_path: &Path) -> std::io::Result<Fi
             return Err(lock_already_held(path));
         }
     }
+}
+
+pub(crate) fn is_plain_filesystem_entry(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+    #[cfg(not(windows))]
+    {
+        !metadata.file_type().is_symlink()
+    }
+}
+
+/// Do not open a leaf link or a special file as a regular file. The caller
+/// chooses the directory and is responsible for its ownership.
+pub(crate) fn open_regular_file_without_following_leaf(
+    options: &mut OpenOptions,
+    path: &Path,
+) -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !is_plain_filesystem_entry(&metadata) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            format!("not a regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
 }
 
 /// Whether `path` still names the file `file` was opened from. A missing name, or on
@@ -457,7 +494,7 @@ fn system_lock_pending_removal(path: &Path, source: std::io::Error) -> std::io::
     )
 }
 
-fn is_system_lock_pending_removal(error: &std::io::Error) -> bool {
+pub(crate) fn is_system_lock_pending_removal(error: &std::io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(|inner| inner.is::<SystemLockPendingRemoval>())
@@ -671,7 +708,17 @@ fn decode_cp1251(bytes: &[u8]) -> String {
 }
 
 pub fn read_advisory_lock_metadata(path: &Path) -> std::io::Result<AdvisoryLockMetadata> {
-    let raw = std::fs::read(path)?;
+    const MAX_LOCK_METADATA_BYTES: u64 = 64 * 1024;
+    let file = open_regular_file_without_following_leaf(OpenOptions::new().read(true), path)?;
+    let mut raw = Vec::new();
+    file.take(MAX_LOCK_METADATA_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_LOCK_METADATA_BYTES {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "lock metadata exceeds size limit",
+        ));
+    }
     serde_json::from_slice(&raw).map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))
 }
 

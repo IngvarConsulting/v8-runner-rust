@@ -533,6 +533,10 @@ fn the_lock_guard_tells_locked_dispatches_from_unlocked_ones() {
 /// больше никто не пользуется, валит проверку.
 const UNLOCKED_SCENARIOS: &[(&str, &str)] = &[
     (
+        "crate::use_cases::tools_download::pinned::execute",
+        "кэш принадлежит вызову без загруженного проекта, проверка и публикация идут под замком пина (INV.USE-CASES.DOWNLOADED-TOOLS-LIVE-IN-THE-WORK-PATH)",
+    ),
+    (
         "crate::use_cases::infobase_check::check",
         "проверка входа работает только в приватном временном каталоге, общего состояния под workPath не меняет (CTR.WIRE.INFOBASE-CHECK-DATA)",
     ),

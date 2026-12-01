@@ -202,6 +202,15 @@ pub fn run() -> i32 {
     let color_mode = color_mode(cli.no_color);
     let presenter = Presenter::new(output_format.to_owned(), color_mode);
 
+    if let Command::Tools(crate::cli::args::ToolsArgs {
+        command: ToolsCommand::Download(args),
+    }) = &cli.command
+    {
+        if let Some(result) = execute::execute_pinned_tools_download(&cli, args, &presenter) {
+            return result.map_or_else(|error| error.exit_code(), |()| 0);
+        }
+    }
+
     if let Command::Dump(args) = &cli.command {
         if let Some(id) = args.check_merge_baseline.or(args.accept_merge_baseline) {
             return crate::cli::external_pull::run_merge_baseline(&cli, args, id, &presenter);

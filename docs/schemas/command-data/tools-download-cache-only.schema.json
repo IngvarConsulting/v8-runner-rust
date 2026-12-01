@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "PinnedDownloadMode": {
+      "enum": [
+        "cache-only"
+      ],
+      "type": "string"
+    },
+    "PinnedTool": {
+      "enum": [
+        "vanessa",
+        "yaxunit"
+      ],
+      "type": "string"
+    },
+    "PinnedToolArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "PinnedToolAsset": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "sha256"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/tools-download-cache-only.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "$ref": "#/$defs/PinnedToolArtifact"
+    },
+    "asset": {
+      "$ref": "#/$defs/PinnedToolAsset"
+    },
+    "mode": {
+      "$ref": "#/$defs/PinnedDownloadMode"
+    },
+    "reused": {
+      "type": "boolean"
+    },
+    "tag": {
+      "type": "string"
+    },
+    "tool": {
+      "$ref": "#/$defs/PinnedTool"
+    }
+  },
+  "required": [
+    "mode",
+    "tool",
+    "tag",
+    "asset",
+    "artifact",
+    "reused"
+  ],
+  "title": "PinnedToolsDownloadResult",
+  "type": "object"
+}

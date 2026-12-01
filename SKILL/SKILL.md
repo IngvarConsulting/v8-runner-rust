@@ -146,6 +146,9 @@ v8-runner infobase create
   local layer is pointed there; an old `build/tools` is left alone. Tools come from the GitHub `releases/latest`;
   `tools download vanessa --prerelease` takes the highest version including pre-releases.
   `tools download vanessa` also works without `origin` and with a stopped managed cluster.
+  For an exact release in a standalone cache, use
+  `v8-runner --workdir <absolute-cache-root> --json-message tools download <vanessa|yaxunit> --cache-only --tag <tag> --sha256 <asset-sha256>`.
+  Use the verified file at `data.artifact.path` and its checksum at `data.artifact.sha256`.
 - Vanessa Automation debugging or scenario authoring: use `v8-runner launch mcp va --wait-ready ...` to start the client MCP server with VA loaded and verify the VA MCP tools before driving `.feature` workflows.
 - Extension security properties: use `extensions --name <SOURCE_SET>` or
   `extensions --installed-name <PLATFORM_NAME>` for a separately loaded CFE such as YAXUNIT.

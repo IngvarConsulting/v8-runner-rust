@@ -906,6 +906,89 @@ fn execute_tools(
     }
 }
 
+pub(crate) fn execute_pinned_tools_download(
+    cli: &crate::cli::args::Cli,
+    args: &ToolsDownloadArgs,
+    presenter: &Presenter,
+) -> Option<Result<(), UseCaseError>> {
+    use crate::domain::tools_download::PinnedTool;
+    use crate::use_cases::tools_download::pinned::{self, PinnedToolRequest};
+
+    let (tool, pin, conflicting_options) = match &args.command {
+        ToolsDownloadCommand::Yaxunit(args) => (
+            PinnedTool::Yaxunit,
+            &args.pin,
+            args.install.sources || args.install.force,
+        ),
+        ToolsDownloadCommand::Vanessa(args) => (
+            PinnedTool::Vanessa,
+            &args.pin,
+            args.prerelease || args.force,
+        ),
+        ToolsDownloadCommand::ClientMcp(_) => return None,
+    };
+    if !pin.requested() {
+        return None;
+    }
+    let command = CommandName::ToolsDownload;
+    let result = (|| {
+        let invalid = |message| UseCaseError::new(UseCaseErrorKind::Validation, message);
+        if conflicting_options || cli.infobase.is_some() || cli.clean_before_execution {
+            return Err(invalid(
+                "--cache-only cannot be combined with --sources, --force, --prerelease, --infobase or --clean-before-execution",
+            ));
+        }
+        let (true, Some(tag), Some(sha256), Some(workdir)) = (
+            pin.cache_only,
+            pin.tag.as_deref(),
+            pin.sha256.as_deref(),
+            cli.workdir.as_deref(),
+        ) else {
+            return Err(invalid(
+                "a pinned download requires --cache-only, --tag, --sha256 and an absolute --workdir",
+            ));
+        };
+        let cancellation = CancellationToken::new();
+        let _signal_guard = CliSignalGuard::install(cancellation.clone());
+        let context = ExecutionContext::cli(command).with_cancellation(cancellation);
+        let started = std::time::Instant::now();
+        let receipt = pinned::execute(
+            &context,
+            &PinnedToolRequest {
+                tool,
+                tag,
+                sha256,
+                workdir: Path::new(workdir),
+            },
+        )
+        .map_err(UseCaseError::from)?;
+        if presenter.is_json() {
+            presenter.print_envelope(&Envelope::ok(
+                command.as_str(),
+                started.elapsed().as_millis() as u64,
+                receipt,
+            ));
+        } else {
+            presenter.print_bare(&format!(
+                "{} {} -> {}",
+                receipt.tool.as_str(),
+                receipt.tag,
+                receipt.artifact.path.display(),
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        crate::cli::output::print_command_error(
+            presenter,
+            command.as_str(),
+            error,
+            error.message(),
+        );
+    }
+    Some(result)
+}
+
 fn execute_tools_download(
     config: &AppConfig,
     args: &ToolsDownloadArgs,
@@ -4672,21 +4755,22 @@ fn map_tools_download_target(args: &ToolsDownloadArgs) -> ToolDownloadTarget {
 }
 
 fn map_tool_extension_mode(args: &ToolsDownloadArgs) -> ToolExtensionInstallMode {
-    match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => {
-            if args.sources {
-                ToolExtensionInstallMode::Sources
-            } else {
-                ToolExtensionInstallMode::Artifacts
-            }
-        }
-        ToolsDownloadCommand::Vanessa(_) => ToolExtensionInstallMode::Artifacts,
+    let sources = match &args.command {
+        ToolsDownloadCommand::Yaxunit(args) => args.install.sources,
+        ToolsDownloadCommand::ClientMcp(args) => args.sources,
+        ToolsDownloadCommand::Vanessa(_) => false,
+    };
+    if sources {
+        ToolExtensionInstallMode::Sources
+    } else {
+        ToolExtensionInstallMode::Artifacts
     }
 }
 
 fn map_tools_download_force(args: &ToolsDownloadArgs) -> bool {
     match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => args.force,
+        ToolsDownloadCommand::Yaxunit(args) => args.install.force,
+        ToolsDownloadCommand::ClientMcp(args) => args.force,
         ToolsDownloadCommand::Vanessa(args) => args.force,
     }
 }
