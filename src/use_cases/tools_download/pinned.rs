@@ -63,27 +63,7 @@ pub(crate) fn execute(
     context: &ExecutionContext,
     request: &PinnedToolRequest<'_>,
 ) -> Result<PinnedToolsDownloadResult, AppError> {
-    if !request.workdir.is_absolute() {
-        return Err(AppError::Validation(
-            "--cache-only requires an absolute --workdir".to_owned(),
-        ));
-    }
-    if request.sha256.len() != 64 || !request.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(AppError::Validation(
-            "--sha256 must contain exactly 64 hexadecimal digits".to_owned(),
-        ));
-    }
-    // Both supported releases derive their asset names from a one-component tag.
-    if request.tag.is_empty()
-        || matches!(request.tag, "." | "..")
-        || request.tag.contains(['/', '\\'])
-        || request.tag.chars().any(char::is_whitespace)
-        || request.tag.chars().any(char::is_control)
-    {
-        return Err(AppError::Validation(
-            "--tag must be a nonempty release tag usable in an asset name".to_owned(),
-        ));
-    }
+    validate(request)?;
     check_cancellation(context, SafePoint::Command)?;
     let digest = request.sha256.to_ascii_lowercase();
     let asset_name = request.tool.asset_name(request.tag);
@@ -113,6 +93,31 @@ pub(crate) fn execute(
         },
         reused,
     })
+}
+
+fn validate(request: &PinnedToolRequest<'_>) -> Result<(), AppError> {
+    if !request.workdir.is_absolute() {
+        return Err(AppError::Validation(
+            "--cache-only requires an absolute --workdir".to_owned(),
+        ));
+    }
+    if request.sha256.len() != 64 || !request.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AppError::Validation(
+            "--sha256 must contain exactly 64 hexadecimal digits".to_owned(),
+        ));
+    }
+    // Both supported releases derive their asset names from a one-component tag.
+    if request.tag.is_empty()
+        || matches!(request.tag, "." | "..")
+        || request.tag.contains(['/', '\\'])
+        || request.tag.chars().any(char::is_whitespace)
+        || request.tag.chars().any(char::is_control)
+    {
+        return Err(AppError::Validation(
+            "--tag must be a nonempty release tag usable in an asset name".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn cache_directory(workdir: &Path) -> Result<PathBuf, AppError> {
