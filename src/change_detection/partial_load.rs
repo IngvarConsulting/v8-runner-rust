@@ -253,6 +253,14 @@ fn expand_files(
         })
         .collect::<Option<Vec<_>>>()?;
 
+    // 1C applies support settings and the vendor packages together on a full load.
+    if relative_changes
+        .iter()
+        .any(|(_, relative)| is_configuration_support_path(relative))
+    {
+        return None;
+    }
+
     let configuration = source_root.join(CONFIGURATION_XML);
     let mut paths = Vec::new();
     let mut needs_root = false;
@@ -313,6 +321,26 @@ fn expand_files(
     paths.sort_unstable();
     paths.dedup();
     Some(paths)
+}
+
+fn is_configuration_support_path(relative: &Path) -> bool {
+    let mut segments = relative.iter();
+    let (Some(directory), Some(entry)) = (segments.next(), segments.next()) else {
+        return false;
+    };
+    directory.eq_ignore_ascii_case("Ext")
+        && (entry.eq_ignore_ascii_case("ParentConfigurations")
+            || (entry.eq_ignore_ascii_case("ParentConfigurations.bin")
+                && segments.next().is_none()))
+}
+
+pub(crate) fn configuration_support_changed(changes: &[FileChange], source_root: &Path) -> bool {
+    changes.iter().any(|change| {
+        change
+            .path
+            .strip_prefix(source_root)
+            .is_ok_and(is_configuration_support_path)
+    })
 }
 
 fn expand_optional_directory(
@@ -1578,6 +1606,53 @@ mod tests {
         );
 
         assert_eq!(decision, LoadDecision::Partial(vec![configuration]));
+    }
+
+    #[test]
+    fn changed_configuration_support_requires_a_full_load() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        for path in [
+            "Ext/ParentConfigurations.bin",
+            "Ext/ParentConfigurations/Vendor.cf",
+            "ext/parentconfigurations.bin",
+        ] {
+            let file = write_source(root, path, "support");
+            for kind in [ChangeKind::Added, ChangeKind::Modified] {
+                assert_eq!(
+                    decide(
+                        &[FileChange {
+                            path: file.clone(),
+                            kind
+                        }],
+                        root
+                    ),
+                    LoadDecision::Full,
+                    "{path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_object_payload_named_like_configuration_support_stays_partial() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        let file = write_source(
+            root,
+            "Catalogs/Items/Ext/ParentConfigurations.bin",
+            "payload",
+        );
+        assert_eq!(
+            decide(
+                &[FileChange {
+                    path: file.clone(),
+                    kind: ChangeKind::Modified,
+                }],
+                root,
+            ),
+            LoadDecision::Partial(vec![file])
+        );
     }
 
     /// Признаки полной выгрузки из документации платформы (8.5.1, 2.17.4) — по тому же списку
