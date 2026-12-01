@@ -16,7 +16,7 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
       - run: cargo fmt --all --check
-      - run: cargo test --locked --bin v8-runner change_detection::partial_load::
+      - run: 'cargo test --locked --bin v8-runner change_detection::partial_load::'
       - run: cargo build --locked --bin v8-runner
       - name: Report binary fingerprint
         shell: pwsh
