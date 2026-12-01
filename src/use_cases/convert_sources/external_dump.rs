@@ -6,7 +6,10 @@ use walkdir::WalkDir;
 use crate::domain::convert::{DumpFile, ExternalDump};
 use crate::support::error::AppError;
 use crate::support::path::is_safe_path_segment;
-use crate::use_cases::external_artifacts::ExternalArtifactKind;
+use crate::support::source_descriptor::{
+    designer_external_file_children, parse_external_descriptor,
+};
+use crate::use_cases::external_artifacts::map_external_purpose;
 
 pub(super) fn file_digest(path: &Path) -> io::Result<(u64, String)> {
     let mut digest = Sha256::new();
@@ -34,19 +37,18 @@ pub(super) fn inspect(root: &Path, descriptor: &Path) -> Result<ExternalDump, Ap
     if !has(name) {
         return Err(invalid(format!("missing descriptor '{name}'")));
     }
-    let (kind, details) = match read_metadata(descriptor)? {
-        Metadata::ExternalDataProcessor(details) => (ExternalArtifactKind::DataProcessor, details),
-        Metadata::ExternalReport(details) => (ExternalArtifactKind::Report, details),
-        _ => {
-            return Err(invalid(
-                "expected an external object in the root descriptor",
-            ))
-        }
-    };
-    verify_children(root, stem, details.child_objects, has)?;
+    let xml = fs::read_to_string(descriptor).map_err(invalid)?;
+    let parsed = parse_external_descriptor(&xml)
+        .map_err(|error| invalid(format!("'{}': {error:?}", descriptor.display())))?;
+    if !is_safe_path_segment(&parsed.logical_name) {
+        return Err(invalid(format!("invalid Properties/Name in '{name}'")));
+    }
+    let children = designer_external_file_children(&xml, parsed.purpose)
+        .ok_or_else(|| invalid(format!("invalid Designer child declarations in '{name}'")))?;
+    verify_children(root, stem, children, has)?;
     Ok(ExternalDump {
-        object_type: kind.root_tag().to_owned(),
-        object_name: details.properties.name,
+        object_type: map_external_purpose(parsed.purpose, descriptor)?,
+        object_name: parsed.logical_name,
         descriptor: name.to_owned(),
         files,
     })
@@ -100,26 +102,26 @@ fn inventory(root: &Path) -> Result<Vec<DumpFile>, AppError> {
 fn verify_children(
     root: &Path,
     stem: &str,
-    children: Children,
+    children: Vec<(String, String)>,
     has: impl Fn(&str) -> bool,
 ) -> Result<(), AppError> {
-    for child in children.entries {
-        let (folder, child_name) = match &child {
-            Child::Form(name) => ("Forms", name),
-            Child::Template(name) => ("Templates", name),
-            Child::Other => continue,
-        };
-        if !is_safe_path_segment(child_name) {
+    for (kind, child_name) in children {
+        if !is_safe_path_segment(&child_name) {
             return Err(invalid(format!("invalid child name '{child_name}'")));
         }
+        let folder = match kind.as_str() {
+            "Form" => "Forms",
+            "Template" => "Templates",
+            _ => return Err(invalid(format!("unexpected external child kind '{kind}'"))),
+        };
         let base = format!("{stem}/{folder}/{child_name}");
         let child_xml = format!("{base}.xml");
         if !has(&child_xml) {
             return Err(invalid(format!("missing child descriptor '{child_xml}'")));
         }
         let child_metadata = read_metadata(&root.join(&child_xml))?;
-        let (properties, body_found) = match (&child, child_metadata) {
-            (Child::Form(_), Metadata::Form(details)) => {
+        let (properties, body_found) = match (kind.as_str(), child_metadata) {
+            ("Form", Metadata::Form(details)) => {
                 let ext = if details.properties.form_type.as_deref() == Some("Ordinary") {
                     "bin"
                 } else {
@@ -127,7 +129,7 @@ fn verify_children(
                 };
                 (details.properties, has(&format!("{base}/Ext/Form.{ext}")))
             }
-            (Child::Template(_), Metadata::Template(details)) => {
+            ("Template", Metadata::Template(details)) => {
                 let kind = details
                     .properties
                     .template_type
@@ -138,7 +140,7 @@ fn verify_children(
             }
             _ => return Err(invalid(format!("wrong metadata kind in '{child_xml}'"))),
         };
-        if properties.name != *child_name || !body_found {
+        if properties.name != child_name || !body_found {
             return Err(invalid(format!("incomplete declared child '{base}'")));
         }
     }
@@ -200,8 +202,6 @@ enum Document {
 
 #[derive(Deserialize)]
 enum Metadata {
-    ExternalDataProcessor(Details),
-    ExternalReport(Details),
     Form(Details),
     Template(Details),
 }
@@ -210,8 +210,6 @@ enum Metadata {
 #[serde(rename_all = "PascalCase")]
 struct Details {
     properties: Properties,
-    #[serde(default)]
-    child_objects: Children,
 }
 
 #[derive(Deserialize)]
@@ -220,20 +218,6 @@ struct Properties {
     name: String,
     form_type: Option<String>,
     template_type: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct Children {
-    #[serde(rename = "$value", default)]
-    entries: Vec<Child>,
-}
-
-#[derive(Deserialize)]
-enum Child {
-    Form(String),
-    Template(String),
-    #[serde(other)]
-    Other,
 }
 
 #[derive(Deserialize)]
@@ -262,10 +246,7 @@ fn read_xml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, AppError> 
 fn read_metadata(path: &Path) -> Result<Metadata, AppError> {
     let Document::MetaDataObject { object } = read_xml(path)?;
     let details = match &object {
-        Metadata::ExternalDataProcessor(d)
-        | Metadata::ExternalReport(d)
-        | Metadata::Form(d)
-        | Metadata::Template(d) => d,
+        Metadata::Form(d) | Metadata::Template(d) => d,
     };
     if !is_safe_path_segment(&details.properties.name) {
         return Err(invalid(format!(
@@ -314,7 +295,7 @@ mod tests {
             fs::create_dir(module.parent().unwrap()).unwrap();
             fs::write(&module, b"abc").unwrap();
             let dump = inspect(root, &descriptor).unwrap();
-            assert_eq!(dump.object_type, kind);
+            assert_eq!(dump.object_type.root_tag(), kind);
             assert_eq!(dump.object_name, name);
             assert_eq!(dump.descriptor, "External.xml");
             assert!(dump
@@ -404,6 +385,23 @@ mod tests {
     }
 
     #[test]
+    fn external_dump_keeps_inline_attributes_and_tabular_sections() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let descriptor = root.join("External.xml");
+        let forms = root.join("External/Forms");
+        fs::create_dir_all(forms.join("Main/Ext")).unwrap();
+        fs::write(forms.join("Main.xml"), "<MetaDataObject><Form><Properties><Name>Main</Name><FormType>Managed</FormType></Properties></Form></MetaDataObject>").unwrap();
+        fs::write(forms.join("Main/Ext/Form.xml"), "<Form/>").unwrap();
+        fs::write(&descriptor, "<MetaDataObject><ExternalReport><ChildObjects><Attribute><Properties><Name>Filter</Name></Properties></Attribute><TabularSection><Properties><Name>Rows</Name></Properties><ChildObjects><Attribute><Properties><Name>Value</Name></Properties></Attribute></ChildObjects></TabularSection><Form>Main</Form></ChildObjects><Properties><Name>Report</Name></Properties></ExternalReport></MetaDataObject>").unwrap();
+
+        let dump = inspect(root, &descriptor).unwrap();
+        assert_eq!(dump.object_name, "Report");
+        assert_eq!(dump.object_type.root_tag(), "ExternalReport");
+        assert_eq!(dump.files.len(), 3);
+    }
+
+    #[test]
     fn refuses_malformed_or_ambiguous_dump_metadata() {
         let dir = tempdir().unwrap();
         let descriptor = dir.path().join("External.xml");
@@ -412,11 +410,16 @@ mod tests {
             format!("<MetaDataObject><ExternalReport>{properties}"),
             format!("<MetaDataObject><Catalog>{properties}</Catalog></MetaDataObject>"),
             format!("<MetaDataObject><ExternalReport>{properties}</ExternalReport></MetaDataObject><Extra/>"),
-            format!("<MetaDataObject><ExternalReport><ChildObjects><Attribute>{properties}</Attribute></ChildObjects></ExternalReport></MetaDataObject>"),
             format!("<MetaDataObject><ExternalReport>{properties}<ChildObjects><Form>../Other</Form></ChildObjects></ExternalReport></MetaDataObject>"),
         ] {
             fs::write(&descriptor, &xml).unwrap();
             assert!(matches!(inspect(dir.path(), &descriptor), Err(AppError::InvalidOutput(_))), "{xml}");
         }
+        let malformed_form = format!("<MetaDataObject><ExternalReport>{properties}<ChildObjects><Form><Name>Nested</Name></Form></ChildObjects></ExternalReport></MetaDataObject>");
+        fs::write(&descriptor, malformed_form).unwrap();
+        assert!(
+            matches!(inspect(dir.path(), &descriptor), Err(AppError::InvalidOutput(detail))
+                if detail.contains("invalid Designer child declarations"))
+        );
     }
 }

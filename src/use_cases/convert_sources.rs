@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 
 use crate::config::model::{AppConfig, SourceFormat, SourceSetConfig, SourceSetPurpose};
-use crate::domain::convert::{ConvertDirection, ConvertOutput, ConvertResult, ConvertScope};
+use crate::domain::convert::{
+    ConvertDirection, ConvertOutput, ConvertResult, ConvertScope, ExternalArtifactKind,
+};
 use crate::domain::progress::ProgressPhase;
 use crate::platform::edt::EdtDsl;
 use crate::platform::edt_session::{EdtSessionHostOptions, EdtSessionManager};
@@ -27,7 +29,7 @@ use crate::use_cases::destruction_guard::{
     GuardStop, WaysOut,
 };
 use crate::use_cases::external_artifacts::{
-    discover_designer_external_artifacts, parse_external_descriptor, ExternalArtifactKind,
+    discover_designer_external_artifacts, parse_external_descriptor,
 };
 use crate::use_cases::interruption;
 use crate::use_cases::progress::log_live_stage;

@@ -53,9 +53,26 @@ pub struct ConvertOutput {
     pub dump: Option<ExternalDump>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum ExternalArtifactKind {
+    #[serde(rename = "ExternalDataProcessor")]
+    DataProcessor,
+    #[serde(rename = "ExternalReport")]
+    Report,
+}
+
+impl ExternalArtifactKind {
+    pub const fn root_tag(self) -> &'static str {
+        match self {
+            Self::DataProcessor => "ExternalDataProcessor",
+            Self::Report => "ExternalReport",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExternalDump {
-    pub object_type: String,
+    pub object_type: ExternalArtifactKind,
     pub object_name: String,
     pub descriptor: String,
     pub files: Vec<DumpFile>,

@@ -110,6 +110,13 @@
       ],
       "type": "object"
     },
+    "ExternalArtifactKind": {
+      "enum": [
+        "ExternalDataProcessor",
+        "ExternalReport"
+      ],
+      "type": "string"
+    },
     "ExternalDump": {
       "additionalProperties": false,
       "properties": {
@@ -126,7 +133,7 @@
           "type": "string"
         },
         "object_type": {
-          "type": "string"
+          "$ref": "#/$defs/ExternalArtifactKind"
         }
       },
       "required": [
