@@ -2,8 +2,8 @@
 //! что сценарий оболочки `fake_agent::write_fake_designer`: пишет ключи запуска и свой pid,
 //! раскладку `AgentBaseDir`, как платформа, и файл запроса для двойника агента, затем живёт,
 //! пока его не снимут. Куда писать, называет переменная `V8R_FAKE_DESIGNER_DIR`: в ней
-//! `designer-args.log`, `designer.pid`, `designer-cwd.txt` (текущий каталог), `base-dir.txt` и
-//! `base-dir.txt.launch`.
+//! `designer-args.log`, `designer-argv.txt` (аргументы последнего запуска через NUL),
+//! `designer.pid`, `designer-cwd.txt` (текущий каталог), `base-dir.txt` и `base-dir.txt.launch`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -17,6 +17,7 @@ fn main() {
         .open(dir.join("designer-args.log"))
         .expect("args log");
     writeln!(log, "{}", args.join(" ")).expect("args line");
+    std::fs::write(dir.join("designer-argv.txt"), args.join("\0")).expect("argv");
     std::fs::write(dir.join("designer.pid"), std::process::id().to_string()).expect("pid");
     let value = |name: &str| {
         args.windows(2)

@@ -2232,9 +2232,7 @@ fi"#;
                 DumpEffect::TouchDatabase | DumpEffect::ResizeDatabase
             ) && after(&request.args, "/DumpCfg").is_some()
             {
-                let database = after(&request.args, "/IBConnectionString")
-                    .and_then(|argument| argument.strip_prefix("File="))
-                    .expect("database path");
+                let database = designer_database_path(&request.args).expect("database path");
                 let file = fs::File::options()
                     .write(true)
                     .open(Path::new(database).join("1Cv8.1CD"))
@@ -2337,6 +2335,10 @@ fi"#;
             .map(String::as_str)
     }
 
+    fn designer_database_path(call: &[String]) -> Option<&str> {
+        after(call, "/F").or_else(|| after(call, "/IBConnectionString")?.strip_prefix("File="))
+    }
+
     fn project(dir: &Path) -> (AppConfig, PathBuf) {
         let base = dir.join("base");
         let work = dir.join("work");
@@ -2382,11 +2384,8 @@ fi"#;
             .expect("address");
         assert!(address.contains(&root.display().to_string()), "{address}");
         assert!(!address.contains("/tmp/ib"), "{address}");
-        let connection = after(&calls[1], "/IBConnectionString").expect("connection");
-        assert!(
-            connection.contains(&root.display().to_string()),
-            "{connection}"
-        );
+        let database = designer_database_path(&calls[1]).expect("Designer database path");
+        assert_eq!(Path::new(database), root.join("ib"));
         assert_eq!(
             after(&calls[1], "/LoadConfigFromFiles"),
             Some(
@@ -2654,11 +2653,12 @@ fi"#;
     }
 
     /// Основная конфигурация попадает в базу прогона один раз: следующее расширение
-    /// загружается поверх неё без повторной загрузки.
+    /// загружается поверх неё без повторной загрузки. При пробеле в workPath
+    /// каждый запуск Конфигуратора после создания базы получает путь через `/F`.
     #[test]
-    fn one_base_serves_every_package_of_a_run() {
+    fn one_spaced_build_infobase_serves_cf_and_cfe() {
         let dir = tempdir().expect("tempdir");
-        let (config, _work) = project(dir.path());
+        let (config, work) = project(&dir.path().join("spaced project"));
         let runner = Recorder::new();
         let context = ExecutionContext::cli(CommandName::Artifacts);
         let mut base = BuildSession::default();
@@ -2692,6 +2692,21 @@ fi"#;
         assert_eq!(created, 1, "{calls:?}");
         assert_eq!(configuration_loads, 1, "{calls:?}");
         assert_eq!(calls.len(), 5, "{calls:?}");
+        let database = build_root(&work).join("ib");
+        let database = database.to_str().expect("UTF-8 test path");
+        // Creation uses a connection string. Opening the base uses a path argument.
+        let create_address = format!("File='{}'", database.replace('\'', "''"));
+        assert_eq!(
+            after(&calls[0], "CREATEINFOBASE"),
+            Some(create_address.as_str())
+        );
+        for call in &calls[1..] {
+            assert_eq!(after(call, "/F"), Some(database), "{call:?}");
+            assert!(
+                !call.iter().any(|arg| arg == "/IBConnectionString"),
+                "{call:?}"
+            );
+        }
     }
 
     #[test]
@@ -3182,9 +3197,9 @@ fi"#;
             .to_owned();
         let external_call = position(&calls, "/LoadExternalDataProcessorOrReportFromFiles");
         assert_eq!(external_call.len(), 1, "{calls:?}");
-        let connection =
-            after(&calls[external_call[0]], "/IBConnectionString").expect("Designer connection");
-        assert!(connection.contains(&ibcmd_base), "{connection}");
+        let designer_base =
+            designer_database_path(&calls[external_call[0]]).expect("Designer database path");
+        assert_eq!(designer_base, ibcmd_base);
         assert!(position(&calls, "CREATEINFOBASE").is_empty(), "{calls:?}");
         assert!(
             position(&calls, "/LoadConfigFromFiles").is_empty(),

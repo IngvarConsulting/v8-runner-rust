@@ -27,7 +27,7 @@ pub(crate) fn check(
     {
         return Err(error.into());
     }
-    let connection = config.v8_connection();
+    let mut connection = config.v8_connection();
     let args = connection.infobase_args();
     if !matches!(args.as_slice(), [switch, _]
         if ["/F", "-F", "/S", "-S", "/IBConnectionString"]
@@ -76,6 +76,7 @@ pub(crate) fn check(
         )
         .into());
     };
+    connection.use_file_arg_for_spaced_path();
     let designer = DesignerDsl::new(
         location.path,
         connection,
