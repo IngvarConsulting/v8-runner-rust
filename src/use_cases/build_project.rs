@@ -283,7 +283,16 @@ fn push_size(
     {
         match analysis.get(&source_set.name) {
             Some(Ok(AnalysisOutcome::NoChanges)) => {}
-            Some(Ok(outcome)) if loads_whole(outcome) => loads = true,
+            Some(Ok(outcome))
+                if loads_whole(
+                    outcome,
+                    inventory
+                        .designer_context(&source_set.name)
+                        .map(SourceSetContext::path),
+                ) =>
+            {
+                loads = true;
+            }
             Some(Ok(_) | Err(_)) | None => return OperationSize::ByChanges,
         }
     }

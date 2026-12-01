@@ -796,6 +796,44 @@ fn project_without_a_push_key() -> Project {
     project
 }
 
+#[test]
+fn a_support_change_uses_a_protected_full_push() {
+    let project = project_without_a_push_key();
+    project.base_generation(FIRST);
+    succeeded(&project.run(&["push", "--force"]));
+    let ext = project.sources.join("Ext");
+    fs::create_dir_all(&ext).expect("support directory");
+    fs::write(ext.join("ParentConfigurations.bin"), "support").expect("change support");
+    project.forget_calls();
+
+    let plan = succeeded(&project.run(&["push", "--dry-run"]));
+    assert_eq!(plan["data"]["steps"][0]["mode"], "full", "{plan}");
+    assert_eq!(plan["data"]["provider"]["selected"], "ibcmd", "{plan}");
+    assert_eq!(plan["data"]["provider"]["reason"], "whole", "{plan}");
+    assert!(
+        !project.calls().contains("config import"),
+        "preview wrote to the base"
+    );
+
+    project.base_generation(SECOND);
+    let refusal = envelope(&project.run(&["push"]));
+    assert_eq!(refusal["error"]["code"], "non_fast_forward", "{refusal}");
+    assert!(
+        !project.calls().contains("config import"),
+        "stale push wrote to the base"
+    );
+
+    project.base_generation(FIRST);
+    let applied = succeeded(&project.run(&["push"]));
+    assert_eq!(
+        applied["data"]["provider"]["selected"], "ibcmd",
+        "{applied}"
+    );
+    assert_eq!(applied["data"]["provider"]["reason"], "whole", "{applied}");
+    assert_eq!(applied["data"]["steps"][0]["mode"], "full", "{applied}");
+    assert_eq!(applied["data"]["steps"][0]["applied"], true, "{applied}");
+}
+
 /// Полная отправка через `ibcmd` освежает копию раннера описью `config export info` (#646):
 /// в каталог набора опись не попадает, а следующий `pull` идёт по изменившемуся по этой копии.
 #[test]

@@ -423,13 +423,18 @@ fn nothing_to_compare(changes: &[analyzer::FileChange], prepared: &PreparedState
 }
 
 /// Загрузит ли набор целиком по разбору его изменений, ещё до правил частичной загрузки:
-/// разбор без памяти о каталоге (`Fallback`) или снимок, с которым нечего сравнить. По этому
+/// разбор без памяти о каталоге (`Fallback`), снимок, с которым нечего сравнить, или
+/// изменение файлов поддержки в исходниках Конфигуратора. По этому
 /// признаку отправка выбирает исполнителя (#559); план шага строит
 /// [`plan_configurator_load_step`] по тому же разбору.
-pub(super) fn loads_whole(outcome: &AnalysisOutcome) -> bool {
+pub(super) fn loads_whole(outcome: &AnalysisOutcome, designer_root: Option<&Path>) -> bool {
     match outcome {
         AnalysisOutcome::Fallback => true,
-        AnalysisOutcome::Changes { changes, prepared } => nothing_to_compare(changes, prepared),
+        AnalysisOutcome::Changes { changes, prepared } => {
+            nothing_to_compare(changes, prepared)
+                || designer_root
+                    .is_some_and(|root| partial_load::configuration_support_changed(changes, root))
+        }
         AnalysisOutcome::NoChanges => false,
     }
 }

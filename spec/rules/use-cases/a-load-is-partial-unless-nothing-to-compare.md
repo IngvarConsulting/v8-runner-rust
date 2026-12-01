@@ -2,6 +2,9 @@
 id: INV.USE-CASES.A-LOAD-IS-PARTIAL-UNLESS-NOTHING-TO-COMPARE
 check:
   - src/change_detection/partial_load.rs::decide_loads_changed_configuration_xml_partially
+  - src/change_detection/partial_load.rs::changed_configuration_support_requires_a_full_load
+  - src/change_detection/partial_load.rs::an_object_payload_named_like_configuration_support_stays_partial
+  - tests/cli_push_generation.rs::a_support_change_uses_a_protected_full_push
   - src/change_detection/partial_load.rs::decide_includes_existing_payloads_of_an_added_object
   - src/change_detection/partial_load.rs::agent_root_dependencies_include_declared_payloads_only
   - src/change_detection/partial_load.rs::root_project_files_do_not_enter_partial_lists_as_module_descriptors
@@ -44,4 +47,6 @@ check:
 (`INV.USE-CASES.A-COPIED-BASE-STARTS-WITH-A-FULL-PUSH`), для расширений формата EDT,
 при небезопасном пути
 (`INV.USE-CASES.A-CHANGE-OUTSIDE-THE-SOURCE-ROOT-TURNS-THE-LOAD-FULL`),
-неподтверждённом удалении и восстановимом сбое анализа.
+неподтверждённом удалении и восстановимом сбое анализа. Изменение корневого
+`Ext/ParentConfigurations.bin` или файлов поставщиков в `Ext/ParentConfigurations/`
+требует полной загрузки набора с обычной проверкой поколения ИБ.
