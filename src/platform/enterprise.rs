@@ -372,6 +372,57 @@ mod tests {
         assert_eq!(normalized, "C:/tmp/path with space/cfg.json");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_thin_client_receives_the_spaced_file_address_from_yaml() {
+        use crate::config::{loader::load_config, model::InfobaseSelector};
+
+        let root = tempdir().expect("tempdir");
+        let root_path = root.path().canonicalize().expect("canonical tempdir");
+        let project = crate::support::path::normalize_windows_verbatim_path(&root_path)
+            .join("project with space");
+        std::fs::create_dir_all(project.join("src")).expect("sources");
+        let config_path = project.join("v8project.yaml");
+        let path = project.join("ib");
+        let path = path.display();
+        for address in [
+            format!("File={path};Locale=ru_RU;"),
+            format!(r#"File="{path}";Locale=ru_RU;"#),
+            "File=ib;Locale=ru_RU;".to_owned(),
+        ] {
+            let yaml_address = address.replace('\'', "''");
+            std::fs::write(
+                &config_path,
+                format!(
+                    "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: '{yaml_address}'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n"
+                ),
+            )
+            .expect("config");
+            let config = load_config(config_path.to_str(), None, &InfobaseSelector::Default)
+                .expect("load config")
+                .config;
+
+            let args = build_launch_args(
+                LaunchClientMode::Thin,
+                &ClientAddress::Connection,
+                &config.v8_connection(),
+                &[],
+                &LaunchOptions::default(),
+            );
+
+            assert_eq!(
+                args,
+                [
+                    "ENTERPRISE",
+                    "/DisableStartupDialogs",
+                    "/IBConnectionString",
+                    &format!(r#"File="{path}";Locale=ru_RU;"#),
+                ],
+                "{address}"
+            );
+        }
+    }
+
     /// Форма argv веб-пути: `/WS` с голым адресом вместо строки подключения. Живой
     /// прогон на платформе — приёмка у владельца, но форма закреплена здесь.
     #[test]
