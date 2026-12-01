@@ -616,7 +616,7 @@ fn open_handle(
     early: Option<EarlyAgent>,
 ) -> Result<AgentPoint, AppError> {
     let agent = &config.tools.designer_agent;
-    let connection = config.v8_connection();
+    let mut connection = config.v8_connection();
     let user = connection.user.clone().unwrap_or_default();
     let password = connection.password.clone().unwrap_or_default();
 
@@ -689,6 +689,7 @@ fn open_handle(
                 release_live_connections(config, context.command().as_str(), None);
                 LiveAgentReason::LiveAgentOff
             };
+            connection.use_file_arg_for_spaced_path();
             let launch = AgentLaunch {
                 v8: v8.to_path_buf(),
                 infobase_args: connection.infobase_args(),
@@ -805,7 +806,7 @@ pub(crate) fn live_target(
     port: Option<u16>,
 ) -> Result<LiveTarget, AppError> {
     let agent = &config.tools.designer_agent;
-    let connection = config.v8_connection();
+    let mut connection = config.v8_connection();
     // Соль ключа и отпечатка учётных данных живёт в `localPath`: она переживает `workPath`
     // (`INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY`).
     let salt_dir = crate::platform::agent_keeper::salt_dir(&config.local_path);
@@ -842,6 +843,7 @@ pub(crate) fn live_target(
             }
         })
     });
+    connection.use_file_arg_for_spaced_path();
     let launch = KeeperLaunch {
         v8: v8.to_path_buf(),
         infobase_args: connection.infobase_args(),
