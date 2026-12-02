@@ -106,7 +106,15 @@ fn shown(output: &Output) -> String {
 /// единицу, `step_count` его не меньше.
 #[test]
 fn events_stream_the_agent_progress_and_the_envelope_comes_last_on_one_line() {
-    let harness = harness();
+    let harness = harness_with(|_, agent| {
+        agent.dump_frames = concat!(
+            "[{\"type\":\"progress\",\"message\":\"Подготовка выгрузки\",\"body\":{\"percent\":12.5}}]\n",
+            "[{\"type\":\"progress\",\"message\":\"\\u001b\",\"body\":{\"percent\":35}}]\n",
+            "[{\"type\":\"progress\",\"message\":\"Текст 87%\",\"body\":{\"percent\":\"87\"}}]\n",
+            "[{\"type\":\"progress\",\"message\":\"Значение вне шкалы\",\"body\":{\"percent\":101}}]\n",
+            "[{\"type\":\"log\",\"message\":\"Число в журнале\",\"body\":{\"percent\":5}}]\n",
+        );
+    });
     let output = run(
         &harness.config_path,
         &["--json-message", "--events", "-", "pull", "--force"],
@@ -136,6 +144,7 @@ fn events_stream_the_agent_progress_and_the_envelope_comes_last_on_one_line() {
         .collect();
     for event in &events {
         support::command_data::assert_progress_event_contract(event);
+        assert_eq!(event["version"], 2, "{event}");
         assert_eq!(event["command"], "pull", "{event}");
     }
 
@@ -167,6 +176,22 @@ fn events_stream_the_agent_progress_and_the_envelope_comes_last_on_one_line() {
         .iter()
         .filter(|event| event["event"] == "agent")
         .collect();
+    let dump = steps.iter().find(|step| step["phase"] == "dump").unwrap();
+    let structured = agent
+        .iter()
+        .find(|event| event["text"] == "Подготовка выгрузки")
+        .expect("progress with a top-level message");
+    assert_eq!(structured["percent"], 12.5, "{structured}");
+    assert_eq!(structured["step_index"], dump["step_index"], "{structured}");
+    let with_no_displayable_text = agent.iter().find(|event| event["percent"] == 35.0).unwrap();
+    assert_eq!(with_no_displayable_text["text"], "35%");
+    assert_eq!(with_no_displayable_text["step_index"], dump["step_index"]);
+    for text in ["Текст 87%", "Значение вне шкалы", "Число в журнале"]
+    {
+        let frame = agent.iter().find(|event| event["text"] == text).unwrap();
+        assert!(frame.get("percent").is_none(), "{frame}");
+        assert!(frame.get("step_index").is_none(), "{frame}");
+    }
     assert!(
         agent.iter().any(|event| event["agent_type"] == "progress"
             && event["text"] == "Выгрузка конфигурации 50%"),
@@ -182,10 +207,72 @@ fn events_stream_the_agent_progress_and_the_envelope_comes_last_on_one_line() {
         "the infobase password is masked: {log}"
     );
     assert!(!stdout.contains(AGENT_PASSWORD), "{}", shown(&output));
+    let commands = fs::read_to_string(harness.root.join("agent-commands.log")).unwrap();
+    assert_eq!(
+        commands
+            .matches("options set --notify-progress=yes")
+            .count(),
+        1
+    );
 }
 
-/// Событие доходит до stdout, пока агент ещё работает: двойник держит выгрузку, а шаг
-/// `dump` уже прочитан из stdout живого процесса. Конверт приходит после, последним.
+/// Отказом на незнакомую настройку агент не отменяет саму выгрузку.
+#[test]
+fn an_agent_without_the_notification_option_still_dumps() {
+    let harness = harness_with(|_, agent| {
+        agent.notification_error = Some("CommandFormatError");
+    });
+    let output = run(
+        &harness.config_path,
+        &["--json-message", "--events", "-", "pull", "--force"],
+    );
+    assert!(output.status.success(), "{}", shown(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout
+        .lines()
+        .any(|line| line.contains(r#""phase":"dump""#)));
+    assert!(!stdout.contains(r#""percent""#), "{stdout}");
+    let commands = fs::read_to_string(harness.root.join("agent-commands.log")).unwrap();
+    assert!(
+        commands.contains("options set --notify-progress=yes"),
+        "{commands}"
+    );
+    assert!(
+        commands.contains("config dump-config-to-files"),
+        "{commands}"
+    );
+}
+
+#[test]
+fn losing_the_ssh_shell_while_enabling_notifications_stops_before_the_dump() {
+    let harness = harness_with(|root, agent| {
+        let release = root.join("release-option");
+        fs::write(&release, "").unwrap();
+        agent.hold = Some(Hold {
+            command: "options set --notify-progress=yes".to_owned(),
+            started: root.join("held-option"),
+            release,
+            reply: HoldReply::Close,
+        });
+    });
+    let output = run(
+        &harness.config_path,
+        &["--json-message", "--events", "-", "pull", "--force"],
+    );
+    assert!(!output.status.success(), "{}", shown(&output));
+    let commands = fs::read_to_string(harness.root.join("agent-commands.log")).unwrap();
+    assert!(
+        commands.contains("options set --notify-progress=yes"),
+        "{commands}"
+    );
+    assert!(
+        !commands.contains("config dump-config-to-files"),
+        "{commands}"
+    );
+}
+
+/// Агент присылает процент и останавливается до результата. Раннер отдаёт число,
+/// пока команда ещё работает. Конверт приходит после, последним.
 #[test]
 fn events_reach_stdout_while_the_agent_still_works() {
     let harness = harness_with(|root, agent| {
@@ -193,7 +280,9 @@ fn events_reach_stdout_while_the_agent_still_works() {
             command: "config dump-config-to-files".to_owned(),
             started: root.join("dump-held"),
             release: root.join("dump-release"),
-            reply: HoldReply::Normal,
+            reply: HoldReply::ProgressThenNormal(
+                "[{\"type\":\"progress\",\"body\":{\"percent\":36.5}}]\n",
+            ),
         });
     });
     let mut child = v8_runner_command()
@@ -223,7 +312,13 @@ fn events_reach_stdout_while_the_agent_still_works() {
             .unwrap_or_else(|_| panic!("no dump step while the agent works: {seen:?}"));
         let event: Value = serde_json::from_str(&line).expect("an NDJSON line");
         seen.push(line);
-        if event["event"] == "step" && event["phase"] == "dump" {
+        if event["event"] == "agent" && event["percent"] == 36.5 {
+            assert!(seen.iter().any(|line| {
+                let step: Value = serde_json::from_str(line).unwrap();
+                step["event"] == "step"
+                    && step["phase"] == "dump"
+                    && step["step_index"] == event["step_index"]
+            }));
             break;
         }
     }
@@ -235,7 +330,7 @@ fn events_reach_stdout_while_the_agent_still_works() {
     );
     assert!(
         child.try_wait().expect("child state").is_none(),
-        "the step came before the command ended: {seen:?}"
+        "the percentage came before the command ended: {seen:?}"
     );
 
     fs::write(harness.root.join("dump-release"), "").expect("release the dump");

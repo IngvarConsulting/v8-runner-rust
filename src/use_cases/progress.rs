@@ -4,6 +4,8 @@
 //! `v8_runner::live_progress`, а журнал рисует его строкой живой ленты в тексте и событием
 //! потока `--events -` при ответе JSON (`INV.USE-CASES.A-LONG-AGENT-COMMAND-SHOWS-ITS-PROGRESS`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use tracing::info;
 
 use crate::domain::progress::{AgentProgressKind, ProgressPhase};
@@ -30,13 +32,38 @@ impl LiveStageStatus {
 /// Callers must pass fixed, sanitized vocabulary only: no rendered commands, raw
 /// arguments, stdout/stderr, environment values, connection strings, or secrets.
 pub(crate) fn log_live_stage(phase: ProgressPhase, set: Option<&str>, label: &str, detail: &str) {
+    log_stage(phase, set, label, detail, None);
+}
+
+/// Одна операция, которую сценарий может запустить повторно. Номера её шагов назначает поток.
+pub(crate) struct StageAttempts(u64);
+
+impl StageAttempts {
+    pub(crate) fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(crate) fn log(&self, phase: ProgressPhase, set: &str, label: &str, detail: &str) {
+        log_stage(phase, Some(set), label, detail, Some(self.0));
+    }
+}
+
+fn log_stage(
+    phase: ProgressPhase,
+    set: Option<&str>,
+    label: &str,
+    detail: &str,
+    attempt_group: Option<u64>,
+) {
     info!(
         target: "v8_runner::live_progress",
         timeline_status = "running",
         timeline_label = label,
         timeline_detail = detail,
         progress_phase = phase.as_str(),
-        progress_set = set
+        progress_set = set,
+        progress_attempt_group = attempt_group
     );
 }
 
@@ -53,22 +80,49 @@ pub(crate) fn log_live_stage_status(label: &str, status: LiveStageStatus, detail
 /// Промежуточные сообщения одного массива ответа агента — ход команды. Текст проходит маску
 /// известных учётных данных (`secrets`) и словаря секретов прозы
 /// (`crate::platform::secrets::mask_text`).
-pub(crate) fn log_agent_messages(batch: &[AgentMessage], secrets: &[&str]) {
+/// Команды, чьи числовые сообщения могут быть привязаны к шагу текущего вызова.
+/// Служебные команды сессии и чтение одной описи не являются работой этого шага.
+pub(crate) fn agent_command_phase(command: &str) -> Option<ProgressPhase> {
+    let mut words = command.split_ascii_whitespace();
+    match (words.next(), words.next()) {
+        (Some("config"), Some("dump-config-to-files"))
+            if !words.any(|word| word == "--config-dump-info-only") =>
+        {
+            Some(ProgressPhase::Dump)
+        }
+        (Some("config"), Some("load-config-from-files")) => Some(ProgressPhase::Load),
+        (Some("config"), Some("update-db-cfg")) => Some(ProgressPhase::UpdateDb),
+        (Some("config"), Some("dump-cfg")) => Some(ProgressPhase::Package),
+        _ => None,
+    }
+}
+
+pub(crate) fn log_agent_messages(
+    batch: &[AgentMessage],
+    secrets: &[&str],
+    phase: Option<ProgressPhase>,
+) {
     for message in batch {
         let Some(kind) = progress_kind(message.kind) else {
             continue;
         };
-        let Some(text) = message_text(message) else {
+        let percent = phase
+            .filter(|_| kind == AgentProgressKind::Progress)
+            .and_then(|_| message.body.as_ref()?.get("percent")?.as_f64())
+            .filter(|value| (0.0..=100.0).contains(value));
+        let text = message_text(message)
+            .map(|text| without_control_chars(&crate::platform::secrets::mask_text(&text, secrets)))
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| percent.map(|percent| format!("{percent}%")));
+        let Some(text) = text else {
             continue;
         };
-        let text = without_control_chars(&crate::platform::secrets::mask_text(&text, secrets));
-        if text.trim().is_empty() {
-            continue;
-        }
         info!(
             target: "v8_runner::live_progress",
             agent_type = kind.as_str(),
-            agent_text = text.as_str()
+            agent_text = text.as_str(),
+            agent_percent = percent,
+            progress_phase = phase.map(ProgressPhase::as_str)
         );
     }
 }

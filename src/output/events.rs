@@ -5,6 +5,7 @@
 //! этого модуля: событие из потока сигнала не врежется в середину конверта, а после конверта
 //! ничего не пишется. Без ключа поток закрыт, и stdout прежний.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -14,7 +15,7 @@ use crate::domain::progress::{AgentProgressKind, CancelReason, ProgressPhase};
 use crate::support::path::response_json;
 
 /// Версия формы событий.
-pub const EVENTS_VERSION: u32 = 1;
+pub const EVENTS_VERSION: u32 = 2;
 
 #[cfg(test)]
 pub const PROGRESS_EVENT_SCHEMA_PATH: &str = "docs/schemas/progress-event.schema.json";
@@ -24,7 +25,7 @@ pub const PROGRESS_EVENT_SCHEMA_PATH: &str = "docs/schemas/progress-event.schema
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[schemars(title = "v8-runner progress event")]
 pub struct ProgressEvent<'a> {
-    #[schemars(range(min = 1, max = 1))]
+    #[schemars(range(min = 2, max = 2))]
     version: u32,
     #[serde(flatten)]
     event: Event<'a>,
@@ -47,6 +48,10 @@ enum Event<'a> {
         /// Сколько шагов известно сейчас: не меньше `step_index` и может расти.
         #[schemars(range(min = 1))]
         step_count: u32,
+        /// Индекс непосредственно предыдущей попытки того же шага.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32", range(min = 1))]
+        retry_of_step_index: Option<u32>,
     },
     /// Промежуточное сообщение агента Конфигуратора.
     Agent {
@@ -55,6 +60,14 @@ enum Event<'a> {
         agent_type: AgentProgressKind,
         /// Текст сообщения с маской учётных данных.
         text: &'a str,
+        /// Процент из структурированного уведомления агента.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f64", range(min = 0, max = 100))]
+        percent: Option<f64>,
+        /// Номер шага, об исполнении которого сообщил агент.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32", range(min = 1))]
+        step_index: Option<u32>,
     },
     /// Команду отменили: пишется один раз, при первом сигнале.
     Cancel {
@@ -77,6 +90,8 @@ struct Stream {
     /// Имя команды; `None` — поток не открыт.
     command: Option<String>,
     step_index: u32,
+    phase: Option<ProgressPhase>,
+    last_attempt: BTreeMap<u64, u32>,
     cancelled: bool,
     /// Конверт напечатан: больше ничего не пишется.
     closed: bool,
@@ -85,6 +100,8 @@ struct Stream {
 static STREAM: Mutex<Stream> = Mutex::new(Stream {
     command: None,
     step_index: 0,
+    phase: None,
+    last_attempt: BTreeMap::new(),
     cancelled: false,
     closed: false,
 });
@@ -109,17 +126,17 @@ pub fn is_open() -> bool {
 }
 
 /// Шаг команды.
-pub fn step(phase: ProgressPhase, set: Option<&str>) {
+pub fn step(phase: ProgressPhase, set: Option<&str>, attempt_group: Option<u64>) {
     let mut stream = stream();
-    if let Some(line) = stream.step(phase, set) {
+    if let Some(line) = stream.step(phase, set, attempt_group) {
         write_line(&line);
     }
 }
 
 /// Промежуточное сообщение агента. Текст уже с маской.
-pub fn agent(agent_type: AgentProgressKind, text: &str) {
+pub fn agent(agent_type: AgentProgressKind, text: &str, progress: Option<(ProgressPhase, f64)>) {
     let stream = stream();
-    if let Some(line) = stream.agent(agent_type, text) {
+    if let Some(line) = stream.agent(agent_type, text, progress) {
         write_line(&line);
     }
 }
@@ -150,24 +167,47 @@ impl Stream {
         self.command.as_deref()
     }
 
-    fn step(&mut self, phase: ProgressPhase, set: Option<&str>) -> Option<String> {
+    fn step(
+        &mut self,
+        phase: ProgressPhase,
+        set: Option<&str>,
+        attempt_group: Option<u64>,
+    ) -> Option<String> {
+        self.writable()?;
         let index = self.step_index.saturating_add(1);
+        let retry_of_step_index = attempt_group
+            .and_then(|group| self.last_attempt.insert(group, index))
+            .filter(|previous| *previous < index);
         let line = render(Event::Step {
             head: Head::now(self.writable()?),
             phase,
             set,
             step_index: index,
             step_count: index,
+            retry_of_step_index,
         });
         self.step_index = index;
+        self.phase = Some(phase);
         Some(line)
     }
 
-    fn agent(&self, agent_type: AgentProgressKind, text: &str) -> Option<String> {
+    fn agent(
+        &self,
+        agent_type: AgentProgressKind,
+        text: &str,
+        progress: Option<(ProgressPhase, f64)>,
+    ) -> Option<String> {
+        let percent = progress
+            .filter(|(phase, _)| {
+                agent_type == AgentProgressKind::Progress && self.phase == Some(*phase)
+            })
+            .map(|(_, percent)| percent);
         Some(render(Event::Agent {
             head: Head::now(self.writable()?),
             agent_type,
             text,
+            percent,
+            step_index: percent.map(|_| self.step_index),
         }))
     }
 
@@ -238,6 +278,13 @@ pub(crate) fn generated_schema() -> serde_json::Value {
         .and_then(serde_json::Value::as_array_mut)
         .expect("one branch per event")
     {
+        if branch["properties"]["event"]["const"] == "agent" {
+            branch["dependentRequired"] =
+                serde_json::json!({"percent": ["step_index"], "step_index": ["percent"]});
+            branch["if"] = serde_json::json!({"required": ["percent"]});
+            branch["then"] =
+                serde_json::json!({"properties": {"agent_type": {"const": "progress"}}});
+        }
         let properties = branch["properties"]
             .as_object_mut()
             .expect("branch properties");
@@ -264,7 +311,7 @@ mod tests {
     fn event(event: Event<'_>) -> serde_json::Value {
         let line = render(event);
         assert!(
-            line.starts_with(r#"{"version":1,"event":""#),
+            line.starts_with(r#"{"version":2,"event":""#),
             "the form opens with its version and its event: {line}"
         );
         let at = line.find(r#","at":""#).expect("at");
@@ -281,14 +328,20 @@ mod tests {
     #[test]
     fn a_stream_counts_its_steps_cancels_once_and_falls_silent_after_the_envelope() {
         let mut stream = Stream::default();
-        assert!(stream.step(ProgressPhase::Dump, None).is_none(), "not open");
+        assert!(
+            stream.step(ProgressPhase::Dump, None, None).is_none(),
+            "not open"
+        );
         assert!(!stream.finish(), "not open");
         stream.command = Some("pull".to_owned());
         let indices: Vec<(u64, u64)> = (0..3)
             .map(|_| {
-                let line: serde_json::Value =
-                    serde_json::from_str(&stream.step(ProgressPhase::Load, Some("main")).unwrap())
-                        .unwrap();
+                let line: serde_json::Value = serde_json::from_str(
+                    &stream
+                        .step(ProgressPhase::Load, Some("main"), None)
+                        .unwrap(),
+                )
+                .unwrap();
                 (
                     line["step_index"].as_u64().unwrap(),
                     line["step_count"].as_u64().unwrap(),
@@ -300,14 +353,45 @@ mod tests {
         assert!(stream.cancel(CancelReason::Cancelled).is_none(), "once");
         assert!(
             stream
-                .agent(AgentProgressKind::Log, "after cancel")
+                .agent(AgentProgressKind::Log, "after cancel", None)
                 .is_some(),
             "the agent may still speak after a cancellation"
         );
         assert!(stream.finish(), "the envelope is printed");
         assert!(!stream.finish(), "a second envelope is not");
-        assert!(stream.step(ProgressPhase::Load, None).is_none());
-        assert!(stream.agent(AgentProgressKind::Log, "late").is_none());
+        assert!(stream.step(ProgressPhase::Load, None, None).is_none());
+        assert!(stream.agent(AgentProgressKind::Log, "late", None).is_none());
+    }
+
+    #[test]
+    fn a_retry_links_to_the_preceding_attempt_of_its_own_operation() {
+        let mut stream = Stream {
+            command: Some("push".to_owned()),
+            ..Stream::default()
+        };
+        let steps: Vec<serde_json::Value> = [Some(1), None, Some(2), Some(1), Some(1)]
+            .into_iter()
+            .map(|group| {
+                let line = stream
+                    .step(ProgressPhase::UpdateDb, Some("main"), group)
+                    .unwrap();
+                serde_json::from_str(&line).unwrap()
+            })
+            .collect();
+        for first in &steps[..3] {
+            assert!(first.get("retry_of_step_index").is_none(), "{first}");
+        }
+        assert_eq!(steps[3]["retry_of_step_index"], 1);
+        assert_eq!(steps[4]["retry_of_step_index"], 4);
+        let line = stream
+            .agent(
+                AgentProgressKind::Progress,
+                "apply",
+                Some((ProgressPhase::UpdateDb, 12.5)),
+            )
+            .unwrap();
+        let progress: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(progress["step_index"], 5);
     }
 
     #[test]
@@ -337,6 +421,7 @@ mod tests {
                 set: Some("main"),
                 step_index: 1,
                 step_count: 1,
+                retry_of_step_index: None,
             }),
             event(Event::Step {
                 head: head(),
@@ -344,11 +429,21 @@ mod tests {
                 set: None,
                 step_index: 2,
                 step_count: 2,
+                retry_of_step_index: None,
             }),
             event(Event::Agent {
                 head: head(),
                 agent_type: AgentProgressKind::LoadingIssue,
                 text: "Invalid data path",
+                percent: None,
+                step_index: None,
+            }),
+            event(Event::Agent {
+                head: head(),
+                agent_type: AgentProgressKind::Progress,
+                text: "Dumping configuration",
+                percent: Some(42.5),
+                step_index: Some(1),
             }),
             event(Event::Cancel {
                 head: head(),
@@ -361,12 +456,32 @@ mod tests {
             extra["other"] = serde_json::json!(true);
             assert!(!validator.is_valid(&extra), "unknown field: {extra}");
             let mut version = value.clone();
-            version["version"] = serde_json::json!(2);
+            version["version"] = serde_json::json!(1);
             assert!(!validator.is_valid(&version), "unknown version: {version}");
         }
         let mut phase = events[0].clone();
         phase["phase"] = serde_json::json!("other");
         assert!(!validator.is_valid(&phase), "unknown phase: {phase}");
+        let mut retry = events[1].clone();
+        retry["retry_of_step_index"] = serde_json::json!(1);
+        assert!(validator.is_valid(&retry), "{retry}");
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(0),
+            serde_json::json!("1"),
+        ] {
+            retry["retry_of_step_index"] = invalid;
+            assert!(!validator.is_valid(&retry), "{retry}");
+        }
+        let mut missing_index = events[3].clone();
+        missing_index.as_object_mut().unwrap().remove("step_index");
+        assert!(!validator.is_valid(&missing_index), "{missing_index}");
+        let mut outside_scale = events[3].clone();
+        outside_scale["percent"] = serde_json::json!(100.5);
+        assert!(!validator.is_valid(&outside_scale), "{outside_scale}");
+        let mut log_with_percent = events[3].clone();
+        log_with_percent["agent_type"] = serde_json::json!("log");
+        assert!(!validator.is_valid(&log_with_percent), "{log_with_percent}");
         let schema_phases = generated_schema()["$defs"]["ProgressPhase"]["oneOf"]
             .as_array()
             .map(Vec::len);

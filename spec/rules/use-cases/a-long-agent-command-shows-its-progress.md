@@ -5,6 +5,9 @@ check:
   - tests/cli_progress_events.rs::text_output_shows_the_agent_progress_lines
   - tests/cli_progress_events.rs::without_events_stdout_is_one_envelope
   - tests/cli_progress_events.rs::events_reach_stdout_while_the_agent_still_works
+  - tests/cli_progress_events.rs::an_agent_without_the_notification_option_still_dumps
+  - tests/cli_progress_events.rs::losing_the_ssh_shell_while_enabling_notifications_stops_before_the_dump
+  - tests/agent_keeper.rs::the_first_progress_batch_on_a_reused_shell_arrives_before_completion
   - src/platform/agent_keeper/client.rs::a_progress_frame_reaches_the_command_before_the_reply_ends
 ---
 
@@ -23,3 +26,10 @@ check:
 
 Текст сообщения агента проходит маску секретов прозы и известных учётных данных: базы, они
 же учётные данные SSH агента, СУБД и администраторов кластера.
+
+Раннер запрашивает `--notify-progress=yes` в SSH-сессии перед подключением к ИБ.
+После обычного терминального ответа с ошибкой настройки работа продолжается с доступными
+сообщениями и фазами. Обрыв сессии, неверный ответ и отмена завершают открытие ошибкой.
+Число берётся только из `body.percent` сообщения
+`progress` для выгрузки исходников, загрузки исходников, применения и выгрузки рабочего
+CF/CFE. Выгрузка одной описи, служебные команды и DT шкалу этой фазы не получают.

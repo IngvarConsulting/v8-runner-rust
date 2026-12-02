@@ -43,6 +43,8 @@ pub struct Hold {
 pub enum HoldReply {
     /// Обычный ответ двойника на эту команду.
     Normal,
+    /// Кадр хода приходит сразу, обычный ответ — после освобождения команды.
+    ProgressThenNormal(&'static str),
     /// Сообщение об ошибке агента.
     Error,
     /// Несколько JSON-массивов одного ответа: диагностические сообщения и итог.
@@ -119,6 +121,10 @@ pub struct FakeAgent {
     pub connect_log: Option<&'static str>,
     /// Строка журнала, которой выгрузка в файлы открывает свой ответ, — до хода и итога.
     pub dump_log: Option<&'static str>,
+    /// Дополнительные массивы ответа перед обычным ходом выгрузки.
+    pub dump_frames: &'static str,
+    /// Тип отказа при включении уведомлений о ходе.
+    pub notification_error: Option<&'static str>,
     /// Подключён ли агент к базе: повторный `common connect-ib` отвечает
     /// `DesignerAlreadyConnectedToInfoBase`, как платформа.
     pub connected: Arc<AtomicBool>,
@@ -194,6 +200,8 @@ impl FakeAgent {
             dump_info: Arc::new(Mutex::new(None)),
             connect_log: None,
             dump_log: None,
+            dump_frames: "",
+            notification_error: None,
             connected: Arc::new(AtomicBool::new(false)),
             fail_connect: Arc::new(AtomicBool::new(false)),
             require_connection: Arc::new(AtomicBool::new(false)),
@@ -341,6 +349,12 @@ impl FakeAgent {
                 .map(str::to_owned)
         };
         let has = |flag: &str| words.iter().any(|word| word == &format!("--{flag}"));
+        if line == "options set --notify-progress=yes" {
+            if let Some(error_type) = self.notification_error {
+                let error = serde_json::json!([{"type": "error", "error-type": error_type}]);
+                return (format!("{error}\n"), false);
+            }
+        }
         if line.starts_with("options set")
             || line == "common connect-ib"
             || line == "common disconnect-ib"
@@ -436,7 +450,15 @@ impl FakeAgent {
                     objects.split_whitespace().collect::<Vec<_>>().join(";")
                 ));
             }
-            let progress = progress_then_success("Выгрузка конфигурации");
+            let progress = if self.notification_error.is_some() {
+                "[{\"type\":\"success\"}]\n".to_owned()
+            } else {
+                format!(
+                    "{}{}",
+                    self.dump_frames,
+                    progress_then_success("Выгрузка конфигурации")
+                )
+            };
             return match self.dump_log {
                 Some(message) => (
                     format!(
@@ -938,9 +960,25 @@ impl server::Handler for FakeAgent {
                 if let Err(error) = fs::write(&hold.started, "") {
                     eprintln!("fake agent: cannot mark the held command started: {error}");
                 }
+                if let HoldReply::ProgressThenNormal(message) = hold.reply {
+                    session.data(channel, message.as_bytes().to_vec())?;
+                    // russh sends the buffered data after returning from this handler.
+                    let shell = session.handle();
+                    let agent = self.clone();
+                    tokio::spawn(async move {
+                        wait_for_release(&hold.release).await;
+                        let (reply, closing) = agent.respond(&line);
+                        let _ = shell.data(channel, reply.into_bytes()).await;
+                        if closing {
+                            let _ = shell.eof(channel).await;
+                            let _ = shell.close(channel).await;
+                        }
+                    });
+                    continue;
+                }
                 wait_for_release(&hold.release).await;
                 match hold.reply {
-                    HoldReply::Normal => {}
+                    HoldReply::Normal | HoldReply::ProgressThenNormal(_) => {}
                     HoldReply::Error => {
                         self.log(&line);
                         let failure = r#"[{"type":"error","error-type":"UnknownError","message":"held command failed"}]"#;

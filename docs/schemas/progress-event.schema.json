@@ -149,6 +149,12 @@
         "phase": {
           "$ref": "#/$defs/ProgressPhase"
         },
+        "retry_of_step_index": {
+          "description": "Индекс непосредственно предыдущей попытки того же шага.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "set": {
           "description": "Набор исходников шага; `null`, если шаг не о наборе.",
           "type": [
@@ -170,8 +176,8 @@
         },
         "version": {
           "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         }
       },
@@ -189,7 +195,20 @@
     },
     {
       "additionalProperties": false,
+      "dependentRequired": {
+        "percent": [
+          "step_index"
+        ],
+        "step_index": [
+          "percent"
+        ]
+      },
       "description": "Промежуточное сообщение агента Конфигуратора.",
+      "if": {
+        "required": [
+          "percent"
+        ]
+      },
       "properties": {
         "agent_type": {
           "$ref": "#/$defs/AgentProgressKind"
@@ -206,14 +225,27 @@
           "const": "agent",
           "type": "string"
         },
+        "percent": {
+          "description": "Процент из структурированного уведомления агента.",
+          "format": "double",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
+        "step_index": {
+          "description": "Номер шага, об исполнении которого сообщил агент.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "text": {
           "description": "Текст сообщения с маской учётных данных.",
           "type": "string"
         },
         "version": {
           "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         }
       },
@@ -225,6 +257,13 @@
         "agent_type",
         "text"
       ],
+      "then": {
+        "properties": {
+          "agent_type": {
+            "const": "progress"
+          }
+        }
+      },
       "type": "object"
     },
     {
@@ -248,8 +287,8 @@
         },
         "version": {
           "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         }
       },

@@ -36,7 +36,8 @@ use crate::support::authority::Host;
 
 /// Первая команда любой сессии: без неё ответы — проза с приглашением.
 pub const JSON_MODE_COMMAND: &str = "options set --show-prompt=no --output-format=json";
-/// Вторая команда сессии: без подключения к базе любая команда `config` отвечает
+const ENABLE_PROGRESS_COMMAND: &str = "options set --notify-progress=yes";
+/// Подключение к базе: без него любая команда `config` отвечает
 /// `DesignerNotConnectedToInfoBase` (замер 15.09.2026).
 pub const CONNECT_COMMAND: &str = "common connect-ib";
 /// Закрытие соединения с базой без завершения точки входа.
@@ -863,7 +864,7 @@ enum AgentOwnership {
 /// Подключать ли агента к базе, открывая сессию.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AtOpen {
-    /// `common connect-ib` сразу после машинного режима.
+    /// `common connect-ib` после машинного режима и настройки уведомлений.
     Connect,
     /// Без подключения: агент поднят, но базы не держит, пока его не подключат.
     Idle,
@@ -898,6 +899,8 @@ pub struct AgentSession {
     /// Пришёл ли от агента хоть один JSON-массив. До него проза — баннер и приглашение
     /// shell, а не ответ: конец сессии после неё — закрытая сессия, а не неверный ответ.
     json_seen: bool,
+    /// Опция привязана к shell. Терминальный отказ оставляет фазовый прогресс.
+    progress_option_checked: bool,
 }
 
 impl AgentSession {
@@ -1004,6 +1007,7 @@ impl AgentSession {
             awaited_interruption: None,
             abandoned: false,
             json_seen: false,
+            progress_option_checked: false,
         };
         // Режим ответа и подключение к базе — служебные команды открытия сессии: работы
         // команды они не отмечают.
@@ -1030,8 +1034,15 @@ impl AgentSession {
         policy: &WaitPolicy,
         on_batch: &mut dyn FnMut(&[AgentMessage]),
     ) -> Result<(), AgentError> {
+        let service = policy.without_work();
+        if !self.progress_option_checked {
+            match self.run(ENABLE_PROGRESS_COMMAND, &service)?.outcome() {
+                Ok(_) | Err(AgentError::Command { .. }) => self.progress_option_checked = true,
+                Err(error) => return Err(error),
+            }
+        }
         match self
-            .run_streaming(CONNECT_COMMAND, &policy.without_work(), on_batch)?
+            .run_streaming(CONNECT_COMMAND, &service, on_batch)?
             .outcome()
         {
             Ok(_)

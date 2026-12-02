@@ -36,11 +36,11 @@ use crate::support::error::AppError;
 use crate::use_cases::agent_session::{
     argument, critical_failure, run_critical_typed, AgentHandle,
 };
-use crate::use_cases::build_progress::{log_timeline_stage, TimelineStageStatus};
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::dump_config::helpers::build_ibcmd_dsl;
 use crate::use_cases::ibcmd_diagnostics::ensure_succeeded;
 use crate::use_cases::interruption::{self, Deferrals};
+use crate::use_cases::progress::StageAttempts;
 
 /// Чем применяется: процесс платформы или команда в открытой сессии агента. Процессы
 /// владелец строит сам — с классом прерывания критической фазы.
@@ -143,10 +143,9 @@ fn apply_with(
         } else {
             server_sessions
         };
-    let (verb, executor) = match &applier {
-        Applier::Designer { .. } => ("update_db_cfg", "Конфигуратор"),
-        Applier::Ibcmd { .. } => ("ibcmd apply", "ibcmd"),
-        Applier::Agent { .. } => ("update_db_cfg", "агент"),
+    let verb = match &applier {
+        Applier::Ibcmd { .. } => "ibcmd apply",
+        Applier::Designer { .. } | Applier::Agent { .. } => "update_db_cfg",
     };
     let safe_point = format!("{verb} for {} '{}'", subject.kind.as_str(), subject.name);
     if let Some(error) = interruption::interruption_before_safe_point(context, safe_point.clone()) {
@@ -157,20 +156,9 @@ fn apply_with(
         tool = applier.tool().as_str(),
         "applying the main configuration to the database configuration"
     );
-    let detail = match subject.kind {
-        SubjectKind::ToolExtension => {
-            format!("[{executor}] Применение расширения {}", subject.name)
-        }
-        SubjectKind::SourceSet => format!("[{executor}] Применение изменений"),
-    };
-    log_timeline_stage(
-        subject.timeline,
-        ProgressPhase::UpdateDb,
-        &detail,
-        TimelineStageStatus::Running,
-    );
     let gate = context.sessions();
     let force = sessions::force_message(gate.policy(), config);
+    let attempts = StageAttempts::new();
     let refused = match run(
         context,
         config,
@@ -178,6 +166,7 @@ fn apply_with(
         subject,
         deferrals,
         SessionTerminate::Keep,
+        &attempts,
     ) {
         Ok(()) => {
             if matches!(gate.policy(), SessionsPolicy::Force { .. }) {
@@ -226,6 +215,7 @@ fn apply_with(
         subject,
         deferrals,
         SessionTerminate::Force { message: &message },
+        &attempts,
     );
     let result = match result {
         Err(refused) if refused.error.file_access_was_refused() => {
@@ -256,6 +246,7 @@ fn apply_with(
                 subject,
                 deferrals,
                 SessionTerminate::Keep,
+                &attempts,
             )
             .map_err(|refused| refused.error);
         }
@@ -344,7 +335,26 @@ fn run(
     subject: &Subject<'_>,
     deferrals: &mut Deferrals,
     sessions: SessionTerminate<'_>,
+    attempts: &StageAttempts,
 ) -> Result<(), Refused> {
+    let executor = match applier {
+        Applier::Designer { .. } => "Конфигуратор",
+        Applier::Ibcmd { .. } => "ibcmd",
+        Applier::Agent { .. } => "агент",
+    };
+    let detail = match subject.kind {
+        SubjectKind::ToolExtension => {
+            format!("[{executor}] Применение расширения {}", subject.name)
+        }
+        SubjectKind::SourceSet => format!("[{executor}] Применение изменений"),
+    };
+    // Каждое повторное применение начинает свою нативную шкалу.
+    attempts.log(
+        ProgressPhase::UpdateDb,
+        subject.timeline,
+        &format!("{}:", subject.timeline),
+        &detail,
+    );
     match applier {
         Applier::Designer {
             binary,

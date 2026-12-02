@@ -599,6 +599,7 @@ fn a_second_client_reuses_the_live_agent_without_a_new_launch() {
     }
     assert_eq!(bench.launches(), 1, "one 1cv8 for both commands");
     let log = fs::read_to_string(&bench.commands_log).unwrap();
+    assert_eq!(log.matches("options set --notify-progress=yes").count(), 1);
     assert_eq!(log.matches("config generation-id").count(), 2, "{log}");
     // Агент подключается к базе при подъёме и остаётся подключённым между сессиями команд:
     // вторая сессия `common connect-ib` не шлёт
@@ -1048,6 +1049,58 @@ fn an_attach_connects_without_a_session_and_the_session_takes_it() {
     assert_eq!(frames.last().unwrap()["frame"], "done", "{frames:?}");
     let log = fs::read_to_string(&bench.commands_log).unwrap();
     assert_eq!(log.matches("common connect-ib").count(), 1, "{log}");
+}
+
+#[test]
+fn the_first_progress_batch_on_a_reused_shell_arrives_before_completion() {
+    let (bench, ()) = Bench::with_server(true, |mut agent| {
+        agent.hold.as_mut().unwrap().reply = HoldReply::ProgressThenNormal(
+            "[{\"type\":\"progress\",\"body\":{\"percent\":37.5}}]\n",
+        );
+        serve_managed_launches(agent, None);
+    });
+    let keeper = Keeper::start_idle(&bench, 600_000);
+    ready(&keeper);
+    let initial = keeper.once("config generation-id");
+    assert_eq!(initial.last().unwrap()["frame"], "done");
+    let session = keeper.begin();
+    let hold = bench.hold();
+    keeper.runtime.block_on(async {
+        let mut stream = BufReader::new(keeper.connect().await);
+        let input = json!({
+            "op": "run", "session": session.id, "command": "config dump-config-to-files --dir dump",
+            "critical": false, "credentials": keeper.credentials(),
+        });
+        stream
+            .write_all(format!("{input}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        let first =
+            tokio::time::timeout(Duration::from_secs(12), stream.read_line(&mut line)).await;
+        assert!(hold.started.exists(), "the command reached the agent");
+        fs::write(&hold.release, "").unwrap();
+        assert!(
+            first
+                .expect("the first progress batch was withheld")
+                .unwrap()
+                > 0
+        );
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["frame"], "batch");
+        assert_eq!(frame["messages"][0]["body"]["percent"], 37.5);
+        loop {
+            line.clear();
+            assert!(stream.read_line(&mut line).await.unwrap() > 0);
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            if frame["frame"] != "batch" {
+                assert_eq!(frame["frame"], "done", "{frame}");
+                break;
+            }
+        }
+    });
+    assert_eq!(keeper.end(session)["frame"], "ended");
+    assert_eq!(bench.launches(), 1, "both commands used the same agent");
 }
 
 /// `disconnect` отключает простаивающего агента от базы, а сам агент остаётся; занятый сессией
