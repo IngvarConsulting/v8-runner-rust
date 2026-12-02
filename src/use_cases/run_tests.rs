@@ -731,11 +731,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let mut config = config(dir.path());
         let launch = LaunchOptions::default();
-        for connection in [
-            "File=chosen;Locale=ru;",
-            r#"/F "chosen base" /N qa /WA-"#,
-            r"Srvr=localhost;Ref=chosen;",
-        ] {
+        for connection in ["File=chosen;Locale=ru;", r#"/F "chosen base" /N qa /WA-"#] {
             config.infobase.connection = connection.into();
             assert!(
                 validate_scoped_launch_keys(&config, &launch).is_ok(),
@@ -744,6 +740,7 @@ mod tests {
         }
         for connection in [
             "File=chosen;File=other;",
+            "Srvr=localhost;Ref=chosen;",
             "File=chosen;Srvr=localhost;Ref=other;",
             "/F chosen /F other",
             "/F chosen /C AlternativeStartupParameter",

@@ -6891,7 +6891,7 @@ fn the_session_stamp_guard_rejects_each_real_entry_without_its_stamp() {
     }
     assert_eq!(
         checked.len(),
-        14,
+        15,
         "the stamped entry surface changed: {checked:?}"
     );
 }

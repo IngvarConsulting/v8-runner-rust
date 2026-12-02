@@ -143,8 +143,8 @@ impl V8Connection {
     }
 
     /// The client and the preparation step must address the same infobase.
-    pub(crate) fn has_single_launch_target(&self) -> bool {
-        if !self.has_supported_shape() {
+    pub(crate) fn has_single_file_launch_target(&self) -> bool {
+        if self.file_path().is_none_or(|path| path.trim().is_empty()) {
             return false;
         }
         if self.raw.starts_with(['/', '-']) {
@@ -152,7 +152,7 @@ impl V8Connection {
             let mut target_seen = false;
             while let Some(arg) = args.next() {
                 match arg.to_ascii_lowercase().as_str() {
-                    "/f" | "-f" | "/s" | "-s" if !target_seen => {
+                    "/f" | "-f" if !target_seen => {
                         target_seen = true;
                         if args.next().is_none() {
                             return false;
@@ -176,13 +176,11 @@ impl V8Connection {
         let Some(parts) = declared_parameters(&self.raw) else {
             return false;
         };
-        let mut target_parts: Vec<_> = parts
+        let mut target_parts = parts
             .iter()
             .map(|(key, _)| key.as_str())
-            .filter(|key| matches!(*key, "file" | "srvr" | "ref"))
-            .collect();
-        target_parts.sort_unstable();
-        matches!(target_parts.as_slice(), ["file"] | ["ref", "srvr"])
+            .filter(|key| matches!(*key, "file" | "srvr" | "ref"));
+        target_parts.next() == Some("file") && target_parts.next().is_none()
     }
 
     /// Build CLI arguments for a V8 utility launch.

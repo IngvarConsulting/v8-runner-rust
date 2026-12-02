@@ -356,6 +356,26 @@ impl<'a> SourceSetInventory<'a> {
         }
     }
 
+    /// Name used by the native YaXUnit filter, checked against the push target.
+    pub(crate) fn test_extension_name(&self, name: &str) -> Result<String, AppError> {
+        let (set, platform_name) = self.configuration_package(name, CommandName::Test)?;
+        let platform_name = platform_name.ok_or_else(|| {
+            AppError::Validation(format!("test source-set '{name}' must be an EXTENSION"))
+        })?;
+        let root = set.root_in(&self.config.base_path);
+        let native = source_extension_name(self.config.format, &root)?.ok_or_else(|| {
+            AppError::Validation(format!(
+                "test source-set '{name}' has no native extension name in its source descriptor"
+            ))
+        })?;
+        if extension_name_key(&native) != extension_name_key(platform_name) {
+            return Err(AppError::Validation(format!(
+                "test source-set '{name}' addresses '{platform_name}' but its descriptor names '{native}'"
+            )));
+        }
+        Ok(native)
+    }
+
     pub(crate) fn source_sets_with_purpose(
         &self,
         purpose: SourceSetPurpose,
