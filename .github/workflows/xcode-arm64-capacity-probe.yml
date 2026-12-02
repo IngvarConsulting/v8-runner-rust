@@ -1,0 +1,26 @@
+name: Xcode 27 ARM64 capacity probe
+
+on:
+  push:
+    branches: [codex/xcode-arm64-capacity-probe]
+
+permissions: {}
+
+jobs:
+  native:
+    name: Native Xcode 27 ARM64
+    runs-on: xcode-27
+    timeout-minutes: 4
+    steps:
+      - name: Confirm native ARM64, Xcode and the macOS SDK
+        shell: bash
+        run: |
+          uname -m
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/probe.c"
+          xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=11.0 "$RUNNER_TEMP/probe.c" -o "$RUNNER_TEMP/probe"
+          file "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe"
