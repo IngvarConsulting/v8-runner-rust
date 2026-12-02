@@ -186,7 +186,6 @@ class ReleaseGovernanceTest(unittest.TestCase):
         verifier = (ROOT / "scripts/release/verify-release-contract.py").read_text(
             encoding="utf-8"
         )
-        self.assertIn('toolchain: "1.95.0"', workflow)
         self.assertIn("MACOSX_DEPLOYMENT_TARGET", workflow)
         self.assertIn("refs/remotes/origin/master", verifier)
         self.assertIn("refs/tags/{args.tag}^{{commit}}", verifier)
@@ -195,43 +194,16 @@ class ReleaseGovernanceTest(unittest.TestCase):
         self.assertIn("consolidated release assets require", verifier)
 
     def test_ci_and_release_pin_the_same_toolchain(self) -> None:
-        """CI обязана проверять тот компилятор, которым собирается выпуск.
-
-        Пин живёт в трёх местах и разъехаться может молча: следующий подъём версии в
-        release.yml оставил бы CI на прежней, а свойство «CI гоняет релизный компилятор»
-        умерло бы незаметно. Кавычки не требуются: значение без них — та же версия и
-        та же дыра.
-        """
-        pins = {}
-        for name in ("ci.yml", "release.yml"):
+        pin = (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+        channel = re.search(r'^channel = "([0-9]+\.[0-9]+\.[0-9]+)"$', pin, re.M)
+        self.assertIsNotNone(channel)
+        manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn(f'rust-version = "{channel[1]}"', manifest)
+        for name, jobs in (("ci.yml", ("contract", "happy-path")),
+                           ("release.yml", ("preflight", "build"))):
             workflow = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
-            steps = re.findall(r"uses:\s*dtolnay/rust-toolchain@\S+", workflow)
-            found = set(re.findall(r'toolchain:\s*"?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"?', workflow))
-            self.assertEqual(
-                len(steps),
-                len(re.findall(r"toolchain:\s*\S+", workflow)),
-                f"{name}: every rust-toolchain step must pin a version explicitly",
-            )
-            self.assertEqual(
-                1, len(found), f"{name} must pin exactly one toolchain version: {found}"
-            )
-            pins[name] = found.pop()
-
-        self.assertEqual(
-            pins["ci.yml"],
-            pins["release.yml"],
-            "ci.yml and release.yml must pin the same toolchain, "
-            f"got {pins['ci.yml']} and {pins['release.yml']}",
-        )
-
-        # MSRV — обещание того же компилятора, а не отдельное число.
-        cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-        msrv = re.search(r'^rust-version\s*=\s*"([^"]+)"', cargo, re.M)
-        self.assertIsNotNone(msrv, "Cargo.toml must declare rust-version")
-        self.assertTrue(
-            pins["ci.yml"].startswith(msrv.group(1)),
-            f"rust-version {msrv.group(1)} must match the pinned toolchain {pins['ci.yml']}",
-        )
+            for job in jobs:
+                self.assertIn("uses: ./.github/actions/setup-rust", self._workflow_job(workflow, job))
 
     def test_ci_enforces_formatting_and_lints(self) -> None:
         """Гейты живут шагами джобы Contract и блокируют по-настоящему.

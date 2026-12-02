@@ -1493,9 +1493,10 @@ mod tests {
 #[cfg(test)]
 mod stand_tests {
     use super::super::cluster::tests::{
-        executable, release_bin, setup, with_web, Host, Runner, Setup, RELEASE, STARTED,
-        WEBINST_LINE, WEB_PID,
+        executable, setup, with_web, Host, Runner, Setup, STARTED, WEB_PID,
     };
+    #[cfg(any(windows, target_os = "linux"))]
+    use super::super::cluster::tests::{release_bin, RELEASE, WEBINST_LINE};
     use super::super::ServiceCommand;
     use super::*;
     use crate::domain::publish::{PublishAction, PublishResult};
@@ -1699,6 +1700,7 @@ mod stand_tests {
         );
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     fn webinst() -> String {
         format!("webinst{}", std::env::consts::EXE_SUFFIX)
     }
@@ -2203,6 +2205,7 @@ mod stand_tests {
         );
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Breaks {
         /// Запуск `webinst` не удался.
