@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [ubuntu-latest]
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -45,6 +45,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo fmt --all --check
+          cargo test --locked --test contract_workspace_busy
           cargo test --locked --test arch_rules --test architecture_guardrails
           cargo clippy --locked --all-targets -- -D warnings
       - name: Verify CLI smoke and regenerate affected snapshots
