@@ -33,7 +33,11 @@ use crate::use_cases::interruption::interruption_before_safe_point;
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind, UseCaseFailure, UseCaseResult};
 
 /// Образ сервера в перечне процессов.
-const IBSRV_IMAGE: &str = "ibsrv.exe";
+pub(super) const IBSRV_IMAGE: &str = if cfg!(target_os = "linux") {
+    "ibsrv"
+} else {
+    "ibsrv.exe"
+};
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const SOFT_STOP_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(200);
@@ -145,7 +149,7 @@ impl Server<'_> {
 
     /// Чужой `ibsrv` над этой же базой: ключи запуска, которые её называют.
     fn foreign_server(&self) -> Option<u32> {
-        self.foreign_server_in(&self.host.processes(&[IBSRV_IMAGE]).unwrap_or_default())
+        self.checked_foreign_server().ok().flatten()
     }
 
     /// Отказ: базу обслуживает чужой `ibsrv`.
@@ -159,16 +163,27 @@ impl Server<'_> {
         )
     }
 
+    fn checked_foreign_server(&self) -> Result<Option<u32>, UseCaseError> {
+        let Some(keys) = self.foreign_server_keys() else {
+            return Ok(None);
+        };
+        self.host
+            .find_standalone_server(self.db_path(), &keys, &self.context.cancellation())
+    }
+
     /// Чужой `ibsrv` над этой же базой в данном перечне процессов.
     fn foreign_server_in(&self, rows: &[ProcessRow]) -> Option<u32> {
-        let keys = match &self.declared.storage {
+        crate::platform::service::first_with_keys(rows, &self.foreign_server_keys()?)
+    }
+
+    fn foreign_server_keys(&self) -> Option<Vec<String>> {
+        Some(match &self.declared.storage {
             Storage::File(path) => ibsrv::file_base_keys(path),
             Storage::Dbms(database) => {
                 let (server, name) = database.address(self.stand().as_ref())?;
                 ibsrv::database_keys(&server, &name)
             }
-        };
-        crate::platform::service::first_with_keys(rows, &keys)
+        })
     }
 
     /// СУБД, которую поднимает раннер, как шаг этого сервера.
@@ -339,11 +354,20 @@ impl Server<'_> {
         if dry_run {
             return Ok(self.plan());
         }
-        if !self.host.standalone_supported() {
+        self.admit_start()?;
+        self.start_admitted()
+    }
+
+    fn admit_start(&self) -> Result<(), UseCaseError> {
+        if !self.host.supported() || !self.host.can_start_as_current_user() {
             return Err(environment(
-                "managed services run on Windows only: on this system the runner starts no ibsrv",
+                "the runner starts ibsrv on Windows and on Linux as an ordinary user",
             ));
         }
+        Ok(())
+    }
+
+    fn start_admitted(&self) -> Result<StandaloneResult, UseCaseError> {
         let Some(machine) = self.host.machine() else {
             return Err(environment(
                 "this system gives no machine id: the runner could not tell its server from a foreign one",
@@ -358,7 +382,9 @@ impl Server<'_> {
                     ServiceState::StartedByThisCopy,
                     ServiceAction::AlreadyRunning,
                 );
-                result.ready = self.host.port_answers(record.port);
+                result.ready = record
+                    .pid
+                    .is_some_and(|pid| self.host.standalone_ready(pid, record.port));
                 return Ok(self.describe(result, record.pid));
             }
             Observed::Starting(_) => {
@@ -370,7 +396,13 @@ impl Server<'_> {
         // `dbgs` упавшего сервера гаснет с ним сам, но не сразу: его порт не должен выглядеть
         // занятым чужим процессом.
         self.stop_debugger()?;
-        if let Some(pid) = self.foreign_server() {
+        let foreign = self.checked_foreign_server();
+        if let Some(error) =
+            interruption_before_safe_point(self.context, "checking for another ibsrv")
+        {
+            return Err(error.into());
+        }
+        if let Some(pid) = foreign? {
             return Err(self.served_by(pid));
         }
         if let Storage::Dbms(database) = &self.declared.storage {
@@ -577,19 +609,20 @@ impl Server<'_> {
     fn await_ready(&self, record: &ServiceRecord, ports: ServerPorts) -> Result<(), UseCaseError> {
         let deadline = Instant::now() + self.host.patience(READY_TIMEOUT);
         let pid = record.pid.expect("a started server has a pid");
+        let alive = || {
+            self.host
+                .facts(pid)
+                .is_some_and(|facts| Some(facts.started) == record.started)
+        };
         loop {
             if let Some(error) = interruption_before_safe_point(self.context, "waiting for ibsrv") {
                 self.stop_process(record);
                 return Err(error.into());
             }
-            if self.host.port_answers(ports.direct) {
+            if alive() && self.host.standalone_ready(pid, ports.direct) && alive() {
                 return Ok(());
             }
-            let gone = self
-                .host
-                .facts(pid)
-                .is_none_or(|facts| Some(facts.started) != record.started);
-            if gone {
+            if !alive() {
                 self.forget_record();
                 return Err(
                     self.not_ready("ibsrv exited before its direct gate accepted a connection")
@@ -719,7 +752,9 @@ impl Server<'_> {
             Observed::Own(record) => {
                 let mut result =
                     self.result(ServiceState::StartedByThisCopy, ServiceAction::Reported);
-                result.ready = self.host.port_answers(record.port);
+                result.ready = record
+                    .pid
+                    .is_some_and(|pid| self.host.standalone_ready(pid, record.port));
                 self.describe(result, record.pid)
             }
             Observed::Starting(record) => {
@@ -739,6 +774,7 @@ impl Server<'_> {
         if dry_run {
             return Ok(self.plan());
         }
+        self.admit_start()?;
         // СУБД не трогает: перезапускаются только сервер и его `dbgs`.
         let debugger = self.running_debugger();
         let stopped = self.stop_server(false)?;
@@ -749,7 +785,7 @@ impl Server<'_> {
         if let Some(error) = interruption_before_safe_point(self.context, "starting ibsrv again") {
             return Err(error.into());
         }
-        let mut started = self.start(false)?;
+        let mut started = self.start_admitted()?;
         started.stopped_pid = stopped.stopped_pid;
         started.stopped_debug_pid = stopped_debug_pid;
         Ok(started)
@@ -848,7 +884,7 @@ impl Server<'_> {
             "waiting for the debug server of ibsrv",
             &ours,
             &alive,
-            &|port| self.host.rdbg_answers(port),
+            &|port| alive() && self.host.standalone_debugger_ready(pid, port) && alive(),
         ) {
             RdbgWait::Ready(_) => {
                 record.state = RecordState::Running;
@@ -1317,6 +1353,7 @@ mod tests {
     #[derive(Default)]
     struct Host {
         unsupported: Cell<bool>,
+        privileged: Cell<bool>,
         processes: RefCell<HashMap<u32, ProcessFacts>>,
         listeners: RefCell<HashMap<u16, u32>>,
         spawned: Cell<u32>,
@@ -1366,6 +1403,9 @@ mod tests {
     impl ServiceHost for Host {
         fn supported(&self) -> bool {
             !self.unsupported.get()
+        }
+        fn can_start_as_current_user(&self) -> bool {
+            !self.privileged.get()
         }
         fn spawn(
             &self,
@@ -1489,7 +1529,7 @@ mod tests {
             Duration::ZERO
         }
         fn processes(&self, images: &[&str]) -> Option<Vec<crate::platform::service::ProcessRow>> {
-            assert_eq!(images, ["ibsrv.exe"]);
+            assert_eq!(images, [IBSRV_IMAGE]);
             if self.unlisted.get() {
                 return None;
             }
@@ -2294,10 +2334,8 @@ mod tests {
         assert!(!setup.config.work_path.exists());
     }
 
-    /// Linux: `ibsrv` не замерен, и `standalone start|restart` отказывают до любого процесса,
-    /// даже от обычного пользователя (`INV.CLI.MANAGED-SERVICES-RUN-ON-WINDOWS-AND-LINUX`).
     #[test]
-    fn linux_refuses_the_standalone_server_before_any_process() {
+    fn linux_standalone_start_admits_an_ordinary_user() {
         let setup = setup();
         let witness = Host::default();
         let linux = super::super::RealHost {
@@ -2306,35 +2344,45 @@ mod tests {
                 ..super::super::System::LINUX
             },
         };
-        let locate = || Ok(PathBuf::from("ibsrv.exe"));
-        for command in [
-            StandaloneCommand::Start {
-                debug: DebugChoice::AsPinned,
-            },
-            StandaloneCommand::Restart {
-                debug: DebugChoice::AsPinned,
-            },
-        ] {
-            let refused = run_standalone(
-                &ExecutionContext::cli(CommandName::StandaloneStart),
-                &setup.config,
-                command,
-                false,
-                &Runner { host: &witness },
-                &linux,
-                &locate,
-            )
-            .map_err(|failure| failure.error)
-            .unwrap_err();
-            assert_eq!(
-                refused.kind(),
-                UseCaseErrorKind::Environment(EnvironmentReason::Unavailable),
-                "{refused}"
-            );
-        }
+        assert!(linux.supported());
+        assert!(linux.can_start_as_current_user());
+        let context = ExecutionContext::cli(CommandName::StandaloneStart);
+        let runner = Runner { host: &witness };
+        let locate = || Err(environment("unexpected ibsrv discovery"));
+        let server = server(
+            &setup.config,
+            &context,
+            &runner,
+            &linux,
+            &locate,
+            DebugChoice::AsPinned,
+        )
+        .unwrap();
+        server.admit_start().unwrap();
         assert_eq!(witness.spawned.get(), 0);
-        assert!(witness.calls.borrow().is_empty());
-        assert!(!setup.paths().root().exists());
+    }
+
+    #[test]
+    fn privileged_standalone_start_and_restart_leave_a_running_server_alone() {
+        let setup = setup();
+        let host = Host::default();
+        let started = setup.run(ServiceCommand::Start, false, &host).unwrap();
+        host.privileged.set(true);
+        for command in [ServiceCommand::Start, ServiceCommand::Restart] {
+            let refusal = setup.run(command, false, &host).unwrap_err();
+            assert_eq!(
+                refusal.kind(),
+                UseCaseErrorKind::Environment(EnvironmentReason::Unavailable)
+            );
+            assert!(refusal.to_string().contains("ordinary user"));
+        }
+        assert_eq!(host.spawned.get(), 1);
+        assert!(host.soft_stops.borrow().is_empty());
+        assert!(host.hard_stops.borrow().is_empty());
+        assert_eq!(
+            setup.run(ServiceCommand::Status, false, &host).unwrap().pid,
+            started.pid
+        );
     }
 
     #[test]
