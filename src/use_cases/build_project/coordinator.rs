@@ -7,6 +7,19 @@ use crate::use_cases::exchange_guard::{BeforeLoad, GenerationGate};
 use crate::use_cases::request::ApplyPolicy;
 use crate::use_cases::version_file::{RunnerVersionFile, VERSION_FILE_NAME};
 
+fn generation_gate<'a>(
+    context: &'a ExecutionContext,
+    config: &'a AppConfig,
+    mode: PushMode,
+    purpose: BuildPurpose,
+) -> GenerationGate<'a> {
+    let gate = GenerationGate::new(context, config, mode);
+    match purpose {
+        BuildPurpose::Push => gate,
+        BuildPurpose::TestPreparation => gate.require_confirmed_match(),
+    }
+}
+
 /// Кто грузит набор исходников в базу: пакетный Конфигуратор или его агент.
 ///
 /// Утилита ищется до превью (превью отказывает без платформы), а процесс или сессия
@@ -197,6 +210,7 @@ pub(super) fn run_build_designer(
     config: &AppConfig,
     args: &BuildArgs,
     analysis: Option<AnalysisByName>,
+    purpose: BuildPurpose,
 ) -> Result<BuildResult, BuildExecutionFailure> {
     run_build_with(
         context,
@@ -204,6 +218,7 @@ pub(super) fn run_build_designer(
         args,
         analysis,
         &mut DesignerLoader::new(config),
+        purpose,
     )
 }
 
@@ -213,9 +228,10 @@ pub(super) fn run_build_agent(
     args: &BuildArgs,
     analysis: Option<AnalysisByName>,
     early: Option<crate::use_cases::agent_session::EarlyAgent>,
+    purpose: BuildPurpose,
 ) -> Result<BuildResult, BuildExecutionFailure> {
     let mut loader = super::agent::AgentLoader::new(config, early);
-    let outcome = run_build_with(context, config, args, analysis, &mut loader);
+    let outcome = run_build_with(context, config, args, analysis, &mut loader, purpose);
     loader.finish(context);
     outcome
 }
@@ -246,6 +262,7 @@ fn run_build_with(
     args: &BuildArgs,
     analysis: Option<AnalysisByName>,
     loader: &mut dyn SourceSetLoader,
+    purpose: BuildPurpose,
 ) -> Result<BuildResult, BuildExecutionFailure> {
     debug!(
         load = ?args.load,
@@ -285,7 +302,7 @@ fn run_build_with(
     )?;
 
     let mut steps = Vec::new();
-    let gate = GenerationGate::new(context, config, args.load);
+    let gate = generation_gate(context, config, args.load, purpose);
     let tool = loader.tool();
     let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
         loads_into_the_base(set, args.load, analysis_by_name.as_ref())
@@ -359,6 +376,7 @@ fn run_build_with(
                     context,
                     config,
                     args,
+                    purpose,
                     &source_context,
                     &source_set.name,
                     loader.tool(),
@@ -574,6 +592,7 @@ pub(super) fn run_build_ibcmd(
     config: &AppConfig,
     args: &BuildArgs,
     analysis: Option<AnalysisByName>,
+    purpose: BuildPurpose,
 ) -> Result<BuildResult, BuildExecutionFailure> {
     debug!(
         load = ?args.load,
@@ -615,7 +634,7 @@ pub(super) fn run_build_ibcmd(
     let mut utilities = PlatformUtilities::from_config(config);
     let mut ibcmd_binary: Option<PathBuf> = None;
     let mut steps = Vec::new();
-    let gate = GenerationGate::new(context, config, args.load);
+    let gate = generation_gate(context, config, args.load, purpose);
     let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
         loads_into_the_base(set, args.load, analysis_by_name.as_ref())
     });
@@ -700,6 +719,7 @@ pub(super) fn run_build_ibcmd(
                     context,
                     config,
                     args,
+                    purpose,
                     &source_context,
                     &source_set.name,
                     Provider::Ibcmd,
@@ -932,6 +952,7 @@ pub(super) fn run_build_edt(
     config: &AppConfig,
     args: &BuildArgs,
     provider: Provider,
+    purpose: BuildPurpose,
 ) -> Result<BuildResult, BuildExecutionFailure> {
     debug!(
         load = ?args.load,
@@ -990,7 +1011,7 @@ pub(super) fn run_build_edt(
     let mut edt_binary: Option<PathBuf> = None;
     let mut interactive_edt = None;
     let mut steps = Vec::new();
-    let gate = GenerationGate::new(context, config, args.load);
+    let gate = generation_gate(context, config, args.load, purpose);
     // Пойдёт ли набор в базу, видно по анализу исходников EDT, а у набора с пропущенным
     // этапом EDT — по анализу его копии Конфигуратора: она грузится, если изменилась сама.
     if matches!(provider, Provider::Designer | Provider::Ibcmd) {
@@ -1532,6 +1553,7 @@ pub(super) fn run_build_edt(
                     context,
                     config,
                     args,
+                    purpose,
                     &designer_context,
                     &source_set.name,
                     provider,
@@ -2100,6 +2122,7 @@ fn skip_or_apply_unapplied(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &BuildArgs,
+    purpose: BuildPurpose,
     set: &SourceSetContext,
     name: &str,
     tool: Provider,
@@ -2109,6 +2132,39 @@ fn skip_or_apply_unapplied(
         &crate::use_cases::agent_session::GenerationRecord,
     ) -> Result<UnappliedStep, AppError>,
 ) -> Result<(), AppError> {
+    let requires_confirmation = purpose == BuildPurpose::TestPreparation && !args.dry_run;
+    if requires_confirmation {
+        use crate::domain::status::GenerationAfter;
+        if !ok {
+            return Err(test_preparation_refused(
+                name,
+                "source analysis did not confirm a skip",
+            ));
+        }
+        let record = crate::use_cases::exchange_guard::recorded_generation(set)
+            .filter(|record| {
+                !record.merge_pending() && record.after != GenerationAfter::FailedBuild
+            })
+            .ok_or_else(|| {
+                test_preparation_refused(
+                    name,
+                    "there is no complete generation record for this infobase and source-set",
+                )
+            })?;
+        if record.applied {
+            let started = Instant::now();
+            confirm_current_test_sources(context, config, set, &record)?;
+            push_build_step(
+                steps,
+                name,
+                BuildMode::Skipped,
+                true,
+                format!("{message}; the applied configuration and its generation were confirmed"),
+                started.elapsed().as_millis() as u64,
+            );
+            return Ok(());
+        }
+    }
     let unapplied = if ok {
         unapplied_record(context, config, args, set, tool)
     } else {
@@ -2134,6 +2190,9 @@ fn skip_or_apply_unapplied(
         }
         Some(Unapplied::Ours(record)) => record,
         Some(Unapplied::OtherTool(note)) => {
+            if requires_confirmation {
+                return Err(test_preparation_refused(name, &note));
+            }
             push_build_step(
                 steps,
                 name,
@@ -2145,12 +2204,102 @@ fn skip_or_apply_unapplied(
             return Ok(());
         }
         None => {
+            if requires_confirmation {
+                return Err(test_preparation_refused(
+                    name,
+                    "no applicable unapplied generation record",
+                ));
+            }
             push_build_step(steps, name, BuildMode::Skipped, ok, message, 0);
             return Ok(());
         }
     };
     let started = Instant::now();
-    settle_unapplied(steps, name, message, apply(&record), started)
+    let outcome = apply(&record);
+    if let (true, Ok(UnappliedStep::NotTrusted(reason))) = (requires_confirmation, &outcome) {
+        return Err(test_preparation_refused(name, reason));
+    }
+    settle_unapplied(steps, name, message, outcome, started)
+}
+
+/// A skip only proves source contents from change detection. The ledger and
+/// both platform saves must also agree with the currently applied target.
+fn confirm_current_test_sources(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    set: &SourceSetContext,
+    record: &crate::use_cases::agent_session::GenerationRecord,
+) -> Result<(), AppError> {
+    use crate::use_cases::exchange_guard::extension_of;
+    use crate::use_cases::generation_reader::{
+        designer_log_file, read_unapplied, read_with_record_tool, GenerationProcess,
+        RecordToolAnswer,
+    };
+
+    let name = set.name();
+    let extension = extension_of(config, set);
+    let mut utilities = PlatformUtilities::from_config(config);
+    let confirm_generation = |utilities: &mut PlatformUtilities| match read_with_record_tool(
+        context,
+        config,
+        utilities,
+        record.tool,
+        &format!("test-{name}-generation"),
+        extension,
+    )? {
+        RecordToolAnswer::Token(token) if token == record.token => Ok(()),
+        RecordToolAnswer::Token(_) => Err(test_preparation_refused(
+            name,
+            "the infobase generation moved ahead of the source baseline",
+        )),
+        RecordToolAnswer::NoAnswer(reason) => Err(test_preparation_refused(name, &reason)),
+    };
+    confirm_generation(&mut utilities)?;
+
+    let utility = match record.tool {
+        Provider::Ibcmd => UtilityType::Ibcmd,
+        // The agent has no measured save pair. Its generation is read above,
+        // and the batch Configurator independently compares its own saves.
+        Provider::Designer | Provider::Agent => UtilityType::V8,
+        Provider::IbcmdRs | Provider::Webinst => {
+            return Err(test_preparation_refused(
+                name,
+                "the recorder does not support configuration verification",
+            ));
+        }
+    };
+    let binary = utilities.locate(utility)?.path;
+    crate::use_cases::agent_session::release_live_connections(
+        config,
+        context.command().as_str(),
+        None,
+    );
+    let unapplied = read_unapplied(
+        context,
+        config,
+        || {
+            let runner = utilities.runner_for(utility);
+            Ok(match utility {
+                UtilityType::Ibcmd => GenerationProcess::Ibcmd {
+                    binary: &binary,
+                    runner,
+                },
+                _ => GenerationProcess::Designer {
+                    binary: &binary,
+                    runner,
+                    log_file: designer_log_file(config, &format!("test-{name}-unapplied"))?,
+                },
+            })
+        },
+        extension,
+    )?;
+    if unapplied {
+        return Err(test_preparation_refused(
+            name,
+            "the loaded and applied configurations differ",
+        ));
+    }
+    confirm_generation(&mut utilities)
 }
 
 /// Шаг отправки без изменений после попытки применить непринятое.

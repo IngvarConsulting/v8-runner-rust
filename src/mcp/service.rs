@@ -150,6 +150,7 @@ where
             execution: TestRequest::default_execution(),
             full: request.full.unwrap_or(false),
             build_policy: TestBuildPolicy::BuildFirst,
+            source_set: None,
             scope: TestScopeRequest::Module { name: module_name },
         };
 
@@ -395,6 +396,7 @@ fn map_run_all_tests_request(
                     execution: TestRequest::default_execution(),
                     full: request.full.unwrap_or(false),
                     build_policy: TestBuildPolicy::BuildFirst,
+                    source_set: None,
                     scope: TestScopeRequest::All,
                 },
             ))
@@ -408,6 +410,7 @@ fn map_run_all_tests_request(
                     execution,
                     full: request.full.unwrap_or(false),
                     build_policy: TestBuildPolicy::BuildFirst,
+                    source_set: None,
                     scope: TestScopeRequest::All,
                 },
             ))
@@ -2971,6 +2974,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: Path::new("src").to_path_buf(),
@@ -3014,6 +3018,9 @@ mod tests {
             },
             suites: vec![TestSuite {
                 name: "Smoke".to_owned(),
+                package: None,
+                class_name: None,
+                problems: Vec::new(),
                 cases: vec![
                     TestCase {
                         name: "ok".to_owned(),
@@ -3022,6 +3029,7 @@ mod tests {
                         duration_ms: 10,
                         failure_message: None,
                         stack_trace: None,
+                        problems: Vec::new(),
                     },
                     TestCase {
                         name: "fail".to_owned(),
@@ -3030,6 +3038,7 @@ mod tests {
                         duration_ms: 11,
                         failure_message: Some("assert".to_owned()),
                         stack_trace: Some("trace".to_owned()),
+                        problems: Vec::new(),
                     },
                 ],
                 duration_ms: 21,

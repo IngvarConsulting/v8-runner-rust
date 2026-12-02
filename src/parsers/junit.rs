@@ -1,164 +1,132 @@
 use std::io::BufRead;
 
-use quick_xml::events::Event;
-use quick_xml::name::QName;
+use quick_xml::encoding::Decoder;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use thiserror::Error;
 
 use crate::domain::execution::{ExecutionError, ExecutionMetrics};
-use crate::domain::test::{TestCase, TestReport, TestStatus, TestSuite, TestSummary};
+use crate::domain::test::{TestCase, TestProblem, TestReport, TestStatus, TestSuite, TestSummary};
 use crate::parsers::NormalizedParse;
 
 #[derive(Debug, Error)]
 pub enum JunitError {
-    #[error("junit file is empty or contains no test suites")]
+    #[error("junit file is empty")]
     Empty,
     #[error("failed to parse junit xml: {0}")]
     Malformed(String),
 }
 
-#[derive(Debug, Default)]
-struct SuiteBuilder {
-    name: String,
-    duration_ms: u64,
-    cases: Vec<TestCase>,
-}
-
-#[derive(Debug, Default)]
-struct CaseBuilder {
-    name: String,
-    class_name: Option<String>,
-    duration_ms: u64,
-    status: TestStatus,
-    failure_message: Option<String>,
-    stack_trace: Option<String>,
+enum Element {
+    Suites,
+    Suite(TestSuite),
+    Case(TestCase),
+    Other,
 }
 
 pub fn parse<R: BufRead>(reader: R) -> Result<TestReport, JunitError> {
     let mut xml = Reader::from_reader(reader);
-    xml.config_mut().trim_text(false);
+    // Treat self-closing suites, cases and problems exactly like explicit pairs.
+    xml.config_mut().expand_empty_elements = true;
 
     let mut buf = Vec::new();
     let mut suites = Vec::new();
-    let mut suite_stack: Vec<SuiteBuilder> = Vec::new();
-    let mut current_case: Option<CaseBuilder> = None;
+    let mut elements = Vec::new();
+    let mut root_seen = false;
+    let mut preamble_seen = false;
 
     loop {
-        match xml.read_event_into(&mut buf) {
-            Ok(Event::Start(ref event)) if event.name().as_ref() == b"testsuite" => {
-                suite_stack.push(SuiteBuilder {
-                    name: attr_value(event, b"name"),
-                    duration_ms: seconds_attr_to_ms(option_attr_value(event, b"time").as_deref()),
-                    cases: Vec::new(),
-                });
-            }
-            Ok(Event::End(ref event)) if event.name().as_ref() == b"testsuite" => {
-                if let Some(suite) = suite_stack.pop() {
-                    suites.push(TestSuite {
-                        name: suite.name,
-                        cases: suite.cases,
-                        duration_ms: suite.duration_ms,
-                    });
+        match xml.read_event_into(&mut buf).map_err(malformed)? {
+            Event::Start(event) => {
+                let at_root = elements.is_empty();
+                if at_root {
+                    if root_seen || !matches!(event.name().as_ref(), b"testsuites" | b"testsuite") {
+                        return Err(malformed("expected a single testsuites or testsuite root"));
+                    }
+                    root_seen = true;
                 }
-            }
-            Ok(Event::Start(ref event)) if event.name().as_ref() == b"testcase" => {
-                current_case = Some(CaseBuilder {
-                    name: attr_value(event, b"name"),
-                    class_name: option_attr_value(event, b"classname"),
-                    duration_ms: seconds_attr_to_ms(option_attr_value(event, b"time").as_deref()),
-                    status: TestStatus::Passed,
-                    failure_message: None,
-                    stack_trace: None,
-                });
-            }
-            Ok(Event::Empty(ref event)) if event.name().as_ref() == b"testcase" => {
-                if let Some(suite) = suite_stack.last_mut() {
-                    suite.cases.push(TestCase {
-                        name: attr_value(event, b"name"),
-                        class_name: option_attr_value(event, b"classname"),
+                if let Some(status) = problem_status(event.name().as_ref()) {
+                    match elements.last_mut() {
+                        Some(Element::Case(case)) => {
+                            apply_problem(case, read_problem(&mut xml, &event, status)?);
+                            buf.clear();
+                            continue;
+                        }
+                        Some(Element::Suite(suite)) if status != TestStatus::Skipped => {
+                            suite.problems.push(read_problem(&mut xml, &event, status)?);
+                            buf.clear();
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                let attributes = read_attributes(&event, xml.decoder())?;
+                let element = match (event.name().as_ref(), elements.last()) {
+                    (b"testsuites", None) => Element::Suites,
+                    (b"testsuite", None | Some(Element::Suites | Element::Suite(_))) => {
+                        Element::Suite(TestSuite {
+                            name: attributes.name.unwrap_or_default(),
+                            package: attributes.package,
+                            class_name: attributes.class_name,
+                            duration_ms: seconds_attr_to_ms(attributes.time.as_deref()),
+                            cases: Vec::new(),
+                            problems: Vec::new(),
+                        })
+                    }
+                    (b"testcase", Some(Element::Suite(_))) => Element::Case(TestCase {
+                        name: attributes.name.unwrap_or_default(),
+                        class_name: attributes.class_name,
                         status: TestStatus::Passed,
-                        duration_ms: seconds_attr_to_ms(
-                            option_attr_value(event, b"time").as_deref(),
-                        ),
+                        duration_ms: seconds_attr_to_ms(attributes.time.as_deref()),
                         failure_message: None,
                         stack_trace: None,
-                    });
+                        problems: Vec::new(),
+                    }),
+                    _ => Element::Other,
+                };
+                elements.push(element);
+            }
+            Event::End(_) => match elements.pop() {
+                Some(Element::Suite(suite)) => suites.push(suite),
+                Some(Element::Case(case)) => {
+                    if let Some(Element::Suite(suite)) = elements.last_mut() {
+                        suite.cases.push(case);
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(text) => {
+                let text = text.unescape().map_err(malformed)?;
+                if elements.is_empty() && !text.trim().is_empty() {
+                    return Err(malformed("unexpected text outside the JUnit root"));
                 }
             }
-            Ok(Event::End(ref event)) if event.name().as_ref() == b"testcase" => {
-                if let (Some(case), Some(suite)) = (current_case.take(), suite_stack.last_mut()) {
-                    suite.cases.push(TestCase {
-                        name: case.name,
-                        class_name: case.class_name,
-                        status: case.status,
-                        duration_ms: case.duration_ms,
-                        failure_message: case.failure_message,
-                        stack_trace: case.stack_trace,
-                    });
+            Event::CData(text) => {
+                if elements.is_empty() {
+                    return Err(malformed("unexpected CDATA outside the JUnit root"));
                 }
+                xml.decoder().decode(text.as_ref()).map_err(malformed)?;
             }
-            Ok(Event::Start(ref event)) if event.name().as_ref() == b"failure" => {
-                if let Some(case) = &mut current_case {
-                    let text = read_element_text(&mut xml, QName(b"failure"))?;
-                    case.status = TestStatus::Failed;
-                    case.failure_message = option_attr_value(event, b"message").or_else(|| {
-                        let trimmed = text.trim();
-                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                    });
-                    case.stack_trace = non_empty(text);
-                }
+            Event::Decl(_) if root_seen || preamble_seen => {
+                return Err(malformed(
+                    "unexpected XML declaration in the JUnit document",
+                ));
             }
-            Ok(Event::Empty(ref event)) if event.name().as_ref() == b"failure" => {
-                if let Some(case) = &mut current_case {
-                    case.status = TestStatus::Failed;
-                    case.failure_message = option_attr_value(event, b"message");
-                    case.stack_trace = None;
-                }
+            Event::Decl(_) | Event::Comment(_) | Event::PI(_) => preamble_seen = true,
+            Event::DocType(_) => {
+                return Err(malformed(
+                    "JUnit document type declarations are not supported",
+                ))
             }
-            Ok(Event::Start(ref event)) if event.name().as_ref() == b"error" => {
-                if let Some(case) = &mut current_case {
-                    let text = read_element_text(&mut xml, QName(b"error"))?;
-                    case.status = TestStatus::Error;
-                    case.failure_message = option_attr_value(event, b"message").or_else(|| {
-                        let trimmed = text.trim();
-                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                    });
-                    case.stack_trace = non_empty(text);
-                }
-            }
-            Ok(Event::Empty(ref event)) if event.name().as_ref() == b"error" => {
-                if let Some(case) = &mut current_case {
-                    case.status = TestStatus::Error;
-                    case.failure_message = option_attr_value(event, b"message");
-                    case.stack_trace = None;
-                }
-            }
-            Ok(Event::Start(ref event)) if event.name().as_ref() == b"skipped" => {
-                if let Some(case) = &mut current_case {
-                    case.status = TestStatus::Skipped;
-                    let _ = read_element_text(&mut xml, QName(b"skipped"))?;
-                }
-            }
-            Ok(Event::Empty(ref event)) if event.name().as_ref() == b"skipped" => {
-                if let Some(case) = &mut current_case {
-                    case.status = TestStatus::Skipped;
-                }
-            }
-            Ok(Event::Eof) => {
-                if !suite_stack.is_empty() || current_case.is_some() {
-                    return Err(JunitError::Malformed(
-                        "unexpected eof while parsing junit xml".to_owned(),
-                    ));
-                }
-                break;
-            }
-            Ok(_) => {}
-            Err(error) => return Err(JunitError::Malformed(error.to_string())),
+            Event::Eof => break,
+            Event::Empty(_) => return Err(malformed("unexpanded self-closing JUnit element")),
         }
         buf.clear();
     }
-
-    if suites.is_empty() {
+    if !elements.is_empty() || (!root_seen && preamble_seen) {
+        return Err(malformed("unexpected end of JUnit document"));
+    }
+    if !root_seen {
         return Err(JunitError::Empty);
     }
 
@@ -169,20 +137,14 @@ pub fn parse<R: BufRead>(reader: R) -> Result<TestReport, JunitError> {
         skipped: 0,
         errors: 0,
     };
-    for suite in &suites {
-        for case in &suite.cases {
-            summary.total += 1;
-            match case.status {
-                TestStatus::Passed => summary.passed += 1,
-                TestStatus::Failed => summary.failed += 1,
-                TestStatus::Skipped => summary.skipped += 1,
-                TestStatus::Error => summary.errors += 1,
-            }
+    for case in suites.iter().flat_map(|suite| &suite.cases) {
+        summary.total += 1;
+        match case.status {
+            TestStatus::Passed => summary.passed += 1,
+            TestStatus::Failed => summary.failed += 1,
+            TestStatus::Skipped => summary.skipped += 1,
+            TestStatus::Error => summary.errors += 1,
         }
-    }
-
-    if summary.total == 0 {
-        return Err(JunitError::Empty);
     }
 
     Ok(TestReport {
@@ -207,17 +169,101 @@ pub fn parse_normalized<R: BufRead>(reader: R) -> NormalizedParse<TestReport> {
     }
 }
 
-fn attr_value(event: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> String {
-    option_attr_value(event, key).unwrap_or_default()
+#[derive(Default)]
+struct Attributes {
+    name: Option<String>,
+    class_name: Option<String>,
+    package: Option<String>,
+    time: Option<String>,
+    message: Option<String>,
+    kind: Option<String>,
 }
 
-fn option_attr_value(event: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
-    event
-        .attributes()
-        .flatten()
-        .find(|attr| attr.key.as_ref() == key)
-        .map(|attr| String::from_utf8_lossy(&attr.value).into_owned())
-        .filter(|value| !value.is_empty())
+fn read_attributes(event: &BytesStart<'_>, decoder: Decoder) -> Result<Attributes, JunitError> {
+    let mut fields = Attributes::default();
+    for attribute in event.attributes() {
+        let attribute = attribute.map_err(malformed)?;
+        let value = attribute
+            .decode_and_unescape_value(decoder)
+            .map_err(malformed)?;
+        if value.is_empty() {
+            continue;
+        }
+        let destination = match attribute.key.as_ref() {
+            b"name" => &mut fields.name,
+            b"classname" => &mut fields.class_name,
+            b"package" => &mut fields.package,
+            b"time" => &mut fields.time,
+            b"message" => &mut fields.message,
+            b"type" => &mut fields.kind,
+            _ => continue,
+        };
+        *destination = Some(value.into_owned());
+    }
+    Ok(fields)
+}
+
+fn problem_status(name: &[u8]) -> Option<TestStatus> {
+    Some(match name {
+        b"failure" => TestStatus::Failed,
+        b"error" => TestStatus::Error,
+        b"skipped" => TestStatus::Skipped,
+        _ => return None,
+    })
+}
+
+fn read_problem<R: BufRead>(
+    xml: &mut Reader<R>,
+    event: &BytesStart<'_>,
+    status: TestStatus,
+) -> Result<TestProblem, JunitError> {
+    let attributes = read_attributes(event, xml.decoder())?;
+    let mut depth = 1;
+    let mut buf = Vec::new();
+    let mut text = String::new();
+    while depth != 0 {
+        match xml.read_event_into(&mut buf).map_err(malformed)? {
+            Event::Text(value) => text.push_str(&value.unescape().map_err(malformed)?),
+            Event::CData(value) => {
+                text.push_str(&xml.decoder().decode(value.as_ref()).map_err(malformed)?)
+            }
+            Event::Start(value) => {
+                read_attributes(&value, xml.decoder())?;
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            Event::Eof => return Err(malformed("unexpected end of JUnit problem")),
+            _ => {}
+        }
+        buf.clear();
+    }
+    let text = text.trim();
+    let stack_trace = (!text.is_empty()).then(|| text.to_owned());
+    Ok(TestProblem {
+        status,
+        message: attributes.message.or_else(|| stack_trace.clone()),
+        kind: attributes.kind,
+        stack_trace,
+    })
+}
+
+fn apply_problem(case: &mut TestCase, problem: TestProblem) {
+    // YaXUnit can report several diagnostics for a single case. A later skip or
+    // failure must not hide an earlier execution error in the case summary.
+    let priority = |status: &TestStatus| match status {
+        TestStatus::Passed => 0,
+        TestStatus::Skipped => 1,
+        TestStatus::Failed => 2,
+        TestStatus::Error => 3,
+    };
+    if priority(&problem.status) >= priority(&case.status) {
+        case.status = problem.status.clone();
+        if case.status != TestStatus::Skipped {
+            case.failure_message.clone_from(&problem.message);
+            case.stack_trace.clone_from(&problem.stack_trace);
+        }
+    }
+    case.problems.push(problem);
 }
 
 fn seconds_attr_to_ms(raw: Option<&str>) -> u64 {
@@ -226,33 +272,8 @@ fn seconds_attr_to_ms(raw: Option<&str>) -> u64 {
         .unwrap_or(0)
 }
 
-fn read_element_text<R: BufRead>(
-    reader: &mut Reader<R>,
-    end: QName<'_>,
-) -> Result<String, JunitError> {
-    let mut buf = Vec::new();
-    let mut content = String::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Text(text)) => content.push_str(&String::from_utf8_lossy(text.as_ref())),
-            Ok(Event::CData(text)) => content.push_str(&String::from_utf8_lossy(text.as_ref())),
-            Ok(Event::End(event)) if event.name() == end => break,
-            Ok(Event::Eof) => {
-                return Err(JunitError::Malformed(
-                    "unexpected eof while reading element text".to_owned(),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) => return Err(JunitError::Malformed(error.to_string())),
-        }
-        buf.clear();
-    }
-    Ok(content)
-}
-
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+fn malformed(error: impl std::fmt::Display) -> JunitError {
+    JunitError::Malformed(error.to_string())
 }
 
 #[cfg(test)]
@@ -322,5 +343,115 @@ mod tests {
         let normalized = parse_normalized(std::io::Cursor::new(""));
         assert_eq!(normalized.errors[0].code, "junit_empty");
         assert!(normalized.payload.is_none());
+    }
+
+    #[test]
+    fn preserves_yaxunit_suite_and_case_diagnostics_and_decodes_xml() {
+        let xml = r#"<testsuites>
+          <testsuite name="ПроверкаСтрок [Сервер]" classname="ПроверкаСтрок" package="Tests&amp;QA" time="0.061">
+            <error message="setup &lt;failed&gt;" type="Исполнения">setup &amp; stack</error>
+            <failure message="teardown failed" />
+            <testcase name="Успех" classname="ПроверкаСтрок.Успех" time="0.002" />
+            <testcase name="Упала &#x414;" classname="ПроверкаСтрок.Упала" time="0.004">
+              <failure message="expected &quot;A&quot;" type="Утверждений"><![CDATA[line & raw]]>
+<expected>А &amp; Б</expected><actual>В</actual></failure>
+              <failure message="second assertion"/>
+            </testcase>
+            <testcase name="Ошибка" classname="ПроверкаСтрок.Ошибка" time="0.008">
+              <error message="caught &amp; retained" type="Исполнения"/>
+              <skipped message="also skipped"/>
+            </testcase>
+          </testsuite>
+        </testsuites>"#;
+        let report = parse(std::io::Cursor::new(xml)).expect("report");
+        assert_eq!(report.summary.total, 3);
+        assert_eq!(report.summary.passed, 1);
+        assert_eq!(report.summary.failed, 1);
+        assert_eq!(report.summary.errors, 1);
+        let suite = &report.suites[0];
+        assert_eq!(suite.duration_ms, 61);
+        assert_eq!(suite.class_name.as_deref(), Some("ПроверкаСтрок"));
+        assert_eq!(suite.package.as_deref(), Some("Tests&QA"));
+        assert_eq!(suite.problems.len(), 2);
+        assert_eq!(
+            suite.problems[0].status,
+            crate::domain::test::TestStatus::Error
+        );
+        assert_eq!(suite.problems[0].message.as_deref(), Some("setup <failed>"));
+        assert_eq!(
+            suite.problems[0].stack_trace.as_deref(),
+            Some("setup & stack")
+        );
+        assert_eq!(
+            suite.problems[1].status,
+            crate::domain::test::TestStatus::Failed
+        );
+        let failed = &suite.cases[1];
+        assert_eq!(failed.name, "Упала Д");
+        assert_eq!(failed.class_name.as_deref(), Some("ПроверкаСтрок.Упала"));
+        assert_eq!(failed.duration_ms, 4);
+        assert_eq!(failed.problems.len(), 2);
+        assert_eq!(failed.problems[0].kind.as_deref(), Some("Утверждений"));
+        assert_eq!(
+            failed.problems[0].message.as_deref(),
+            Some("expected \"A\"")
+        );
+        assert!(failed.problems[0]
+            .stack_trace
+            .as_deref()
+            .expect("stack")
+            .contains("line & raw"));
+        assert_eq!(
+            failed.problems[1].message.as_deref(),
+            Some("second assertion")
+        );
+        let errored = &suite.cases[2];
+        assert_eq!(errored.status, crate::domain::test::TestStatus::Error);
+        assert_eq!(
+            errored.failure_message.as_deref(),
+            Some("caught & retained")
+        );
+        assert_eq!(errored.problems.len(), 2);
+        assert_eq!(errored.problems[1].message.as_deref(), Some("also skipped"));
+    }
+
+    #[test]
+    fn distinguishes_zero_tests_and_a_suite_error_from_invalid_junit() {
+        for empty_selection in [
+            "<testsuites/>",
+            "<testsuite name='zero' />",
+            "<testsuites><testsuite name='zero' /></testsuites>",
+        ] {
+            let report =
+                parse(std::io::Cursor::new(empty_selection)).expect("valid zero-test report");
+            assert_eq!(report.summary.total, 0);
+            assert!(report.suites.iter().all(|suite| suite.problems.is_empty()));
+        }
+        let no_cases =
+            "<testsuite name='setup'><error message='initialization failed'/></testsuite>";
+        let report = parse(std::io::Cursor::new(no_cases)).expect("valid suite error report");
+        assert_eq!(report.summary.total, 0);
+        assert_eq!(report.suites[0].problems.len(), 1);
+
+        for broken in [
+            "<html/>",
+            "<testsuites><testsuite name='valid'/></testsuites><testsuite name='extra'/>",
+            "<testsuites><testsuite name='truncated'/>",
+            "<testsuite name='bad &unknown;'/>",
+            "<testsuite/>trailing junk",
+            "<?xml version='1.0'?>",
+        ] {
+            assert!(
+                matches!(
+                    parse(std::io::Cursor::new(broken)),
+                    Err(JunitError::Malformed(_))
+                ),
+                "{broken}"
+            );
+        }
+        assert!(matches!(
+            parse(std::io::Cursor::new("  \n\t")),
+            Err(JunitError::Empty)
+        ));
     }
 }

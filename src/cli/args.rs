@@ -924,6 +924,14 @@ pub enum TestRunner {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct TestYaxunitArgs {
+    /// Prepare only this test extension and its declared source-set dependencies
+    #[arg(long, global = true, value_name = "SET")]
+    pub source_set: Option<String>,
+
+    /// Use the URL returned by debug-server start for the same selected infobase
+    #[arg(long, global = true, value_name = "URL")]
+    pub debug: Option<String>,
+
     #[command(subcommand)]
     pub scope: TestScope,
 }
@@ -965,6 +973,23 @@ pub enum TestScope {
     Module {
         /// Module name
         name: String,
+    },
+    /// Run one procedure across its registered contexts
+    Procedure {
+        /// Native module name
+        module: String,
+        /// Native procedure name
+        name: String,
+    },
+    /// Rerun the supplied cases from an earlier report
+    Rerun {
+        /// Native test identity from the report. Repeat for each case
+        #[arg(
+            long = "test",
+            required = true,
+            value_name = "MODULE.PROCEDURE[.CONTEXT]"
+        )]
+        tests: Vec<String>,
     },
 }
 
@@ -1755,6 +1780,42 @@ mod tests {
             }
             _ => panic!("unexpected command"),
         }
+    }
+
+    #[test]
+    fn parses_scoped_yaxunit_with_prepared_debug_server_and_exact_rerun_cases() {
+        let cli = Cli::try_parse_from([
+            "v8-runner",
+            "--infobase",
+            "origin",
+            "--json-message",
+            "test",
+            "yaxunit",
+            "--source-set",
+            "Tests",
+            "--debug",
+            "http://127.0.0.1:12961",
+            "rerun",
+            "--test",
+            "Проверка.Ошибка.Сервер",
+            "--test",
+            "Проверка.Другой",
+        ])
+        .expect("parse scoped rerun");
+        let Command::Test(TestArgs {
+            runner: TestRunner::Yaxunit(args),
+            ..
+        }) = cli.command
+        else {
+            panic!("expected YAxUnit");
+        };
+        assert_eq!(cli.infobase.as_deref(), Some("origin"));
+        assert_eq!(args.source_set.as_deref(), Some("Tests"));
+        assert_eq!(args.debug.as_deref(), Some("http://127.0.0.1:12961"));
+        assert!(matches!(
+            args.scope,
+            TestScope::Rerun { tests } if tests == ["Проверка.Ошибка.Сервер", "Проверка.Другой"]
+        ));
     }
 
     #[test]

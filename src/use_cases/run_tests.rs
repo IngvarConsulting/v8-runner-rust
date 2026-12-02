@@ -68,9 +68,14 @@ struct YaXUnitConfig {
     logging: YaXUnitLogging,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct YaXUnitFilter {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    extensions: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     modules: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tests: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,14 +114,23 @@ fn run_tests(
     coordinator::run_tests(context, config, args)
 }
 
-fn build_yaxunit_config(target: &TestTarget, artifacts: &RunArtifacts) -> YaXUnitConfig {
+fn build_yaxunit_config(
+    target: &TestTarget,
+    artifacts: &RunArtifacts,
+    extension: Option<&str>,
+) -> YaXUnitConfig {
+    let mut filter = YaXUnitFilter {
+        extensions: extension.into_iter().map(str::to_owned).collect(),
+        ..YaXUnitFilter::default()
+    };
+    match target {
+        TestTarget::All => {}
+        TestTarget::Module { name } => filter.modules.push(name.clone()),
+        TestTarget::Procedure { module, name } => filter.tests.push(format!("{module}.{name}")),
+        TestTarget::Rerun { tests } => filter.tests.clone_from(tests),
+    }
     YaXUnitConfig {
-        filter: match target {
-            TestTarget::All => None,
-            TestTarget::Module { name } => Some(YaXUnitFilter {
-                modules: vec![name.clone()],
-            }),
-        },
+        filter: (extension.is_some() || !matches!(target, TestTarget::All)).then_some(filter),
         report_format: "jUnit",
         report_path: artifacts.junit_xml.display().to_string(),
         close_after_tests: true,
@@ -361,11 +375,17 @@ fn compact_report(report: &TestReport) -> TestReport {
         .suites
         .into_iter()
         .map(|mut suite| {
+            for problem in &mut suite.problems {
+                if let Some(trace) = &mut problem.stack_trace {
+                    *trace = truncate_stack_trace(trace);
+                }
+            }
             suite.cases = suite
                 .cases
                 .into_iter()
                 .filter(|case| case.status != TestStatus::Passed)
                 .map(|mut case| {
+                    case.problems.clear();
                     if let Some(trace) = &case.stack_trace {
                         case.stack_trace = Some(truncate_stack_trace(trace));
                     }
@@ -374,7 +394,7 @@ fn compact_report(report: &TestReport) -> TestReport {
                 .collect();
             suite
         })
-        .filter(|suite| !suite.cases.is_empty())
+        .filter(|suite| !suite.cases.is_empty() || !suite.problems.is_empty())
         .collect();
     compact
 }
@@ -557,6 +577,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: PathBuf::from("main"),
@@ -588,9 +609,85 @@ mod tests {
                 name: "Foo Бар".to_owned(),
             },
             &artifacts,
+            None,
         );
         let json = serde_json::to_value(payload).expect("json");
         assert_eq!(json["filter"]["modules"][0], "Foo Бар");
+    }
+
+    #[test]
+    fn scoped_yaxunit_config_preserves_the_extension_and_exact_native_filters() {
+        let dir = tempdir().expect("tempdir");
+        let artifacts = create_artifacts(dir.path());
+        let cases = [
+            (
+                TestTarget::All,
+                serde_json::json!({"extensions": ["TestsExact"]}),
+            ),
+            (
+                TestTarget::Module {
+                    name: "Модуль".into(),
+                },
+                serde_json::json!({"extensions": ["TestsExact"], "modules": ["Модуль"]}),
+            ),
+            (
+                TestTarget::Procedure {
+                    module: "Модуль".into(),
+                    name: "Метод".into(),
+                },
+                serde_json::json!({"extensions": ["TestsExact"], "tests": ["Модуль.Метод"]}),
+            ),
+            (
+                TestTarget::Rerun {
+                    tests: vec!["Модуль.Метод.Сервер".into(), "Другой.Тест".into()],
+                },
+                serde_json::json!({"extensions": ["TestsExact"], "tests": ["Модуль.Метод.Сервер", "Другой.Тест"]}),
+            ),
+        ];
+        for (target, expected) in cases {
+            let config = build_yaxunit_config(&target, &artifacts, Some("TestsExact"));
+            let json = serde_json::to_value(config).expect("configuration JSON");
+            assert_eq!(json["filter"], expected);
+        }
+    }
+
+    #[test]
+    fn scoped_yaxunit_launch_uses_its_native_command_payload_and_the_same_debug_server() {
+        use super::helpers::{
+            build_platform_launch, validate_prepared_debug, validate_scoped_launch_keys,
+        };
+        use super::PreparedRun;
+        use crate::domain::launch::DebuggerUrl;
+
+        let dir = tempdir().expect("tempdir");
+        let artifacts = create_artifacts(dir.path());
+        let mut config = config(dir.path());
+        let requested = LaunchOptions {
+            debugger_url: DebuggerUrl::parse("http://127.0.0.1:12961"),
+            ..LaunchOptions::default()
+        };
+        validate_prepared_debug(&config, &requested, LaunchClientModeRequest::Thin)
+            .expect("thin client accepts prepared debugger");
+        let launch = build_platform_launch(&requested, &PreparedRun::YaXUnit, &artifacts);
+        assert_eq!(launch.debugger_url, requested.debugger_url);
+        assert!(launch
+            .c
+            .as_deref()
+            .is_some_and(|c| c.starts_with("RunUnitTests=")));
+        assert!(
+            validate_prepared_debug(&config, &requested, LaunchClientModeRequest::Designer)
+                .is_err()
+        );
+        config.tools.enterprise.additional_launch_keys = vec![
+            "/DEBUGGERURL".to_owned(),
+            "http://127.0.0.1:10100".to_owned(),
+        ];
+        assert!(
+            validate_prepared_debug(&config, &requested, LaunchClientModeRequest::Thin).is_err()
+        );
+        config.tools.enterprise.additional_launch_keys =
+            vec!["/IBConnectionString=File=/tmp/unselected".to_owned()];
+        assert!(validate_scoped_launch_keys(&config, &requested).is_err());
     }
 
     #[test]
@@ -753,6 +850,7 @@ mod tests {
         let args = crate::use_cases::request::TestRequest {
             full: false,
             build_policy: crate::use_cases::request::TestBuildPolicy::BuildFirst,
+            source_set: None,
             scope: crate::use_cases::request::TestScopeRequest::All,
             execution: crate::domain::runner::ScenarioExecutionRequest {
                 profile: RunnerProfile {
@@ -785,6 +883,7 @@ mod tests {
         let args = TestRequest {
             full: false,
             build_policy: crate::use_cases::request::TestBuildPolicy::BuildFirst,
+            source_set: None,
             scope: TestScopeRequest::All,
             execution: ScenarioExecutionRequest {
                 profile: RunnerProfile {
@@ -841,6 +940,9 @@ mod tests {
             },
             suites: vec![TestSuite {
                 name: "suite".to_owned(),
+                package: None,
+                class_name: None,
+                problems: Vec::new(),
                 duration_ms: 10,
                 cases: vec![
                     TestCase {
@@ -850,6 +952,7 @@ mod tests {
                         duration_ms: 1,
                         failure_message: None,
                         stack_trace: None,
+                        problems: Vec::new(),
                     },
                     TestCase {
                         name: "bad".to_owned(),
@@ -858,6 +961,7 @@ mod tests {
                         duration_ms: 2,
                         failure_message: Some("boom".to_owned()),
                         stack_trace: Some("trace".to_owned()),
+                        problems: Vec::new(),
                     },
                 ],
             }],

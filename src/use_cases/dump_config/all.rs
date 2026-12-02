@@ -288,6 +288,7 @@ impl Walk<'_> {
         self.declared
             .iter()
             .map(|declared| SourceSetConfig {
+                depends_on: Vec::new(),
                 name: declared.name.clone(),
                 purpose: SourceSetPurpose::Extension,
                 path: PathBuf::from(&declared.path),
@@ -421,6 +422,7 @@ mod tests {
 
     fn set(name: &str, purpose: SourceSetPurpose, path: &str) -> SourceSetConfig {
         SourceSetConfig {
+            depends_on: Vec::new(),
             name: name.to_owned(),
             purpose,
             path: path.into(),

@@ -923,6 +923,13 @@
     "SourceSetSchema": {
       "additionalProperties": false,
       "properties": {
+        "dependsOn": {
+          "description": "Names of the configuration and extensions required before this extension.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "name": {
           "description": "Source-set name used by CLI filters and diagnostics.",
           "type": "string"

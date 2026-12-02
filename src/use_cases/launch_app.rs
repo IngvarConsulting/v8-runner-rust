@@ -834,7 +834,10 @@ fn execute_web(
 
 /// `--debug` ставит `/DEBUG` и `/DEBUGGERURL` сам: такие ключи в `--raw-key` или в
 /// `tools.enterprise.additional-launch-keys` дали бы клиенту второй сервер отладки.
-fn refuse_a_second_debugger(config: &AppConfig, launch: &LaunchOptions) -> Result<(), AppError> {
+pub(super) fn refuse_a_second_debugger(
+    config: &AppConfig,
+    launch: &LaunchOptions,
+) -> Result<(), AppError> {
     if launch.debugger_url.is_none() {
         return Ok(());
     }
@@ -1089,6 +1092,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: PathBuf::from("."),

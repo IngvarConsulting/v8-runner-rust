@@ -150,6 +150,11 @@ pub fn run() -> i32 {
         crate::output::events::open(command_name(&cli.command));
     }
     let startup_refusal = startup_refusal.or_else(|| match &cli.command {
+        Command::Test(args) => execute::validate_test_infobase_selection(
+            args,
+            &crate::config::model::InfobaseSelector::from_flag(cli.infobase.as_deref()),
+        )
+        .err(),
         Command::Dump(args)
             if args.snapshot_platform_from_sources
                 && !(args.snapshot_only

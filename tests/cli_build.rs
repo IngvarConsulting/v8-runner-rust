@@ -875,6 +875,115 @@ fn build_dry_run_plans_every_source_set_without_dispatching_designer() {
     );
 }
 
+fn configure_extension_dependency(config_path: &Path) {
+    let mut config: serde_yaml::Value =
+        serde_yaml::from_str(&fs::read_to_string(config_path).expect("read config"))
+            .expect("parse config");
+    let sets = config["source-set"].as_sequence_mut().expect("source sets");
+    assert_eq!(sets[1]["name"].as_str(), Some("ext"));
+    sets[1]["dependsOn"] = serde_yaml::to_value(["main"]).expect("dependency sequence");
+    sets.swap(0, 1);
+    fs::write(config_path, serde_yaml::to_string(&config).expect("yaml")).expect("write config");
+}
+
+#[test]
+fn scoped_push_preview_includes_the_declared_base_before_its_extension() {
+    let (dir, config_path, binary_path, _) = setup_project();
+    let marker = dir.path().join("designer-ran.marker");
+    write_script(
+        &binary_path,
+        &format!("printf 'ran' > '{}'\nexit 0", marker.display()),
+    );
+    configure_extension_dependency(&config_path);
+    let output = v8_runner_command()
+        .args([
+            "--config",
+            &config_path.display().to_string(),
+            "--json-message",
+            "push",
+            "ext",
+            "--full",
+            "--dry-run",
+        ])
+        .output()
+        .expect("run command");
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let steps = payload["data"]["steps"].as_array().expect("steps");
+    let planned: Vec<_> = steps
+        .iter()
+        .map(|step| step["source_set"].as_str().expect("source set"))
+        .collect();
+    assert_eq!(planned, ["main", "ext"]);
+    assert_eq!(payload["data"]["provider_dispatched"], false);
+    assert!(!marker.exists(), "preview must not dispatch Designer");
+}
+
+#[test]
+fn push_refuses_to_defer_application_of_a_dependency_plan() {
+    let (dir, config_path, binary_path, _) = setup_project();
+    let marker = dir.path().join("designer-ran.marker");
+    write_script(
+        &binary_path,
+        &format!("printf 'ran' > '{}'\nexit 0", marker.display()),
+    );
+    configure_extension_dependency(&config_path);
+
+    for scope in [Some("ext"), None] {
+        let output = v8_runner_command()
+            .arg("--config")
+            .arg(&config_path)
+            .args(["--json-message", "push"])
+            .args(scope)
+            .args(["--force", "--no-apply"])
+            .output()
+            .expect("run command");
+        let receipt: Value = serde_json::from_slice(&output.stdout).expect("json");
+        assert!(!output.status.success(), "{receipt}");
+        assert_eq!(receipt["data"]["provider_dispatched"], false, "{receipt}");
+        assert!(
+            receipt["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("--no-apply is unavailable")),
+            "{receipt}"
+        );
+    }
+
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(&config_path)
+        .args([
+            "--json-message",
+            "push",
+            "main",
+            "--full",
+            "--no-apply",
+            "--dry-run",
+        ])
+        .output()
+        .expect("run command");
+    let receipt: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert!(output.status.success(), "{receipt}");
+    assert_eq!(
+        receipt["data"]["steps"][0]["source_set"], "main",
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["data"]["steps"].as_array().expect("steps").len(),
+        1,
+        "{receipt}"
+    );
+    assert!(
+        !marker.exists(),
+        "neither refusal nor preview may dispatch Designer"
+    );
+}
+
 #[test]
 fn build_json_failure_returns_step_payload() {
     let (_dir, config_path, binary_path, _work_path) = setup_project();

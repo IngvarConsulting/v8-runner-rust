@@ -534,6 +534,7 @@ mod tests {
             infobase_name: Some("origin".to_owned()),
             working_copy: None,
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: PathBuf::from("main"),

@@ -1,0 +1,80 @@
+name: YAxUnit scoped Windows and Linux QA
+
+on:
+  push:
+    branches: [codex/yaxunit-source-dependencies-qa]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: "1.95.0"
+      - name: Generate and verify command schema
+        env:
+          UPDATE_COMMAND_DATA_SCHEMAS: "1"
+        run: cargo test --locked --bin v8-runner generated_command_data_schemas_are_current
+      - name: Generate and verify project schema
+        env:
+          UPDATE_CONFIG_SCHEMAS: "1"
+        run: cargo test --locked --bin v8-runner generated_schema_artifacts_are_current
+      - name: Check dependency graph
+        run: cargo test --locked --bin v8-runner source_dependencies
+      - name: Check JUnit parser and scoped CLI
+        run: |
+          cargo test --locked --bin v8-runner parsers::junit::
+          cargo test --locked --bin v8-runner scoped_yaxunit
+      - name: Verify CLI smoke and regenerate affected snapshots
+        if: runner.os == 'Linux'
+        env:
+          INSTA_UPDATE: always
+        run: cargo test --locked --test cli_test --test cli_global_flags --test cli_build
+      - name: Build the Windows QA executable
+        if: runner.os == 'Windows'
+        run: cargo build --locked
+      - name: Record the Windows executable and source
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = 'target/debug/v8-runner.exe'
+          & $bin --json-message version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $receipt = @{
+            source_commit = $env:GITHUB_SHA
+            version = '0.19.9'
+            file = 'v8-runner.exe'
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $bin).Hash.ToLowerInvariant()
+          }
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath 'target/debug/yaxunit-qa.json' -Encoding utf8
+          $receipt | ConvertTo-Json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: runner.os == 'Windows'
+        with:
+          name: scoped-yaxunit-windows-qa
+          if-no-files-found: error
+          path: |
+            target/debug/v8-runner.exe
+            target/debug/yaxunit-qa.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: runner.os == 'Linux' && always()
+        with:
+          name: scoped-yaxunit-generated-contracts
+          if-no-files-found: error
+          path: |
+            docs/schemas/v8project.schema.json
+            docs/schemas/command-data/test.schema.json
+            tests/snapshots/cli_test__*.snap

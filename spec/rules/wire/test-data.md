@@ -1,10 +1,12 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 5
+version: 6
 artifact: docs/schemas/command-data/test.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_test.rs::test_all_full_json_runs_build_first_and_returns_report
+  - tests/cli_test.rs::yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run
+  - tests/cli_test.rs::yaxunit_distinguishes_an_empty_selection_from_unusable_junit
   - src/use_cases/run_tests/helpers.rs::a_build_prerequisite_stopped_by_a_cancellation_is_an_interruption
   - src/use_cases/run_tests/helpers.rs::a_cancelled_run_is_classified_by_where_it_stopped
   - src/use_cases/run_tests.rs::run_tests_reports_cancelled_execution_before_first_safe_point
@@ -16,8 +18,7 @@ check:
 и пути удержанных артефактов. `error_kind` закрыт перечислением — по нему вызывающий
 отличает упавшие тесты от неподнявшейся базы, не разбирая текст.
 
-Живой проверки у формы пока нет: прогон требует настоящей платформы и установленного
-YaXUnit. Форму держит сверка с типом, который её сериализует.
+Форму проверяют прогоны CLI с фикстурой платформы и сверка с сериализуемым типом.
 
 Отмена отвечает `status: cancelled`, записью о прерывании и ошибкой `cancelled` в
 `execution.errors[]` с тем же текстом; `error_kind` ответа пуст, потому что отмена не вид
@@ -33,6 +34,18 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 **Что изменила версия 5.** В `error_kind` добавлено значение `enterprise_end_unconfirmed`.
 Отмена по-прежнему пишет в `execution.errors[]` ошибку с кодом `cancelled` — тем же, что
 отмена в конверте.
+
+**Что изменила версия 6.** У выбранного прогона YaXUnit `target` принимает также
+`{"procedure":{"module":"Модуль","name":"Процедура"}}` и
+`{"rerun":{"tests":["Модуль.Процедура"]}}`.
+Режим `--full` передаёт все случаи в `report`, в том числе при красном результате.
+`report.suites[]` сохраняет имя, `package`, `class_name` из атрибута JUnit `classname`,
+длительность в миллисекундах, случаи и ошибки набора в `problems`. Случаи различают
+статусы `FAILED` и `ERROR`, сохраняя имя, класс, время, сообщение и трассу.
+Валидный отчёт без выбранных тестов и без ошибок набора возвращает
+`error_kind: no_tests_selected` при нормальном завершении клиента. Отсутствующий,
+пустой и битый отчёты сохраняют отдельные коды `junit_not_produced`, `junit_empty`
+и `junit_malformed`.
 
 ## Пример
 

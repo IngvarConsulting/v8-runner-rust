@@ -22,6 +22,8 @@ const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
     "tools download client-mcp",
     "test yaxunit all",
     "test yaxunit module",
+    "test yaxunit procedure",
+    "test yaxunit rerun",
     "test va",
     "platforms",
     "status",

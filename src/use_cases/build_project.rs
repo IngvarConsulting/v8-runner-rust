@@ -64,6 +64,75 @@ pub fn execute(
     config: &AppConfig,
     args: &BuildArgs,
 ) -> UseCaseResult<BuildResult> {
+    execute_build(context, config, args, BuildPurpose::Push)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BuildPurpose {
+    Push,
+    TestPreparation,
+}
+
+/// Prepare only the selected test extension and its declared dependency closure.
+/// The caller owns both the workspace and infobase locks for the outer command.
+pub(crate) fn execute_for_test(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    args: &BuildArgs,
+) -> UseCaseResult<BuildResult> {
+    if args.load == PushMode::Force || args.apply != ApplyPolicy::Apply {
+        return Err(refused_before_work(AppError::Validation(
+            "test preparation requires a protected push with apply".into(),
+        )));
+    }
+    let Some(selected) = args
+        .source_set
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return Err(refused_before_work(AppError::Validation(
+            "test preparation requires an explicit test source-set".into(),
+        )));
+    };
+    let inventory = SourceSetInventory::new(config);
+    let ordered = inventory
+        .test_preparation_source_sets(selected)
+        .map_err(refused_before_work)?;
+    let mut result = execute_build(context, config, args, BuildPurpose::TestPreparation)?;
+    if !args.dry_run {
+        for set in ordered {
+            let confirmed = result.steps.iter().any(|step| {
+                step.source_set == set.name
+                    && step.ok
+                    && (step.applied || step.mode == BuildMode::Skipped)
+            });
+            if !confirmed {
+                result.ok = false;
+                return Err(BuildExecutionFailure::with_payload(
+                    test_preparation_refused(&set.name, "no confirmed applied or current step"),
+                    result,
+                ));
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn test_preparation_refused(set: &str, reason: &str) -> AppError {
+    use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
+    AppError::Refused(Box::new(UseCaseError::new(
+        UseCaseErrorKind::NonFastForward,
+        format!("cannot confirm test preparation of source-set '{set}': {reason}"),
+    )))
+}
+
+fn execute_build(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    args: &BuildArgs,
+    purpose: BuildPurpose,
+) -> UseCaseResult<BuildResult> {
     debug!(
         command = context.command().as_str(),
         transport = ?context.transport(),
@@ -72,7 +141,7 @@ pub fn execute(
     stamp_dispatch(
         stamp_session(
             crate::use_cases::apply::sessions::stamp_sessions(
-                run_build_branch(context, config, args),
+                run_build_branch(context, config, args, purpose),
                 context,
             ),
             context,
@@ -110,7 +179,25 @@ fn run_build_branch(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &BuildArgs,
+    purpose: BuildPurpose,
 ) -> UseCaseResult<BuildResult> {
+    // Provider selection can release a managed agent. Refuse an invalid graph
+    // before even picking a provider for this infobase.
+    if config
+        .source_sets
+        .iter()
+        .any(|set| !set.depends_on.is_empty())
+    {
+        let inventory = SourceSetInventory::new(config);
+        let sets = selected_ordered_source_sets(&inventory, args.source_set.as_deref())
+            .map_err(refused_before_work)?;
+        if args.apply == ApplyPolicy::Defer && sets.iter().any(|set| !set.depends_on.is_empty()) {
+            return Err(refused_before_work(AppError::Validation(
+                "push --no-apply is unavailable for a plan with source-set dependencies; use push without --no-apply"
+                    .into(),
+            )));
+        }
+    }
     // Пока стоит признак копии, отправка полная у каждого набора: каталог с содержимым копии
     // сравнивать не с чем (`INV.USE-CASES.A-COPIED-BASE-STARTS-WITH-A-FULL-PUSH`).
     let promoted;
@@ -132,9 +219,9 @@ fn run_build_branch(
     // Живой агент поднимается и подключается к базе, пока идёт разбор (#574, #644), а работу
     // получает, только когда разбор её нашёл. Без памяти о базе платформа не запускается
     // (`INV.USE-CASES.OWNERSHIP-IS-CHECKED-BEFORE-MEMORY-AND-GENERATION`).
-    let mut early = match &memory {
-        Ok(()) => agent::start_early(context, config, args),
-        Err(_) => None,
+    let mut early = match (&memory, purpose) {
+        (Ok(()), BuildPurpose::Push) => agent::start_early(context, config, args),
+        _ => None,
     };
     // Объём отправки выбирает исполнителя (#559), поэтому разбор изменений идёт до выбора, а
     // не внутри исполнителя: исходники хешируются один раз. Память о базе проверена раньше —
@@ -152,12 +239,28 @@ fn run_build_branch(
     // здесь не прерывает команду — он остаётся в квитанции, а нужна ли платформа,
     // решают шаги.
     let mut utilities = PlatformUtilities::from_config(config);
-    let (provider, receipt) = match crate::use_cases::provider_selection::select_sized(
-        config,
-        &mut utilities,
-        Operation::Build,
-        size,
-    ) {
+    let selection = if purpose == BuildPurpose::TestPreparation && args.dry_run {
+        let (plan, reason) = config.provider_plan_sized(Operation::Build, size);
+        crate::use_cases::provider_selection::locate_from(
+            config,
+            &mut utilities,
+            Operation::Build,
+            plan,
+        )
+        .map(|mut selected| {
+            selected.receipt = selected.receipt.with_reason(reason);
+            selected
+        })
+        .map_err(|(error, receipt)| (error, receipt.with_reason(reason)))
+    } else {
+        crate::use_cases::provider_selection::select_sized(
+            config,
+            &mut utilities,
+            Operation::Build,
+            size,
+        )
+    };
+    let (provider, receipt) = match selection {
         Ok(selected) => (selected.provider, selected.receipt),
         Err((_error, receipt)) => (
             config
@@ -175,7 +278,9 @@ fn run_build_branch(
         }
     }
     let outcome = match memory {
-        Ok(()) => run_build_selected(context, config, args, provider, analysis, &mut early),
+        Ok(()) => run_build_selected(
+            context, config, args, provider, analysis, &mut early, purpose,
+        ),
         Err(error) => Err(BuildExecutionFailure::with_payload(
             error,
             BuildResult {
@@ -359,86 +464,41 @@ fn run_build_selected(
     provider: Provider,
     analysis: Option<AnalysisByName>,
     early: &mut Option<EarlyAgent>,
+    purpose: BuildPurpose,
 ) -> UseCaseResult<BuildResult> {
-    if config.format == SourceFormat::Edt {
-        return run_build_edt(context, config, args, provider);
-    }
-
-    if let Some(error) = validate_designer_supported_matrix(config, provider) {
-        return Err(BuildExecutionFailure::with_payload(
-            error,
-            BuildResult {
-                detection: Default::default(),
-                provider: None,
-                provider_dispatched: false,
-                ok: false,
-                steps: vec![],
-                duration_ms: 0,
-                sessions: None,
-            },
-        ));
-    }
-
-    match provider {
-        Provider::Designer => run_build_designer(context, config, args, analysis),
-        Provider::Ibcmd => run_build_ibcmd(context, config, args, analysis),
-        Provider::Agent => run_build_agent(context, config, args, analysis, early.take()),
-        other => Err(BuildExecutionFailure::with_payload(
-            crate::use_cases::unimplemented_provider(Operation::Build, other),
-            BuildResult {
-                detection: Default::default(),
-                provider: None,
-                provider_dispatched: false,
-                ok: false,
-                steps: vec![],
-                duration_ms: 0,
-                sessions: None,
-            },
-        )),
-    }
-}
-
-fn run_build_designer(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &BuildArgs,
-    analysis: Option<AnalysisByName>,
-) -> Result<BuildResult, BuildExecutionFailure> {
     let started = Instant::now();
-    let mut result = coordinator::run_build_designer(context, config, args, analysis)?;
-    append_client_mcp_extension_step(
-        context,
-        config,
-        args,
-        Provider::Designer,
-        started,
-        &mut result,
-    )?;
-    Ok(result)
-}
-
-fn run_build_ibcmd(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &BuildArgs,
-    analysis: Option<AnalysisByName>,
-) -> Result<BuildResult, BuildExecutionFailure> {
-    let started = Instant::now();
-    let mut result = coordinator::run_build_ibcmd(context, config, args, analysis)?;
-    append_client_mcp_extension_step(context, config, args, Provider::Ibcmd, started, &mut result)?;
-    Ok(result)
-}
-
-fn run_build_agent(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &BuildArgs,
-    analysis: Option<AnalysisByName>,
-    early: Option<EarlyAgent>,
-) -> Result<BuildResult, BuildExecutionFailure> {
-    let started = Instant::now();
-    let mut result = coordinator::run_build_agent(context, config, args, analysis, early)?;
-    append_client_mcp_extension_step(context, config, args, Provider::Agent, started, &mut result)?;
+    let mut result = if config.format == SourceFormat::Edt {
+        coordinator::run_build_edt(context, config, args, provider, purpose)?
+    } else {
+        if let Some(error) = validate_designer_supported_matrix(config, provider) {
+            return Err(refused_before_work(error));
+        }
+        match provider {
+            Provider::Designer => {
+                coordinator::run_build_designer(context, config, args, analysis, purpose)?
+            }
+            Provider::Ibcmd => {
+                coordinator::run_build_ibcmd(context, config, args, analysis, purpose)?
+            }
+            Provider::Agent => coordinator::run_build_agent(
+                context,
+                config,
+                args,
+                analysis,
+                early.take(),
+                purpose,
+            )?,
+            other => {
+                return Err(refused_before_work(
+                    crate::use_cases::unimplemented_provider(Operation::Build, other),
+                ))
+            }
+        }
+    };
+    // Optional Client MCP deployment is not part of the test source closure.
+    if purpose == BuildPurpose::Push {
+        append_client_mcp_extension_step(context, config, args, provider, started, &mut result)?;
+    }
     Ok(result)
 }
 
@@ -477,18 +537,6 @@ fn validate_edt_supported_matrix(config: &AppConfig, provider: Provider) -> Opti
     } else {
         Some(AppError::Validation(SUPPORTED_EDT_BUILD_ERROR.to_owned()))
     }
-}
-
-fn run_build_edt(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &BuildArgs,
-    provider: Provider,
-) -> Result<BuildResult, BuildExecutionFailure> {
-    let started = Instant::now();
-    let mut result = coordinator::run_build_edt(context, config, args, provider)?;
-    append_client_mcp_extension_step(context, config, args, provider, started, &mut result)?;
-    Ok(result)
 }
 
 fn append_client_mcp_extension_step(
@@ -531,20 +579,15 @@ fn selected_ordered_source_sets<'a>(
     inventory: &'a SourceSetInventory<'a>,
     source_set_name: Option<&str>,
 ) -> Result<Vec<&'a SourceSetConfig>, AppError> {
-    match source_set_name
+    let selected = source_set_name
         .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        Some(name) => inventory.named(name).map(|source_set| vec![source_set]),
-        None => {
-            if source_set_name.is_some() {
-                return Err(AppError::Validation(
-                    "build source-set requires a non-empty name".to_owned(),
-                ));
-            }
-            Ok(inventory.ordered_source_sets())
-        }
+        .filter(|name| !name.is_empty());
+    if source_set_name.is_some() && selected.is_none() {
+        return Err(AppError::Validation(
+            "build source-set requires a non-empty name".to_owned(),
+        ));
     }
+    inventory.exchange_source_sets(selected)
 }
 
 fn designer_contexts_for_source_sets(
@@ -1450,11 +1493,13 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("main"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: PathBuf::from("ext"),
@@ -1553,11 +1598,13 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("main"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: PathBuf::from("ext"),
@@ -1922,6 +1969,7 @@ mod tests {
             Default::default(),
         );
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2012,6 +2060,7 @@ mod tests {
             crate::domain::capability::ibcmd_for_every_choice(),
         );
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2186,6 +2235,7 @@ mod tests {
     #[test]
     fn edt_export_configuration_xml_check_applies_only_to_configuration_and_extension() {
         let source_set = |purpose| SourceSetConfig {
+            depends_on: Vec::new(),
             name: "set".to_owned(),
             purpose,
             path: PathBuf::from("set"),
@@ -2242,6 +2292,7 @@ mod tests {
 
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt_script);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "processors".to_owned(),
             purpose: SourceSetPurpose::ExternalDataProcessors,
             path: PathBuf::from("processors"),
@@ -2427,6 +2478,7 @@ mod tests {
             )
             .expect("external descriptor");
             config.source_sets.push(SourceSetConfig {
+                depends_on: Vec::new(),
                 name: name.to_owned(),
                 purpose,
                 path: PathBuf::from(name),
@@ -2644,6 +2696,7 @@ mod tests {
             Default::default(),
         );
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2707,6 +2760,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2766,6 +2820,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "tool-extensions".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2818,6 +2873,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2879,6 +2935,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2938,6 +2995,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2985,6 +3043,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -3042,6 +3101,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -3092,6 +3152,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -3140,6 +3201,7 @@ mod tests {
         write_edt_script(&edt, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -3404,6 +3466,7 @@ mod tests {
 
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt_script);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "client_mcp".to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: PathBuf::from("exts/client-mcp"),
@@ -3444,6 +3507,7 @@ mod tests {
 
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt_script);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "client_mcp".to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: PathBuf::from("exts/client-mcp"),
@@ -3491,6 +3555,7 @@ mod tests {
 
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt_script);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "client_mcp".to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: PathBuf::from("exts/client-mcp"),
@@ -3565,6 +3630,7 @@ mod tests {
         let mut config = build_edt_config(&base, &work, &ibcmd_script, &edt_script);
         config.providers = crate::domain::capability::ibcmd_for_every_choice();
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "client_mcp".to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: PathBuf::from("exts/client-mcp"),
@@ -3630,6 +3696,7 @@ mod tests {
 
         let mut config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt_script);
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "client_mcp".to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: PathBuf::from("exts/client-mcp"),
