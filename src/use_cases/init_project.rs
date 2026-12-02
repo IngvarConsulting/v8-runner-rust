@@ -1846,11 +1846,13 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: PathBuf::from("ext"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("main"),
@@ -2368,6 +2370,7 @@ mod tests {
         config.work_path = work.clone();
         config.infobase.connection = "Srvr=server;Ref=demo".to_owned();
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2421,6 +2424,7 @@ mod tests {
         config.format = SourceFormat::Designer;
         config.infobase.connection = "Srvr=server;Ref=demo".to_owned();
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),
@@ -2476,6 +2480,7 @@ mod tests {
         config.work_path = work.clone();
         config.infobase.connection = "Srvr=server;Ref=demo".to_owned();
         config.source_sets = vec![SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),

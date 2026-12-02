@@ -304,11 +304,13 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "external".to_owned(),
                     purpose: SourceSetPurpose::ExternalDataProcessors,
                     path: PathBuf::from("designer/external"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "reports".to_owned(),
                     purpose: SourceSetPurpose::ExternalReports,
                     path: PathBuf::from("designer/reports"),
@@ -334,11 +336,13 @@ mod tests {
     #[test]
     fn source_set_external_kind_distinguishes_processors_and_reports() {
         let processor = SourceSetConfig {
+            depends_on: Vec::new(),
             name: "external".to_owned(),
             purpose: SourceSetPurpose::ExternalDataProcessors,
             path: PathBuf::from("designer/external"),
         };
         let report = SourceSetConfig {
+            depends_on: Vec::new(),
             name: "reports".to_owned(),
             purpose: SourceSetPurpose::ExternalReports,
             path: PathBuf::from("designer/reports"),

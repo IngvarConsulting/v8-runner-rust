@@ -363,6 +363,12 @@
         "name": {
           "type": "string"
         },
+        "problems": {
+          "items": {
+            "$ref": "#/$defs/TestProblem"
+          },
+          "type": "array"
+        },
         "stack_trace": {
           "type": [
             "string",
@@ -397,7 +403,8 @@
             "test_failures",
             "junit_not_produced",
             "junit_empty",
-            "junit_malformed"
+            "junit_malformed",
+            "no_tests_selected"
           ],
           "type": "string"
         },
@@ -414,6 +421,36 @@
         "full"
       ],
       "type": "string"
+    },
+    "TestProblem": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stack_trace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/TestStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
     },
     "TestReport": {
       "additionalProperties": false,
@@ -459,6 +496,18 @@
           },
           "type": "array"
         },
+        "class_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "duration_ms": {
           "format": "uint64",
           "minimum": 0,
@@ -466,6 +515,18 @@
         },
         "name": {
           "type": "string"
+        },
+        "package": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problems": {
+          "items": {
+            "$ref": "#/$defs/TestProblem"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -539,6 +600,55 @@
           },
           "required": [
             "module"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "procedure": {
+              "additionalProperties": false,
+              "properties": {
+                "module": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "module",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "procedure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "rerun": {
+              "additionalProperties": false,
+              "properties": {
+                "tests": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "tests"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "rerun"
           ],
           "type": "object"
         }

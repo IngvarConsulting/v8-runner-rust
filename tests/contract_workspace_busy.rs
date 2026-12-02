@@ -113,6 +113,36 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             vec!["test", "yaxunit", "module", "Demo"],
             "test",
         ),
+        (
+            "test yaxunit procedure",
+            vec![
+                "--infobase",
+                "scoped-tests",
+                "test",
+                "yaxunit",
+                "--source-set",
+                "Tests",
+                "procedure",
+                "Demo",
+                "Method",
+            ],
+            "test",
+        ),
+        (
+            "test yaxunit rerun",
+            vec![
+                "--infobase",
+                "scoped-tests",
+                "test",
+                "yaxunit",
+                "--source-set",
+                "Tests",
+                "rerun",
+                "--test",
+                "Demo.Method",
+            ],
+            "test",
+        ),
         ("test va", vec!["test", "va"], "test"),
         ("status", vec!["status"], "status"),
         ("diff", vec!["diff"], "diff"),
@@ -224,6 +254,30 @@ fn declare_vanessa(config_path: &Path) {
     fs::create_dir_all(root.join("features")).expect("features");
 }
 
+fn declare_scoped_yaxunit(config_path: &Path) {
+    let root = config_path.parent().expect("project root");
+    let local = config_path.with_file_name("v8project.local.yaml");
+    let mut infobases = fs::read_to_string(&local).expect("read named infobases");
+    infobases.push_str("  scoped-tests:\n    connection: 'File=ib'\n");
+    fs::write(local, infobases).expect("declare test infobase");
+
+    let config = fs::read_to_string(config_path).expect("read config");
+    let config = config.replace(
+        "source-set:\n",
+        "source-set:\n  - { name: Tests, type: EXTENSION, path: tests-extension, dependsOn: [YaXUnit] }\n  - { name: YaXUnit, type: EXTENSION, path: yaxunit, dependsOn: [main] }\n",
+    );
+    fs::write(config_path, config).expect("declare test dependencies");
+    for (path, name) in [("tests-extension", "Tests"), ("yaxunit", "YaXUnit")] {
+        let source = root.join(path);
+        fs::create_dir_all(&source).expect("extension source root");
+        fs::write(
+            source.join("Configuration.xml"),
+            format!("<Configuration><Properties><Name>{name}</Name></Properties></Configuration>"),
+        )
+        .expect("extension descriptor");
+    }
+}
+
 /// Код выхода и все конверты, напечатанные в stdout, по порядку. Настройки берутся из
 /// текущего каталога, как у таблицы превью: `clone` глобальный ключ отвергает.
 fn run(dir: &Path, arguments: &[String]) -> (i32, Vec<Value>) {
@@ -254,6 +308,7 @@ fn every_leaf_taking_the_lock_answers_workspace_busy_on_a_busy_work_path() {
     let dir = temp_workspace();
     let config_path = write_project(dir.path(), true);
     declare_vanessa(&config_path);
+    declare_scoped_yaxunit(&config_path);
     fs::write(dir.path().join("main.cf"), "cf").expect("artifact");
     fs::write(dir.path().join("main.dt"), "dt").expect("snapshot");
     // Файловая база существует: выбор исполнителя у переноса проверяет её до замка.

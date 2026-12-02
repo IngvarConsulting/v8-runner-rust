@@ -137,11 +137,13 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: "cf".into(),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: "ext".into(),

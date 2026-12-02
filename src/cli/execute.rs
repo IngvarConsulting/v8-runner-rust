@@ -2816,6 +2816,22 @@ fn execute_test(
 ) -> Result<(), UseCaseError> {
     let request = map_test_request(config, args)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Test, error))?;
+    if request.source_set.is_some()
+        && !config
+            .infobase_name
+            .as_ref()
+            .is_some_and(|name| config.infobases.contains_key(name))
+    {
+        let error = UseCaseError::new(
+            UseCaseErrorKind::Validation,
+            "a scoped YAxUnit run requires a declared named infobase",
+        );
+        return Err(render_pre_dispatch_error(
+            presenter,
+            CommandName::Test,
+            error,
+        ));
+    }
     let effective_config = effective_test_config(config, args)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Test, error))?;
     // Прогон собирает проект: совет отказа сборки несёт глобальные ключи этого вызова.
@@ -4794,12 +4810,20 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
         crate::use_cases::request::TestBuildPolicy::BuildFirst
     };
     match &args.runner {
-        TestRunner::Yaxunit(TestYaxunitArgs { scope }) => {
-            let scope = map_yaxunit_scope(scope)?;
+        TestRunner::Yaxunit(yaxunit) => {
+            validate_yaxunit_options(yaxunit, args.no_build)?;
+            let scope = map_yaxunit_scope(&yaxunit.scope)?;
+            let mut execution = build_yaxunit_execution(config, &args.launch, client_mode)?;
+            execution.launch.debugger_url = yaxunit
+                .debug
+                .as_deref()
+                .map(|url| parse_debugger_url(url, "--debug"))
+                .transpose()?;
             Ok(TestRequest {
-                execution: build_yaxunit_execution(config, &args.launch, client_mode)?,
+                execution,
                 full: args.full,
                 build_policy,
+                source_set: yaxunit.source_set.clone(),
                 scope,
             })
         }
@@ -4807,9 +4831,53 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
             execution: build_vanessa_execution(config, &args.launch, client_mode)?,
             full: args.full,
             build_policy,
+            source_set: None,
             scope: TestScopeRequest::All,
         }),
     }
+}
+
+pub(crate) fn validate_test_infobase_selection(
+    args: &TestArgs,
+    selector: &crate::config::model::InfobaseSelector,
+) -> Result<(), UseCaseError> {
+    let TestRunner::Yaxunit(yaxunit) = &args.runner else {
+        return Ok(());
+    };
+    validate_yaxunit_options(yaxunit, args.no_build)?;
+    if yaxunit.source_set.is_some()
+        && !matches!(selector, crate::config::model::InfobaseSelector::Name(_))
+    {
+        return Err(UseCaseError::new(
+            UseCaseErrorKind::Validation,
+            "test yaxunit --source-set requires explicit --infobase <declared-name>",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_yaxunit_options(args: &TestYaxunitArgs, no_build: bool) -> Result<(), UseCaseError> {
+    let validate = |message| Err(UseCaseError::new(UseCaseErrorKind::Validation, message));
+    if args
+        .source_set
+        .as_deref()
+        .is_some_and(|name| name.trim().is_empty())
+    {
+        return validate("--source-set requires a non-empty test extension name");
+    }
+    if args.source_set.is_none()
+        && (args.debug.is_some()
+            || matches!(
+                args.scope,
+                TestScope::Procedure { .. } | TestScope::Rerun { .. }
+            ))
+    {
+        return validate("test yaxunit --debug, procedure and rerun require --source-set");
+    }
+    if args.source_set.is_some() && no_build {
+        return validate("test yaxunit --source-set cannot be combined with --no-push");
+    }
+    Ok(())
 }
 
 fn effective_test_config(config: &AppConfig, args: &TestArgs) -> Result<AppConfig, UseCaseError> {
@@ -4892,6 +4960,13 @@ fn map_yaxunit_scope(scope: &TestScope) -> Result<TestScopeRequest, UseCaseError
                 name: trimmed.to_owned(),
             }
         }
+        TestScope::Procedure { module, name } => TestScopeRequest::Procedure {
+            module: module.clone(),
+            name: name.clone(),
+        },
+        TestScope::Rerun { tests } => TestScopeRequest::Rerun {
+            tests: tests.clone(),
+        },
     })
 }
 
@@ -6827,6 +6902,8 @@ fn render_test_target(target: &TestTarget) -> String {
     match target {
         TestTarget::All => "all".to_owned(),
         TestTarget::Module { name } => format!("module {name}"),
+        TestTarget::Procedure { module, name } => format!("procedure {module}.{name}"),
+        TestTarget::Rerun { tests } => format!("rerun {} tests", tests.len()),
     }
 }
 
@@ -6974,6 +7051,8 @@ mod tests {
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
+                    source_set: None,
+                    debug: None,
                     scope: TestScope::Module {
                         name: "ModuleA".to_owned(),
                     },
@@ -7004,6 +7083,8 @@ mod tests {
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
+                    source_set: None,
+                    debug: None,
                     scope: TestScope::All,
                 }),
             },
@@ -7011,6 +7092,60 @@ mod tests {
         .expect("request");
 
         assert_eq!(request.build_policy, TestBuildPolicy::Skip);
+    }
+
+    #[test]
+    fn scoped_yaxunit_requires_a_named_infobase_and_cannot_skip_preparation() {
+        use crate::config::model::InfobaseSelector;
+
+        let work = tempdir().expect("tempdir");
+        let config = sample_config(work.path());
+        let mut args = TestArgs {
+            full: false,
+            no_build: false,
+            client_mode: Some("thin".into()),
+            launch: TestLaunchOptionsArgs::default(),
+            runner: TestRunner::Yaxunit(TestYaxunitArgs {
+                source_set: Some("NamedTests".into()),
+                debug: Some("http://127.0.0.1:12961".into()),
+                scope: TestScope::Procedure {
+                    module: "Проверка".into(),
+                    name: "Успех".into(),
+                },
+            }),
+        };
+
+        for selector in [
+            InfobaseSelector::Default,
+            InfobaseSelector::Connection("File=/tmp/db".into()),
+        ] {
+            let denied = super::validate_test_infobase_selection(&args, &selector)
+                .expect_err("only a named base is allowed");
+            assert_eq!(denied.kind(), UseCaseErrorKind::Validation);
+        }
+        super::validate_test_infobase_selection(&args, &InfobaseSelector::Name("origin".into()))
+            .expect("explicit origin");
+        let request = map_test_request(&config, &args).expect("scoped request");
+        assert_eq!(request.source_set.as_deref(), Some("NamedTests"));
+        assert_eq!(
+            request
+                .execution
+                .launch
+                .debugger_url
+                .map(|url| url.to_string())
+                .as_deref(),
+            Some("http://127.0.0.1:12961")
+        );
+        assert_eq!(
+            request.scope,
+            TestScopeRequest::Procedure {
+                module: "Проверка".into(),
+                name: "Успех".into()
+            }
+        );
+        args.no_build = true;
+        let refusal = map_test_request(&config, &args).expect_err("prepare is mandatory");
+        assert_eq!(refusal.kind(), UseCaseErrorKind::Validation);
     }
 
     #[test]
@@ -7025,6 +7160,8 @@ mod tests {
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
+                    source_set: None,
+                    debug: None,
                     scope: TestScope::Module {
                         name: "   ".to_owned(),
                     },
@@ -7694,16 +7831,19 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("main"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext-sales".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: PathBuf::from("ext-sales"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "external-processors".to_owned(),
                     purpose: SourceSetPurpose::ExternalDataProcessors,
                     path: PathBuf::from("external-processors"),
@@ -7766,6 +7906,8 @@ mod tests {
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
+                    source_set: None,
+                    debug: None,
                     scope: TestScope::All,
                 }),
             }),
@@ -7901,6 +8043,8 @@ mod tests {
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
+                    source_set: None,
+                    debug: None,
                     scope: TestScope::Module {
                         name: "   ".to_owned(),
                     },

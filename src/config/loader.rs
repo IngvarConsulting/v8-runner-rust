@@ -2122,7 +2122,10 @@ fn resolve_config_path(config_path: Option<&str>) -> Result<PathBuf, ConfigLoadE
 
 #[cfg(test)]
 mod tests {
-    use super::{load_config, ConfigLoadError, InfobaseSelector, LOCAL_CONFIG_FILE_NAME};
+    use super::{
+        load_config, load_config_for_preview, ConfigLoadError, InfobaseSelector,
+        LOCAL_CONFIG_FILE_NAME,
+    };
     use crate::config::validate::ConfigValidationError;
     use std::path::{Path, PathBuf};
     use tempfile::tempdir;
@@ -3033,6 +3036,38 @@ source-set:
 
         load_config(config_path.to_str(), None, &InfobaseSelector::Default)
             .expect("an empty push section is accepted");
+    }
+
+    #[test]
+    fn source_set_dependency_names_are_read_from_the_project_and_validated() {
+        let dir = tempdir().expect("tempdir");
+        let config = |dependency: &str| {
+            format!(
+                "format: DESIGNER\ninfobase:\n  connection: 'File=/tmp/ib'\nsource-set:\n  - {{ name: tests, type: EXTENSION, path: src/tests, dependsOn: [yaxunit] }}\n  - {{ name: yaxunit, type: EXTENSION, path: src/yaxunit, dependsOn: [{dependency}] }}\n  - {{ name: main, type: CONFIGURATION, path: src/cf }}\n"
+            )
+        };
+        let config_path = write_minimal_project_config(dir.path(), &config("main"));
+        let loaded =
+            load_config_for_preview(config_path.to_str(), None, &InfobaseSelector::Default)
+                .expect("load dependencies");
+        assert_eq!(loaded.config.source_sets[0].depends_on, ["yaxunit"]);
+        assert_eq!(loaded.config.source_sets[1].depends_on, ["main"]);
+        assert!(loaded.config.source_sets[2].depends_on.is_empty());
+
+        std::fs::write(&config_path, config("tests")).expect("write cyclic project");
+        let error = load_config_for_preview(config_path.to_str(), None, &InfobaseSelector::Default)
+            .map(|loaded| loaded.config)
+            .expect_err("refuse a cyclic project");
+        assert!(
+            matches!(
+                error,
+                ConfigLoadError::ValidationError(
+                    ConfigValidationError::InvalidSourceSetDependencies(_)
+                )
+            ),
+            "{error}"
+        );
+        assert!(error.to_string().contains("tests -> yaxunit -> tests"));
     }
 
     #[test]

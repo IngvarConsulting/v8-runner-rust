@@ -6,7 +6,9 @@ use crate::domain::execution::{
     ExecutionError, ExecutionInterruptionPhase, ExecutionOutcome, ExecutionStatus,
     ExecutionStepKind, ExecutionStepStatus, StepResult,
 };
-use crate::domain::runner::{LaunchClientModeRequest, LaunchOptions, RunnerKind};
+use crate::domain::runner::{
+    launch_key_alias_matches, LaunchClientModeRequest, LaunchOptions, RunnerKind,
+};
 use crate::domain::test::{
     test_execution_error, TestErrorKind, TestOutputMode, TestReport, TestRunResult, TestTarget,
 };
@@ -183,14 +185,14 @@ pub(super) fn validate_target(
     runner_kind: &RunnerKind,
     scope: &TestScope,
 ) -> Result<TestTarget, AppError> {
+    if *runner_kind == RunnerKind::Vanessa && !matches!(scope, TestScope::All) {
+        return Err(AppError::Validation(
+            "Vanessa Automation supports only 'test va' without module scope".to_owned(),
+        ));
+    }
     match scope {
         TestScope::All => Ok(TestTarget::All),
         TestScope::Module { name } => {
-            if *runner_kind == RunnerKind::Vanessa {
-                return Err(AppError::Validation(
-                    "Vanessa Automation supports only 'test va' without module scope".to_owned(),
-                ));
-            }
             let trimmed = name.trim();
             if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
                 return Err(AppError::Validation(
@@ -201,7 +203,43 @@ pub(super) fn validate_target(
                 name: trimmed.to_owned(),
             })
         }
+        TestScope::Procedure { module, name } => {
+            let (module, name) = (module.trim(), name.trim());
+            if !valid_test_identity_component(module) || !valid_test_identity_component(name) {
+                return Err(AppError::Validation(
+                    "test procedure requires separate native module and procedure names".to_owned(),
+                ));
+            }
+            Ok(TestTarget::Procedure {
+                module: module.to_owned(),
+                name: name.to_owned(),
+            })
+        }
+        TestScope::Rerun { tests } => {
+            if tests.is_empty() {
+                return Err(AppError::Validation(
+                    "test rerun requires at least one --test".into(),
+                ));
+            }
+            let mut names = Vec::with_capacity(tests.len());
+            for test in tests {
+                let parts: Vec<_> = test.split('.').map(str::trim).collect();
+                if !(2..=3).contains(&parts.len())
+                    || !parts.iter().copied().all(valid_test_identity_component)
+                {
+                    return Err(AppError::Validation(
+                        "each --test must have native MODULE.PROCEDURE[.CONTEXT] form".to_owned(),
+                    ));
+                }
+                names.push(parts.join("."));
+            }
+            Ok(TestTarget::Rerun { tests: names })
+        }
     }
+}
+
+fn valid_test_identity_component(name: &str) -> bool {
+    !name.is_empty() && !name.contains('.') && !name.chars().any(char::is_control)
 }
 
 pub(super) fn prepare_runner_artifacts(
@@ -209,6 +247,7 @@ pub(super) fn prepare_runner_artifacts(
     args: &TestArgs,
     target: &TestTarget,
     artifacts: &mut RunArtifacts,
+    extension: Option<&str>,
 ) -> Result<PreparedRun, AppError> {
     match args.execution.profile.kind {
         RunnerKind::YaXUnit => {
@@ -216,7 +255,7 @@ pub(super) fn prepare_runner_artifacts(
                 path = %artifacts.config_json.display(),
                 "writing YaXUnit configuration"
             );
-            let config_payload = build_yaxunit_config(target, artifacts);
+            let config_payload = build_yaxunit_config(target, artifacts, extension);
             super::write_json_file(&artifacts.config_json, &config_payload).map_err(|error| {
                 AppError::Runtime(format!("failed to write YaXUnit config: {error}"))
             })?;
@@ -227,6 +266,68 @@ pub(super) fn prepare_runner_artifacts(
             "unsupported test runner kind: {other:?}"
         ))),
     }
+}
+
+pub(super) fn validate_prepared_debug(
+    config: &AppConfig,
+    launch: &LaunchOptions,
+    client_mode: LaunchClientModeRequest,
+) -> Result<(), AppError> {
+    if client_mode == LaunchClientModeRequest::Designer {
+        return Err(AppError::Validation(
+            "a scoped YAxUnit run requires a 1C:Enterprise client".to_owned(),
+        ));
+    }
+    super::super::launch_app::refuse_a_second_debugger(config, launch)
+}
+
+/// The scoped test client must get the same address and runner payload selected by the runner.
+pub(super) fn validate_scoped_launch_keys(
+    config: &AppConfig,
+    launch: &LaunchOptions,
+) -> Result<(), AppError> {
+    let conflicting = |key: &String| {
+        [
+            "c",
+            "execute",
+            "out",
+            "f",
+            "s",
+            "ws",
+            "ibconnectionstring",
+            "ibname",
+            "debug",
+            "debuggerurl",
+        ]
+        .iter()
+        .any(|name| launch_key_alias_matches(key, name))
+    };
+    if config.target_kind() != crate::domain::capability::TargetKind::File {
+        return Err(AppError::Validation(
+            "a scoped YAxUnit run requires a file infobase; the runner cannot confirm that a server's build and client addresses identify the same infobase"
+                .to_owned(),
+        ));
+    }
+    if !config.v8_connection().has_single_file_launch_target() {
+        return Err(AppError::Validation(
+            "a scoped YAxUnit run requires one native infobase address in its selected profile"
+                .to_owned(),
+        ));
+    }
+    if launch.raw_args.iter().any(conflicting)
+        || config
+            .tools
+            .enterprise
+            .additional_launch_keys
+            .iter()
+            .any(conflicting)
+    {
+        return Err(AppError::Validation(
+            "a scoped YAxUnit run owns its infobase address, debugger, /C, /Execute and /Out"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 #[allow(
@@ -251,10 +352,6 @@ pub(super) fn build_enterprise_dsl<'a>(
         LaunchClientModeRequest::Thick | LaunchClientModeRequest::Ordinary => UtilityType::V8,
     };
     let location = utilities.locate(utility).map_err(AppError::from)?;
-    tracing::debug!(
-        additional_launch_keys = ?config.tools.enterprise.additional_launch_keys,
-        "resolved enterprise additional launch keys"
-    );
     let additional_launch_keys = effective_enterprise_launch_keys(config, prepared_run, launch);
     Ok(EnterpriseDsl::new(
         location.path,

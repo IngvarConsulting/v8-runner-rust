@@ -24,6 +24,7 @@ pub const TEST_ERROR_CODE_TEST_FAILURES: &str = "test_failures";
 pub const TEST_ERROR_CODE_JUNIT_NOT_PRODUCED: &str = "junit_not_produced";
 pub const TEST_ERROR_CODE_JUNIT_EMPTY: &str = "junit_empty";
 pub const TEST_ERROR_CODE_JUNIT_MALFORMED: &str = "junit_malformed";
+pub const TEST_ERROR_CODE_NO_TESTS_SELECTED: &str = "no_tests_selected";
 pub const TEST_RUNNER_ID: &str = "yaxunit";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -31,6 +32,8 @@ pub const TEST_RUNNER_ID: &str = "yaxunit";
 pub enum TestTarget {
     All,
     Module { name: String },
+    Procedure { module: String, name: String },
+    Rerun { tests: Vec<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -59,6 +62,7 @@ pub enum TestErrorKind {
     JunitNotProduced,
     JunitEmpty,
     JunitMalformed,
+    NoTestsSelected,
 }
 
 impl TestErrorKind {
@@ -79,6 +83,7 @@ impl TestErrorKind {
             Self::JunitNotProduced => TEST_ERROR_CODE_JUNIT_NOT_PRODUCED,
             Self::JunitEmpty => TEST_ERROR_CODE_JUNIT_EMPTY,
             Self::JunitMalformed => TEST_ERROR_CODE_JUNIT_MALFORMED,
+            Self::NoTestsSelected => TEST_ERROR_CODE_NO_TESTS_SELECTED,
         }
     }
 
@@ -99,6 +104,7 @@ impl TestErrorKind {
             TEST_ERROR_CODE_JUNIT_NOT_PRODUCED => Self::JunitNotProduced,
             TEST_ERROR_CODE_JUNIT_EMPTY => Self::JunitEmpty,
             TEST_ERROR_CODE_JUNIT_MALFORMED => Self::JunitMalformed,
+            TEST_ERROR_CODE_NO_TESTS_SELECTED => Self::NoTestsSelected,
             _ => return None,
         })
     }
@@ -248,8 +254,16 @@ impl From<ExecutionMetrics> for TestSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct TestSuite {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
     pub cases: Vec<TestCase>,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<TestProblem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -261,6 +275,19 @@ pub struct TestCase {
     pub duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack_trace: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<TestProblem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct TestProblem {
+    pub status: TestStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stack_trace: Option<String>,
 }
@@ -303,7 +330,8 @@ pub fn test_execution_status(kind: Option<TestErrorKind>, ok: bool) -> Execution
             | TestErrorKind::EnterpriseStdoutLogIo
             | TestErrorKind::EnterpriseStderrLogIo
             | TestErrorKind::EnterpriseExitedNonZero
-            | TestErrorKind::TestFailures,
+            | TestErrorKind::TestFailures
+            | TestErrorKind::NoTestsSelected,
         )
         | None => ExecutionStatus::Failed,
     }

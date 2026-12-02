@@ -441,11 +441,13 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "configuration".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("configuration"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "client_mcp".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: PathBuf::from("exts/client-mcp"),
