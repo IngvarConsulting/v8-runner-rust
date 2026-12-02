@@ -21,6 +21,16 @@ v8-runner test yaxunit --full module <MODULE_NAME>
 
 Use module-level runs for narrow code changes. Use all tests for confidence before sharing broad changes.
 
+For a named infobase and a test extension with declared source dependencies:
+
+```bash
+v8-runner --infobase <IB> --json-message push --source-set <TEST_SET> --dry-run
+v8-runner --infobase <IB> --json-message test yaxunit --source-set <TEST_SET> procedure <MODULE> <METHOD>
+v8-runner --infobase <IB> --json-message test yaxunit --source-set <TEST_SET> --debug <DBGS_URL> rerun --test <MODULE.METHOD>
+```
+
+Scoped tests prepare the selected dependency chain and require generation and application proof before launching. Supply the current DBGS URL from the caller's debug session when debugging. Run the same command with `all` or `module <MODULE>` to change scope. For a rerun, take the method from the reported case's `class_name` and append the suite's `context` when present. Repeated `--test` values select multiple methods. The full report is available on test failures and errors.
+
 ## Vanessa Automation
 
 Run the configured Vanessa Automation profile:

@@ -725,6 +725,39 @@ mod tests {
     }
 
     #[test]
+    fn scoped_yaxunit_rejects_ambiguous_or_conflicting_profile_addresses() {
+        use super::helpers::validate_scoped_launch_keys;
+
+        let dir = tempdir().expect("tempdir");
+        let mut config = config(dir.path());
+        let launch = LaunchOptions::default();
+        for connection in [
+            "File=chosen;Locale=ru;",
+            r#"/F "chosen base" /N qa /WA-"#,
+            r"Srvr=localhost;Ref=chosen;",
+        ] {
+            config.infobase.connection = connection.into();
+            assert!(
+                validate_scoped_launch_keys(&config, &launch).is_ok(),
+                "{connection}"
+            );
+        }
+        for connection in [
+            "File=chosen;File=other;",
+            "File=chosen;Srvr=localhost;Ref=other;",
+            "/F chosen /F other",
+            "/F chosen /C AlternativeStartupParameter",
+            "/F chosen /DEBUGGERURL=http://127.0.0.1:10100",
+        ] {
+            config.infobase.connection = connection.into();
+            assert!(
+                validate_scoped_launch_keys(&config, &launch).is_err(),
+                "{connection}"
+            );
+        }
+    }
+
+    #[test]
     fn sanitizer_masks_passwords() {
         let dir = tempdir().expect("tempdir");
         let config = config(dir.path());

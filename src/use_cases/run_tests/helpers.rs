@@ -302,6 +302,12 @@ pub(super) fn validate_scoped_launch_keys(
         .iter()
         .any(|name| launch_key_alias_matches(key, name))
     };
+    if !config.v8_connection().has_single_launch_target() {
+        return Err(AppError::Validation(
+            "a scoped YAxUnit run requires one native infobase address in its selected profile"
+                .to_owned(),
+        ));
+    }
     if launch.raw_args.iter().any(conflicting)
         || config
             .tools

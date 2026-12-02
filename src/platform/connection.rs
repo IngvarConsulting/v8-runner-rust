@@ -142,6 +142,49 @@ impl V8Connection {
         })
     }
 
+    /// The client and the preparation step must address the same infobase.
+    pub(crate) fn has_single_launch_target(&self) -> bool {
+        if !self.has_supported_shape() {
+            return false;
+        }
+        if self.raw.starts_with(['/', '-']) {
+            let mut args = self.connection_args.iter();
+            let mut target_seen = false;
+            while let Some(arg) = args.next() {
+                match arg.to_ascii_lowercase().as_str() {
+                    "/f" | "-f" | "/s" | "-s" if !target_seen => {
+                        target_seen = true;
+                        if args.next().is_none() {
+                            return false;
+                        }
+                    }
+                    "/n" | "-n" | "/p" | "-p" => {
+                        if args
+                            .next()
+                            .is_none_or(|value| value.starts_with(['/', '-']))
+                        {
+                            return false;
+                        }
+                    }
+                    "/wa-" | "-wa-" | "/wa+" | "-wa+" => {}
+                    _ => return false,
+                }
+            }
+            return target_seen;
+        }
+
+        let Some(parts) = declared_parameters(&self.raw) else {
+            return false;
+        };
+        let mut target_parts: Vec<_> = parts
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .filter(|key| matches!(*key, "file" | "srvr" | "ref"))
+            .collect();
+        target_parts.sort_unstable();
+        matches!(target_parts.as_slice(), ["file"] | ["ref", "srvr"])
+    }
+
     /// Build CLI arguments for a V8 utility launch.
     pub fn args(&self) -> Vec<String> {
         let mut args = self.connection_args.clone();

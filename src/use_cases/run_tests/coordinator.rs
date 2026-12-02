@@ -206,6 +206,26 @@ pub(super) fn run_tests(
                 build_started.elapsed().as_millis() as u64,
                 build_summary(&build_result),
             ));
+            if extension.is_some() {
+                steps.extend(build_result.steps.into_iter().filter_map(|step| {
+                    let status = if step.applied {
+                        crate::domain::execution::ExecutionStepStatus::Succeeded
+                    } else if step.mode == crate::domain::build::BuildMode::Skipped {
+                        crate::domain::execution::ExecutionStepStatus::Skipped
+                    } else {
+                        return None;
+                    };
+                    Some(
+                        StepResult::new(
+                            "prepare_source_set",
+                            ExecutionStepKind::PlatformCommand,
+                            status,
+                            step.duration_ms,
+                        )
+                        .with_target(step.source_set),
+                    )
+                }));
+            }
         }
         TestBuildPolicy::Skip => {
             steps.push(skipped_step(

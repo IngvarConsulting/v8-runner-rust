@@ -9,6 +9,9 @@ check:
   - src/use_cases/source_inventory.rs::dependency_aware_push_refuses_duplicate_platform_extension_names_in_the_load_plan
   - tests/cli_build.rs::scoped_push_preview_includes_the_declared_base_before_its_extension
   - tests/cli_build.rs::push_refuses_to_defer_application_of_a_dependency_plan
+  - src/use_cases/build_project/coordinator.rs::test_preparation_applies_only_a_matching_generation_and_requires_its_new_record
+  - tests/cli_test.rs::scoped_yaxunit_never_launches_without_confirmed_dependency_state
+  - src/use_cases/run_tests.rs::scoped_yaxunit_rejects_ambiguous_or_conflicting_profile_addresses
 ---
 
 # Отправка учитывает зависимости набора
