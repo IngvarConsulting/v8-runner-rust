@@ -81,7 +81,7 @@
 <p>отправляет исходники и прогоняет тесты клиентом <span class="ref">(<a href="platform.html#t83">83</a>, <a href="platform.html#t84">84</a>)</span>; <code>--no-push</code> — только прогон</p>
 <p>В примере <code>--no-push</code> отключает отправку исходников: тесты выполняются на уже подготовленной базе. Без этого ключа подготовка зависит от формата исходников — как у <a href="cli-push.html#push-source-format">push</a>.</p>
 <h3 id="yaxunit-source-set">YaXUnit для выбранного набора</h3>
-<p>Укажите именованную ИБ и набор тестового расширения. Через <code>dependsOn</code> набор включает основную конфигурацию и YaXUnit. План показывает порядок подготовки. Клиент запускается после применения или подтверждения актуальности каждого набора.</p>
+<p>Укажите именованную файловую ИБ и набор тестового расширения. Через <code>dependsOn</code> набор включает основную конфигурацию и YaXUnit. План показывает порядок подготовки. Клиент запускается после применения или подтверждения актуальности каждого набора.</p>
 <pre><code>v8-runner --infobase dev push --source-set Tests --dry-run
 v8-runner --infobase dev --json-message test yaxunit --source-set Tests all
 v8-runner --infobase dev --json-message test yaxunit --source-set Tests module ПроверкаСтрок

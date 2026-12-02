@@ -302,7 +302,13 @@ pub(super) fn validate_scoped_launch_keys(
         .iter()
         .any(|name| launch_key_alias_matches(key, name))
     };
-    if !config.v8_connection().has_single_launch_target() {
+    if config.target_kind() != crate::domain::capability::TargetKind::File {
+        return Err(AppError::Validation(
+            "a scoped YAxUnit run requires a file infobase; the runner cannot confirm that a server's build and client addresses identify the same infobase"
+                .to_owned(),
+        ));
+    }
+    if !config.v8_connection().has_single_file_launch_target() {
         return Err(AppError::Validation(
             "a scoped YAxUnit run requires one native infobase address in its selected profile"
                 .to_owned(),

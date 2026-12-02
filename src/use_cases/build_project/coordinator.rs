@@ -1297,6 +1297,9 @@ pub(super) fn run_build_edt(
         let edt_stage_skipped = matches!(&edt_stage, StepPlan::Skip { .. });
 
         match edt_stage {
+            // A skipped export says nothing about the generated files in the infobase.
+            // Scoped testing reports the later load or confirmation step for this set.
+            StepPlan::Skip { .. } if purpose == BuildPurpose::TestPreparation && !args.dry_run => {}
             StepPlan::Skip { message, ok } => {
                 push_build_step(
                     &mut steps,

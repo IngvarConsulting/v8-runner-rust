@@ -119,11 +119,11 @@ fn run_test_preparation(
     let mut result = execute_build(context, config, args, BuildPurpose::TestPreparation)?;
     if !args.dry_run {
         for set in ordered {
-            let confirmed = result.steps.iter().any(|step| {
-                step.source_set == set.name
-                    && step.ok
-                    && (step.applied || step.mode == BuildMode::Skipped)
-            });
+            let confirmed = result
+                .steps
+                .iter()
+                .rfind(|step| step.source_set == set.name)
+                .is_some_and(|step| step.ok && (step.applied || step.mode == BuildMode::Skipped));
             if !confirmed {
                 result.ok = false;
                 return Err(BuildExecutionFailure::with_payload(

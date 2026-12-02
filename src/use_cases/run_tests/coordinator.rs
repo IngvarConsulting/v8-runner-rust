@@ -23,27 +23,9 @@ fn selected_test_extension(
     }
     super::helpers::validate_prepared_debug(config, &args.execution.launch, client_mode)?;
     super::helpers::validate_scoped_launch_keys(config, &args.execution.launch)?;
-    let inventory = SourceSetInventory::new(config);
-    let (set, platform_name) =
-        inventory.configuration_package(name, crate::use_cases::context::CommandName::Test)?;
-    let platform_name = platform_name
-        .ok_or_else(|| invalid(format!("test source-set '{name}' must be an EXTENSION")))?;
-    let extension_name = crate::use_cases::extension_identity::source_extension_name(
-        config.format,
-        &set.root_in(&config.base_path),
-    )?
-    .ok_or_else(|| {
-        invalid(format!(
-            "test source-set '{name}' has no native extension name in its source descriptor"
-        ))
-    })?;
-    let key = crate::use_cases::extension_identity::extension_name_key;
-    if key(&extension_name) != key(platform_name) {
-        return Err(invalid(format!(
-            "test source-set '{name}' addresses '{platform_name}' but its descriptor names '{extension_name}'"
-        )));
-    }
-    Ok(Some(extension_name))
+    SourceSetInventory::new(config)
+        .test_extension_name(name)
+        .map(Some)
 }
 
 pub(super) fn run_tests(

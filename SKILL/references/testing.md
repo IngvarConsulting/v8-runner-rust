@@ -21,7 +21,7 @@ v8-runner test yaxunit --full module <MODULE_NAME>
 
 Use module-level runs for narrow code changes. Use all tests for confidence before sharing broad changes.
 
-For a named infobase and a test extension with declared source dependencies:
+For a named file infobase and a test extension with declared source dependencies:
 
 ```bash
 v8-runner --infobase <IB> --json-message push --source-set <TEST_SET> --dry-run
