@@ -699,6 +699,7 @@ const NORMATIVE_NUMERALS: &[(&str, &str)] = &[
     ),
     ("wire/infobase-restore-data.md", "двумя"),
     ("wire/launch-data.md", "двух,два,оба"),
+    ("wire/progress-events.md", "обе,сто"),
     ("wire/pull-data.md", "двадцати"),
     ("wire/upload-data.md", "тремя"),
 ];
