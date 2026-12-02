@@ -179,7 +179,7 @@ impl V8Connection {
         let mut target_parts = parts
             .iter()
             .map(|(key, _)| key.as_str())
-            .filter(|key| matches!(*key, "file" | "srvr" | "ref"));
+            .filter(|key| matches!(*key, "file" | "srvr" | "ref" | "ws"));
         target_parts.next() == Some("file") && target_parts.next().is_none()
     }
 
