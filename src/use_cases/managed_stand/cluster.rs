@@ -2504,6 +2504,7 @@ pub(super) mod tests {
             self.processes.borrow().contains_key(&pid)
         }
         /// Вызовы исполнителя, где встречается это слово.
+        #[cfg(any(windows, target_os = "linux"))]
         pub(crate) fn ran_with(&self, word: &str) -> Vec<Vec<String>> {
             self.ran
                 .borrow()
