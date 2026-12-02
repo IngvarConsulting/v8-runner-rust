@@ -36,11 +36,11 @@ use crate::support::error::AppError;
 use crate::use_cases::agent_session::{
     argument, critical_failure, run_critical_typed, AgentHandle,
 };
-use crate::use_cases::build_progress::{log_timeline_stage, TimelineStageStatus};
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::dump_config::helpers::build_ibcmd_dsl;
 use crate::use_cases::ibcmd_diagnostics::ensure_succeeded;
 use crate::use_cases::interruption::{self, Deferrals};
+use crate::use_cases::progress::StageAttempts;
 
 /// Чем применяется: процесс платформы или команда в открытой сессии агента. Процессы
 /// владелец строит сам — с классом прерывания критической фазы.
@@ -158,6 +158,7 @@ fn apply_with(
     );
     let gate = context.sessions();
     let force = sessions::force_message(gate.policy(), config);
+    let attempts = StageAttempts::new();
     let refused = match run(
         context,
         config,
@@ -165,6 +166,7 @@ fn apply_with(
         subject,
         deferrals,
         SessionTerminate::Keep,
+        &attempts,
     ) {
         Ok(()) => {
             if matches!(gate.policy(), SessionsPolicy::Force { .. }) {
@@ -213,6 +215,7 @@ fn apply_with(
         subject,
         deferrals,
         SessionTerminate::Force { message: &message },
+        &attempts,
     );
     let result = match result {
         Err(refused) if refused.error.file_access_was_refused() => {
@@ -243,6 +246,7 @@ fn apply_with(
                 subject,
                 deferrals,
                 SessionTerminate::Keep,
+                &attempts,
             )
             .map_err(|refused| refused.error);
         }
@@ -331,6 +335,7 @@ fn run(
     subject: &Subject<'_>,
     deferrals: &mut Deferrals,
     sessions: SessionTerminate<'_>,
+    attempts: &StageAttempts,
 ) -> Result<(), Refused> {
     let executor = match applier {
         Applier::Designer { .. } => "Конфигуратор",
@@ -344,11 +349,11 @@ fn run(
         SubjectKind::SourceSet => format!("[{executor}] Применение изменений"),
     };
     // Каждое повторное применение начинает свою нативную шкалу.
-    log_timeline_stage(
-        subject.timeline,
+    attempts.log(
         ProgressPhase::UpdateDb,
+        subject.timeline,
+        &format!("{}:", subject.timeline),
         &detail,
-        TimelineStageStatus::Running,
     );
     match applier {
         Applier::Designer {

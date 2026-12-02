@@ -5,6 +5,7 @@
 //! этого модуля: событие из потока сигнала не врежется в середину конверта, а после конверта
 //! ничего не пишется. Без ключа поток закрыт, и stdout прежний.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -47,6 +48,10 @@ enum Event<'a> {
         /// Сколько шагов известно сейчас: не меньше `step_index` и может расти.
         #[schemars(range(min = 1))]
         step_count: u32,
+        /// Индекс непосредственно предыдущей попытки того же шага.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32", range(min = 1))]
+        retry_of_step_index: Option<u32>,
     },
     /// Промежуточное сообщение агента Конфигуратора.
     Agent {
@@ -86,6 +91,7 @@ struct Stream {
     command: Option<String>,
     step_index: u32,
     phase: Option<ProgressPhase>,
+    last_attempt: BTreeMap<u64, u32>,
     cancelled: bool,
     /// Конверт напечатан: больше ничего не пишется.
     closed: bool,
@@ -95,6 +101,7 @@ static STREAM: Mutex<Stream> = Mutex::new(Stream {
     command: None,
     step_index: 0,
     phase: None,
+    last_attempt: BTreeMap::new(),
     cancelled: false,
     closed: false,
 });
@@ -119,9 +126,9 @@ pub fn is_open() -> bool {
 }
 
 /// Шаг команды.
-pub fn step(phase: ProgressPhase, set: Option<&str>) {
+pub fn step(phase: ProgressPhase, set: Option<&str>, attempt_group: Option<u64>) {
     let mut stream = stream();
-    if let Some(line) = stream.step(phase, set) {
+    if let Some(line) = stream.step(phase, set, attempt_group) {
         write_line(&line);
     }
 }
@@ -160,14 +167,24 @@ impl Stream {
         self.command.as_deref()
     }
 
-    fn step(&mut self, phase: ProgressPhase, set: Option<&str>) -> Option<String> {
+    fn step(
+        &mut self,
+        phase: ProgressPhase,
+        set: Option<&str>,
+        attempt_group: Option<u64>,
+    ) -> Option<String> {
+        self.writable()?;
         let index = self.step_index.saturating_add(1);
+        let retry_of_step_index = attempt_group
+            .and_then(|group| self.last_attempt.insert(group, index))
+            .filter(|previous| *previous < index);
         let line = render(Event::Step {
             head: Head::now(self.writable()?),
             phase,
             set,
             step_index: index,
             step_count: index,
+            retry_of_step_index,
         });
         self.step_index = index;
         self.phase = Some(phase);
@@ -311,14 +328,20 @@ mod tests {
     #[test]
     fn a_stream_counts_its_steps_cancels_once_and_falls_silent_after_the_envelope() {
         let mut stream = Stream::default();
-        assert!(stream.step(ProgressPhase::Dump, None).is_none(), "not open");
+        assert!(
+            stream.step(ProgressPhase::Dump, None, None).is_none(),
+            "not open"
+        );
         assert!(!stream.finish(), "not open");
         stream.command = Some("pull".to_owned());
         let indices: Vec<(u64, u64)> = (0..3)
             .map(|_| {
-                let line: serde_json::Value =
-                    serde_json::from_str(&stream.step(ProgressPhase::Load, Some("main")).unwrap())
-                        .unwrap();
+                let line: serde_json::Value = serde_json::from_str(
+                    &stream
+                        .step(ProgressPhase::Load, Some("main"), None)
+                        .unwrap(),
+                )
+                .unwrap();
                 (
                     line["step_index"].as_u64().unwrap(),
                     line["step_count"].as_u64().unwrap(),
@@ -336,8 +359,39 @@ mod tests {
         );
         assert!(stream.finish(), "the envelope is printed");
         assert!(!stream.finish(), "a second envelope is not");
-        assert!(stream.step(ProgressPhase::Load, None).is_none());
+        assert!(stream.step(ProgressPhase::Load, None, None).is_none());
         assert!(stream.agent(AgentProgressKind::Log, "late", None).is_none());
+    }
+
+    #[test]
+    fn a_retry_links_to_the_preceding_attempt_of_its_own_operation() {
+        let mut stream = Stream {
+            command: Some("push".to_owned()),
+            ..Stream::default()
+        };
+        let steps: Vec<serde_json::Value> = [Some(1), None, Some(2), Some(1), Some(1)]
+            .into_iter()
+            .map(|group| {
+                let line = stream
+                    .step(ProgressPhase::UpdateDb, Some("main"), group)
+                    .unwrap();
+                serde_json::from_str(&line).unwrap()
+            })
+            .collect();
+        for first in &steps[..3] {
+            assert!(first.get("retry_of_step_index").is_none(), "{first}");
+        }
+        assert_eq!(steps[3]["retry_of_step_index"], 1);
+        assert_eq!(steps[4]["retry_of_step_index"], 4);
+        let line = stream
+            .agent(
+                AgentProgressKind::Progress,
+                "apply",
+                Some((ProgressPhase::UpdateDb, 12.5)),
+            )
+            .unwrap();
+        let progress: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(progress["step_index"], 5);
     }
 
     #[test]
@@ -367,6 +421,7 @@ mod tests {
                 set: Some("main"),
                 step_index: 1,
                 step_count: 1,
+                retry_of_step_index: None,
             }),
             event(Event::Step {
                 head: head(),
@@ -374,6 +429,7 @@ mod tests {
                 set: None,
                 step_index: 2,
                 step_count: 2,
+                retry_of_step_index: None,
             }),
             event(Event::Agent {
                 head: head(),
@@ -406,6 +462,17 @@ mod tests {
         let mut phase = events[0].clone();
         phase["phase"] = serde_json::json!("other");
         assert!(!validator.is_valid(&phase), "unknown phase: {phase}");
+        let mut retry = events[1].clone();
+        retry["retry_of_step_index"] = serde_json::json!(1);
+        assert!(validator.is_valid(&retry), "{retry}");
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(0),
+            serde_json::json!("1"),
+        ] {
+            retry["retry_of_step_index"] = invalid;
+            assert!(!validator.is_valid(&retry), "{retry}");
+        }
         let mut missing_index = events[3].clone();
         missing_index.as_object_mut().unwrap().remove("step_index");
         assert!(!validator.is_valid(&missing_index), "{missing_index}");

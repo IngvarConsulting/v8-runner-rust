@@ -166,7 +166,11 @@ impl<S: Subscriber> tracing_subscriber::Layer<S> for ProgressEventsLayer {
         ) {
             crate::output::events::agent(kind, text, phase.zip(fields.agent_percent));
         } else if let (Some("running"), Some(phase)) = (fields.timeline_status.as_deref(), phase) {
-            crate::output::events::step(phase, fields.progress_set.as_deref());
+            crate::output::events::step(
+                phase,
+                fields.progress_set.as_deref(),
+                fields.progress_attempt_group,
+            );
         }
     }
 }
@@ -276,6 +280,7 @@ struct EventFieldVisitor {
     timeline_detail: Option<String>,
     progress_phase: Option<String>,
     progress_set: Option<String>,
+    progress_attempt_group: Option<u64>,
     agent_type: Option<String>,
     agent_text: Option<String>,
     agent_percent: Option<f64>,
@@ -512,6 +517,14 @@ fn bracketed_prefix(value: &str) -> Option<(&str, &str)> {
 }
 
 impl tracing::field::Visit for EventFieldVisitor {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "progress_attempt_group" {
+            self.progress_attempt_group = Some(value);
+        } else {
+            self.record_debug(field, &value);
+        }
+    }
+
     fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
         if field.name() == "agent_percent" {
             self.agent_percent = Some(value);

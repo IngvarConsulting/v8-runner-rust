@@ -4,6 +4,8 @@
 //! `v8_runner::live_progress`, а журнал рисует его строкой живой ленты в тексте и событием
 //! потока `--events -` при ответе JSON (`INV.USE-CASES.A-LONG-AGENT-COMMAND-SHOWS-ITS-PROGRESS`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use tracing::info;
 
 use crate::domain::progress::{AgentProgressKind, ProgressPhase};
@@ -30,13 +32,38 @@ impl LiveStageStatus {
 /// Callers must pass fixed, sanitized vocabulary only: no rendered commands, raw
 /// arguments, stdout/stderr, environment values, connection strings, or secrets.
 pub(crate) fn log_live_stage(phase: ProgressPhase, set: Option<&str>, label: &str, detail: &str) {
+    log_stage(phase, set, label, detail, None);
+}
+
+/// Одна операция, которую сценарий может запустить повторно. Номера её шагов назначает поток.
+pub(crate) struct StageAttempts(u64);
+
+impl StageAttempts {
+    pub(crate) fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(crate) fn log(&self, phase: ProgressPhase, set: &str, label: &str, detail: &str) {
+        log_stage(phase, Some(set), label, detail, Some(self.0));
+    }
+}
+
+fn log_stage(
+    phase: ProgressPhase,
+    set: Option<&str>,
+    label: &str,
+    detail: &str,
+    attempt_group: Option<u64>,
+) {
     info!(
         target: "v8_runner::live_progress",
         timeline_status = "running",
         timeline_label = label,
         timeline_detail = detail,
         progress_phase = phase.as_str(),
-        progress_set = set
+        progress_set = set,
+        progress_attempt_group = attempt_group
     );
 }
 

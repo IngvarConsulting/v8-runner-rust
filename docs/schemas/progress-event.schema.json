@@ -149,6 +149,12 @@
         "phase": {
           "$ref": "#/$defs/ProgressPhase"
         },
+        "retry_of_step_index": {
+          "description": "Индекс непосредственно предыдущей попытки того же шага.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "set": {
           "description": "Набор исходников шага; `null`, если шаг не о наборе.",
           "type": [
