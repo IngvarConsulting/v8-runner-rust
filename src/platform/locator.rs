@@ -1812,22 +1812,17 @@ fn infer_version(utility: UtilityType, path: &Path) -> Option<UtilityVersion> {
 }
 
 fn is_valid_executable(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
         std::fs::metadata(path)
-            .map(|meta| meta.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     }
 
     #[cfg(not(unix))]
     {
-        true
+        path.is_file()
     }
 }
 
