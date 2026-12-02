@@ -1,0 +1,13 @@
+name: Set up project Rust toolchain
+description: Install the repository toolchain in an isolated rustup home
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo "CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}" >> "$GITHUB_ENV"
+        echo "RUSTUP_HOME=${RUNNER_TEMP}/v8-runner-rustup" >> "$GITHUB_ENV"
+    - shell: bash
+      run: |
+        rustup toolchain install
+        rustc -Vv
