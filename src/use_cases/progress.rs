@@ -53,22 +53,49 @@ pub(crate) fn log_live_stage_status(label: &str, status: LiveStageStatus, detail
 /// Промежуточные сообщения одного массива ответа агента — ход команды. Текст проходит маску
 /// известных учётных данных (`secrets`) и словаря секретов прозы
 /// (`crate::platform::secrets::mask_text`).
-pub(crate) fn log_agent_messages(batch: &[AgentMessage], secrets: &[&str]) {
+/// Команды, чьи числовые сообщения могут быть привязаны к шагу текущего вызова.
+/// Служебные команды сессии и чтение одной описи не являются работой этого шага.
+pub(crate) fn agent_command_phase(command: &str) -> Option<ProgressPhase> {
+    let mut words = command.split_ascii_whitespace();
+    match (words.next(), words.next()) {
+        (Some("config"), Some("dump-config-to-files"))
+            if !words.any(|word| word == "--config-dump-info-only") =>
+        {
+            Some(ProgressPhase::Dump)
+        }
+        (Some("config"), Some("load-config-from-files")) => Some(ProgressPhase::Load),
+        (Some("config"), Some("update-db-cfg")) => Some(ProgressPhase::UpdateDb),
+        (Some("config"), Some("dump-cfg")) => Some(ProgressPhase::Package),
+        _ => None,
+    }
+}
+
+pub(crate) fn log_agent_messages(
+    batch: &[AgentMessage],
+    secrets: &[&str],
+    phase: Option<ProgressPhase>,
+) {
     for message in batch {
         let Some(kind) = progress_kind(message.kind) else {
             continue;
         };
-        let Some(text) = message_text(message) else {
+        let percent = phase
+            .filter(|_| kind == AgentProgressKind::Progress)
+            .and_then(|_| message.body.as_ref()?.get("percent")?.as_f64())
+            .filter(|value| (0.0..=100.0).contains(value));
+        let text = message_text(message)
+            .map(|text| without_control_chars(&crate::platform::secrets::mask_text(&text, secrets)))
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| percent.map(|percent| format!("{percent}%")));
+        let Some(text) = text else {
             continue;
         };
-        let text = without_control_chars(&crate::platform::secrets::mask_text(&text, secrets));
-        if text.trim().is_empty() {
-            continue;
-        }
         info!(
             target: "v8_runner::live_progress",
             agent_type = kind.as_str(),
-            agent_text = text.as_str()
+            agent_text = text.as_str(),
+            agent_percent = percent,
+            progress_phase = phase.map(ProgressPhase::as_str)
         );
     }
 }

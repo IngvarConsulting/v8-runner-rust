@@ -972,6 +972,11 @@ fn gate_commands_carry_target_side_relative_paths() {
     );
     assert_eq!(
         lines.get(1).map(String::as_str),
+        Some("options set --notify-progress=yes"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.get(2).map(String::as_str),
         Some("common connect-ib"),
         "{lines:?}"
     );

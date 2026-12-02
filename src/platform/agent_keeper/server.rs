@@ -728,15 +728,16 @@ fn run_command(
         });
     };
     // Первая некритическая команда на подключении, оставшемся от прежней сессии, проверяет, живо
-    // ли оно: подключение могло устареть (сеанс завершили, сервер перезапустили). Её ответ из
-    // одного массива придерживается, пока не ясен исход (#644).
+    // ли оно: подключение могло устареть (сеанс завершили, сервер перезапустили). Первый
+    // финальный массив придерживается для проверки отказа #644. Промежуточный кадр
+    // уходит сразу: после него команду уже нельзя повторять.
     let heal = first_on_kept && !critical;
     let mut held: Option<Vec<AgentMessage>> = None;
     let mut forwarded = false;
     let mut result = agent
         .session()
         .run_streaming(&command, &policy, &mut |batch| {
-            if heal && !forwarded && held.is_none() {
+            if heal && !forwarded && held.is_none() && batch.iter().any(AgentMessage::is_terminal) {
                 held = Some(batch.to_vec());
                 return;
             }

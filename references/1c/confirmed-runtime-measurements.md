@@ -7714,3 +7714,35 @@ DACL, содержимое файла и доступ текущей учётн�
 С внутренними удвоенными кавычками Конфигуратор создал DT и завершился с
 кодом 0. Тонкий клиент оставался запущенным, а эксклюзивное открытие
 `1Cv8.1CD` вернуло `ERROR_SHARING_VIOLATION` до завершения клиента.
+
+## Числовой ход команды агента на Windows
+
+02.12.2026, 1С 8.5.4.2028. Отдельная файловая копия синтетической конфигурации
+с 1800 общими модулями. Агент Конфигуратора слушал loopback с отдельным ключом,
+SSH-клиент сверял ключ и открывал shell без PTY.
+
+```text
+options set --show-prompt=no --output-format=json
+common connect-ib
+options set --notify-progress=yes
+config load-config-from-files --dir=prepared
+config update-db-cfg --dynamic-disable
+config dump-config-to-files --dir=native-progress
+options set --notify-progress-interval=0.1
+config dump-config-to-files --dir=native-short
+config dump-cfg --file=native.cf
+```
+
+Опцию агент принял. На применении он прислал два промежуточных массива до
+итогового `success`. Через 0,672 с пришёл кадр с `body.percent: 0`, через 1,000 с
+кадр с `body.percent: 100`, а итог пришёл через 1,109 с.
+
+```json
+[{"type":"progress","body":{"message":"Обработка структуры базы данных...","percent":0}}]
+[{"type":"progress","body":{"message":"Построение индекса справки...","percent":100}}]
+```
+
+Полная загрузка заняла 4,375 с, обе выгрузки XML по 1,016 с, выгрузка CF
+0,453 с. Все вернули `success` без числовых кадров, включая XML с интервалом
+0,1 с. Наличие числовых уведомлений зависит от фактического ответа команды.
+SHA-256 исходной ИБ до и после совпал. Агент завершился штатно.

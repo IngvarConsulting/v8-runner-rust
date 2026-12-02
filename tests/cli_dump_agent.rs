@@ -406,7 +406,7 @@ fn managed_agent_dumps_through_the_built_in_ssh_client_and_reads_the_result_from
         "the managed agent must live under workPath: {base_dir}"
     );
 
-    // Порядок команд: JSON-режим, подключение к базе, поколение, выгрузка, завершение.
+    // Порядок: JSON, уведомления, подключение к базе, поколение, выгрузка, завершение.
     let lines = commands(&harness);
     assert_eq!(
         lines.first().map(String::as_str),
@@ -415,17 +415,22 @@ fn managed_agent_dumps_through_the_built_in_ssh_client_and_reads_the_result_from
     );
     assert_eq!(
         lines.get(1).map(String::as_str),
-        Some("common connect-ib"),
+        Some("options set --notify-progress=yes"),
         "{lines:?}"
     );
     assert_eq!(
         lines.get(2).map(String::as_str),
+        Some("common connect-ib"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.get(3).map(String::as_str),
         Some("config generation-id"),
         "{lines:?}"
     );
     assert!(
         lines
-            .get(3)
+            .get(4)
             .is_some_and(|line| line.starts_with("config dump-config-to-files --dir=dump/")),
         "{lines:?}"
     );

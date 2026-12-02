@@ -143,10 +143,9 @@ fn apply_with(
         } else {
             server_sessions
         };
-    let (verb, executor) = match &applier {
-        Applier::Designer { .. } => ("update_db_cfg", "Конфигуратор"),
-        Applier::Ibcmd { .. } => ("ibcmd apply", "ibcmd"),
-        Applier::Agent { .. } => ("update_db_cfg", "агент"),
+    let verb = match &applier {
+        Applier::Ibcmd { .. } => "ibcmd apply",
+        Applier::Designer { .. } | Applier::Agent { .. } => "update_db_cfg",
     };
     let safe_point = format!("{verb} for {} '{}'", subject.kind.as_str(), subject.name);
     if let Some(error) = interruption::interruption_before_safe_point(context, safe_point.clone()) {
@@ -156,18 +155,6 @@ fn apply_with(
         subject = subject.name,
         tool = applier.tool().as_str(),
         "applying the main configuration to the database configuration"
-    );
-    let detail = match subject.kind {
-        SubjectKind::ToolExtension => {
-            format!("[{executor}] Применение расширения {}", subject.name)
-        }
-        SubjectKind::SourceSet => format!("[{executor}] Применение изменений"),
-    };
-    log_timeline_stage(
-        subject.timeline,
-        ProgressPhase::UpdateDb,
-        &detail,
-        TimelineStageStatus::Running,
     );
     let gate = context.sessions();
     let force = sessions::force_message(gate.policy(), config);
@@ -345,6 +332,24 @@ fn run(
     deferrals: &mut Deferrals,
     sessions: SessionTerminate<'_>,
 ) -> Result<(), Refused> {
+    let executor = match applier {
+        Applier::Designer { .. } => "Конфигуратор",
+        Applier::Ibcmd { .. } => "ibcmd",
+        Applier::Agent { .. } => "агент",
+    };
+    let detail = match subject.kind {
+        SubjectKind::ToolExtension => {
+            format!("[{executor}] Применение расширения {}", subject.name)
+        }
+        SubjectKind::SourceSet => format!("[{executor}] Применение изменений"),
+    };
+    // Каждое повторное применение начинает свою нативную шкалу.
+    log_timeline_stage(
+        subject.timeline,
+        ProgressPhase::UpdateDb,
+        &detail,
+        TimelineStageStatus::Running,
+    );
     match applier {
         Applier::Designer {
             binary,

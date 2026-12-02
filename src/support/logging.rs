@@ -153,6 +153,10 @@ impl<S: Subscriber> tracing_subscriber::Layer<S> for ProgressEventsLayer {
         }
         let mut fields = EventFieldVisitor::default();
         event.record(&mut fields);
+        let phase = fields
+            .progress_phase
+            .as_deref()
+            .and_then(ProgressPhase::parse);
         if let (Some(kind), Some(text)) = (
             fields
                 .agent_type
@@ -160,14 +164,8 @@ impl<S: Subscriber> tracing_subscriber::Layer<S> for ProgressEventsLayer {
                 .and_then(AgentProgressKind::parse),
             fields.agent_text.as_deref(),
         ) {
-            crate::output::events::agent(kind, text);
-        } else if let (Some("running"), Some(phase)) = (
-            fields.timeline_status.as_deref(),
-            fields
-                .progress_phase
-                .as_deref()
-                .and_then(ProgressPhase::parse),
-        ) {
+            crate::output::events::agent(kind, text, phase.zip(fields.agent_percent));
+        } else if let (Some("running"), Some(phase)) = (fields.timeline_status.as_deref(), phase) {
             crate::output::events::step(phase, fields.progress_set.as_deref());
         }
     }
@@ -280,6 +278,7 @@ struct EventFieldVisitor {
     progress_set: Option<String>,
     agent_type: Option<String>,
     agent_text: Option<String>,
+    agent_percent: Option<f64>,
 }
 
 impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ActionLogMakeWriter {
@@ -513,6 +512,14 @@ fn bracketed_prefix(value: &str) -> Option<(&str, &str)> {
 }
 
 impl tracing::field::Visit for EventFieldVisitor {
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        if field.name() == "agent_percent" {
+            self.agent_percent = Some(value);
+        } else {
+            self.record_debug(field, &value);
+        }
+    }
+
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         if field.name() == "message" {
             self.message = Some(value.to_owned());

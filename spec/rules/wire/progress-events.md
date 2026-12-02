@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.PROGRESS-EVENTS
-version: 1
+version: 2
 artifact: docs/schemas/progress-event.schema.json
 check:
   - src/output/events.rs::generated_progress_event_schema_is_current
@@ -37,7 +37,11 @@ check:
   `step_index`, и может расти.
 - `agent` — промежуточное сообщение агента Конфигуратора: `agent_type` — `progress`, `log`
   или `loading_issue`, `text` — его текст с маской учётных данных
-  (`INV.USE-CASES.A-LONG-AGENT-COMMAND-SHOWS-ITS-PROGRESS`).
+  (`INV.USE-CASES.A-LONG-AGENT-COMMAND-SHOWS-ITS-PROGRESS`). Числовой
+  `percent` от 0 до 100 и `step_index` идут парой только в `progress`, если агент сообщил
+  число в структурированном кадре известной нативной операции, а её фаза совпала с текущим
+  шагом. Ссылка указывает на ранее отданный `step` того же потока. Повтор применения начинает
+  новый шаг. Процент относится только к работе нативной команды и может отсутствовать.
 - `cancel` — первый сигнал отмены, `reason` — `cancelled` или `timed_out`. Пишется
   единожды; строки агента после него ещё приходят, пока команда не ответит. У команды
   командной строки срока нет, и `timed_out` она пока не пишет.
@@ -45,16 +49,20 @@ check:
 Запись в stdout у потока одна и под замком: событие из потока сигнала не врезается в
 конверт.
 
+Версия 1 передавала сообщения агента как текст. Клиент, поддерживающий обе версии, читает
+число только из поля `percent` версии 2. Для шага без числа показывается фаза, а итог
+определяет завершающий конверт. Сто процентов на отдельном шаге не подтверждают успех команды.
+
 ## Пример
 
 ```json
-{"version":1,"event":"step","at":"2026-11-11T15:32:33.131Z","command":"pull","phase":"dump","set":"main","step_index":2,"step_count":2}
+{"version":2,"event":"step","at":"2026-11-11T15:32:33.131Z","command":"pull","phase":"dump","set":"main","step_index":2,"step_count":2}
 ```
 
 ```json
-{"version":1,"event":"agent","at":"2026-11-11T15:32:33.134Z","command":"pull","agent_type":"progress","text":"Выгрузка конфигурации 50%"}
+{"version":2,"event":"agent","at":"2026-11-11T15:32:33.134Z","command":"pull","agent_type":"progress","text":"Выгрузка конфигурации 50%","percent":50,"step_index":2}
 ```
 
 ```json
-{"version":1,"event":"cancel","at":"2026-11-11T15:32:34.002Z","command":"pull","reason":"cancelled"}
+{"version":2,"event":"cancel","at":"2026-11-11T15:32:34.002Z","command":"pull","reason":"cancelled"}
 ```
