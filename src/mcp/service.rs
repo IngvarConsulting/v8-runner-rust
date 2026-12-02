@@ -3020,6 +3020,7 @@ mod tests {
                 name: "Smoke".to_owned(),
                 package: None,
                 class_name: None,
+                context: None,
                 problems: Vec::new(),
                 cases: vec![
                     TestCase {

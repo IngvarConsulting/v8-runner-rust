@@ -340,10 +340,6 @@ pub(super) fn build_enterprise_dsl<'a>(
         LaunchClientModeRequest::Thick | LaunchClientModeRequest::Ordinary => UtilityType::V8,
     };
     let location = utilities.locate(utility).map_err(AppError::from)?;
-    tracing::debug!(
-        additional_launch_keys = ?config.tools.enterprise.additional_launch_keys,
-        "resolved enterprise additional launch keys"
-    );
     let additional_launch_keys = effective_enterprise_launch_keys(config, prepared_run, launch);
     Ok(EnterpriseDsl::new(
         location.path,

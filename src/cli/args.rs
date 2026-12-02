@@ -1498,7 +1498,7 @@ mod tests {
     use super::{
         ArtifactsArgs, Cli, Command, DirectLaunchOptionsArgs, ExtensionsArgs, InfobaseArgs,
         InfobaseCommand, InfobaseCreateArgs, LaunchArgs, LoadArgs, McpCommand, McpServeTransport,
-        SyntaxTarget, TestLaunchOptionsArgs, TestRunner, TestScope,
+        SyntaxTarget, TestArgs, TestLaunchOptionsArgs, TestRunner, TestScope,
     };
     use clap::Parser;
 

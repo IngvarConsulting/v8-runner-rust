@@ -53,13 +53,14 @@ pub(super) fn run_tests(
 ) -> UseCaseResult<TestRunResult> {
     let started = Instant::now();
     let runner_kind = args.execution.profile.kind.clone();
+    let yaxunit = runner_kind == crate::domain::runner::RunnerKind::YaXUnit;
     debug!(
         full = args.full,
         scope = ?args.scope,
         runner = ?runner_kind,
         "starting test run"
     );
-    let mode = if args.full {
+    let mode = if args.full || args.source_set.is_some() {
         TestOutputMode::Full
     } else {
         TestOutputMode::Compact
@@ -474,7 +475,18 @@ pub(super) fn run_tests(
 
     debug!(path = %artifacts.junit_xml.display(), "parsing JUnit report");
     let parse_junit_started = Instant::now();
-    let junit_parse = parse_junit_report(&artifacts);
+    let mut junit_parse = parse_junit_report(&artifacts);
+    if !yaxunit
+        && junit_parse.payload.as_ref().is_some_and(|report| {
+            report.summary.total == 0 && report.suites.iter().all(|suite| suite.problems.is_empty())
+        })
+    {
+        junit_parse.payload = None;
+        junit_parse.errors.push(test_execution_error(
+            TestErrorKind::JunitEmpty,
+            "JUnit report is empty",
+        ));
+    }
     let mut report = match junit_parse.payload {
         Some(report) => {
             steps.push(
@@ -489,11 +501,16 @@ pub(super) fn run_tests(
             report
         }
         None => {
-            let error = junit_parse
+            let mut error = junit_parse
                 .errors
                 .first()
                 .cloned()
                 .expect("junit parse error");
+            error.message = sanitize_text_full(&error.message, config);
+            error.details.extend(junit_parse.diagnostics);
+            for detail in &mut error.details {
+                *detail = sanitize_text_full(detail, config);
+            }
             let kind =
                 TestErrorKind::from_code(&error.code).unwrap_or(TestErrorKind::JunitMalformed);
             let message = error.message.clone();
@@ -505,16 +522,14 @@ pub(super) fn run_tests(
                     message.clone(),
                 )
                 .with_target(artifacts.junit_xml.display().to_string())
-                .with_errors(vec![error
-                    .clone()
-                    .with_details(junit_parse.diagnostics.clone())]),
+                .with_errors(vec![error.clone()]),
             );
             let retained_paths = retain_run_artifacts(config, &artifacts).ok();
             let diagnostics = collect_diagnostics(&platform_result, vec![message.clone()], config);
             let outcome = with_retained_artifacts(
                 ExecutionOutcome::new(test_execution_status(Some(kind.clone()), false))
                     .with_diagnostics(diagnostics)
-                    .with_errors(vec![error.with_details(junit_parse.diagnostics)]),
+                    .with_errors(vec![error]),
                 retained_paths,
             );
             let result = make_test_result(
@@ -539,6 +554,7 @@ pub(super) fn run_tests(
         &mut warnings,
         &mut steps,
     );
+    mask_report(&mut report, config);
 
     let rendered_report = match mode {
         TestOutputMode::Full => report.clone(),
@@ -551,7 +567,7 @@ pub(super) fn run_tests(
     let process_failed = platform_result.process.outcome().is_err();
     let diagnostics = collect_diagnostics(&platform_result, Vec::new(), config);
 
-    let failed = if has_test_failures {
+    let failed = if has_test_failures && (yaxunit || !process_failed) {
         Some((
             TestErrorKind::TestFailures,
             "test run reported failures".to_owned(),
@@ -564,7 +580,7 @@ pub(super) fn run_tests(
                 platform_result.process.exit_code
             ),
         ))
-    } else if report.summary.total == 0 {
+    } else if report.summary.total == 0 && yaxunit {
         Some((
             TestErrorKind::NoTestsSelected,
             "JUnit reported no selected tests".to_owned(),

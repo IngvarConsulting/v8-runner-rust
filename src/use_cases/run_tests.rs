@@ -369,6 +369,40 @@ fn parse_junit_report(artifacts: &RunArtifacts) -> crate::parsers::NormalizedPar
     normalized
 }
 
+fn mask_report(report: &mut TestReport, config: &AppConfig) {
+    use crate::platform::secrets::{mask_known_secrets, mask_text};
+
+    let connection = config.v8_connection();
+    let secrets: Vec<_> = connection
+        .password
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .into_iter()
+        .collect();
+    let mask_identifier = |value: &mut String| *value = mask_known_secrets(value, &secrets);
+    let mask = |value: &mut String| *value = mask_text(value, &secrets);
+    let mask_problem = |problem: &mut crate::domain::test::TestProblem| {
+        problem.message.iter_mut().for_each(mask);
+        problem.kind.iter_mut().for_each(mask);
+        problem.stack_trace.iter_mut().for_each(mask);
+    };
+    for suite in &mut report.suites {
+        mask_identifier(&mut suite.name);
+        suite.package.iter_mut().for_each(mask_identifier);
+        suite.class_name.iter_mut().for_each(mask_identifier);
+        suite.context.iter_mut().for_each(mask_identifier);
+        suite.problems.iter_mut().for_each(mask_problem);
+        for case in &mut suite.cases {
+            mask_identifier(&mut case.name);
+            case.class_name.iter_mut().for_each(mask_identifier);
+            case.failure_message.iter_mut().for_each(mask);
+            case.stack_trace.iter_mut().for_each(mask);
+            case.problems.iter_mut().for_each(mask_problem);
+        }
+    }
+    report.extracted_errors.iter_mut().for_each(mask);
+}
+
 fn compact_report(report: &TestReport) -> TestReport {
     let mut compact = report.clone();
     compact.suites = compact
@@ -942,6 +976,7 @@ mod tests {
                 name: "suite".to_owned(),
                 package: None,
                 class_name: None,
+                context: None,
                 problems: Vec::new(),
                 duration_ms: 10,
                 cases: vec![

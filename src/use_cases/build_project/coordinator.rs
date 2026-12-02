@@ -384,13 +384,15 @@ fn run_build_with(
                     ok,
                     |record| {
                         loader.locate().and_then(|()| {
-                            apply_unapplied(context, &source_context, record, &mut |op| match op {
-                                UnappliedOp::Read => {
-                                    loader.read_generation(context, config, source_set, index)
+                            apply_unapplied(context, &source_context, record, purpose, &mut |op| {
+                                match op {
+                                    UnappliedOp::Read => {
+                                        loader.read_generation(context, config, source_set, index)
+                                    }
+                                    UnappliedOp::Apply(deferrals) => loader
+                                        .apply_only(context, config, source_set, index, deferrals)
+                                        .map(|()| None),
                                 }
-                                UnappliedOp::Apply(deferrals) => loader
-                                    .apply_only(context, config, source_set, index, deferrals)
-                                    .map(|()| None),
                             })
                         })
                     },
@@ -734,7 +736,7 @@ pub(super) fn run_build_ibcmd(
                         )
                         .and_then(|binary| {
                             let runner = utilities.runner_for(UtilityType::Ibcmd);
-                            apply_unapplied(context, &source_context, record, &mut |op| {
+                            apply_unapplied(context, &source_context, record, purpose, &mut |op| {
                                 ibcmd_unapplied_op(context, config, &binary, runner, source_set, op)
                             })
                         })
@@ -1567,8 +1569,12 @@ pub(super) fn run_build_edt(
                             &mut ibcmd_binary,
                         )
                         .and_then(|binary| {
-                            apply_unapplied(context, &designer_context, record, &mut |op| {
-                                match provider {
+                            apply_unapplied(
+                                context,
+                                &designer_context,
+                                record,
+                                purpose,
+                                &mut |op| match provider {
                                     Provider::Ibcmd => ibcmd_unapplied_op(
                                         context,
                                         config,
@@ -1594,8 +1600,8 @@ pub(super) fn run_build_edt(
                                             other,
                                         ))
                                     }
-                                }
-                            })
+                                },
+                            )
                         })
                     },
                 );
@@ -2085,9 +2091,15 @@ fn apply_unapplied(
     context: &ExecutionContext,
     set: &SourceSetContext,
     record: &crate::use_cases::agent_session::GenerationRecord,
+    purpose: BuildPurpose,
     run: &mut dyn FnMut(UnappliedOp<'_>) -> Result<Option<String>, AppError>,
 ) -> Result<UnappliedStep, AppError> {
     if run(UnappliedOp::Read)?.as_deref() != Some(record.token.as_str()) {
+        if purpose == BuildPurpose::TestPreparation {
+            return Ok(UnappliedStep::NotTrusted(
+                "the tracked generation could not be confirmed before apply".to_owned(),
+            ));
+        }
         return Ok(UnappliedStep::NotTrusted(format!(
             "source-set '{}' was loaded without apply earlier, and the infobase moved away from that record, so this push does not apply it; apply it with {}",
             set.name(),
@@ -2098,13 +2110,28 @@ fn apply_unapplied(
         collecting_deferrals(|deferrals| run(UnappliedOp::Apply(deferrals)).map(|_| ())).map_err(
             |error| crate::use_cases::apply::load_kept_unapplied(context, set.name(), error),
         )?;
-    let (_, note) = crate::use_cases::generation_record::carry_record(
+    let (generation, note) = crate::use_cases::generation_record::carry_record(
         crate::use_cases::generation_record::RecordStep::Apply,
         set,
         record,
         run(UnappliedOp::Read),
     )?;
     let cancelled = crate::use_cases::apply::cancellation_after(context, &deferrals, "apply");
+    if purpose == BuildPurpose::TestPreparation {
+        if let Some(error) = crate::use_cases::interruption::pending_interruption_error(
+            context,
+            "test preparation after applying the configuration",
+        ) {
+            return Err(error);
+        }
+        if generation != crate::domain::status::GenerationRecordFate::Recorded {
+            return Err(test_preparation_refused(
+                set.name(),
+                note.as_deref()
+                    .unwrap_or("the applied generation was not recorded"),
+            ));
+        }
+    }
     Ok(UnappliedStep::Applied(
         deferrals.into_iter().chain(note).chain(cancelled).collect(),
     ))
@@ -2133,7 +2160,7 @@ fn skip_or_apply_unapplied(
     ) -> Result<UnappliedStep, AppError>,
 ) -> Result<(), AppError> {
     let requires_confirmation = purpose == BuildPurpose::TestPreparation && !args.dry_run;
-    if requires_confirmation {
+    let unapplied = if requires_confirmation {
         use crate::domain::status::GenerationAfter;
         if !ok {
             return Err(test_preparation_refused(
@@ -2153,19 +2180,33 @@ fn skip_or_apply_unapplied(
             })?;
         if record.applied {
             let started = Instant::now();
-            confirm_current_test_sources(context, config, set, &record)?;
-            push_build_step(
-                steps,
-                name,
-                BuildMode::Skipped,
-                true,
-                format!("{message}; the applied configuration and its generation were confirmed"),
-                started.elapsed().as_millis() as u64,
-            );
-            return Ok(());
+            if confirm_current_test_sources(context, config, set, &record)? {
+                push_build_step(
+                    steps,
+                    name,
+                    BuildMode::Skipped,
+                    true,
+                    format!(
+                        "{message}; the applied configuration and its generation were confirmed"
+                    ),
+                    started.elapsed().as_millis() as u64,
+                );
+                return Ok(());
+            }
+            // A differing save pair does not prove a pending extension update on
+            // all platforms. Only ibcmd can attest that the loaded extension is
+            // still our tracked generation before explicitly applying it.
+            if record.tool != Provider::Ibcmd || tool != Provider::Ibcmd {
+                return Err(test_preparation_refused(
+                    name,
+                    "the configuration saves differ and the selected provider cannot confirm the tracked loaded generation before apply",
+                ));
+            }
+            Some(Unapplied::Ours(record))
+        } else {
+            unapplied_record(context, config, args, set, tool)
         }
-    }
-    let unapplied = if ok {
+    } else if ok {
         unapplied_record(context, config, args, set, tool)
     } else {
         None
@@ -2219,17 +2260,18 @@ fn skip_or_apply_unapplied(
     if let (true, Ok(UnappliedStep::NotTrusted(reason))) = (requires_confirmation, &outcome) {
         return Err(test_preparation_refused(name, reason));
     }
-    settle_unapplied(steps, name, message, outcome, started)
+    settle_unapplied(steps, name, message, outcome, started, record.applied)
 }
 
-/// A skip only proves source contents from change detection. The ledger and
-/// both platform saves must also agree with the currently applied target.
+/// Check the tracked generation around the platform saves. Equal saves
+/// confirm the current applied target, while differing saves require proof
+/// from an explicit apply before launching tests.
 fn confirm_current_test_sources(
     context: &ExecutionContext,
     config: &AppConfig,
     set: &SourceSetContext,
     record: &crate::use_cases::agent_session::GenerationRecord,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     use crate::use_cases::exchange_guard::extension_of;
     use crate::use_cases::generation_reader::{
         designer_log_file, read_unapplied, read_with_record_tool, GenerationProcess,
@@ -2293,13 +2335,8 @@ fn confirm_current_test_sources(
         },
         extension,
     )?;
-    if unapplied {
-        return Err(test_preparation_refused(
-            name,
-            "the loaded and applied configurations differ",
-        ));
-    }
-    confirm_generation(&mut utilities)
+    confirm_generation(&mut utilities)?;
+    Ok(!unapplied)
 }
 
 /// Шаг отправки без изменений после попытки применить непринятое.
@@ -2309,6 +2346,7 @@ fn settle_unapplied(
     message: String,
     applied: Result<UnappliedStep, AppError>,
     started: Instant,
+    previously_applied: bool,
 ) -> Result<(), AppError> {
     match applied? {
         UnappliedStep::NotTrusted(warning) => push_build_step(
@@ -2325,7 +2363,11 @@ fn settle_unapplied(
             BuildMode::Skipped,
             true,
             append_warnings(
-                format!("{message}; applied the configuration loaded earlier without apply"),
+                if previously_applied {
+                    format!("{message}; applied the tracked configuration after its working and database saves differed")
+                } else {
+                    format!("{message}; applied the configuration loaded earlier without apply")
+                },
                 &warnings,
             ),
             started.elapsed().as_millis() as u64,
@@ -2572,6 +2614,70 @@ fn generated_copy_loads(
                         Ok(analyzer::AnalysisOutcome::NoChanges)
                     )
             })
+}
+
+#[cfg(test)]
+mod test_preparation_confirmation_tests {
+    use super::{apply_unapplied, BuildPurpose, UnappliedOp, UnappliedStep};
+    use crate::domain::capability::Provider;
+    use crate::domain::source_set::SourceSetContext;
+    use crate::domain::status::GenerationAfter;
+    use crate::use_cases::agent_session::{GenerationLedger, Recorded};
+    use crate::use_cases::context::{CommandName, ExecutionContext};
+
+    #[test]
+    fn test_preparation_applies_only_a_matching_generation_and_requires_its_new_record() {
+        let dir = tempfile::tempdir().expect("temporary local memory");
+        let set = SourceSetContext::new("YaXUnit", dir.path().join("sources"), "yaxunit")
+            .with_infobase_memory(dir.path(), "origin", "current".to_owned());
+        let ledger = GenerationLedger::of(&set).expect("generation ledger");
+        let context = ExecutionContext::cli(CommandName::Test);
+        let token = "1".repeat(40);
+        let foreign = "2".repeat(40);
+
+        for (before, after, expected_applies) in [
+            (foreign.as_str(), Some(token.as_str()), 0),
+            (token.as_str(), None, 1),
+            (token.as_str(), Some(token.as_str()), 1),
+        ] {
+            ledger
+                .record(Provider::Ibcmd, &token, GenerationAfter::Dump)
+                .expect("track the extension");
+            let Recorded::Ours(record) = ledger.read() else {
+                panic!("missing tracked generation");
+            };
+            let mut applications = 0;
+            let outcome = apply_unapplied(
+                &context,
+                &set,
+                &record,
+                BuildPurpose::TestPreparation,
+                &mut |operation| {
+                    Ok(match operation {
+                        UnappliedOp::Read if applications == 0 => Some(before.to_owned()),
+                        UnappliedOp::Read => after.map(str::to_owned),
+                        UnappliedOp::Apply(_) => {
+                            applications += 1;
+                            None
+                        }
+                    })
+                },
+            );
+
+            assert_eq!(applications, expected_applies);
+            match (expected_applies, after) {
+                (0, _) => assert!(matches!(outcome, Ok(UnappliedStep::NotTrusted(_)))),
+                (_, None) => {
+                    assert!(outcome.is_err());
+                    assert_eq!(ledger.read(), Recorded::Nothing);
+                }
+                (_, Some(_)) => {
+                    assert!(matches!(outcome, Ok(UnappliedStep::Applied(_))));
+                    assert!(matches!(ledger.read(), Recorded::Ours(record) if record.applied));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

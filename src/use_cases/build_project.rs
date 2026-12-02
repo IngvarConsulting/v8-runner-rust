@@ -10,7 +10,7 @@ use crate::change_detection::analyzer::AnalysisOutcome;
 use crate::change_detection::partial_load;
 use crate::config::model::{AppConfig, SourceFormat, SourceSetConfig};
 use crate::domain::build::{BuildMode, BuildResult};
-use crate::domain::capability::{Operation, OperationSize, Provider};
+use crate::domain::capability::{Operation, OperationSize, Provider, ProviderPlan};
 use crate::domain::progress::ProgressPhase;
 use crate::domain::source_set::SourceSetContext;
 use crate::platform::edt::EdtDsl;
@@ -64,7 +64,13 @@ pub fn execute(
     config: &AppConfig,
     args: &BuildArgs,
 ) -> UseCaseResult<BuildResult> {
-    execute_build(context, config, args, BuildPurpose::Push)
+    stamp_dispatch(
+        stamp_session(
+            execute_build(context, config, args, BuildPurpose::Push),
+            context,
+        ),
+        context.work(),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +82,17 @@ enum BuildPurpose {
 /// Prepare only the selected test extension and its declared dependency closure.
 /// The caller owns both the workspace and infobase locks for the outer command.
 pub(crate) fn execute_for_test(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    args: &BuildArgs,
+) -> UseCaseResult<BuildResult> {
+    stamp_dispatch(
+        stamp_session(run_test_preparation(context, config, args), context),
+        context.work(),
+    )
+}
+
+fn run_test_preparation(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &BuildArgs,
@@ -138,15 +155,9 @@ fn execute_build(
         transport = ?context.transport(),
         "executing build use case"
     );
-    stamp_dispatch(
-        stamp_session(
-            crate::use_cases::apply::sessions::stamp_sessions(
-                run_build_branch(context, config, args, purpose),
-                context,
-            ),
-            context,
-        ),
-        context.work(),
+    crate::use_cases::apply::sessions::stamp_sessions(
+        run_build_branch(context, config, args, purpose),
+        context,
     )
 }
 
@@ -239,38 +250,20 @@ fn run_build_branch(
     // здесь не прерывает команду — он остаётся в квитанции, а нужна ли платформа,
     // решают шаги.
     let mut utilities = PlatformUtilities::from_config(config);
-    let selection = if purpose == BuildPurpose::TestPreparation && args.dry_run {
-        let (plan, reason) = config.provider_plan_sized(Operation::Build, size);
-        crate::use_cases::provider_selection::locate_from(
-            config,
-            &mut utilities,
-            Operation::Build,
-            plan,
-        )
-        .map(|mut selected| {
-            selected.receipt = selected.receipt.with_reason(reason);
-            selected
-        })
-        .map_err(|(error, receipt)| (error, receipt.with_reason(reason)))
+    let (plan, reason) = build_provider_plan(config, size, purpose);
+    let fallback = plan
+        .first()
+        .unwrap_or_else(|| config.selected_provider(Operation::Build));
+    let select = if purpose == BuildPurpose::TestPreparation && args.dry_run {
+        crate::use_cases::provider_selection::locate_from
     } else {
-        crate::use_cases::provider_selection::select_sized(
-            config,
-            &mut utilities,
-            Operation::Build,
-            size,
-        )
+        crate::use_cases::provider_selection::select_from
     };
-    let (provider, receipt) = match selection {
+    let (provider, receipt) = match select(config, &mut utilities, Operation::Build, plan) {
         Ok(selected) => (selected.provider, selected.receipt),
-        Err((_error, receipt)) => (
-            config
-                .provider_plan_sized(Operation::Build, size)
-                .0
-                .first()
-                .unwrap_or_else(|| config.selected_provider(Operation::Build)),
-            receipt,
-        ),
+        Err((_error, receipt)) => (fallback, receipt),
     };
+    let receipt = receipt.with_reason(reason);
     // Выбран не агент: поднятый заранее агент отпускается до работы другого исполнителя.
     if provider != Provider::Agent {
         if let Some(early) = early.take() {
@@ -307,6 +300,29 @@ fn run_build_branch(
 /// Конфигуратора, у отправки по изменившемуся и у цепочки, которую раннер упорядочивает по
 /// объёму. Иначе `None`, и разбирает, как прежде, сам исполнитель. Неверно названный набор
 /// тоже даёт `None`: его отказ — дело исполнителя, а разбор до него был бы лишней работой.
+fn build_provider_plan(
+    config: &AppConfig,
+    size: OperationSize,
+    purpose: BuildPurpose,
+) -> (ProviderPlan, Option<OperationSize>) {
+    let (mut plan, reason) = config.provider_plan_sized(Operation::Build, size);
+    // Only reorder the existing default chain. In particular, do not try
+    // direct ibcmd against a file base held by an explicitly attached agent.
+    if purpose == BuildPurpose::TestPreparation && reason.is_some() {
+        if let ProviderPlan::Default { chain } = &mut plan {
+            if let Some(index) = chain
+                .iter()
+                .position(|provider| *provider == Provider::Ibcmd)
+            {
+                chain.remove(index);
+                chain.insert(0, Provider::Ibcmd);
+                return (plan, None);
+            }
+        }
+    }
+    (plan, reason)
+}
+
 fn analysis_before_selection(
     context: &ExecutionContext,
     config: &AppConfig,

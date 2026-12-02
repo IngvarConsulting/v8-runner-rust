@@ -1797,7 +1797,7 @@ fn yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run() {
         <testcase name="bad" classname="Spec" time="0.030">
           <error message="threw">exception trace</error>
         </testcase>
-        <error message="fixture failed">suite trace</error>
+        <error message="fixture failed">suite trace /P junit-password</error>
       </testsuite>
     </testsuites>"#;
     let (dir, config, _build, _client, _) = setup_project("work", report, "", 0, false, 5, None);
@@ -1838,6 +1838,10 @@ fn yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run() {
     assert_eq!(suite["cases"][2]["status"], "ERROR");
     assert_eq!(suite["problems"][0]["status"], "ERROR");
     assert_eq!(suite["problems"][0]["message"], "fixture failed");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("junit-password"),
+        "JUnit diagnostics must mask a password"
+    );
 }
 
 #[test]

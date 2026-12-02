@@ -68,6 +68,7 @@ pub fn parse<R: BufRead>(reader: R) -> Result<TestReport, JunitError> {
                             name: attributes.name.unwrap_or_default(),
                             package: attributes.package,
                             class_name: attributes.class_name,
+                            context: attributes.context,
                             duration_ms: seconds_attr_to_ms(attributes.time.as_deref()),
                             cases: Vec::new(),
                             problems: Vec::new(),
@@ -174,6 +175,7 @@ struct Attributes {
     name: Option<String>,
     class_name: Option<String>,
     package: Option<String>,
+    context: Option<String>,
     time: Option<String>,
     message: Option<String>,
     kind: Option<String>,
@@ -193,6 +195,7 @@ fn read_attributes(event: &BytesStart<'_>, decoder: Decoder) -> Result<Attribute
             b"name" => &mut fields.name,
             b"classname" => &mut fields.class_name,
             b"package" => &mut fields.package,
+            b"context" => &mut fields.context,
             b"time" => &mut fields.time,
             b"message" => &mut fields.message,
             b"type" => &mut fields.kind,
@@ -233,6 +236,9 @@ fn read_problem<R: BufRead>(
             }
             Event::End(_) => depth -= 1,
             Event::Eof => return Err(malformed("unexpected end of JUnit problem")),
+            Event::Decl(_) | Event::DocType(_) => {
+                return Err(malformed("unexpected XML declaration in JUnit problem"));
+            }
             _ => {}
         }
         buf.clear();
@@ -348,11 +354,11 @@ mod tests {
     #[test]
     fn preserves_yaxunit_suite_and_case_diagnostics_and_decodes_xml() {
         let xml = r#"<testsuites>
-          <testsuite name="ПроверкаСтрок [Сервер]" classname="ПроверкаСтрок" package="Tests&amp;QA" time="0.061">
+          <testsuite name="ПроверкаСтрок [Сервер]" classname="ПроверкаСтрок" package="Tests&amp;QA" context="Сервер" time="0.061">
             <error message="setup &lt;failed&gt;" type="Исполнения">setup &amp; stack</error>
             <failure message="teardown failed" />
             <testcase name="Успех" classname="ПроверкаСтрок.Успех" time="0.002" />
-            <testcase name="Упала &#x414;" classname="ПроверкаСтрок.Упала" time="0.004">
+            <testcase name="Упала &#x414;(&quot;A&quot;)" classname="ПроверкаСтрок.Упала" time="0.004">
               <failure message="expected &quot;A&quot;" type="Утверждений"><![CDATA[line & raw]]>
 <expected>А &amp; Б</expected><actual>В</actual></failure>
               <failure message="second assertion"/>
@@ -372,6 +378,7 @@ mod tests {
         assert_eq!(suite.duration_ms, 61);
         assert_eq!(suite.class_name.as_deref(), Some("ПроверкаСтрок"));
         assert_eq!(suite.package.as_deref(), Some("Tests&QA"));
+        assert_eq!(suite.context.as_deref(), Some("Сервер"));
         assert_eq!(suite.problems.len(), 2);
         assert_eq!(
             suite.problems[0].status,
@@ -387,7 +394,7 @@ mod tests {
             crate::domain::test::TestStatus::Failed
         );
         let failed = &suite.cases[1];
-        assert_eq!(failed.name, "Упала Д");
+        assert_eq!(failed.name, "Упала Д(\"A\")");
         assert_eq!(failed.class_name.as_deref(), Some("ПроверкаСтрок.Упала"));
         assert_eq!(failed.duration_ms, 4);
         assert_eq!(failed.problems.len(), 2);
@@ -440,6 +447,7 @@ mod tests {
             "<testsuite name='bad &unknown;'/>",
             "<testsuite/>trailing junk",
             "<?xml version='1.0'?>",
+            "<testsuite><error><?xml version='1.0'?></error></testsuite>",
         ] {
             assert!(
                 matches!(
