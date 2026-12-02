@@ -113,6 +113,16 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             vec!["test", "yaxunit", "module", "Demo"],
             "test",
         ),
+        (
+            "test yaxunit procedure",
+            vec!["test", "yaxunit", "procedure", "Demo", "Method"],
+            "test",
+        ),
+        (
+            "test yaxunit rerun",
+            vec!["test", "yaxunit", "rerun", "--test", "Demo.Method"],
+            "test",
+        ),
         ("test va", vec!["test", "va"], "test"),
         ("status", vec!["status"], "status"),
         ("diff", vec!["diff"], "diff"),
