@@ -1,0 +1,21 @@
+name: macOS ARM64 capacity probe
+
+on:
+  push:
+    branches: [codex/macos-arm64-capacity-probe]
+
+permissions: {}
+
+jobs:
+  native:
+    name: Native macOS 15 ARM64
+    runs-on: macos-15
+    timeout-minutes: 3
+    steps:
+      - name: Confirm native architecture and toolchain
+        shell: bash
+        run: |
+          uname -m
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcrun --find clang
