@@ -70,6 +70,9 @@ jobs:
 
       - name: Cache cargo registry and build output
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: ci
+          save-if: ${{ github.job == 'contract' && github.ref == 'refs/heads/master' }}
 
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
@@ -150,6 +153,9 @@ jobs:
 
       - name: Cache cargo registry and build output
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: ci
+          save-if: ${{ github.job == 'contract' && github.ref == 'refs/heads/master' }}
 
       - name: Evaluate trusted live execution mode
         id: trust
