@@ -740,6 +740,7 @@ mod tests {
         }
         for connection in [
             "File=chosen;File=other;",
+            "File=chosen;WS=https://example.test/unselected;",
             "Srvr=localhost;Ref=chosen;",
             "File=chosen;Srvr=localhost;Ref=other;",
             "/F chosen /F other",
