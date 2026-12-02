@@ -1724,6 +1724,153 @@ fn repeated_test_skips_unchanged_source_backed_tool_extension_build() {
 }
 
 #[test]
+fn scoped_yaxunit_never_launches_without_confirmed_dependency_state() {
+    let (dir, config, _build_calls, test_calls, _) =
+        setup_project("work", JUNIT_SMOKE_REPORT_FIXTURE, "", 0, false, 5, None);
+    let ib = dir.path().join("test-ib");
+    let sibling = dir.path().join("sibling");
+    configure_file_infobase(&config, &ib, FileInfobaseState::Prepared);
+    fs::create_dir_all(&sibling).expect("second IB");
+    let sibling_marker = sibling.join("1Cv8.1CD");
+    fs::write(&sibling_marker, "independent database").expect("second IB marker");
+    let local = config.with_file_name("v8project.local.yaml");
+    let mut local_yaml = fs::read_to_string(&local).expect("local origin YAML");
+    local_yaml.push_str(&format!(
+        "  sibling:\n    connection: 'File={}'\n",
+        sibling.display()
+    ));
+    fs::write(&local, local_yaml).expect("named targets");
+    let target = config.parent().expect("project");
+    for name in ["YaXUnit", "Tests", "Other"] {
+        let root = target.join(name);
+        fs::create_dir_all(&root).expect("extension directory");
+        fs::write(root.join("Configuration.xml"), format!(
+            "<MetaDataObject><Configuration><Properties><Name>{name}</Name></Properties></Configuration></MetaDataObject>"
+        )).expect("extension descriptor");
+    }
+    let text = fs::read_to_string(&config).expect("config").replace(
+        "source-set:\n",
+        "source-set:\n  - { name: Tests, type: EXTENSION, path: Tests, dependsOn: [YaXUnit] }\n  - { name: YaXUnit, type: EXTENSION, path: YaXUnit, dependsOn: [main] }\n  - { name: Other, type: EXTENSION, path: Other }\n",
+    );
+    fs::write(&config, text).expect("declare dependencies");
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(&config)
+        .args([
+            "--infobase",
+            "origin",
+            "--json-message",
+            "test",
+            "yaxunit",
+            "--source-set",
+            "Tests",
+            "all",
+        ])
+        .output()
+        .expect("run");
+    assert!(!output.status.success());
+    let receipt: Value = serde_json::from_slice(&output.stdout).expect("JSON receipt");
+    assert_eq!(receipt["command"], "test", "{receipt}");
+    assert_eq!(receipt["ok"], false, "{receipt}");
+    assert!(
+        matches!(
+            receipt["error"]["code"].as_str(),
+            Some("untracked_base" | "non_fast_forward")
+        ),
+        "{receipt}"
+    );
+    assert!(!test_calls.exists(), "the client was not started");
+    assert_eq!(
+        fs::read_to_string(&sibling_marker).expect("second IB"),
+        "independent database"
+    );
+}
+
+#[test]
+fn yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run() {
+    let report = r#"<testsuites>
+      <testsuite name="Spec [Server]" package="Tests" classname="Spec" time="0.123">
+        <testcase name="pass" classname="Spec" time="0.050"/>
+        <testcase name="fail" classname="Spec" time="0.040">
+          <failure message="want &amp; got">assertion trace</failure>
+        </testcase>
+        <testcase name="bad" classname="Spec" time="0.030">
+          <error message="threw">exception trace</error>
+        </testcase>
+        <error message="fixture failed">suite trace /P junit-password</error>
+      </testsuite>
+    </testsuites>"#;
+    let (dir, config, _build, _client, _) = setup_project("work", report, "", 0, false, 5, None);
+    configure_file_infobase(
+        &config,
+        &dir.path().join("prepared"),
+        FileInfobaseState::Prepared,
+    );
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(config)
+        .args([
+            "--json-message",
+            "test",
+            "--full",
+            "--no-push",
+            "yaxunit",
+            "all",
+        ])
+        .output()
+        .expect("run");
+    assert!(!output.status.success());
+    let receipt: Value = serde_json::from_slice(&output.stdout).expect("JSON receipt");
+    assert_eq!(receipt["data"]["error_kind"], "test_failures", "{receipt}");
+    let report = &receipt["data"]["report"];
+    assert_eq!(report["summary"]["total"], 3);
+    assert_eq!(report["summary"]["passed"], 1);
+    assert_eq!(report["summary"]["failed"], 1);
+    assert_eq!(report["summary"]["errors"], 1);
+    let suite = &report["suites"][0];
+    assert_eq!(suite["package"], "Tests");
+    assert_eq!(suite["class_name"], "Spec");
+    assert_eq!(suite["name"], "Spec [Server]");
+    assert_eq!(suite["duration_ms"], 123);
+    assert_eq!(suite["cases"][0]["status"], "PASSED");
+    assert_eq!(suite["cases"][1]["status"], "FAILED");
+    assert_eq!(suite["cases"][1]["failure_message"], "want & got");
+    assert_eq!(suite["cases"][2]["status"], "ERROR");
+    assert_eq!(suite["problems"][0]["status"], "ERROR");
+    assert_eq!(suite["problems"][0]["message"], "fixture failed");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("junit-password"),
+        "JUnit diagnostics must mask a password"
+    );
+}
+
+#[test]
+fn yaxunit_distinguishes_an_empty_selection_from_unusable_junit() {
+    for (report, expected, has_report) in [
+        ("<testsuites/>", "no_tests_selected", true),
+        ("   ", "junit_empty", false),
+        ("<testsuites><testsuite", "junit_malformed", false),
+    ] {
+        let (dir, config, _build, _client, _) =
+            setup_project("work", report, "", 0, false, 5, None);
+        configure_file_infobase(
+            &config,
+            &dir.path().join("prepared"),
+            FileInfobaseState::Prepared,
+        );
+        let output = run_prepared_yaxunit(&config);
+        assert!(!output.status.success());
+        let receipt: Value = serde_json::from_slice(&output.stdout).expect("JSON receipt");
+        assert_eq!(receipt["data"]["error_kind"], expected, "{receipt}");
+        assert_eq!(
+            receipt["data"]["report"].is_object(),
+            has_report,
+            "{receipt}"
+        );
+    }
+}
+
+#[test]
 fn test_module_compact_and_full_json_are_stable() {
     let report = r#"
 <testsuites>

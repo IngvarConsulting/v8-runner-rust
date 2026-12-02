@@ -1641,11 +1641,13 @@ fi"#;
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "configuration".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("configuration"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext-sales".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: PathBuf::from("extensions/ext-sales"),
@@ -1696,6 +1698,7 @@ fi"#;
 
     fn add_external_source_set(config: &mut AppConfig, name: &str, purpose: SourceSetPurpose) {
         config.source_sets.push(SourceSetConfig {
+            depends_on: Vec::new(),
             name: name.to_owned(),
             purpose,
             path: PathBuf::from(name),
@@ -1801,6 +1804,7 @@ fi"#;
         assert!(!without_set.contains("--source-set"), "{without_set}");
 
         config.source_sets.push(SourceSetConfig {
+            depends_on: Vec::new(),
             name: "configuration-2".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("configuration-2"),
@@ -3111,6 +3115,7 @@ fi"#;
         let (mut config, _work) = project(dir.path());
         fs::create_dir_all(config.base_path.join("second")).expect("second");
         config.source_sets.push(SourceSetConfig {
+            depends_on: Vec::new(),
             name: "second".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("second"),

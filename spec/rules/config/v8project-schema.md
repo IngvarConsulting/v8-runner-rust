@@ -1,9 +1,10 @@
 ---
 id: CTR.CONFIG.V8PROJECT-SCHEMA
-version: 15
+version: 16
 artifact: docs/schemas/v8project.schema.json
 check:
   - src/config/schema.rs::generated_schema_artifacts_are_current
+  - src/config/loader.rs::source_set_dependency_names_are_read_from_the_project_and_validated
 ---
 
 # Опубликованные схемы конфигурации
@@ -17,6 +18,10 @@ check:
 порождаются из типизированной модели и обязаны совпадать с ней: расхождение
 валит проверку, а не обнаруживается в редакторе пользователя. Артефакт обновляется
 командой `UPDATE_CONFIG_SCHEMAS=1 cargo test generated_schema_artifacts_are_current`.
+
+**Что изменила версия 16.** В объявлении набора проектного файла можно задать список
+`dependsOn` с именами зависимостей расширения. Загрузчик проверяет граф до обращения
+к платформе.
 
 **Что изменила версия 15.** Схемы проектного файла и местного слоя больше не содержат
 ключи `providers.syntax` и `providers.publish`. Загрузчик отклоняет их как неизвестные поля.

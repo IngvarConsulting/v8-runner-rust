@@ -294,6 +294,16 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "test yaxunit procedure",
+        preview: Preview::Absent("preview the source-set preparation with push --dry-run"),
+        base: Base::Resolves,
+    },
+    Leaf {
+        path: "test yaxunit rerun",
+        preview: Preview::Absent("preview the source-set preparation with push --dry-run"),
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "test va",
         preview: Preview::Absent(
             "the run prepares its own directory and files, and its preview is not written yet",

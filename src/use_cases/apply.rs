@@ -674,11 +674,13 @@ mod tests {
             working_copy: None,
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "epf".to_owned(),
                     purpose: SourceSetPurpose::ExternalDataProcessors,
                     path: PathBuf::from("epf"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("main"),

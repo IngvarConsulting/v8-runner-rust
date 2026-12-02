@@ -71,6 +71,74 @@ impl<'a> SourceSetInventory<'a> {
         ordered_by_purpose(&self.config.source_sets)
     }
 
+    /// Prepare the load order for a single infobase before touching its provider.
+    pub(crate) fn exchange_source_sets(
+        &self,
+        selected: Option<&str>,
+    ) -> Result<Vec<&'a SourceSetConfig>, AppError> {
+        let ordered = crate::config::source_dependencies::dependency_order(
+            self.ordered_source_sets(),
+            selected,
+        )
+        .map_err(AppError::Validation)?;
+        if ordered.iter().all(|set| set.depends_on.is_empty()) {
+            return Ok(ordered);
+        }
+        if ordered
+            .iter()
+            .filter(|set| set.purpose == SourceSetPurpose::Configuration)
+            .nth(1)
+            .is_some()
+        {
+            return Err(AppError::Validation(
+                "cannot target multiple CONFIGURATION source-sets in one infobase; select one source-set"
+                    .into(),
+            ));
+        }
+        let mut extensions = HashMap::new();
+        for set in ordered
+            .iter()
+            .filter(|set| set.purpose == SourceSetPurpose::Extension)
+        {
+            let name = platform_extension_name(set);
+            if let Some(existing) = extensions.insert(extension_name_key(name), name) {
+                return Err(AppError::Validation(format!(
+                    "source-sets '{existing}' and '{name}' name the same infobase extension"
+                )));
+            }
+        }
+        Ok(ordered)
+    }
+
+    /// The test extension must explicitly depend on the installed YaXUnit identity.
+    pub(crate) fn test_preparation_source_sets(
+        &self,
+        selected: &str,
+    ) -> Result<Vec<&'a SourceSetConfig>, AppError> {
+        let test = self.named(selected)?;
+        if test.purpose != SourceSetPurpose::Extension || test.depends_on.is_empty() {
+            return Err(AppError::Validation(format!(
+                "test source-set '{selected}' must be an EXTENSION with declared dependencies"
+            )));
+        }
+        let ordered = self.exchange_source_sets(Some(selected))?;
+        let yaxunit = extension_name_key("YaXUnit");
+        let names_yaxunit = |set: &SourceSetConfig| {
+            set.purpose == SourceSetPurpose::Extension
+                && extension_name_key(platform_extension_name(set)) == yaxunit
+        };
+        if names_yaxunit(test)
+            || !ordered
+                .iter()
+                .any(|set| set.name != selected && names_yaxunit(set))
+        {
+            return Err(AppError::Validation(format!(
+                "test source-set '{selected}' must declare a dependency on the YaXUnit extension"
+            )));
+        }
+        Ok(ordered)
+    }
+
     /// Пакеты конфигурации проекта в порядке обхода [`Self::ordered_source_sets`]: основная
     /// конфигурация (`None`), затем расширения — каждое с именем расширения в базе. Наборы
     /// внешних файлов пакета конфигурации не называют и в обход не входят.
@@ -434,21 +502,25 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: "extensions/ext".into(),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: "configuration".into(),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "processors".to_owned(),
                     purpose: SourceSetPurpose::ExternalDataProcessors,
                     path: "external/processors".into(),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "reports".to_owned(),
                     purpose: SourceSetPurpose::ExternalReports,
                     path: "external/reports".into(),
@@ -474,12 +546,101 @@ mod tests {
         assert_eq!(names, vec!["main", "ext", "processors", "reports"]);
     }
 
+    #[test]
+    fn dependency_aware_push_requires_a_scope_when_two_configurations_are_declared() {
+        let mut config = config(SourceFormat::Designer);
+        config.source_sets[0].depends_on.push("main".into());
+        config.source_sets.push(SourceSetConfig {
+            name: "second".into(),
+            depends_on: vec![],
+            purpose: SourceSetPurpose::Configuration,
+            path: "configuration2".into(),
+        });
+        let inventory = SourceSetInventory::new(&config);
+        assert!(inventory
+            .exchange_source_sets(None)
+            .unwrap_err()
+            .to_string()
+            .contains("select one source-set"));
+        let names: Vec<_> = inventory
+            .exchange_source_sets(Some("ext"))
+            .unwrap()
+            .into_iter()
+            .map(|set| set.name.as_str())
+            .collect();
+        assert_eq!(names, ["main", "ext"]);
+    }
+
+    #[test]
+    fn test_preparation_requires_the_declared_yaxunit_dependency() {
+        let mut config = config(SourceFormat::Designer);
+        config.source_sets.push(SourceSetConfig {
+            name: "YaXUnit".into(),
+            depends_on: vec!["main".into()],
+            purpose: SourceSetPurpose::Extension,
+            path: "extensions/yaxunit".into(),
+        });
+        config.source_sets[0].depends_on.push("main".into());
+        let inventory = SourceSetInventory::new(&config);
+        assert!(inventory.test_preparation_source_sets("ext").is_err());
+        assert!(inventory.test_preparation_source_sets("main").is_err());
+        assert!(inventory.test_preparation_source_sets("YaXUnit").is_err());
+
+        config.source_sets[0].depends_on = vec!["YaXUnit".into()];
+        let inventory = SourceSetInventory::new(&config);
+        let names: Vec<_> = inventory
+            .test_preparation_source_sets("ext")
+            .unwrap()
+            .into_iter()
+            .map(|set| set.name.as_str())
+            .collect();
+        assert_eq!(names, ["main", "YaXUnit", "ext"]);
+    }
+
+    #[test]
+    fn dependency_aware_push_refuses_duplicate_platform_extension_names_in_the_load_plan() {
+        let mut config = config(SourceFormat::Designer);
+        config.source_sets.extend([
+            SourceSetConfig {
+                name: "yaxunit".into(),
+                depends_on: vec!["main".into()],
+                purpose: SourceSetPurpose::Extension,
+                path: "extensions/yaxunit".into(),
+            },
+            SourceSetConfig {
+                name: "YAXUNIT".into(),
+                depends_on: vec!["main".into()],
+                purpose: SourceSetPurpose::Extension,
+                path: "extensions/yaxunit-copy".into(),
+            },
+        ]);
+        config.source_sets[0].depends_on = vec!["yaxunit".into(), "YAXUNIT".into()];
+        let inventory = SourceSetInventory::new(&config);
+        for selection in [None, Some("ext")] {
+            let reason = inventory
+                .exchange_source_sets(selection)
+                .unwrap_err()
+                .to_string();
+            assert!(reason.contains("'yaxunit' and 'YAXUNIT'"), "{reason}");
+            assert!(reason.contains("same infobase extension"), "{reason}");
+        }
+        assert!(inventory.exchange_source_sets(Some("yaxunit")).is_ok());
+
+        for set in &mut config.source_sets {
+            set.depends_on.clear();
+        }
+        assert!(SourceSetInventory::new(&config)
+            .exchange_source_sets(None)
+            .is_ok());
+    }
+
     /// Пакеты конфигурации обходятся в одном порядке: основная конфигурация, затем
     /// расширения в порядке объявления; наборы внешних файлов в обход не входят.
     #[test]
     fn configuration_packages_are_walked_in_one_order() {
         let mut config = config(SourceFormat::Designer);
         config.source_sets.push(SourceSetConfig {
+            depends_on: Vec::new(),
             name: "later".to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: "extensions/later".into(),

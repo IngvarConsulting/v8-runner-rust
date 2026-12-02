@@ -77,16 +77,23 @@
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-test">test yaxunit / va</h2>
-<pre data-output-command><code>v8-runner test --no-push yaxunit</code></pre>
+<pre data-output-command><code>v8-runner test --no-push yaxunit all</code></pre>
 <p>отправляет исходники и прогоняет тесты клиентом <span class="ref">(<a href="platform.html#t83">83</a>, <a href="platform.html#t84">84</a>)</span>; <code>--no-push</code> — только прогон</p>
 <p>В примере <code>--no-push</code> отключает отправку исходников: тесты выполняются на уже подготовленной базе. Без этого ключа подготовка зависит от формата исходников — как у <a href="cli-push.html#push-source-format">push</a>.</p>
+<h3 id="yaxunit-source-set">YaXUnit для выбранного набора</h3>
+<p>Укажите именованную ИБ и набор тестового расширения. Через <code>dependsOn</code> набор включает основную конфигурацию и YaXUnit. План показывает порядок подготовки. Клиент запускается после применения или подтверждения актуальности каждого набора.</p>
+<pre><code>v8-runner --infobase dev push --source-set Tests --dry-run
+v8-runner --infobase dev --json-message test yaxunit --source-set Tests all
+v8-runner --infobase dev --json-message test yaxunit --source-set Tests module ПроверкаСтрок
+v8-runner --infobase dev --json-message test yaxunit --source-set Tests procedure ПроверкаСтрок ПроверяетДлину</code></pre>
+<p>Для повтора передайте <code>rerun --test Модуль.Процедура[.Контекст]</code>. Ключ <code>--test</code> можно указать несколько раз. Опция <code>--debug URL</code> перед выбранным режимом подключает клиент к уже подготовленному серверу отладки. Запуск с <code>--source-set</code> возвращает полный отчёт, включая красный прогон.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
 <tbody><tr data-response-class="success"><td>Тесты пройдены</td><td>report содержит итоговые счётчики и результаты PASSED.</td></tr>
-<tr data-response-class="skipped"><td>Некоторые тесты пропущены</td><td>SKIPPED — статус отдельного теста, а не сбой всего запуска. ERROR и FAILED — отдельные исходы кейсов; запуск без выбранных тестов может вернуть нулевые счётчики.</td></tr>
-<tr data-response-class="test_failed"><td>Проверки не прошли</td><td>error_kind — test_failures; report сохраняет результаты FAILED / ERROR.</td></tr>
+<tr data-response-class="skipped"><td>Некоторые тесты пропущены</td><td>SKIPPED отмечает отдельный пропущенный тест. Для YaXUnit корректный отчёт с пустой выборкой возвращает <code>no_tests_selected</code>.</td></tr>
+<tr data-response-class="test_failed"><td>Проверки не прошли</td><td><code>test_failures</code> и отчёт с результатами. <code>FAILED</code> означает провал проверки, <code>ERROR</code> — ошибку выполнения. Полный отчёт сохраняет также диагностику уровня набора.</td></tr>
 <tr data-response-class="setup_failed"><td>Подготовка сорвалась</td><td>build_failed, infobase_unavailable или test_setup_failed: тесты ещё не выполнялись.</td></tr>
 <tr data-response-class="client_failed"><td>Клиент не выполнил прогон</td><td>enterprise_spawn_failed, enterprise_startup_check_failed, enterprise_exited_early, enterprise_stdout_log_io, enterprise_stderr_log_io, enterprise_timed_out или enterprise_exited_non_zero.</td></tr>
 <tr data-response-class="invalid_output"><td>Отчёт не получен или не разобран</td><td>junit_not_produced, junit_empty, junit_malformed. Это неизвестный результат прогона, а не «все тесты прошли».</td></tr>

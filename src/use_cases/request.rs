@@ -125,7 +125,9 @@ pub struct TestRequest {
     pub full: bool,
     /// Whether the test coordinator prepares the infobase from configured sources.
     pub build_policy: TestBuildPolicy,
-    /// Selected test scope. Module targets require a non-empty module name.
+    /// The test extension whose declared dependencies must be prepared.
+    pub source_set: Option<String>,
+    /// Selected test scope.
     pub scope: TestScopeRequest,
 }
 
@@ -173,6 +175,13 @@ pub enum TestScopeRequest {
     /// Runs a single module test target.
     Module {
         name: String,
+    },
+    Procedure {
+        module: String,
+        name: String,
+    },
+    Rerun {
+        tests: Vec<String>,
     },
 }
 

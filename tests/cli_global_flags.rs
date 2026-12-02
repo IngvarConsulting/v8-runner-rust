@@ -56,6 +56,14 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
         &["test", "yaxunit", "module", "ОбщийМодуль"],
         "test yaxunit module",
     ),
+    (
+        &["test", "yaxunit", "procedure", "ОбщийМодуль", "Метод"],
+        "test yaxunit procedure",
+    ),
+    (
+        &["test", "yaxunit", "rerun", "--test", "ОбщийМодуль.Метод"],
+        "test yaxunit rerun",
+    ),
     (&["test", "va"], "test va"),
     (&["platforms"], "platforms"),
     (&["status"], "status"),

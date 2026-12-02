@@ -2983,11 +2983,13 @@ exit 0"#,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: PathBuf::from("main"),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: PathBuf::from("ext"),
@@ -3414,6 +3416,7 @@ exit 0"#,
         write_script(&script, "exit 0");
         let mut config = build_config(dir.path(), &dir.path().join("work"), &script);
         config.source_sets.push(SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main2".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("main"),

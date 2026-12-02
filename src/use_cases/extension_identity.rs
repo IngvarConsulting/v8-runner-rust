@@ -71,6 +71,7 @@ mod tests {
     #[test]
     fn platform_extension_name_uses_source_set_name() {
         let source_set = SourceSetConfig {
+            depends_on: Vec::new(),
             name: "SalesAddon".to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: PathBuf::from("extensions/sales-project"),

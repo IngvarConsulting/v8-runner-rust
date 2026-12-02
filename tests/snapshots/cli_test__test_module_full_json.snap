@@ -1,6 +1,5 @@
 ---
 source: tests/cli_test.rs
-assertion_line: 694
 expression: full_snapshot
 ---
 Object {
@@ -80,6 +79,13 @@ Object {
                                 "duration_ms": Number(200),
                                 "failure_message": String("boom"),
                                 "name": String("bad"),
+                                "problems": Array [
+                                    Object {
+                                        "message": String("boom"),
+                                        "stack_trace": String("stack trace line 1\nstack trace line 2"),
+                                        "status": String("FAILED"),
+                                    },
+                                ],
                                 "stack_trace": String("stack trace line 1\nstack trace line 2"),
                                 "status": String("FAILED"),
                             },
@@ -118,6 +124,13 @@ Object {
                             "duration_ms": Number(200),
                             "failure_message": String("boom"),
                             "name": String("bad"),
+                            "problems": Array [
+                                Object {
+                                    "message": String("boom"),
+                                    "stack_trace": String("stack trace line 1\nstack trace line 2"),
+                                    "status": String("FAILED"),
+                                },
+                            ],
                             "stack_trace": String("stack trace line 1\nstack trace line 2"),
                             "status": String("FAILED"),
                         },

@@ -1847,6 +1847,7 @@ mod tests {
         config.base_path = dir.path().to_path_buf();
         config.tools.platform.version = Some(PlatformVersionSetting::Sources);
         let main = SourceSetConfig {
+            depends_on: Vec::new(),
             name: "main".to_owned(),
             purpose: SourceSetPurpose::Configuration,
             path: "src".into(),

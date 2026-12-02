@@ -56,6 +56,9 @@ pub enum ConfigValidationError {
     #[error("source-set name must be unique, duplicate: {0}")]
     DuplicateSourceSetName(String),
 
+    #[error("{0}")]
+    InvalidSourceSetDependencies(String),
+
     #[error("source-set name contains unsafe path or filename characters: {0}")]
     InvalidSourceSetName(String),
 
@@ -1055,6 +1058,8 @@ fn validate_source_sets(
         validate_edt_runtime_paths(config, &edt_source_paths)?;
     }
 
+    super::source_dependencies::dependency_order(config.source_sets.iter().collect(), None)
+        .map_err(ConfigValidationError::InvalidSourceSetDependencies)?;
     Ok(())
 }
 
@@ -2121,6 +2126,7 @@ fn validate_tool_extension_source(
         SourceFormat::Edt => {
             validate_tool_extension_edt_runtime_path(config, extension, source)?;
             let source_set = SourceSetConfig {
+                depends_on: Vec::new(),
                 name: extension.name.clone(),
                 purpose: SourceSetPurpose::Extension,
                 path: source.path.clone(),
@@ -2204,6 +2210,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: name.to_owned(),
                 purpose,
                 path: relative_path(base, path),
@@ -2311,6 +2318,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -2353,6 +2361,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -2396,6 +2405,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: "src".into(),
@@ -2462,6 +2472,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "../outside".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -2501,6 +2512,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "bad/name".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -2540,6 +2552,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main-config_01".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -2575,6 +2588,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -2615,6 +2629,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -2754,6 +2769,7 @@ mod tests {
 
     fn extension(name: &str, path: &str) -> SourceSetConfig {
         SourceSetConfig {
+            depends_on: Vec::new(),
             name: name.to_owned(),
             purpose: SourceSetPurpose::Extension,
             path: path.into(),
@@ -2978,6 +2994,7 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "main".to_owned(),
                     purpose: SourceSetPurpose::Configuration,
                     path: config_dir
@@ -2986,6 +3003,7 @@ mod tests {
                         .to_path_buf(),
                 },
                 SourceSetConfig {
+                    depends_on: Vec::new(),
                     name: "ext".to_owned(),
                     purpose: SourceSetPurpose::Extension,
                     path: extension_dir
@@ -3249,6 +3267,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -3283,6 +3302,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: missing
@@ -3318,6 +3338,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -3352,6 +3373,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: missing
@@ -3425,6 +3447,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: std::path::PathBuf::from("infobases/main/designer/main"),
@@ -3471,6 +3494,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "hash-storages".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -3531,6 +3555,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -3573,6 +3598,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: PathBuf::from("src"),
@@ -3636,6 +3662,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: PathBuf::from("src"),
@@ -3717,6 +3744,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: PathBuf::from("src"),
@@ -4204,6 +4232,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4243,6 +4272,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "Logs".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4280,6 +4310,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: std::path::PathBuf::from("missing-path"),
@@ -4316,6 +4347,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4356,6 +4388,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4408,6 +4441,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4466,6 +4500,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4787,6 +4822,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4839,6 +4875,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4887,6 +4924,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
@@ -4942,6 +4980,7 @@ mod tests {
             working_copy: None,
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![SourceSetConfig {
+                depends_on: Vec::new(),
                 name: "main".to_owned(),
                 purpose: SourceSetPurpose::Configuration,
                 path: source_dir
