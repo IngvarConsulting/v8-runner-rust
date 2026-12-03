@@ -11,7 +11,7 @@ import check_diagrams
 
 
 class DiagramInjectionTests(unittest.TestCase):
-    ids = ['d-cluster-local', 'd-console']
+    ids = ['d-cluster-local', 'd-cluster-remote']
 
     def block(self, id):
         return f'<h3 id="{id}">{id}</h3>\n<!-- diagram:{id} -->\nold SVG\n<!-- /diagram:{id} -->'

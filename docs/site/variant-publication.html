@@ -21,6 +21,7 @@
     <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
     <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
     <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
     <a href="platform.html">Платформа</a>
     <a href="problems.html">Трудности</a>
     <a href="architecture.html">Компоненты</a>
@@ -66,7 +67,7 @@
 <h1>Веб-публикация</h1>
 <p>Выберите вариант по расположению базы и утилит. <a href="glossary.html#d-legend">Обозначения схем</a> и <a href="project.html">настройки файлов проекта</a> описаны отдельно.</p>
 <h2 id="d-file-web">Файловая база и веб-сервер</h2>
-<p>Файловая база и веб-сервер Apache или IIS на одной машине с раннером. У базы два адреса: по файловому пути её администрируют и открывают Конфигуратором, толстым и тонким клиентом, по HTTP — открывают веб-клиентом и тем же тонким клиентом.</p>
+<p>Файловая база и веб-сервер Apache 2.4 или IIS на одной машине с раннером. У базы два адреса: по файловому пути её администрируют и открывают Конфигуратором, толстым и тонким клиентом, по HTTP — открывают веб-клиентом и тем же тонким клиентом.</p>
 <!-- diagram:d-file-web -->
 <div class="diagram" role="img" aria-label="Файловая база и веб-сервер на машине раннера">
 <svg viewBox="-13.0 -142.0 1181.0 630.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1181px">
@@ -117,14 +118,14 @@ source-set:
   origin:
     connection: &quot;File=/srv/ib/demo&quot;    # общий путь для раннера и веб-сервера
     web:
-      server: apache22                 # Apache 2.2 на машине раннера
+      server: apache24                 # Apache 2.4 на машине раннера
       wsdir: demo                      # виртуальный каталог
       dir: /var/www/demo               # существующий каталог публикации
       conf: /etc/apache2/apache2.conf  # конфигурация локального Apache
       url: &quot;http://localhost/demo&quot;     # адрес для клиента</code></pre>
-<p>Apache и раннер установлены на одной машине и видят базу /srv/ib/demo. После publish адрес http://<code>localhost</code>/demo открывает базу через веб-сервер. Для Apache 2.4 укажите apache24; conf для него необязателен.</p>
+<p>В примере Apache и раннер видят базу <code>/srv/ib/demo</code>. Команда <a href="cli-web-publish.html#op-web-publish"><code>web publish</code></a> создаёт публикацию. Когда Apache применит конфигурацию, база откроется по <code>http://localhost/demo</code>.</p>
 <h2 id="d-cluster-web">Кластер с веб-публикацией — через кластер</h2>
-<p>Кластерная база, опубликованная на Apache или IIS. Веб-сервер держит подключение к кластеру по сети; файловый доступ к базе ему не нужен.</p>
+<p>Кластерная база, опубликованная на Apache 2.4 или IIS. Веб-сервер держит подключение к кластеру по сети; файловый доступ к базе ему не нужен.</p>
 <p>В YAML задана только <code>connection</code>: Конфигуратор и агент подключаются через кластер. Прямой канал <code>ibcmd</code> к СУБД не используется.</p>
 <!-- diagram:d-cluster-web -->
 <div class="diagram" role="img" aria-label="Кластер и веб-публикация на машине раннера — через работающий кластер">
@@ -192,7 +193,7 @@ source-set:
 <p id="d-cluster-web-dbms">Прямой доступ <code>ibcmd</code> к СУБД не зависит от веб-публикации. Схема и настройка — в разделе <a href="variant-cluster.html#d-cluster-remote-dbms">«На другой машине, кластер остановлен»</a>.</p>
 
 <h2 id="d-web-remote">Кластер с готовой веб-публикацией</h2>
-<p>База уже опубликована на Apache или IIS. Публикацией управляют вне раннера; раннер открывает браузер или тонкий клиент по её адресу.</p>
+<p>База уже опубликована на Apache 2.4 или IIS. Публикацией управляют вне раннера; раннер открывает браузер или тонкий клиент по её адресу.</p>
 <!-- diagram:d-web-remote -->
 <div class="diagram" role="img" aria-label="Кластер с готовой веб-публикацией: раннер открывает клиент и не управляет публикацией">
 <svg viewBox="7.0 24.0 1411.0 502.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1411px">
@@ -236,8 +237,9 @@ v8-runner launch thin --via web  # открыть тонким клиентом 
 <p>В этой конфигурации недоступны <code>web publish</code> и <code>web publish --delete</code>: параметры управления публикацией не заданы. Строка <code>connection</code> остаётся для операций с базой через кластер и не заменяется веб-адресом.</p>
 
 <h2 id="d-web-mounted">Управление публикацией на отдельном веб-сервере</h2>
-<p><code>webinst</code> запускается на машине раннера. Для <code>web publish</code> каталог публикации должен быть доступен раннеру; для Apache 2.0 и 2.2 также нужен файл конфигурации.</p>
-<p>Если каталог публикации смонтирован на машине раннера, можно задать параметры <code>server</code>, <code>wsdir</code> и <code>dir</code>. Для <code>apache24</code> и <code>iis</code> поле <code>conf</code> необязательно; для <code>apache2</code> и <code>apache22</code> оно обязательно.</p>
+<p><code>webinst</code> запускается на машине раннера. Для <code>web publish</code> каталог публикации должен быть доступен раннеру.</p>
+<p>Для публикации задаются <code>server</code> (<code>apache24</code> или <code>iis</code>), <code>wsdir</code> и <code>dir</code>. Путь к конфигурации Apache можно указать в <code>conf</code>.</p>
+<p>Для IIS <code>web.os-auth: true</code> включает вход средствами ОС. Для Apache на Linux вход средствами ОС настраивается через Kerberos в конфигурации веб-сервера. См. <a href="https://1c-dn.com/library/tutorials/1c_enterprise_administrator_guide_file_mode_8_3_27/#operating-system-authentication-when-using-apache-web-server">руководство 1С</a>.</p>
 <p>При монтировании каталога и конфигурации <code>webinst</code> записывает пути так, как их видит раннер. Веб-сервер должен видеть те же пути. Его модуль расширения должен соответствовать версии платформы; доступ к кластеру идёт по TCP, к файловой базе — по пути из <code>default.vrd</code>.</p>
 
 <h2 id="d-web-docker">Веб-сервер в контейнере</h2>
