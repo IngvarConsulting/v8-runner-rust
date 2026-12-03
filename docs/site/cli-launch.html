@@ -6,7 +6,7 @@
 <title>launch — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -30,6 +30,7 @@
     <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
     <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
     <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
     <a href="platform.html">Платформа</a>
     <a href="problems.html">Трудности</a>
     <a href="architecture.html">Компоненты</a>
@@ -37,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -76,7 +78,7 @@
 <p class="lede">Откройте базу клиентом, Конфигуратором или браузером.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
-<h2 class="command-variant" id="op-launch">launch designer <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
+<h2 class="command-variant" id="op-launch">launch designer <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner launch designer</code></pre>
 <p>запускает клиент или Конфигуратор по строке подключения; <code>--via web</code> ведёт тонкий клиент по веб-адресу, другие клиенты через веб-сервер не ходят <span class="ref">(<a href="platform.html#t67">67</a>)</span></p>
 <h3 id="response-classes">Классы ответов</h3>
@@ -106,7 +108,14 @@ pid: 12345</code></pre>
 <pre data-output-example="launch-not-ready" data-output-schema="launch"><code>pid: 12345
 MCP endpoint did not become ready
 ERROR: runtime error: MCP endpoint did not become ready</code></pre>
-<h2 class="command-variant" id="launch-variant-2">launch web</h2>
+<h2 class="command-variant" id="launch-thin">launch thin <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner launch thin</code></pre>
+<h2 class="command-variant" id="launch-thick">launch thick <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner launch thick</code></pre>
+<h2 class="command-variant" id="launch-ordinary">launch ordinary <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner launch ordinary</code></pre>
+<p><code>thin</code> запускает тонкий клиент, <code>thick</code> — толстый. <code>ordinary</code> открывает обычное приложение в толстом клиенте. Unica поддерживает предпросмотр этих трёх вариантов с <code>--dry-run</code>.</p>
+<h2 class="command-variant" id="launch-variant-2">launch web <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner launch web</code></pre>
 <p>открывает опубликованную базу в браузере</p>
 <p>Для отладки выполните <code>web publish --prepare-debug &lt;IDE_URL&gt;</code>, подключите отладчик IDE и включите приём <code>WEBClient</code>. Затем запустите <code>launch web --web-debug &lt;DEBUGGER_URL&gt;</code> с <code>data.debug.debugger_url</code> из подготовки. Раннер добавляет <code>Debug=http,attach</code> и <code>DebuggerURL</code> в адрес веб-клиента.</p>
@@ -115,7 +124,7 @@ ERROR: runtime error: MCP endpoint did not become ready</code></pre>
 <p>Фрагмент успешного текстового ответа:</p>
 <pre data-output-example="launch-variant-2" data-output-schema="launch"><code>mode: web
 url: https://web.example/demo</code></pre>
-<h2 class="command-variant" id="launch-debug">launch thin --debug</h2>
+<h2 class="command-variant" id="launch-debug">launch thin --debug <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner launch thin --debug http://127.0.0.1:12961</code></pre>
 <p>запускает клиент предприятия (<code>thin</code>, <code>thick</code>, <code>ordinary</code>, <code>mcp</code>) подключённым к серверу отладки: раннер добавляет клиенту ключи <code>/DEBUG -http -attach /DEBUGGERURL &lt;url&gt;</code> перед ключами <code>--raw-key</code>, и отладчик сам подключает предметы отладки клиента <span class="ref">(<a href="platform.html#t112">112</a>)</span>. Укажите адрес из <a href="cli-debug-server.html#op-debug-server-start"><code>debug-server start</code></a> или <code>debug_url</code> из <code>standalone status</code> для автономного сервера. Формат адреса <code>http://&lt;хост&gt;:&lt;порт&gt;</code>, без пути, параметров и учётных данных. Перед запуском раннер сервер не проверяет: если сервера уже нет, клиент работает без отладки. Ответ называет адрес в <code>debug.url</code>. Конфигуратор отлаживается своим отладчиком, веб-клиент ключей запуска не получает: с ними <code>--debug</code> — отказ. Порядок работы — на странице <a href="cli-debug-server.html#client">debug-server</a>.</p>
 <h3>Варианты ответа</h3>
@@ -125,7 +134,7 @@ url: https://web.example/demo</code></pre>
 binary: /opt/1cv8/bin/1cv8c
 pid: 12345
 debug: http://127.0.0.1:12961</code></pre>
-<h4 id="launch-debug-plan">План запуска под отладкой</h4>
+<h4 id="launch-debug-plan">План запуска под отладкой <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h4>
 <p>С <code>--dry-run</code> клиент не запускается; ключи отладки видны в <code>plan.args</code>. Фрагмент текстового ответа:</p>
 <pre data-output-example="launch-debug-example" data-output-schema="launch"><code>mode: thin
 binary: /opt/1cv8/bin/1cv8c
@@ -136,11 +145,11 @@ planned args: ENTERPRISE /IBConnectionString File=/home/user/ib /DEBUG -http -at
 <h4 id="launch-debug-refused">Отладка не подходит запуску</h4>
 <p>Отказ до запуска: <code>invalid_argument</code>, выход CLI 2. Так же отвечают <code>launch web --debug</code>, адрес не вида <code>http://&lt;хост&gt;:&lt;порт&gt;</code> (путь, параметры, фрагмент, учётные данные, нет порта или порт 0) и <code>/DEBUG</code> или <code>/DEBUGGERURL</code> в <code>--raw-key</code> или в <code>tools.enterprise.additional-launch-keys</code> рядом с <code>--debug</code>. Отказ не повторяет введённый адрес.</p>
 <pre data-output-example="launch-debug-refused" data-output-schema="refusal"><code>ERROR: validation error: --debug is for the 1C:Enterprise client: Designer debugs with its own debugger</code></pre>
-<h2 class="command-variant" id="launch-interactive-login">launch thin --interactive-login</h2>
+<h2 class="command-variant" id="launch-interactive-login">launch thin --interactive-login <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner launch thin --interactive-login</code></pre>
 <p>Оставляет выбор пользователя платформе 1С на один запуск. Раннер берёт выбранную ИБ и платформу из проекта, опускает сохранённые имя и пароль и отключает автоматический вход через учётную запись ОС внутри ИБ. Показ окна входа зависит от настроек и сохранённых токенов платформы. Профиль и реквизиты пакетных команд сохраняются.</p>
 <p>Ключ работает с <code>thin</code>, <code>thick</code> и <code>ordinary</code> без <code>--wait-for-exit</code>. Для отладки добавьте <a href="#launch-debug"><code>--debug &lt;url&gt;</code></a>. Реквизиты в адресе ИБ и сырые ключи, меняющие вход, адрес или платформу, приводят к <code>invalid_argument</code> до запуска. <code>--dry-run</code> показывает план с теми же параметрами входа.</p>
-<h2 class="command-variant" id="launch-preview">launch designer --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
+<h2 class="command-variant" id="launch-preview">launch designer --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner launch designer --dry-run</code></pre>
 <p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается; база и выходные файлы не меняются. Без <code>--dry-run</code> выполняется указанная операция.</p>
 <h3>Варианты ответа</h3>
@@ -155,7 +164,7 @@ provider dispatched: false</code></pre>
 
 
 
-<p>Команды, работающие с выбранной базой, принимают <code>--infobase &lt;имя или строка&gt;</code>; без ключа берётся <code>origin</code>. В целевой модели <span class="plan-badge">План</span> позиционные аргументы остаются за наборами исходников: <code>push my-ext</code> не должен гадать, ссылка это или база.</p>
+<p>Команды, работающие с выбранной базой, принимают <code>--infobase &lt;имя или строка&gt;</code>; без ключа берётся <code>origin</code>. Позиционный <code>my-ext</code> в <code>push my-ext</code> выбирает набор исходников. Базу указывают ключом <code>--infobase</code>.</p>
 
 <p>Подобрать команды под свои условия можно на странице <a href="scenarios.html">Подбор</a>, посмотреть, как они складываются в работу, — на странице <a href="usecases.html">Сценарии</a>.</p>
 

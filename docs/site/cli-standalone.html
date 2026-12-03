@@ -6,7 +6,7 @@
 <title>standalone — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -30,6 +30,7 @@
     <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
     <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
     <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
     <a href="platform.html">Платформа</a>
     <a href="problems.html">Трудности</a>
     <a href="architecture.html">Компоненты</a>
@@ -37,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -73,11 +75,11 @@
 
 <main class="page">
 <h1>standalone</h1>
-<p class="lede">Команды <code>standalone</code> поднимают и останавливают автономный сервер <code>ibsrv</code> на машине раннера для базы, объявленной <a href="variant-standalone.html#d-standalone-managed">сервером под управлением раннера</a>. К чужому <code>ibsrv</code> раннер только подключается и не трогает его процесс.</p>
+<p class="lede">Команды <code>standalone</code> поднимают и останавливают автономный сервер <code>ibsrv</code> на машине раннера для базы, объявленной <a href="variant-standalone.html#d-standalone-managed">сервером под управлением раннера</a> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Автономный сервер настраивается в Designer 0.9.17" title="Автономный сервер настраивается в Designer 0.9.17">. К чужому <code>ibsrv</code> раннер только подключается и не трогает его процесс.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-standalone-start">standalone start</h2>
 <pre data-output-command><code>v8-runner standalone start</code></pre>
-<p>Поднимает <code>ibsrv</code> той же платформы, что выбирают остальные команды (<code>tools.platform</code>), над файловой базой из <code>standalone.managed.db-path</code> или над базой из секции <code>dbms</code>; база должна быть создана заранее. При <code>dbms.managed</code> команда первым шагом поднимает PostgreSQL, если он не работает. Пароль СУБД <code>ibsrv</code> получает ключом <code>-W</code> через stdin, в командной строке его нет. На Linux и macOS команда отказывает. Раннер сам выбирает свободные порты прямого шлюза, SSH-шлюза и HTTP, создаёт одноразовый ключ хоста для SSH-шлюза и отдаёт ответ только после того, как прямой шлюз принял соединение: готовность проверяется пробой, а не паузой <span class="ref">(<a href="platform.html#t61">61</a>, <a href="platform.html#t65">65</a>)</span>. Сервер живёт между командами, пока его не остановит <a href="#op-standalone-stop"><code>standalone stop</code></a>. Запись о том, какой процесс поднят, какими портами и с каким ключом, раннер держит под <code>localPath</code>.</p>
+<p>Поднимает <code>ibsrv</code> той же платформы, что выбирают остальные команды (<code>tools.platform</code>), над файловой базой из <code>standalone.managed.db-path</code> или над базой из секции <code>dbms</code>; база должна быть создана заранее. При <code>dbms.managed</code> команда первым шагом поднимает PostgreSQL, если он не работает. Пароль СУБД <code>ibsrv</code> получает ключом <code>-W</code> через stdin, в командной строке его нет. На Linux запускайте команду от обычного пользователя. На macOS команда возвращает <code>environment_unavailable</code> до запуска процессов. Раннер сам выбирает свободные порты прямого шлюза, SSH-шлюза и HTTP, создаёт одноразовый ключ хоста для SSH-шлюза и отдаёт ответ только после того, как прямой шлюз принял соединение: готовность проверяется пробой, а не паузой <span class="ref">(<a href="platform.html#t61">61</a>, <a href="platform.html#t65">65</a>)</span>. Сервер живёт между командами, пока его не остановит <a href="#op-standalone-stop"><code>standalone stop</code></a>. Запись о том, какой процесс поднят, какими портами и с каким ключом, раннер держит под <code>localPath</code>.</p>
 <p>Если сервер этой базы уже поднят раннером этой копии, команда ничего не запускает и называет его. Если базу держит чужой процесс <code>ibsrv</code>, команда отказывает и называет его: второй сервер над той же базой не поднимается.</p>
 <p>Если закреплённый порт занял другой процесс, команда берёт новый свободный блок портов и закрепляет его; чужой процесс остаётся работать. Ответ называет новые адреса, прямой порт прежнего блока и предупреждает, кто занял порт. Ключ хоста SSH-шлюза и его отпечаток не меняются. <code>v8project*.yaml</code> раннер не правит: адрес сервера берите из ответа <code>standalone start</code> или <code>standalone status</code> и не кешируйте. Если перечня процессов нет и не сказать, кто держит порт, команда отказывает.</p>
 <pre data-output-command><code>v8-runner standalone start --dry-run</code></pre>
@@ -93,9 +95,9 @@
 <h2 class="command-variant" id="op-standalone-stop">standalone stop</h2>
 <pre data-output-command><code>v8-runner standalone stop</code></pre>
 <p>Останавливает сервер, который поднял раннер этой копии, и ждёт завершения его процесса. <code>dbgs</code> сервера с отладкой выходит вместе с <code>ibsrv</code>: раннер дожидается его конца, если нужно — гасит сам, и называет его PID в <code>stopped_debug_pid</code>. PostgreSQL, поднятый шагом <code>standalone start</code>, гасит следом, а поднятый <code>dbms start</code> не трогает (<a href="cli-dbms.html#dbms-ownership">таблица владения</a>). Сервер, поднятый не раннером, не останавливает: ответ называет его и говорит, что он не наш. Если сервера нет и гасить нечего, команда успешна.</p>
-<h2 class="command-variant" id="op-standalone-restart">standalone restart</h2>
+<h2 class="command-variant" id="op-standalone-restart">standalone restart <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0 при повторе push с подтверждённым перезапуском" title="Используется в Unica 0.17.0 при повторе push с подтверждённым перезапуском"></h2>
 <pre data-output-command><code>v8-runner standalone restart</code></pre>
-<p>То же, что <code>standalone stop</code> и затем <code>standalone start</code>, для своего сервера вместе с его <code>dbgs</code>. Чужой сервер не перезапускает, PostgreSQL не трогает.</p>
+<p>Перезапускает свой <code>ibsrv</code> и его <code>dbgs</code>. PostgreSQL продолжает работать. Чужой сервер команда оставляет работающим.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>

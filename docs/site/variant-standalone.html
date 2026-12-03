@@ -6,7 +6,7 @@
 <title>v8-runner · Автономный сервер</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 </head>
 <body>
 <div class="topbar"><div class="in">
@@ -21,6 +21,7 @@
     <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
     <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
     <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
     <a href="platform.html">Платформа</a>
     <a href="problems.html">Трудности</a>
     <a href="architecture.html">Компоненты</a>
@@ -28,6 +29,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -64,10 +66,17 @@
 
 <main class="page">
 <h1>Автономный сервер</h1>
-<p>Автономный сервер <code>ibsrv</code> поднимаете вы или раннер. Ваш сервер раннер только использует: подключается к работающим шлюзам и не запускает, не останавливает его процесс. Сервер <a href="#d-standalone-managed">под управлением раннера</a> раннер сам поднимает на своей машине и сам останавливает.</p>
-<p>Выберите вариант по расположению базы и утилит. <a href="glossary.html#d-legend">Обозначения схем</a> и <a href="project.html">настройки файлов проекта</a> описаны отдельно.</p>
-<h2 id="d-standalone-local">Автономный сервер на своей машине</h2>
-<p>Сервер поднимаете вы. Раннер подключается к <code>ibsrv</code> по двум шлюзам: Конфигуратор — по прямому, как в кластер; сессия SSH — по агентскому.</p>
+<ul>
+<li><a href="#d-standalone-local">Подключиться к готовому серверу</a></li>
+<li><a href="#d-standalone-managed">Запустить сервер под управлением раннера</a></li>
+</ul>
+<h2 id="d-standalone-local">Готовый сервер на своей машине</h2>
+<p>Владелец запускает и останавливает готовый <code>ibsrv</code>. В локальном файле проекта можно указать один шлюз или оба:</p>
+<ul>
+<li><code>connection</code> — прямой шлюз для Конфигуратора. Для <code>infobase dump</code> и <code>infobase restore</code> нужен этот путь.</li>
+<li><code>standalone.gate</code> — SSH-шлюз для операций агента. Файлы передаются через <code>standalone.exchange</code>.</li>
+</ul>
+<p>На одной машине для обмена через SSH подойдёт общий каталог пользователя шлюза.</p>
 <!-- diagram:d-standalone-local -->
 <div class="diagram" role="img" aria-label="Автономный сервер на машине раннера: прямой шлюз для Конфигуратора и SSH-шлюз для агентского набора">
 <svg viewBox="-29.0 -122.0 1463.0 544.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1463px">
@@ -124,9 +133,9 @@ source-set:
         dir: /srv/ibsrv/users/developer    # каталог пользователя шлюза
     web:
       url: &quot;http://localhost:8314/demo&quot;    # встроенный HTTP-сервер</code></pre>
-<p>На машине раннера работает ibsrv с именем базы demo и указанными шлюзами. Каталог пользователя шлюза доступен раннеру по /srv/ibsrv/users/developer; workPath находится отдельно. HTTP-адрес соответствует настройкам самого ibsrv.</p>
-<h2 id="d-standalone-remote">Автономный сервер на другой машине</h2>
-<p>Автономный сервер на отдельной машине. Доступ к чужому диску раннеру не нужен: с платформой у себя он идёт Конфигуратором в прямой шлюз и держит файлы у себя; без платформы ему хватает SSH до агентского шлюза и объявленного канала файлов.</p>
+<p>В примере каталог <code>/srv/ibsrv/users/developer</code> принадлежит пользователю шлюза. <code>workPath</code> находится отдельно.</p>
+<h2 id="d-standalone-remote">Готовый сервер на другой машине</h2>
+<p>Для обмена через SSH в примере используется <code>standalone.exchange: sftp</code>. Конфигуратор по прямому шлюзу работает с файлами на машине раннера.</p>
 <!-- diagram:d-standalone-remote -->
 <div class="diagram" role="img" aria-label="Автономный сервер на другой машине: Конфигуратор по прямому шлюзу, SSH и SFTP для агентского пути">
 <svg viewBox="-3.0 4.0 1474.0 422.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1474px">
@@ -178,9 +187,8 @@ source-set:
       exchange: sftp                         # файлы через то же SSH-соединение
     web:
       url: &quot;http://srv.example:8314/demo&quot;    # встроенный HTTP-сервер</code></pre>
-<p>srv.example — машина с ibsrv. Конфигуратор использует прямой шлюз и локальные файлы; агентский путь использует SSH и SFTP. Если на машине раннера нет платформы, оставьте standalone и уберите connection: обмен пойдёт через агентский шлюз.</p>
 <h2 id="d-standalone-managed">Автономный сервер под управлением раннера</h2>
-<p>Сервер нужен для разработки и тестов на своей машине, а поднимать его руками не хочется. Раннер поднимает <code>ibsrv</code> командой <a href="cli-standalone.html#op-standalone-start"><code>standalone start</code></a> и останавливает командой <a href="cli-standalone.html#op-standalone-stop"><code>standalone stop</code></a>. Порты прямого шлюза, SSH-шлюза и HTTP раннер выбирает свободными, для SSH-шлюза создаёт одноразовый ключ хоста, без которого сервер не стартует, а готовность проверяет пробой прямого шлюза <span class="ref">(<a href="platform.html#t61">61</a>, <a href="platform.html#t65">65</a>)</span>. Сервер живёт между командами: <code>push</code>, <code>test</code> и остальные подключаются к нему так же, как к вашему.</p>
+<p>Раннер запускает свой <code>ibsrv</code> через <a href="cli-standalone.html#op-standalone-start"><code>standalone start</code></a>, выбирает порты и проверяет прямой шлюз. Ключ хоста SSH сохраняется между запусками. Сервер работает до <a href="cli-standalone.html#op-standalone-stop"><code>standalone stop</code></a>.</p>
 <!-- diagram:d-standalone-managed -->
 <div class="diagram" role="img" aria-label="Автономный сервер под управлением раннера: ibsrv поднят на машине раннера командой standalone start">
 <svg viewBox="-69.0 -55.0 1508.0 447.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1508px">
@@ -239,28 +247,17 @@ source-set:
 tools:
   postgres:
     path: &quot;C:/PostgreSQL-1C/17&quot;  # каталог сборки</code></pre>
-<p>Шлюзы, адрес HTTP и каталог обмена не объявляются: раннер знает их сам, потому что сам поднял сервер, а называет их <a href="cli-standalone.html#op-standalone-status"><code>standalone status</code></a>. <code>ibsrv</code> берётся из той же установки платформы, что выбирают остальные команды. Запись о поднятом сервере — процесс, порты, ключ — раннер держит под <code>localPath</code>.</p>
+<p>Раннер сам настраивает шлюзы и каталог обмена. <a href="cli-standalone.html#op-standalone-status"><code>standalone status</code></a> показывает адреса шлюзов и HTTP. Запись о сервере и ключ SSH хранятся в <code>localPath</code>.</p>
 <h3 id="d-standalone-managed-cycle">Цикл работы</h3>
-<pre class="sh"><code>v8-runner infobase create   # база в db-path с конфигурацией из исходников
-v8-runner standalone start      # ibsrv над этой базой, ждёт готовности
-v8-runner push
-v8-runner test
-v8-runner standalone stop</code></pre>
-<p><a href="cli-infobase-create.html#create-standalone-managed"><code>infobase create</code></a> создаёт базу до запуска сервера, как того требует платформа <span class="ref">(<a href="platform.html#t75">75</a>)</span>. Команде, которой нужен сервер, а он не поднят, раннер отвечает отказом и называет <code>standalone start</code> следующим шагом.</p>
-<p>С базой в СУБД цикл начинается с СУБД: базу создают до запуска сервера, а для этого нужна работающая СУБД.</p>
-<pre class="sh"><code>v8-runner dbms start
-v8-runner infobase create
+<pre class="sh"><code>v8-runner infobase create
 v8-runner standalone start
 v8-runner push
-v8-runner test
-v8-runner standalone stop
-v8-runner dbms stop</code></pre>
-<p id="d-standalone-managed-debug">Для отладки сервер поднимают с <a href="cli-standalone.html#op-standalone-debug"><code>--debug</code></a>: рядом с <code>ibsrv</code> раннер запускает свой сервер отладки <code>dbgs</code>, а <code>standalone status</code> отдаёт его адрес в <code>debug_url</code>. Для отладчика используйте имя базы из <code>standalone.managed.name</code>. Признак держится до <code>standalone restart --no-debug</code>.</p>
-<pre class="sh"><code>v8-runner standalone start --debug
-v8-runner standalone status
-v8-runner launch thin --debug http://127.0.0.1:24660</code></pre>
+v8-runner standalone stop</code></pre>
+<p><a href="cli-infobase-create.html#create-standalone-managed"><code>infobase create</code></a> создаёт ИБ до запуска <code>ibsrv</code>. Для управляемого PostgreSQL перед созданием ИБ выполняется <code>dbms start</code>. Такой PostgreSQL останавливается отдельно через <code>dbms stop</code>.</p>
+<p id="d-standalone-managed-debug">Для отладки остановленный сервер запускается через <a href="cli-standalone.html#op-standalone-debug"><code>standalone start --debug</code></a>. Работающий сервер без отладки переключается через <code>standalone restart --debug</code>. Раннер поднимает <code>dbgs</code> и проверяет ответ RDBG.</p>
+<p>В <code>launch thin --debug</code> передаётся <code>debug_url</code> из ответа <code>standalone status</code>. Имя ИБ в отладчике берётся из <code>standalone.managed.name</code>.</p>
 <p>Прямой шлюз <code>ibsrv</code> и его диапазон слушают все интерфейсы машины, ключей ограничить их адресом нет; HTTP и SSH-шлюз слушают только <code>127.0.0.1</code>. База без пользователей открывается по прямому шлюзу без учётных данных. Закройте порты брандмауэром, если машина доступна из сети.</p>
-<p>При <code>dbms.managed</code> данные лежат под <code>localPath/infobases/&lt;база&gt;/managed/</code> (по умолчанию <code>.local/</code> рядом с <code>v8project.yaml</code>): удаление <code>workPath</code> их не трогает. Команды удаления данных у раннера нет.</p>
+<p>Данные управляемого PostgreSQL хранятся в <code>localPath/infobases/&lt;база&gt;/managed/</code>. Остановка и удаление <code>workPath</code> сохраняют эти данные. <code>infobase create --recreate</code> заменяет БД собственного стенда на управляемом PostgreSQL.</p>
 <p>Останавливает раннер только сервер, который поднял сам. <code>ibsrv</code>, поднятый не раннером над той же базой или на том же порту, он не трогает и называет в ответе.</p>
 <p class="hint">Возможности операций — на странице <a href="architecture.html#d-ops">Компоненты</a>.</p>
 </main>

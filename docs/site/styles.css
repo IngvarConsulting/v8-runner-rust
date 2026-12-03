@@ -297,10 +297,8 @@ h2 { margin-top: 40px; }
 #result td.k code { font-size: 0.82rem; }
 
 ul.opts { margin: 0; padding: 0; list-style: none; }
-ul.opts li { position: relative; padding-left: 14px; margin: 2px 0; }
-ul.opts li::before { content: "—"; position: absolute; left: 0; color: var(--ink-3); }
-ul.opts.cmds li { padding-left: 0; margin: 3px 0; color: var(--ink-2); }
-ul.opts.cmds li::before { content: none; }
+ul.opts:not(.cmds) > li + li { margin-top: 8px; }
+ul.opts.cmds li { margin: 3px 0; color: var(--ink-2); }
 ul.opts.cmds code { margin-right: 6px; }
 
 /* выбор условий */
@@ -517,7 +515,8 @@ ul.opts.cmds code { margin-right: 6px; }
 .install-tabs svg { width: 18px; height: 18px; }
 .install-tabs [aria-selected="true"] { color: var(--link); border-color: var(--link); background: var(--selected); }
 
-pre.code-copy-enabled:has(> code) { position: relative; padding-right: 54px; }
+pre.code-copy-enabled { position: relative; overflow: hidden; padding: 0 46px 0 0; }
+pre.code-copy-enabled > code { display: block; overflow-x: auto; padding: 14px 8px 14px 16px; }
 .code-copy { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 30px; height: 30px; padding: 5px; color: var(--ink-3); background: var(--paper); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
 .code-copy:hover { color: var(--link); border-color: var(--link); }
 .code-copy svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; }
@@ -562,6 +561,7 @@ tr[id^="op-"] { scroll-margin-top: 80px; }
 .command-variant { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 20px; margin-top: 48px; }
 .command-variant::before { content: ""; flex: 0 0 auto; width: 0.35em; height: 0.35em; border-top: 2px solid var(--link); border-right: 2px solid var(--link); transform: rotate(45deg); margin-right: 2px; }
 .command-variant .plan-badge { margin-left: 0; }
+.unica-usage { vertical-align: middle; margin-inline: 5px; }
 .command-variant .unica-usage { display: block; flex: 0 0 24px; width: 24px; height: 24px; margin: 0 5px; }
 .mode-behavior { margin: 20px 0; border: 1px solid var(--line); border-radius: 8px; }
 .mode-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 16px; padding: 16px 18px; scroll-margin-top: 88px; }

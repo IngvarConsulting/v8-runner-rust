@@ -6,7 +6,7 @@
 <title>init — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -30,6 +30,7 @@
     <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
     <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
     <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
     <a href="platform.html">Платформа</a>
     <a href="problems.html">Трудности</a>
     <a href="architecture.html">Компоненты</a>
@@ -37,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init" aria-current="page">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -73,21 +75,22 @@
 
 <main class="page">
 <h1>init</h1>
-<p class="lede"><span id="why"></span><span id="synonyms"></span>Начните с <code>init</code>, если исходники уже лежат в каталоге, а проекта раннера ещё нет. Команда находит наборы исходников и записывает настройки проекта.</p>
+<p class="lede"><span id="why"></span><span id="synonyms"></span>Команда настраивает новый или существующий проект в каталоге запуска. Она работает с файлами проекта. Для создания базы нужна команда <a href="cli-infobase-create.html#op-infobase-create"><code>infobase create</code></a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-init">init</h2>
 <pre data-output-command><code>v8-runner init</code></pre>
-<p>Создаёт <code>v8project.yaml</code> и местный слой <code>v8project.local.yaml</code>, добавляет местный слой в <code>.gitignore</code>. Определяет формат исходников и, если возможно, версию платформы. Платформу не запускает и базу не создаёт.</p>
-<p><code>workPath</code> не записывает: по умолчанию это <code>.build/v8-runner</code>. Объявляет <code>origin</code> с адресом <code>File=.local/db</code> — файловой базой в <code>localPath</code>, которую удаление <code>workPath</code> не трогает. Это настройка будущей базы; для её создания нужна команда <a href="cli-infobase-create.html#op-infobase-create">infobase create</a>.</p>
-<p>Результаты: <a href="#init-detected">проект записан</a>, <a href="#init-warnings">предупреждения</a>, <a href="#init-existing">существующий проект</a>, <a href="#init-source-invalid">невалидные исходники</a>, <a href="#init-write-failed">ошибка записи</a>.</p>
-<h2 class="command-variant" id="init-infobase">init --infobase</h2>
+<p>В новом проекте раннер находит наборы исходников, определяет формат и записывает <code>v8project.yaml</code> и <code>v8project.local.yaml</code>. Локальный файл добавляется в <code>.gitignore</code>. Если версию платформы удалось определить по исходникам, раннер записывает и её.</p>
+<p>Если <code>v8project.yaml</code> уже есть, <code>init</code> сохраняет его и при необходимости дополняет локальные настройки. Если <code>origin</code> ещё не объявлен, раннер задаёт <code>File=&lt;localPath&gt;/db</code>. При стандартном <code>localPath</code> это <code>File=.local/db</code>. Рабочий каталог по умолчанию — <code>.build/v8-runner</code>.</p>
+<p>Результаты: <a href="#init-detected">проект записан</a>, <a href="#init-warnings">предупреждения</a>, <a href="#init-existing">настроен существующий проект</a>, <a href="#init-source-invalid">невалидные исходники</a>, <a href="#init-write-failed">ошибка записи</a>.</p>
+<h2 class="command-variant" id="init-infobase">init --infobase <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0 для объявления своей файловой ИБ" title="Используется в Unica 0.17.0 для объявления своей файловой ИБ"></h2>
 <pre data-output-command><code>v8-runner init --infobase 'Srvr=srv:1541;Ref=demo'</code></pre>
-<p>Записывает указанную строку подключения в <code>infobases.origin.connection</code> местного файла. Базу не читает и не меняет; вместо строкового адреса здесь нельзя передать имя базы проекта.</p>
-<p>Адрес также задаётся через <code>--connection</code>; передавать его вместе с <code>--infobase</code> нельзя.</p>
+<p>Ключ принимает строку подключения. В новом проекте этот адрес записывается в <code>infobases.origin.connection</code>. В существующем проекте новый адрес становится <code>origin</code>, а прежняя запись вместе с учётными данными сохраняется под именем <code>upstream</code>. При повторе с тем же адресом <code>origin</code> сохраняется.</p>
+<p>Адрес также можно задать через <code>--connection</code>. За один вызов используется один из этих ключей.</p>
 <p>Результаты: <a href="#init-address">адрес объявлен</a>, <a href="#init-address-conflict">конфликт адреса</a>.</p>
 <h2 class="command-variant" id="init-format">init --format / --output</h2>
-<pre data-output-command><code>v8-runner init --format edt --output config/v8project.yaml --force</code></pre>
-<p><code>--format auto</code> выбирает формат по найденным исходникам; <code>designer</code> и <code>edt</code> задают его явно. <code>--output</code> меняет путь основного файла внутри проекта: проект — каталог запуска, там ищутся наборы и лежит его <code>.gitignore</code>. Местный файл располагается рядом с основным, пути исходников записываются относительно этого каталога.</p>
+<pre data-output-command><code>v8-runner init --format designer --output config/v8project.yaml --force</code></pre>
+<p><code>--format auto</code> определяет формат по исходникам. Ключи <code>--format designer</code> и <code>--format edt</code> задают формат явно. <code>--output</code> выбирает путь основного файла внутри каталога запуска. Локальный файл размещается рядом с основным. Пути исходников отсчитываются от каталога основного файла.</p>
+<p><code>--force</code> заново сканирует исходники и перезаписывает основной файл. Правила выбора <code>origin</code> те же. Если основной файл использовал прежний ключ <code>infobase:</code>, настройки переносятся в локальный слой.</p>
 <p>Результаты: <a href="#init-output-written">файлы записаны по выбранному пути</a>, <a href="#init-output-refused">неподходящий ключ</a>, <a href="#init-output-outside">путь вне проекта</a>.</p>
 <h2 id="init-source-format">Особенности исходников</h2>
 <dl class="mode-behavior" aria-label="Поведение по форматам исходников">
@@ -96,57 +99,57 @@
 </dl>
 <p>Выбор формата не преобразует файлы. Для преобразования используйте <a href="cli-convert.html#op-convert">convert</a>.</p>
 <h2 id="init-execution">Исполнение</h2>
-<p>Команда работает с файлами проекта независимо от режима доступа к базе: файлового, кластерного или автономного. Читает исходники, определяет формат и наборы, проверяет адрес origin, затем записывает основной и местный файлы и .gitignore. Платформу не запускает, доступность базы не проверяет и базу не создаёт.</p>
+<p>Раннер проверяет исходники при создании или перезаписи основного файла. Доступность базы для настройки проекта не нужна.</p>
 <h2 id="response-classes" class="response-classes">Успешные результаты</h2>
 <p>Примеры ответов; пути и длительность зависят от запуска.</p>
 <h4 id="init-detected" data-response-class="success">Исходники найдены</h4>
 <p>Для <a href="#op-init">init</a>. В ответе перечислены пути записанных файлов, формат и найденные наборы исходников. Пример ответа:</p>
-<pre data-output-example="init-detected" data-output-schema="planned"><code>path: v8project.yaml
+<pre data-output-example="init-detected" data-output-schema="init"><code>path: v8project.yaml
 local path: v8project.local.yaml
 gitignore: .gitignore
 format: DESIGNER
 source-set main: src/cf (CONFIGURATION)
+origin: declared (File=.local/db)
 
 Config written successfully</code></pre>
 <h4 id="init-warnings" data-response-class="warning">Нужна ручная настройка</h4>
 <p>Для <a href="#op-init">init</a>. Проект записан, но у расширения EDT не указан <code>Base-Project</code> в <code>DT-INF/PROJECT.PMF</code>. Прочитайте предупреждение и задайте базовый проект перед преобразованием исходников.</p>
-<pre data-output-example="init-warnings" data-output-schema="planned"><code>path: v8project.yaml
+<pre data-output-example="init-warnings" data-output-schema="init"><code>path: v8project.yaml
 local path: v8project.local.yaml
 gitignore: .gitignore
 format: EDT
+source-set main: src/cf (CONFIGURATION)
 source-set sales: src/sales (EXTENSION)
+origin: declared (File=.local/db)
 [warning] EDT extension source-set 'sales' does not declare Base-Project in 'DT-INF/PROJECT.PMF': src/sales
 
 Config written with warnings</code></pre>
-<h4 id="init-address" data-response-class="success">Адрес объявлен</h4>
-<p>Для <a href="#init-infobase">init --infobase</a>. Созданы настройки проекта с выбранным адресом. Успешный ответ подтверждает запись файлов, а не доступность базы. Затем <a href="cli-pull.html#op-pull">pull</a> выгружает базу, а <a href="cli-push.html#op-push">push</a> отправляет исходники.</p>
-<pre data-output-example="init-address" data-output-schema="planned"><code>path: v8project.yaml
-local path: v8project.local.yaml
+<h4 id="init-address" data-response-class="success"><span id="init-existing"></span>Настроен существующий проект</h4>
+<p>Обычный <a href="#op-init">init</a> сохраняет существующий проектный файл. В примере <a href="#init-infobase">init --infobase</a> дал <code>origin</code> новый адрес и сохранил прежний в <code>upstream</code>.</p>
+<pre data-output-example="init-address" data-output-schema="init"><code>local path: v8project.local.yaml
 gitignore: .gitignore
-format: DESIGNER
-source-set main: src/cf (CONFIGURATION)
+origin: redirected (Srvr=srv:1541;Ref=demo)
+upstream: File=.local/db (replaced in origin)
 
-Config written successfully</code></pre>
+Local layer written; the project file is left as it is</code></pre>
 <h4 id="init-output-written" data-response-class="success">Файлы записаны по выбранному пути</h4>
 <p>Для <a href="#init-format">init --format / --output</a>. В ответе указан фактический путь каждого файла. В этом примере существующий основной файл перезаписан с <code>--force</code>:</p>
-<pre data-output-example="init-output-written" data-output-schema="planned"><code>path: config/v8project.yaml
+<pre data-output-example="init-output-written" data-output-schema="init"><code>path: config/v8project.yaml
 local path: config/v8project.local.yaml
 gitignore: .gitignore
-format: EDT
-source-set main: ../src/cf (CONFIGURATION)
+format: DESIGNER
 overwritten: yes
+source-set main: ../src/cf (CONFIGURATION)
+origin: unchanged (File=.local/db)
 
 Config written successfully</code></pre>
 <h2 id="init-errors">Ошибки и отказы</h2>
-<h4 id="init-existing" data-response-class="refusal">Проект уже существует</h4>
-<p>Для <a href="#op-init">init</a>: существующий основной файл без <code>--force</code> не перезаписывается. Если в нём уже объявлена база, команда отказывает и с <code>--force</code>. Код <code>invalid_argument</code>, выход 2. Для перезаписи проекта без объявленной базы задайте --force; для создания базы используйте infobase create.</p>
-<pre data-output-example="init-existing" data-output-schema="refusal"><code>ERROR: validation error: project configuration already exists</code></pre>
 <h4 id="init-source-invalid" data-response-class="refusal">Исходники не прошли проверку</h4>
-<p>Для <a href="#op-init">init</a>. Невалидный дескриптор EDT: отказ до записи проекта. Код <code>invalid_argument</code>, выход 2. Исправьте дескриптор и повторите вызов.</p>
-<pre data-output-example="init-source-invalid" data-output-schema="refusal"><code>ERROR: validation error: EDT project descriptor is invalid</code></pre>
-<h4 id="init-address-conflict" data-response-class="refusal">В местном файле другой адрес</h4>
-<p>Для <a href="#init-infobase">init --infobase</a>: существующий местный слой объявляет <code>origin</code> с другим адресом; <code>--force</code> этот адрес не заменяет. Код <code>invalid_argument</code>, выход 2. Проверьте адрес origin в местном файле и передайте соответствующую строку.</p>
-<pre data-output-example="init-address-conflict" data-output-schema="refusal"><code>ERROR: validation error: origin connection conflicts with existing local configuration</code></pre>
+<p>Когда <a href="#op-init">init</a> создаёт основной файл, он должен найти набор <code>CONFIGURATION</code> выбранного формата. Если подходящего набора нет, команда отказывает до записи. Проверьте исходники. Код <code>invalid_argument</code>, выход 2.</p>
+<pre data-output-example="init-source-invalid" data-output-schema="refusal"><code>ERROR: validation error: autodiscovery did not find a CONFIGURATION source-set; add it manually</code></pre>
+<h4 id="init-address-conflict" data-response-class="refusal">Не удалось изменить адрес</h4>
+<p>В существующем проекте <a href="#init-infobase">init --infobase</a> отказывает, если для прежнего <code>origin</code> уже занято имя <code>upstream</code>. Если основного YAML ещё нет, отказ вызывает другой адрес <code>origin</code> в имеющемся локальном файле. Код <code>invalid_argument</code>, выход 2.</p>
+<pre data-output-example="init-address-conflict" data-output-schema="refusal"><code>ERROR: validation error: local config file 'v8project.local.yaml' already declares infobases.upstream; infobases.origin is not redirected to --infobase 'Srvr=srv:1541;Ref=demo', because its section would replace infobases.upstream</code></pre>
 <h4 id="init-output-refused" data-response-class="refusal">Выбран неподходящий ключ</h4>
 <p>Для <a href="#init-format">init --format / --output</a>: глобальный <code>--config</code> отклоняется. Код <code>invalid_argument</code>, выход 2. Для пути нового файла используйте <code>--output</code>.</p>
 <pre data-output-example="init-output-refused" data-output-schema="refusal"><code>ERROR: validation error: --config is not allowed for init; use --output</code></pre>
@@ -158,7 +161,7 @@ Config written successfully</code></pre>
 <pre data-output-example="init-write-failed" data-output-schema="refusal"><code>ERROR: runtime error: project files could not be written</code></pre>
 <p>У <code>init</code> нет варианта <code>--dry-run</code>. Неизвестный ключ, команда или неверный синтаксис отклоняются парсером с диагностикой и Usage, выход CLI 2; JSON-конверт при этом не обещается. Исправьте вызов по подсказке Usage.</p>
 <p class="hint">Причины отказов и уровни ошибок — в <a href="glossary.html#command-responses">словаре ответов</a>.</p>
-<p id="keys">Формат файлов и адреса баз — на странице <a href="project.html#keys">v8project.yaml</a>. Для структурированного ответа добавьте глобальный ключ <code>--json-message</code>: результат содержит пути файлов, формат, наборы исходников, предупреждения и признак перезаписи.</p>
+<p id="keys">Формат файлов и адреса баз — на странице <a href="project.html#keys">v8project.yaml</a>. Для структурированного ответа добавьте глобальный ключ <code>--json-message</code>: результат <code>kind: project</code> содержит сведения о записанном проектном файле, а <code>kind: local</code> описывает настройку локального слоя. Поле <code>origin</code> показывает, что стало с адресом базы.</p>
 </main>
 <script type="application/json" id="output-examples">{
   "init-detected": {
@@ -166,6 +169,7 @@ Config written successfully</code></pre>
     "command": "init",
     "duration_ms": 0,
     "data": {
+      "kind": "project",
       "ok": true,
       "path": "v8project.yaml",
       "local_path": "v8project.local.yaml",
@@ -179,7 +183,11 @@ Config written successfully</code></pre>
         }
       ],
       "overwritten": false,
-      "duration_ms": 0
+      "duration_ms": 0,
+      "origin": {
+        "change": "declared",
+        "connection": "File=.local/db"
+      }
     },
     "warnings": [],
     "steps": []
@@ -189,12 +197,18 @@ Config written successfully</code></pre>
     "command": "init",
     "duration_ms": 0,
     "data": {
+      "kind": "project",
       "ok": true,
       "path": "v8project.yaml",
       "local_path": "v8project.local.yaml",
       "gitignore_path": ".gitignore",
       "format": "EDT",
       "source_sets": [
+        {
+          "name": "main",
+          "type": "CONFIGURATION",
+          "path": "src/cf"
+        },
         {
           "name": "sales",
           "type": "EXTENSION",
@@ -205,7 +219,11 @@ Config written successfully</code></pre>
       "duration_ms": 0,
       "warnings": [
         "EDT extension source-set 'sales' does not declare Base-Project in 'DT-INF/PROJECT.PMF': src/sales"
-      ]
+      ],
+      "origin": {
+        "change": "declared",
+        "connection": "File=.local/db"
+      }
     },
     "warnings": [
       "EDT extension source-set 'sales' does not declare Base-Project in 'DT-INF/PROJECT.PMF': src/sales"
@@ -217,19 +235,15 @@ Config written successfully</code></pre>
     "command": "init",
     "duration_ms": 0,
     "data": {
+      "kind": "local",
       "ok": true,
-      "path": "v8project.yaml",
       "local_path": "v8project.local.yaml",
       "gitignore_path": ".gitignore",
-      "format": "DESIGNER",
-      "source_sets": [
-        {
-          "name": "main",
-          "type": "CONFIGURATION",
-          "path": "src/cf"
-        }
-      ],
-      "overwritten": false,
+      "origin": {
+        "change": "redirected",
+        "connection": "Srvr=srv:1541;Ref=demo",
+        "replaced": "File=.local/db"
+      },
       "duration_ms": 0
     },
     "warnings": [],
@@ -240,11 +254,12 @@ Config written successfully</code></pre>
     "command": "init",
     "duration_ms": 0,
     "data": {
+      "kind": "project",
       "ok": true,
       "path": "config/v8project.yaml",
       "local_path": "config/v8project.local.yaml",
       "gitignore_path": ".gitignore",
-      "format": "EDT",
+      "format": "DESIGNER",
       "source_sets": [
         {
           "name": "main",
@@ -253,7 +268,11 @@ Config written successfully</code></pre>
         }
       ],
       "overwritten": true,
-      "duration_ms": 0
+      "duration_ms": 0,
+      "origin": {
+        "change": "unchanged",
+        "connection": "File=.local/db"
+      }
     },
     "warnings": [],
     "steps": []
@@ -263,29 +282,14 @@ Config written successfully</code></pre>
     "command": "init",
     "duration_ms": 0,
     "data": {
-      "message": "EDT project descriptor is invalid"
+      "message": "autodiscovery did not find a CONFIGURATION source-set; add it manually"
     },
     "warnings": [],
     "steps": [],
     "error": {
       "code": "invalid_argument",
       "kind": "validation",
-      "message": "EDT project descriptor is invalid"
-    }
-  },
-  "init-existing": {
-    "ok": false,
-    "command": "init",
-    "duration_ms": 0,
-    "data": {
-      "message": "project configuration already exists"
-    },
-    "warnings": [],
-    "steps": [],
-    "error": {
-      "code": "invalid_argument",
-      "kind": "validation",
-      "message": "project configuration already exists"
+      "message": "autodiscovery did not find a CONFIGURATION source-set; add it manually"
     }
   },
   "init-address-conflict": {
@@ -293,14 +297,14 @@ Config written successfully</code></pre>
     "command": "init",
     "duration_ms": 0,
     "data": {
-      "message": "origin connection conflicts with existing local configuration"
+      "message": "local config file 'v8project.local.yaml' already declares infobases.upstream; infobases.origin is not redirected to --infobase 'Srvr=srv:1541;Ref=demo', because its section would replace infobases.upstream"
     },
     "warnings": [],
     "steps": [],
     "error": {
       "code": "invalid_argument",
       "kind": "validation",
-      "message": "origin connection conflicts with existing local configuration"
+      "message": "local config file 'v8project.local.yaml' already declares infobases.upstream; infobases.origin is not redirected to --infobase 'Srvr=srv:1541;Ref=demo', because its section would replace infobases.upstream"
     }
   },
   "init-output-refused": {

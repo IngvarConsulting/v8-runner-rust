@@ -222,8 +222,11 @@ def host_fan(d, targets):
         d.edge('R', tid, label, fa=fa, fb=rest[0] if rest else 'l', lx=(r['x'] + r['w'] / 2 + n['x'] - n['w'] / 2) / 2)
 
 def general_map(id):
-    d = diagram(id, 'Общая карта: XML и EDT, утилиты и общие хранилища базы в разных режимах')
+    d = diagram(id, 'Общая карта: утилиты, хранилища и соединения с сервером отладки 1С')
     d.node('R', 'v8-runner\nCLI', 'run', 60, 570, w=140)
+    d.node('DBG', 'выбранный dbgs\nсервер отладки 1С', 'svc', 720, -320, w=204)
+    d.node('IDE', 'отладчик IDE', 'sw', 480, -470, w=144)
+    d.node('THIN', 'тонкий клиент 1С', 'sw', 960, -470, w=170)
     d.node('EDT', '1cedtcli', 'sw', 400, 40)
     d.node('DES', '1cv8 DESIGNER', 'sw', 400, 240)
     d.node('AGT', '1cv8 /AgentMode\n127.0.0.1:1543', 'svc', 400, 430, w=180)
@@ -247,6 +250,16 @@ def general_map(id):
         start, end = d.anchor(a, fa)[:2], d.anchor(b, fb)[:2]
         d.edge(a, b, label, dashed, fa, fb, path=d.rounded_path([start, *via, end], radius), lx=at[0] if at else None, ly=at[1] if at else None)
 
+    route('R', 'DBG', 'запуск', fa='l', fb='l',
+          via=[(-72, 570), (-72, -320)], at=(284, -320))
+    route('IDE', 'DBG', 'HTTP · RDBG', True, fa='b', fb='t:0.25',
+          via=[(480, -398), (669, -398)], at=(550, -398))
+    route('THIN', 'DBG', 'HTTP', True, fa='b', fb='t:0.75',
+          via=[(960, -398), (771, -398)], at=(873, -398))
+    route('CLU', 'DBG', 'ragent запускает\nrphost подключается', True, fa='b:0.86', fb='r',
+          via=[(812, 965), (1270, 965), (1270, -320)], at=(1017, -320))
+    route('GATE', 'DBG', 'HTTP', True, fa='b:0.7', fb='b:0.75',
+          via=[(1086, 730), (1195, 730), (1195, -241), (771, -241)], at=(975, -241))
     route('R', 'GATE', 'SSH · SFTP', True, fa='t', fb='r', via=[(60,-170),(1220,-170),(1220,650)], at=(840,-170))
     route('R', 'RAS', 'поднимает, если cluster.ras не объявлен', fa='b', fb='b', via=[(60,1250),(850,1250)], at=(600,1250))
     d.edge('EDT', 'EDTSRC', fb='l:0.4')
@@ -403,13 +416,13 @@ def d_file(id):
     d.node('R', 'v8-runner', 'run', 80, 200, w=130)
     d.node('DES', '1cv8 DESIGNER', 'sw', 380, 60)
     d.node('IBC', 'ibcmd', 'sw', 380, 150)
-    d.node('AGT', '1cv8 /AgentMode\n127.0.0.1:1543', 'svc', 380, 250)
+    d.node('AGT', '1cv8 /AgentMode\nSSH на 127.0.0.1', 'svc', 380, 250)
     d.node('CLI', '1cv8c · клиент', 'sw', 380, 350)
     d.node('IB', 'каталог базы\n1Cv8.1CD', 'doc', 720, 200, w=170)
     d.node('WP', 'workPath\nжурналы, .cf, .dt', 'doc', 720, 60, w=210)
     d.frame('HOST', 'машина раннера', ['R', 'DES', 'IBC', 'AGT', 'CLI', 'IB', 'WP'])
     host_fan(d, [('DES', FAN, 'r:0.15', 0.7), ('IBC', FAN, 'r:0.4', 0.7), ('AGT', 'поднимает, потом SSH', 'r:0.65', 0.5), ('CLI', 'процесс на запуск', 'r:0.9', 0.7)])
-    d.edge('DES', 'IB', 'файл, монопольно', fa='r:0.75', fb='l:0.2', t=0.5)
+    d.edge('DES', 'IB', 'файл', fa='r:0.75', fb='l:0.2', t=0.5)
     d.edge('IBC', 'IB', '--db-path', fb='l:0.45')
     d.edge('AGT', 'IB', 'файл', fa='r:0.3', fb='l:0.75', t=0.5)
     d.edge('CLI', 'IB', 'файл', fb='b:0.3', t=0.5)
@@ -462,9 +475,9 @@ d_file_web('d-file-web')
 def d_cluster_stopped(id, title, hosting):
     """Прямой SQL-канал: процессы обслуживающего кластера остановлены."""
     d = diagram(id, title + ' — ibcmd при остановленном кластере')
-    d.node('R', 'v8-runner', 'run', 100, 160, w=130)
+    d.node('R', 'терминал' if hosting != 'docker' else 'v8-runner', 'sw' if hosting != 'docker' else 'run', 100, 160, w=130)
     d.node('IBC', 'ibcmd', 'sw', 380, 160)
-    d.node('WP', 'workPath\nжурналы и артефакты', 'doc', 380, 300, w=200)
+    d.node('WP', 'выбранные файлы' if hosting != 'docker' else 'workPath\nжурналы и артефакты', 'doc', 380, 300, w=200)
     d.node('CL', 'ragent · rmngr · rphost\nостановлены', 'off', 900, 300, w=260)
     address = 'db:5432' if hosting == 'remote' else 'localhost:5432'
     d.node('DBMS', 'PostgreSQL\n' + address, 'cyl', 900, 160, w=150, h=60)
@@ -477,9 +490,9 @@ def d_cluster_stopped(id, title, hosting):
     else:
         d.frame('SRV', 'сервер приложений srv', ['CL'], kind='neutral')
         d.frame('SQL', 'сервер СУБД db', ['DBMS'], kind='srv')
-    d.edge('R', 'IBC', FAN, lx=248)
+    d.edge('R', 'IBC', 'запуск' if hosting != 'docker' else FAN, lx=248)
     d.edge('IBC', 'WP', 'файлы', fa='b', fb='t')
-    d.edge('IBC', 'DBMS', 'dbms: прямой доступ', dashed=hosting != 'local', lx=630)
+    d.edge('IBC', 'DBMS', 'прямой доступ' if hosting != 'docker' else 'dbms: прямой доступ', dashed=hosting != 'local', lx=630)
     return d
 
 def d_cluster_local(id, dbms=False):
@@ -546,7 +559,7 @@ def d_cluster_remote(id, dbms=False):
     d.edge('RAG', 'RP2', fa='b:0.5', fb='t')
     d.edge('RAG', 'RP3', fa='b:0.8', fb='t')
     d.edge('RP1', 'DBMS', fa='b', fb='l:0.8', path='M840,362 C840,420 1140,420 1265,358')
-    d.edge('RP2', 'DBMS', fa='b', fb='l:0.7', path='M960,362 C960,405 1150,410 1265,352')
+    d.edge('RP2', 'DBMS', fa='b', fb='l:0.55', path='M960,362 C960,408 1165,343 1265,343')
     d.edge('RP3', 'DBMS', fb='l:0.3')
     d.edge('RP1', 'LOG', fa='b:0.4', fb='t:0.2')
     d.title += ' — через работающий кластер'
@@ -598,13 +611,11 @@ def d_ras(id):
     d.node('RPH', 'rphost 1560–1591', 'sw', 1053, 80, w=150)
     d.frame('SRV', 'сервер 1С', ['RAG', 'RPH'], kind='srv')
     d.node('RAS', 'RAS 1545', 'svc', 800, 260, w=220)
-    d.node('CON', 'консоль кластера', 'off', 1053, 260, w=150)
-    d.frame('ADMIN', 'машина с RAS', ['RAS', 'CON'], kind='neutral')
+    d.frame('ADMIN', 'машина с RAS', ['RAS'], kind='neutral')
     host_fan(d, [('DES', FAN, 'r:0.25', 0.6), ('RAC', FAN, 'r:0.75', 0.6)])
     d.edge('DES', 'RAG', 'TCP 1541, Srvr=…;Ref=…', dashed=True, fb='l:0.5', t=0.5)
     d.edge('RAC', 'RAS', 'TCP 1545, cluster.ras', dashed=True, t=0.5)
     d.edge('RAS', 'RAG', 'TCP 1540', dashed=True, fa='t', fb='b', t=0.6)
-    d.edge('CON', 'RAS', fa='l', fb='r')
     d.edge('RAG', 'RPH')
     return d
 d_ras('d-ras')
@@ -614,15 +625,15 @@ def d_ras_managed(id):
     d.node('R', 'v8-runner', 'run', 100, 200, w=130)
     d.node('DES', '1cv8 DESIGNER', 'sw', 380, 80)
     d.node('RAC', 'rac', 'sw', 380, 200)
-    d.node('RAS', 'ras cluster\n127.0.0.1:1545, поднят раннером', 'svc', 380, 330, w=270)
+    d.node('RAS', 'ras cluster\nсвободный порт', 'svc', 380, 330, w=270)
     d.frame('HOST', 'машина раннера', ['R', 'DES', 'RAC', 'RAS'])
     d.node('RAG', 'ragent 1540 · rmngr 1541', 'sw', 880, 80, w=220)
     d.node('RPH', 'rphost 1560–1591', 'sw', 1133, 80, w=150)
     d.frame('SRV', 'сервер 1С', ['RAG', 'RPH'], kind='srv')
     host_fan(d, [('DES', FAN, 'r:0.2', 0.7), ('RAC', FAN, 'r:0.5', 0.6), ('RAS', 'поднимает на время команды', 'r:0.85', 0.5)])
-    d.edge('RAC', 'RAS', 'TCP 1545', fa='b', fb='t:0.5', t=0.5, dx=40)
+    d.edge('RAC', 'RAS', 'TCP 127.0.0.1', fa='b', fb='t:0.5', t=0.5, dx=40)
     d.edge('DES', 'RAG', 'TCP 1541, Srvr=…;Ref=…', dashed=True, fb='l:0.5', t=0.6)
-    d.edge('RAS', 'RAG', 'TCP 1540, хост из Srvr=', dashed=True, path='M515,330 C700,330 836,250 836,102', t=0.25)
+    d.edge('RAS', 'RAG', 'адрес агента', dashed=True, path='M515,330 C700,330 836,250 836,102', t=0.25)
     d.edge('RAG', 'RPH')
     return d
 d_ras_managed('d-ras-managed')
@@ -806,40 +817,6 @@ def d_cluster_managed(id):
 
 d_cluster_managed('d-cluster-managed')
 
-def d_console(id):
-    d = diagram(id, 'Кластер поднят из консоли, а не службой')
-    d.node('R', 'v8-runner', 'run', 100, 160, w=130)
-    d.node('DES', '1cv8 DESIGNER', 'sw', 380, 80)
-    d.node('AGT', '1cv8 /AgentMode\n127.0.0.1:1543', 'svc', 380, 360)
-    d.node('CLI', '1cv8c · клиент', 'sw', 380, 240)
-    d.frame('HOST', 'раннер и утилиты', ['R', 'DES', 'CLI', 'AGT'])
-    d.node('RAG', 'ragent, запущенный руками\n1540 · 1541', 'sw', 850, 240, w=240, h=80)
-    d.node('RPH', 'rphost', 'sw', 850, 370)
-    d.node('LOG', 'журнал сервера\nу вас перед глазами', 'doc', 1150, 240, w=200)
-    d.frame('CON', 'ваша консоль', ['RAG', 'RPH', 'LOG'], kind='neutral')
-    d.frame('BOX', 'одна машина', ['R', 'DES', 'CLI', 'AGT', 'RAG', 'RPH', 'LOG', 'DBMS'], kind='box', pad=44, top=52)
-    d.node('DBMS', 'PostgreSQL\nlocalhost:5432', 'cyl', 1320, 370, w=90, h=54)
-    host_fan(d, [('DES', FAN, 'r:0.25', 0.7), ('CLI', 'процесс на запуск', 'r:0.5', 0.7)])
-    d.edge('R', 'AGT', 'поднимает, потом SSH', fa='b', lx=215)
-    # Разделённые линии с подписями на горизонтальных участках.
-    # Начало и конец каждого пути принадлежат контурам блоков.
-    for source, port, label, dashed in [
-        ('DES', 'l:0.25', 'TCP 1541', False),
-        ('CLI', 'l', 'TCP', False),
-        ('AGT', 'l:0.75', 'TCP', True),
-    ]:
-        start = d.anchor(source, 'r')[:2]
-        end = d.anchor('RAG', port)[:2]
-        via = [(650, start[1]), (650, end[1])] if start[1] != end[1] else []
-        d.edge(source, 'RAG', label, dashed=dashed, fb=port,
-               path=d.rounded_path([start, *via, end]), lx=560, ly=start[1])
-    d.edge('RAG', 'RPH', fa='b', fb='t')
-    d.edge('RAG', 'LOG')
-    d.edge('RPH', 'DBMS')
-    d.title += ' — через работающий кластер'
-    return d
-d_console('d-console')
-
 def d_docker_cluster(id, dbms=False):
     if dbms:
         return d_cluster_stopped(id, 'Кластер 1С в контейнере, СУБД в другом контейнере', 'docker')
@@ -853,7 +830,7 @@ def d_docker_cluster(id, dbms=False):
     d.node('RAG', 'ragent 1540 · rmngr 1541', 'sw', 900, 220, w=220, h=80)
     d.node('RPH', 'rphost 1560–1591', 'sw', 900, 340)
     d.frame('C1', 'контейнер сервера 1С', ['RAG', 'RPH'], kind='srv')
-    d.node('DBMS', 'PostgreSQL\nпорт хоста 5432', 'cyl', 1200, 340, w=120, h=54)
+    d.node('DBMS', 'PostgreSQL\ndb:5432', 'cyl', 1200, 340, w=120, h=54)
     d.frame('C2', 'контейнер СУБД', ['DBMS'], kind='neutral')
     host_fan(d, [('DES', FAN, 'r:0.25', 0.7), ('CLI', 'процесс на запуск', 'r:0.5', 0.7)])
     d.edge('R', 'AGT', 'поднимает, потом SSH', fa='b', lx=215)
@@ -1000,6 +977,37 @@ def d_web_docker(id):
     return d
 d_web_docker('d-web-docker')
 
+def d_debug_server(id):
+    d = diagram(id, 'Отдельные серверы отладки для файловой ИБ, клиента, кластера и автономного сервера')
+    scenarios = [
+        ('FILE', 'Файловая ИБ с локальным dbgs',
+         'dbgs файловой ИБ\nзапускает раннер', ['Тонкий клиент 1С\nServerEmulation внутри клиента']),
+        ('CLIENT', 'Внешний кластер без заданного адреса отладки',
+         'Локальный dbgs\nзапускает раннер', ['Тонкий клиент 1С\nтолько клиентская отладка']),
+        ('CLUSTER', 'Кластер с HTTP-отладкой',
+         'dbgs кластера\nзапускает ragent', ['Тонкий клиент 1С', 'rphost · серверный код']),
+        ('STANDALONE', 'Управляемый автономный сервер с отладкой',
+         'Отдельный dbgs для ibsrv\nзапускает раннер', ['Тонкий клиент 1С', 'ibsrv · серверный код']),
+    ]
+    for index, (key, title, server, targets) in enumerate(scenarios):
+        y = 80 + index * 150
+        ide, dbgs = key + '_IDE', key + '_DBGS'
+        d.node(ide, 'Отладчик IDE', 'sw', 112, y, w=132)
+        d.node(dbgs, server, 'sw', 398, y, w=228, h=68)
+        members = [ide, dbgs]
+        d.edge(ide, dbgs, 'RDBG', dashed=True, entry_stub=34, exit_stub=34)
+        positions = [(0, 'r')] if len(targets) == 1 else [(-28, 'r:0.24'), (28, 'r:0.76')]
+        for number, (target, (offset, port)) in enumerate(zip(targets, positions), 1):
+            target_id = f'{key}_TARGET_{number}'
+            d.node(target_id, target, 'sw', 774, y + offset, w=270)
+            d.edge(target_id, dbgs, dashed=True, fa='l', fb=port, entry_stub=34, exit_stub=34)
+            members.append(target_id)
+        d.frame(key, title, members, kind='neutral', pad=14, top=25)
+    return d
+
+
+d_debug_server('d-debug-server')
+
 PAGES = {
     'index.html': ['map'],
     'architecture.html': ['map', 'layers', 'processes'],
@@ -1007,9 +1015,10 @@ PAGES = {
     'glossary.html': ['legend'],
     'deployments.html': ['map'],
     'variant-file.html': ['d-file'],
-    'variant-cluster.html': ['d-cluster-local', 'd-cluster-remote', 'd-cluster-ha', 'd-console', 'd-cluster-managed', 'd-cluster-local-dbms', 'd-cluster-remote-dbms', 'd-ras', 'd-ras-managed'],
+    'variant-cluster.html': ['d-cluster-local', 'd-cluster-remote', 'd-cluster-ha', 'd-cluster-managed', 'd-cluster-local-dbms', 'd-cluster-remote-dbms', 'd-ras', 'd-ras-managed'],
     'variant-standalone.html': ['d-standalone-local', 'd-standalone-remote', 'd-standalone-managed'],
     'variant-containers.html': ['d-docker-cluster', 'd-docker-cluster-dbms', 'd-docker-standalone'],
+    'variant-debug-server.html': ['d-debug-server'],
     'variant-publication.html': ['d-file-web', 'd-cluster-web', 'd-web-remote', 'd-web-docker', 'd-web-two-infobases', 'd-web-dual'],
 }
 

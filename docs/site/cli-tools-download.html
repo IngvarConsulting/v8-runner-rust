@@ -6,7 +6,7 @@
 <title>tools download — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -30,6 +30,7 @@
     <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
     <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
     <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
     <a href="platform.html">Платформа</a>
     <a href="problems.html">Трудности</a>
     <a href="architecture.html">Компоненты</a>
@@ -37,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -96,11 +98,11 @@
 mode: install
 Tools downloaded successfully</code></pre>
 
-<h4 id="tools-download-cache-only">Проверенный инструмент по пину</h4>
-<p><code>--cache-only</code> работает с YAxUnit и Vanessa при явном абсолютном <code>--workdir</code>.
+<h4 id="tools-download-cache-only">Проверенный инструмент по пину <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.18.0-alpha.3 для Vanessa и YAxUnit" title="Используется в Unica 0.18.0-alpha.3 для Vanessa и YAxUnit"></h4>
+<p><code>--cache-only</code> работает с YAxUnit и Vanessa при явном абсолютном <code>--workdir</code>. Команда использует только кэш в этом каталоге. Файлы проекта и доступ к базе ей не нужны.
 Тег выбирает конкретный выпуск на GitHub, а SHA-256 проверяет опубликованный ассет до записи.
 Для Vanessa квитанция указывает SHA-256 исходного ZIP и готового EPF. При повторе
-<code>reused: true</code> подтверждает повторную проверку записи кэша.</p>
+<code>reused: true</code> означает, что раннер повторно проверил и использовал готовый файл из кэша.</p>
 <pre data-output-command><code>v8-runner --workdir C:\cache\runner tools download yaxunit --cache-only --tag 25.12 --sha256 805a2277c997a3c24be0b0d080696479e91e4a15ed7e27aaf3991a7346522d70</code></pre>
 <pre data-output-example="tools-download-pinned" data-output-schema="tools-download-cache-only"><code>yaxunit 25.12 -&gt; C:\cache\runner\tools\pinned-v1\c221438c78d1a90f270c73a24cf9b2a485b206733f9d0f368997dfd301fa8ed8\YAxUnit.cfe</code></pre>
 

@@ -6,7 +6,7 @@
 <title>v8-runner · Контейнеры 1С</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 </head>
 <body>
 <div class="topbar"><div class="in">
@@ -21,6 +21,7 @@
     <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
     <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
     <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
     <a href="platform.html">Платформа</a>
     <a href="problems.html">Трудности</a>
     <a href="architecture.html">Компоненты</a>
@@ -28,6 +29,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -66,8 +68,8 @@
 <h1>Контейнеры 1С</h1>
 <p>Выберите вариант по расположению базы и утилит. <a href="glossary.html#d-legend">Обозначения схем</a> и <a href="project.html">настройки файлов проекта</a> описаны отдельно.</p>
 <h2 id="d-docker-cluster">Кластер в контейнере — через кластер</h2>
-<p>Сервер 1С и СУБД подняты в контейнерах, раннер работает на хосте. Про Docker раннер не знает ничего: для него это цель на другой машине, к которой ведёт опубликованный порт.</p>
-<p>В YAML задана только <code>connection</code>: Конфигуратор и агент подключаются через кластер. Прямой канал <code>ibcmd</code> к СУБД не используется.</p>
+<p>Сервер 1С и PostgreSQL работают в контейнерах. Раннер и утилиты 1С запускаются на хосте.</p>
+<p><code>connection</code> задаёт адрес ИБ для клиента, Конфигуратора и агента. <code>cluster.ras</code> задаёт отдельный адрес RAS для администрирования кластера.</p>
 <!-- diagram:d-docker-cluster -->
 <div class="diagram" role="img" aria-label="Кластер 1С в контейнере, СУБД в другом контейнере — через работающий кластер">
 <svg viewBox="7.0 -62.0 1281.0 457.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1281px">
@@ -91,7 +93,7 @@
 <g class="n n-doc"><path d="M535.0,-8.0 h170.0 v68.0 q-42.5,12.0 -85.0,0 q-42.5,-12.0 -85.0,0 z"/><text><tspan x="620.0" y="21.0">workPath</tspan><tspan x="620.0" y="39.0">.cf, .dt, отчёты</tspan></text></g>
 <g class="n n-sw"><rect x="790.0" y="180.0" width="220.0" height="80.0" rx="8"/><text><tspan x="900.0" y="220.0">ragent 1540 · rmngr 1541</tspan></text></g>
 <g class="n n-sw"><rect x="825.5" y="318.0" width="149.0" height="44.0" rx="8"/><text><tspan x="900.0" y="340.0">rphost 1560–1591</tspan></text></g>
-<g class="n n-cyl"><path d="M1140.0,320.0 v40.0 a60.0,7.0 0 0 0 120.0,0 v-40.0"/><ellipse cx="1200.0" cy="320.0" rx="60.0" ry="7.0"/><text><tspan x="1200.0" y="331.0">PostgreSQL</tspan><tspan x="1200.0" y="349.0">порт хоста 5432</tspan></text></g>
+<g class="n n-cyl"><path d="M1140.0,320.0 v40.0 a60.0,7.0 0 0 0 120.0,0 v-40.0"/><ellipse cx="1200.0" cy="320.0" rx="60.0" ry="7.0"/><text><tspan x="1200.0" y="331.0">PostgreSQL</tspan><tspan x="1200.0" y="349.0">db:5432</tspan></text></g>
 <g class="lbl"><rect x="170.5" y="132.5" width="141" height="24" rx="4"/><text><tspan x="241.0" y="144.5">процесс на операцию</tspan></text></g>
 <g class="lbl"><rect x="175.5" y="198.0" width="127" height="24" rx="4"/><text><tspan x="239.0" y="210.0">процесс на запуск</tspan></text></g>
 <g class="lbl"><rect x="141.0" y="318.5" width="148" height="24" rx="4"/><text><tspan x="215.0" y="330.5">поднимает, потом SSH</tspan></text></g>
@@ -115,9 +117,9 @@ source-set:
     connection: &quot;Srvr=cluster.example:1541;Ref=demo&quot;  # адрес кластера из машины раннера
     cluster:
       ras: &quot;cluster.example:1545&quot;                     # опубликованный порт RAS</code></pre>
-<p>cluster.example — имя, которым кластер представляет себя клиентам; оно должно разрешаться с машины раннера в контейнер. Публикуются порты менеджера, рабочих процессов и RAS. Платформа запускается на машине раннера.</p>
+<p>Имя <code>cluster.example</code>, которое кластер сообщает клиентам, должно вести на Docker-хост. С машины раннера должны быть доступны опубликованные порты менеджера и рабочих процессов. Для доступа к RAS публикуется его порт.</p>
 <h2 id="d-docker-cluster-dbms">Кластер в контейнере — ibcmd при остановленном кластере</h2>
-<p>Перед обращением <code>ibcmd</code> остановите серверные процессы кластера, обслуживающего эту базу. Завершение сеансов или блокировка входа не заменяют остановку. Инструменты автономного сервера нельзя применять к базе под работающим кластером: это может разрушить базу данных <span class="ref">(<a href="platform.html#t60">60</a>)</span>.</p>
+<p>Перед прямым подключением <code>ibcmd</code> к СУБД нужно остановить все серверные процессы кластера, которые обслуживают эту ИБ. При работающем кластере прямой доступ может повредить базу <span class="ref">(<a href="platform.html#t60">60</a>)</span>.</p>
 <!-- diagram:d-docker-cluster-dbms -->
 <div class="diagram" role="img" aria-label="Кластер 1С в контейнере, СУБД в другом контейнере — ibcmd при остановленном кластере">
 <svg viewBox="7.0 76.0 1051.0 290.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1051px">
@@ -153,10 +155,10 @@ source-set:
     cluster:
       ras: &quot;cluster.example:1545&quot;                               # опубликованный порт RAS</code></pre>
 <p><code>dbms.name</code> — физическая база demo_data, в которой кластер хранит информационную базу demo. Это имя и учётные данные СУБД задаются отдельно от <code>Ref</code> и пользователя 1С. В Docker порт 5432 опубликован из контейнера СУБД на машину раннера; имя контейнера db доступно кластеру внутри сети Docker.</p>
-<p>В этом режиме <code>ibcmd</code> использует только <code>dbms</code>. Сохранённая <code>connection</code> относится к штатной работе через кластер; пока он остановлен, этот канал не используется. Наличие <code>dbms</code> не останавливает кластер автоматически.</p>
+<p><code>dbms</code> описывает прямое подключение к СУБД. Для работы через кластер используется <code>connection</code>. Секция <code>dbms</code> сама по себе не переключает кластерные команды на <code>ibcmd</code>.</p>
 
 <h2 id="d-docker-standalone">Автономный сервер в контейнере</h2>
-<p>Тот же <code>ibsrv</code>, но поднятый контейнером. Как и у автономного сервера на отдельной машине, здесь можно обойтись без утилит 1С у раннера: по SSH команды исполняет сервер в контейнере. С платформой у раннера открыт и прямой шлюз, если его порт опубликован.</p>
+<p>В этом примере раннер передаёт команды по SSH, а файлы — через общий каталог. Операции, доступные через SSH-шлюз, выполняет <code>ibsrv</code> в контейнере. Для доступа Конфигуратора через прямой шлюз нужно опубликовать его порт и задать <code>connection</code>.</p>
 <!-- diagram:d-docker-standalone -->
 <div class="diagram" role="img" aria-label="Автономный сервер в контейнере: SSH-шлюз, общий каталог и HTTP на опубликованных портах">
 <svg viewBox="-3.0 -94.0 1301.0 490.0" xmlns="http://www.w3.org/2000/svg" style="max-width:1301px">
@@ -197,7 +199,7 @@ source-set:
         dir: /srv/ibsrv-exchange/developer  # том пользователя шлюза, видимый хосту
     web:
       url: &quot;http://localhost:8314/demo&quot;     # HTTP-порт контейнера на хосте</code></pre>
-<p>Контейнер работает на машине раннера: его порты 1543 и 8314 опубликованы на хосте. Каталог пользователя developer смонтирован из контейнера в /srv/ibsrv-exchange/developer. Команды исполняются через SSH; местная платформа для этого примера не требуется.</p>
+<p>На хосте опубликованы порт SSH <code>1543</code> и порт HTTP <code>8314</code>. <code>standalone.exchange.dir</code> указывает путь к общему каталогу пользователя <code>developer</code> на машине раннера.</p>
 <p class="hint">Возможности операций — на странице <a href="architecture.html#d-ops">Компоненты</a>.</p>
 </main>
 <script src="site.js?v=27" defer></script>
