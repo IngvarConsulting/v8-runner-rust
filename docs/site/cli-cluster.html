@@ -6,7 +6,7 @@
 <title>cluster — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -74,7 +75,7 @@
 
 <main class="page">
 <h1>cluster</h1>
-<p class="lede">Команды <code>cluster</code> запускают и останавливают сервер 1С — <code>ragent</code>, <code>rmngr</code> и <code>rphost</code> — на машине раннера с Windows или Linux для базы, объявленной <a href="variant-cluster.html#d-cluster-managed">кластером под управлением раннера</a>. Кластер службы или вашей консоли раннер только использует и не трогает его процессы.</p>
+<p class="lede">Команды <code>cluster</code> запускают и останавливают сервер 1С — <code>ragent</code>, <code>rmngr</code> и <code>rphost</code> — на машине раннера с Windows или Linux для базы, объявленной <a href="variant-cluster.html#d-cluster-managed">кластером под управлением раннера</a> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Кластер настраивается в Designer 0.9.17" title="Кластер настраивается в Designer 0.9.17">. Кластер службы или вашей консоли раннер только использует и не трогает его процессы.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-cluster-start">cluster start</h2>
 <pre data-output-command><code>v8-runner cluster start</code></pre>
@@ -85,7 +86,7 @@
 <pre data-output-command id="op-cluster-new-regport"><code>v8-runner cluster start --new-regport</code></pre>
 <p>То же, что делает <code>cluster start</code> без ключа, когда закреплённые порты заняты чужим процессом, но явно: заводит новый реестр на свободных портах и регистрирует объявленную базу над прежней БД без её создания. UUID базы меняется, данные, поколение конфигурации и память раннера остаются. Если базы ещё не было, остаётся только новый реестр. Прежний реестр удаляется после регистрации и пробы базы, поэтому отказ на любом шаге ничего не теряет. При свободных портах ключ — отказ. Если на прежних портах работает чужой <code>ragent</code> над реестром этой копии, команда отказывает без нового реестра: такой реестр живой.</p>
 <pre data-output-command id="op-cluster-debug"><code>v8-runner cluster start --debug</code></pre>
-<p>Для управляемого кластера без закреплённого режима HTTP-отладка включена по умолчанию. <code>--debug</code> включает её явно. Сервер отладки слушает <code>127.0.0.1</code>: его процесс <code>dbgs</code> агент запускает сам вместе с первым рабочим процессом, и <code>cluster stop</code> снимает его вместе с кластером. Порт сервера отладки идёт следом за диапазоном рабочих процессов внутри закреплённого блока портов; сам диапазон не меняется. Признак закрепляется вместе с портами после успешного запуска агента — отказ, например из-за занятого порта отладки, оставляет прежний; следующие <code>cluster start</code> и <code>cluster restart</code> без ключа поднимают кластер так же, пока <code>--no-debug</code> его не снимет. Пока кластер с отладкой работает, ответы <code>cluster start</code>, <code>cluster restart</code> и <code>cluster status</code> называют адрес сервера в поле <code>debug_url</code>. На Windows <a href="cli-debug-server.html#op-debug-server-start"><code>debug-server start --owner-pid &lt;PID&gt;</code></a> подтверждает этот адрес для выбранной базы и возвращает его с <code>release: null</code>. Если кластер уже работает с другим признаком, <code>cluster start</code> его не перезапускает и отказывает <code>invalid_argument</code>, называя <code>cluster restart</code> с нужным ключом. Старые записи без признака сохраняют отключённую отладку. Для такого кластера включите её через <code>cluster restart --debug</code>. Сервер отладки кластера есть там же, где управляемый кластер, — на Windows и Linux.</p>
+<p>Для управляемого кластера без закреплённого режима HTTP-отладка включена по умолчанию. <code>--debug</code> включает её явно. Сервер отладки слушает <code>127.0.0.1</code>: его процесс <code>dbgs</code> агент запускает сам вместе с первым рабочим процессом, и <code>cluster stop</code> снимает его вместе с кластером. Порт сервера отладки идёт следом за диапазоном рабочих процессов внутри закреплённого блока портов; сам диапазон не меняется. Признак закрепляется вместе с портами после успешного запуска агента — отказ, например из-за занятого порта отладки, оставляет прежний; следующие <code>cluster start</code> и <code>cluster restart</code> без ключа поднимают кластер так же, пока <code>--no-debug</code> его не снимет. Пока кластер с отладкой работает, ответы <code>cluster start</code>, <code>cluster restart</code> и <code>cluster status</code> называют адрес сервера в поле <code>debug_url</code>. <a href="cli-debug-server.html#op-debug-server-start"><code>debug-server start --owner-pid &lt;PID&gt;</code></a> подтверждает этот адрес для выбранной базы и возвращает его с <code>release: null</code>. Если кластер уже работает с другим признаком, <code>cluster start</code> его не перезапускает и отказывает <code>invalid_argument</code>, называя <code>cluster restart</code> с нужным ключом. Старые записи без признака сохраняют отключённую отладку. Для такого кластера включите её через <code>cluster restart --debug</code>. Сервер отладки кластера есть там же, где управляемый кластер, — на Windows и Linux.</p>
 <pre data-output-command id="op-cluster-no-debug"><code>v8-runner cluster restart --no-debug</code></pre>
 <p>Перезапускает кластер без сервера отладки и снимает закреплённый признак. Те же ключи <code>--debug</code> и <code>--no-debug</code> принимают <code>cluster start</code> и <code>cluster restart</code>; без ключа действует закреплённое.</p>
 <h2 class="command-variant" id="op-cluster-status">cluster status</h2>
@@ -96,7 +97,7 @@
 <p>Останавливает кластер, который запустил раннер этой копии: сначала <code>ras</code>, он переживает агента, затем <code>ragent</code> с его рабочими процессами, и ждёт их завершения; снимает и остатки упавшего агента. Аварийные дампы, которые процессы платформы пишут при такой остановке, удаляет. Данные базы в СУБД и реестр остаются. PostgreSQL, поднятый шагом <code>cluster start</code>, гасит следом, а поднятый <code>dbms start</code> не трогает (<a href="cli-dbms.html#dbms-ownership">таблица владения</a>). Кластер службы или консоли не останавливает. Если кластера нет и гасить нечего, команда успешна.</p>
 <h2 class="command-variant" id="op-cluster-restart">cluster restart</h2>
 <pre data-output-command><code>v8-runner cluster restart</code></pre>
-<p>То же, что <code>cluster stop</code> и затем <code>cluster start</code>, для своего кластера. PostgreSQL не трогает.</p>
+<p>Перезапускает свой кластер. PostgreSQL продолжает работать.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>

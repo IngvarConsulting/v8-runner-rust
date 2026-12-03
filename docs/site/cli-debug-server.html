@@ -6,7 +6,7 @@
 <title>debug-server — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -76,7 +77,7 @@
 <h1>debug-server</h1>
 <p class="lede"><code>debug-server start</code> подбирает сервер отладки 1С для выбранной базы. Используйте его адрес для отладчика и клиента. <code>stop</code> освобождает аренду собственного <a href="glossary.html#tool-dbgs"><code>dbgs</code></a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
-<h2 class="command-variant" id="op-debug-server-start">debug-server start</h2>
+<h2 class="command-variant" id="op-debug-server-start">debug-server start <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner debug-server start --owner-pid 9312</code></pre>
 <p>Команда возвращает подтверждённый <code>url</code>, имя базы для отладчика <code>infobase_alias</code>, область <code>scope</code>, владельца <code>owner</code> и поле <code>release</code>. Область <code>client</code> позволяет отлаживать клиент. Область <code>client_and_server</code> охватывает также серверный код, в том числе ServerEmulation у файловой базы.</p>
 <p>Свой <code>dbgs</code> берётся из установки тонкого клиента и слушает <code>127.0.0.1</code>. Раннер проверяет процесс, принадлежность слушателя и ответ <code>rdbg</code>. У таких ответов есть <code>owner_pid</code> и <code>release.session</code>. Повторный вызов для той же рабочей копии, базы и владельца может использовать тот же процесс и выдаёт отдельную аренду. Существующий сервер кластера или явно выбранный внешний сервер возвращает <code>release: null</code>.</p>
@@ -92,7 +93,7 @@
 <pre data-output-example="debug-server-status-ready" data-output-schema="debug-server-status"><code>debug-server status: ready
 url: http://127.0.0.1:12961
 pid: 14820</code></pre>
-<h2 class="command-variant" id="op-debug-server-stop">debug-server stop</h2>
+<h2 class="command-variant" id="op-debug-server-stop">debug-server stop <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner debug-server stop 5f0c2a9d4e3b8c1f8a7d6e5c4b3a2f10</code></pre>
 <p>Передайте <code>release.session</code> из ответа <code>start</code>. Действие <code>released</code> означает, что аренда освобождена, а процесс ещё нужен другому сеансу. При последней аренде раннер ждёт конца своего процесса и возвращает <code>stopped</code> и <code>stopped_pid</code>.</p>
 <p>Повторный <code>stop</code> возвращает <code>nothing_to_stop</code>. Процесс узнаётся по записи сеанса и времени запуска, чтобы сохранить другой процесс с тем же PID. Для заимствованного адреса <code>release: null</code> завершение отладки не требует <code>stop</code>.</p>
@@ -111,7 +112,7 @@ v8-runner debug-server stop 5f0c2a9d4e3b8c1f8a7d6e5c4b3a2f10</code></pre>
 <thead><tr><th>База</th><th>Сервер отладки</th><th><code>owner</code></th></tr></thead>
 <tbody>
 <tr><td>Файловая база</td><td>Свой <code>dbgs</code> с областью <code>client_and_server</code> или подтверждённый внешний адрес с алиасом <code>DefAlias</code>.</td><td><code>runner</code> или <code>external</code></td></tr>
-<tr><td>База на кластере раннера</td><td>Сервер агента кластера с HTTP-отладкой. Автоматическая проверка привязки к управляемому кластеру доступна на Windows.</td><td><code>cluster</code></td></tr>
+<tr><td>База на кластере раннера</td><td>Сервер агента кластера с HTTP-отладкой. Раннер подтверждает его привязку к выбранной базе.</td><td><code>cluster</code></td></tr>
 <tr><td>Внешняя кластерная база с заданным адресом</td><td>Явный адрес с подтверждённой связью с регистрацией выбранной базы. Область <code>client_and_server</code>.</td><td><code>external</code></td></tr>
 <tr><td>Внешняя кластерная база без заданного адреса</td><td>Свой локальный <code>dbgs</code> для отладки клиента.</td><td><code>runner</code></td></tr>
 <tr><td>База на автономном сервере раннера</td><td>Для явно запускаемой отладки адрес выдаёт <a href="cli-standalone.html#op-standalone-debug"><code>standalone status</code></a> с включённой HTTP-отладкой.</td><td>—</td></tr>
@@ -150,7 +151,7 @@ session: 5f0c2a9d4e3b8c1f8a7d6e5c4b3a2f10</code></pre>
 infobase alias: demo
 scope: client_and_server
 owner: cluster</code></pre>
-<h4 id="debug-server-preview">Превью</h4>
+<h4 id="debug-server-preview">Превью <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h4>
 <pre data-output-example="debug-server-preview" data-output-schema="debug-server-start"><code>debug-server start: planned</code></pre>
 <h4 id="debug-server-released">Аренда освобождена</h4>
 <pre data-output-example="debug-server-released" data-output-schema="debug-server-stop"><code>debug-server stop: lease released</code></pre>

@@ -6,7 +6,7 @@
 <title>convert — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -74,18 +75,18 @@
 
 <main class="page">
 <h1>convert</h1>
-<p class="lede">Преобразуйте исходники Designer и EDT или выгрузите EPF и ERF в XML и BSL.</p>
+<p class="lede">Преобразуйте исходники между XML и EDT, соберите пакет или выгрузите файлы из пакета.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-convert">convert</h2>
 <pre data-output-command><code>v8-runner convert</code></pre>
-<p>Преобразует исходники в другой формат через EDT CLI <span class="ref">(<a href="platform.html#t108">108</a>)</span>. Направление выбирается по <code>format</code> проекта.</p>
+<p>Без <code>--to</code> переводит проект <code>DESIGNER</code> в EDT, а проект <code>EDT</code> — в XML платформы. Преобразование выполняет EDT CLI <span class="ref">(<a href="platform.html#t108">108</a>)</span>. Укажите имя набора, если нужен только он. Команда не принимает <code>--infobase</code>.</p>
 <h3 id="convert-source-format">Формат исходников</h3>
 <dl class="mode-behavior" aria-label="Поведение по форматам исходников">
   <div class="mode-row"><dt><a class="mode-label mode-designer" href="glossary.html#format-designer"><span class="mode-icon" aria-hidden="true"></span>Конфигуратор</a></dt><dd>Преобразует XML-исходники в проект EDT.</dd></div>
   <div class="mode-row"><dt><a class="mode-label mode-edt" href="glossary.html#format-edt"><span class="mode-icon" aria-hidden="true"></span>EDT</a></dt><dd>Экспортирует проект EDT в XML-исходники платформы.</dd></div>
 </dl>
-<p>Для сборки пакета <code>.cf</code>, <code>.cfe</code>, <code>.epf</code> или <code>.erf</code> используйте <a href="cli-make.html#op-make">make</a>.</p>
+<p><code>convert main --to package --output build/main.cf</code> собирает пакет конфигурации. Для расширения результатом будет <code>.cfe</code>. <code>convert ./main.cf --to xml --output ../exported/main</code> выгружает пакет в каталог XML. Для сборки внешних обработок и отчётов из наборов используйте <a href="cli-make.html#op-make"><code>make</code></a>.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
@@ -94,7 +95,7 @@
 <tr data-response-class="warning"><td>Результаты созданы с предупреждением</td><td>Сбой уборки или отложенное прерывание после публикации описаны в <code>message</code>. Возможная замена ссылочных типов при выгрузке внешнего файла указана в <code>warning_details</code>.</td></tr>
 <tr data-response-class="preview"><td>План подготовлен</td><td>В <code>outputs</code> будущие пути; <code>provider_dispatched: false</code>.</td></tr>
 <tr data-response-class="refusal"><td>Преобразование не разрешено</td><td>Нет подходящего набора, входные данные не прошли проверку, цель занята, есть риск потери файлов или исполнитель недоступен.</td></tr>
-<tr data-response-class="partial"><td>Не все наборы преобразованы</td><td><code>ok: false</code>; outputs может содержать уже завершённые наборы. Общий откат всех результатов не обещается.</td></tr>
+<tr data-response-class="partial"><td>Не все наборы преобразованы</td><td><code>ok: false</code>. В <code>outputs</code> могут остаться результаты наборов, завершённых до ошибки.</td></tr>
 <tr data-response-class="interruption"><td>Выполнение прервано</td><td>Отмена или таймаут; проверьте outputs и message.</td></tr></tbody>
 </table></div>
 <p class="hint">Причины отказов и различия между ошибкой команды, ошибкой шага и диагностикой запуска — в <a href="glossary.html#command-responses">словаре ответов</a>.</p>

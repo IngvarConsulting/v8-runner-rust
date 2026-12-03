@@ -6,7 +6,7 @@
 <title>status — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status" aria-current="page">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -74,110 +75,121 @@
 
 <main class="page">
 <h1>status</h1>
-<p class="lede">Начните с <code>status</code>, если непонятно, что происходит с проектом: команда показывает связь каталога с базой и расхождения между ними.</p>
+<p class="lede"><code>status</code> показывает, с какой базой работает проект и какие исходники изменились после последнего обмена.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
-<h2 class="command-variant" id="op-status">status <span class="plan-badge">План</span></h2>
+<h2 class="command-variant" id="op-status">status</h2>
 <pre data-output-command><code>v8-runner status</code></pre>
-<p>Показывает, к какой базе привязан каталог, что разошлось и что потеряется при замене. Использует локальную память проекта: платформу не запускает и базу не меняет.</p>
+<p>Сравнивает исходники с локальной памятью об обмене. Для файловой базы показывает рабочие копии из метки владельца. Платформу не запускает.</p>
 <h3 id="response-classes">Классы ответов</h3>
-<p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
+<p>Используйте <code>--deep</code>, чтобы прочитать текущее состояние базы, или <code>--all</code>, чтобы посмотреть локальное состояние всех объявленных баз.</p>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
-<tbody><tr data-response-class="planned"><td>Обмена ещё не было</td><td>База объявлена в проекте, но сохранённого состояния ещё нет. Сравнивать исходники с прошлым обменом пока не с чем. <a href="#status-no-memory">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>Каталог привязан к базе</td><td>Показывает адрес базы и соответствие наборов исходников именам в базе. В этом примере изменений относительно сохранённого состояния нет. <a href="#status-linked">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>Есть расхождения</td><td>Исходники изменились после последнего обмена. Команда называет изменённый набор; фактическое состояние базы без <code>--deep</code> не запрашивает. <a href="#status-changed">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>Что потеряется при замене</td><td>Показывает риск замены по сохранённым сведениям. Сама команда ничего не заменяет; для проверки актуального состояния базы нужен <code>--deep</code>. <a href="#status-replacement">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>База совпадает с сохранённым состоянием</td><td>Поколение базы не изменилось; конфигурация и расширение соответствуют состоянию, известному проекту. <a href="#deep-matches">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>В базе есть непринятые изменения</td><td>Основная конфигурация изменена, но изменения ещё не применены к конфигурации базы данных. <a href="#deep-pending">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>База ушла вперёд</td><td>Поколение базы отличается от сохранённого после обмена. Перед отправкой исходников нужно забрать изменения командой <code>pull</code>. <a href="#deep-ahead">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>Расширение есть в базе, но отсутствует в проекте</td><td>Слева стоит прочерк: у установленного расширения нет соответствующего набора исходников в проекте. <a href="#deep-untracked">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>Конфигурация обновлена динамически</td><td>Платформа сообщает о динамическом обновлении конфигурации. <a href="#deep-dynamic">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>В проекте одна база</td><td>Результат совпадает с <code>status</code> для этой базы: один адрес и состояние её наборов исходников. <a href="#all-one">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>Объявлено несколько баз</td><td>Каждая база выводится отдельной группой со своим адресом и состоянием. Изменения относительно памяти одной базы не подменяют состояние другой. <a href="#all-many">Пример ответа</a>.</td></tr>
-<tr data-response-class="planned"><td>С одной из баз ещё не было обмена</td><td>Для этой базы нет сохранённого состояния; остальные базы показываются по собственной памяти. <a href="#all-no-memory">Пример ответа</a>.</td></tr>
+<tbody><tr data-response-class="success"><td>Нет сохранённой памяти</td><td>У набора ещё нет памяти об этой базе. Исходники пока не с чем сравнить. <a href="#status-no-memory">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Исходники совпадают с памятью</td><td>Изменений относительно последнего обмена нет. <a href="#status-linked">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Исходники изменились</td><td>Изменилось три файла. Обычный <code>status</code> сравнивает исходники с локальной памятью. <a href="#status-changed">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Файловую базу держит рабочая копия</td><td>Команда показывает копию из метки владельца и саму метку не меняет. Чтобы узнать, что потеряется при замене исходников, используйте <a href="cli-pull.html#op-pull"><code>pull main --force --dry-run</code></a>. <a href="#status-replacement">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Поколение базы совпадает с записью</td><td>Платформа вернула то же поколение, что записано в памяти. <a href="#deep-matches">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>В базе есть неприменённые изменения</td><td>В JSON <code>base.unapplied: true</code> означает, что основная конфигурация отличается от конфигурации базы данных. Для расширения проверяется само расширение. <a href="#deep-pending">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>База изменилась после обмена</td><td>Тот же исполнитель вернул другое поколение. Если <code>push</code> загружает этот набор без <code>--force</code>, он откажет с <code>non_fast_forward</code>. <a href="#deep-ahead">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Расширение есть только в базе</td><td>У установленного расширения нет набора исходников. В JSON у него <code>source_set: null</code>. <a href="#deep-untracked">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Платформа не вернула часть сведений</td><td>Команда показывает локальное состояние. Недоступные сведения в JSON отмечаются <code>null</code> с пояснением. <a href="#deep-dynamic">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Объявлена одна база</td><td>Ответ содержит одну базу с её локальным состоянием. <a href="#all-one">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Объявлено несколько баз</td><td>Для каждой базы показано её локальное состояние. <a href="#all-many">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Для одной из баз нет памяти</td><td>Состояние второй базы показано отдельно, даже если про неё нет сохранённых сведений. <a href="#all-no-memory">Пример ответа</a>.</td></tr>
 </tbody>
 </table></div>
 <p class="hint">Причины отказов и различия между ошибкой команды, ошибкой шага и диагностикой запуска — в <a href="glossary.html#command-responses">словаре ответов</a>.</p>
 <h3>Варианты ответа</h3>
-<h4 id="status-no-memory">Обмена ещё не было</h4>
-<p>База объявлена в проекте, но сохранённого состояния ещё нет. Сравнивать исходники с прошлым обменом пока не с чем.</p>
-<pre data-output-example="status-no-memory" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main → ЖивоеИмяКонфигурации   нет сохранённого состояния — обмена ещё не было</code></pre>
-<h4 id="status-linked">Каталог привязан к базе</h4>
-<p>Показывает адрес базы и соответствие наборов исходников именам в базе. В этом примере изменений относительно сохранённого состояния нет.</p>
-<pre data-output-example="status-linked" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main   → ЖивоеИмяКонфигурации   совпадает
-  my-ext → РасширениеВБазе        совпадает</code></pre>
-<h4 id="status-changed">Есть расхождения</h4>
-<p>Исходники изменились после последнего обмена. Команда называет изменённый набор; фактическое состояние базы без <code>--deep</code> не запрашивает.</p>
-<pre data-output-example="status-changed" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main   → ЖивоеИмяКонфигурации   3 файла изменено
-  my-ext → РасширениеВБазе        совпадает</code></pre>
-<h4 id="status-replacement">Что потеряется при замене</h4>
-<p>Показывает риск замены по сохранённым сведениям. Сама команда ничего не заменяет; для проверки актуального состояния базы нужен <code>--deep</code>.</p>
-<pre data-output-example="status-replacement" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main → ЖивоеИмяКонфигурации   есть непринятое — будет потеряно при замене</code></pre>
-<h2 class="command-variant" id="status-deep">status --deep <span class="plan-badge">План</span></h2>
+<h4 id="status-no-memory">Нет сохранённой памяти</h4>
+<p>У набора ещё нет памяти об этой базе. Исходники пока не с чем сравнить.</p>
+<pre data-output-example="status-no-memory" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → no memory of the infobase: push is refused, pull first
+│   held by no working copy</code></pre>
+<h4 id="status-linked">Исходники совпадают с памятью</h4>
+<p>Изменений относительно последнего обмена нет.</p>
+<pre data-output-example="status-linked" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   held by no working copy</code></pre>
+<h4 id="status-changed">Исходники изменились</h4>
+<p>Изменилось три файла. Обычный <code>status</code> сравнивает исходники с локальной памятью.</p>
+<pre data-output-example="status-changed" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   held by no working copy</code></pre>
+<h4 id="status-replacement">Файловую базу держит рабочая копия</h4>
+<p>Команда показывает копию из метки владельца и саму метку не меняет. Чтобы узнать, что потеряется при замене исходников, используйте <a href="cli-pull.html#op-pull"><code>pull main --force --dry-run</code></a>.</p>
+<pre data-output-example="status-replacement" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   held by '/work/demo' on 'dev-box' (this working copy)</code></pre>
+<h2 class="command-variant" id="status-deep">status --deep</h2>
 <pre data-output-command><code>v8-runner status --deep</code></pre>
-<p>Дополняет локальное состояние сведениями из базы: обращается к платформе, чтобы прочитать поколение конфигурации, состав расширений, наличие непринятых изменений и динамического обновления. Базу не меняет.</p>
+<p>Читает поколение конфигурации и расширений и сравнивает его с записью последнего обмена. Также запрашивает состав расширений и наличие неприменённых изменений. Базу не меняет.</p>
 <h3>Варианты ответа</h3>
-<h4 id="deep-matches">База совпадает с сохранённым состоянием</h4>
-<p>Поколение базы не изменилось; конфигурация и расширение соответствуют состоянию, известному проекту.</p>
-<pre data-output-example="deep-matches" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main   → ЖивоеИмяКонфигурации   совпадает
-  my-ext → РасширениеВБазе        совпадает</code></pre>
-<h4 id="deep-pending">В базе есть непринятые изменения</h4>
-<p>Основная конфигурация изменена, но изменения ещё не применены к конфигурации базы данных.</p>
-<pre data-output-example="deep-pending" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main → ЖивоеИмяКонфигурации   3 файла изменено · есть непринятое</code></pre>
-<h4 id="deep-ahead">База ушла вперёд</h4>
-<p>Поколение базы отличается от сохранённого после обмена. Перед отправкой исходников нужно забрать изменения командой <code>pull</code>.</p>
-<pre data-output-example="deep-ahead" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  patch-01 → Patch_01   база ушла вперёд — сперва pull</code></pre>
-<h4 id="deep-untracked">Расширение есть в базе, но отсутствует в проекте</h4>
-<p>Слева стоит прочерк: у установленного расширения нет соответствующего набора исходников в проекте.</p>
-<pre data-output-example="deep-untracked" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  — → Patch_007   есть в базе, нет в проекте</code></pre>
-<h4 id="deep-dynamic">Конфигурация обновлена динамически</h4>
-<p>Платформа сообщает о динамическом обновлении конфигурации.</p>
-<pre data-output-example="deep-dynamic" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main → ЖивоеИмяКонфигурации   обновлено динамически</code></pre>
-<h2 class="command-variant" id="status-all">status --all <span class="plan-badge">План</span></h2>
+<h4 id="deep-matches">Поколение базы совпадает с записью</h4>
+<p>Платформа вернула то же поколение, что записано в памяти.</p>
+<pre data-output-example="deep-matches" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged
+│   held by no working copy</code></pre>
+<h4 id="deep-pending">В базе есть неприменённые изменения</h4>
+<p>В JSON <code>base.unapplied: true</code> означает, что основная конфигурация отличается от конфигурации базы данных. Для расширения проверяется само расширение.</p>
+<pre data-output-example="deep-pending" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after build by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged
+│   held by no working copy</code></pre>
+<h4 id="deep-ahead">База изменилась после обмена</h4>
+<p>Тот же исполнитель вернул другое поколение. Если <code>push</code> загружает этот набор без <code>--force</code>, он откажет с <code>non_fast_forward</code>.</p>
+<pre data-output-example="deep-ahead" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase moved ahead to 2222222222222222222222222222222222222222 — pull first
+│   held by no working copy</code></pre>
+<h4 id="deep-untracked">Расширение есть только в базе</h4>
+<p>У установленного расширения нет набора исходников. В JSON у него <code>source_set: null</code>.</p>
+<pre data-output-example="deep-untracked" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged
+│   — → Patch_007: installed in the infobase, not in the project (activity unavailable)
+│   held by no working copy</code></pre>
+<h4 id="deep-dynamic">Платформа не вернула часть сведений</h4>
+<p>Команда показывает локальное состояние. Недоступные сведения в JSON отмечаются <code>null</code> с пояснением.</p>
+<pre data-output-example="deep-dynamic" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase gave no generation: platform executable not found
+│   extensions not read: platform executable not found
+│   held by no working copy</code></pre>
+<h2 class="command-variant" id="status-all">status --all</h2>
 <pre data-output-command><code>v8-runner status --all</code></pre>
-<p>Показывает состояние всех информационных баз, объявленных в проекте. Каждую базу рассматривает отдельно; платформу не запускает и базы не меняет.</p>
+<p>Показывает локальное состояние каждой базы из <code>v8project.local.yaml</code>. Выбранная база отмечена как <code>selected: true</code> в JSON. Ключ <code>--all</code> используется отдельно от <code>--deep</code>.</p>
 <h3>Варианты ответа</h3>
-<h4 id="all-one">В проекте одна база</h4>
-<p>Результат совпадает с <code>status</code> для этой базы: один адрес и состояние её наборов исходников.</p>
-<pre data-output-example="all-one" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main → ЖивоеИмяКонфигурации   совпадает</code></pre>
+<h4 id="all-one">Объявлена одна база</h4>
+<p>Ответ содержит одну базу с её локальным состоянием.</p>
+<pre data-output-example="all-one" data-output-schema="status"><code>● origin
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   held by no working copy</code></pre>
 <h4 id="all-many">Объявлено несколько баз</h4>
-<p>Каждая база выводится отдельной группой со своим адресом и состоянием. Изменения относительно памяти одной базы не подменяют состояние другой.</p>
-<pre data-output-example="all-many" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main → ЖивоеИмяКонфигурации   3 файла изменено
-
-test: Srvr="srv";Ref="demo_test"
-
-  main → ЖивоеИмяКонфигурации   совпадает</code></pre>
-<h4 id="all-no-memory">С одной из баз ещё не было обмена</h4>
-<p>Для этой базы нет сохранённого состояния; остальные базы показываются по собственной памяти.</p>
-<pre data-output-example="all-no-memory" data-output-schema="planned"><code>origin: File="/srv/ib/demo"
-
-  main → ЖивоеИмяКонфигурации   совпадает
-
-test: Srvr="srv";Ref="demo_test"
-
-  main → ЖивоеИмяКонфигурации   нет сохранённого состояния — обмена ещё не было</code></pre>
+<p>Для каждой базы показано её локальное состояние.</p>
+<pre data-output-example="all-many" data-output-schema="status"><code>● origin (selected)
+│   file:/srv/ib/demo
+│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   held by no working copy
+│
+● test
+│   server:srv\demo_test
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)</code></pre>
+<h4 id="all-no-memory">Для одной из баз нет памяти</h4>
+<p>Состояние второй базы показано отдельно, даже если про неё нет сохранённых сведений.</p>
+<pre data-output-example="all-no-memory" data-output-schema="status"><code>● origin (selected)
+│   file:/srv/ib/demo
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   held by no working copy
+│
+● test
+│   server:srv\demo_test
+│   main → no memory of the infobase: push is refused, pull first</code></pre>
 </main>
 <script type="application/json" id="output-examples">{
   "status-no-memory": {
@@ -185,22 +197,31 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": false,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "missing",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "untracked_base"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "none",
+              "recorded": null,
+              "changed_files": null,
+              "detection": null
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
@@ -210,29 +231,39 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": false,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "unchanged"
-              ]
-            },
-            {
-              "alias": "my-ext",
-              "name": "РасширениеВБазе",
-              "states": [
-                "unchanged"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
@@ -242,30 +273,39 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": false,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "changed"
-              ],
-              "changed_files": 3
-            },
-            {
-              "alias": "my-ext",
-              "name": "РасширениеВБазе",
-              "states": [
-                "unchanged"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 3,
+              "detection": {
+                "path": "git"
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
@@ -275,22 +315,47 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": false,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "pending_changes"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": [
+              {
+                "project": "/work/demo",
+                "host": "dev-box",
+                "since": "2026-10-01T09:00:00Z",
+                "this_copy": true,
+                "this_machine": true
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
@@ -300,29 +365,61 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": true,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "unchanged"
-              ]
-            },
-            {
-              "alias": "my-ext",
-              "name": "РасширениеВБазе",
-              "states": [
-                "unchanged"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged",
+                "unapplied": false
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          },
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0,
+      "provider": {
+        "selected": "designer",
+        "origin": {
+          "kind": "default"
+        }
+      }
     },
     "warnings": [],
     "steps": []
@@ -332,24 +429,61 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": true,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "changed",
-                "pending_changes"
-              ],
-              "changed_files": 3
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "build",
+                "applied": false,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 3,
+              "detection": {
+                "path": "git"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged",
+                "unapplied": true
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          },
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0,
+      "provider": {
+        "selected": "designer",
+        "origin": {
+          "kind": "default"
+        }
+      }
     },
     "warnings": [],
     "steps": []
@@ -359,22 +493,61 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": true,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "patch-01",
-              "name": "Patch_01",
-              "states": [
-                "ahead"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "2222222222222222222222222222222222222222",
+                "comparison": "moved_ahead",
+                "unapplied": false
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          },
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0,
+      "provider": {
+        "selected": "designer",
+        "origin": {
+          "kind": "default"
+        }
+      }
     },
     "warnings": [],
     "steps": []
@@ -384,22 +557,68 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": true,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": null,
-              "name": "Patch_007",
-              "states": [
-                "untracked"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged",
+                "unapplied": false
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          },
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [
+              {
+                "name": "Patch_007",
+                "active": null,
+                "source_set": null,
+                "tool": false
+              }
+            ],
+            "missing_in_base": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0,
+      "provider": {
+        "selected": "designer",
+        "origin": {
+          "kind": "default"
+        }
+      }
     },
     "warnings": [],
     "steps": []
@@ -409,22 +628,53 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": true,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "dynamic_update"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              },
+              "base": {
+                "tool": null,
+                "token": null,
+                "comparison": "no_answer",
+                "reason": "platform executable not found",
+                "unapplied": null,
+                "unapplied_reason": "platform executable not found"
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          },
+          "extensions": {
+            "provider": null,
+            "installed": null,
+            "missing_in_base": null,
+            "reason": "platform executable not found"
+          }
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
@@ -434,22 +684,39 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": false,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "unchanged"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          }
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
@@ -459,37 +726,64 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": false,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "changed"
-              ],
-              "changed_files": 3
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 3,
+              "detection": {
+                "path": "git"
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          }
         },
         {
-          "alias": "test",
-          "address": "Srvr=\"srv\";Ref=\"demo_test\"",
-          "memory": "available",
+          "name": "test",
+          "selected": false,
+          "kind": "cluster",
+          "address": "server:srv\\demo_test",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "unchanged"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              }
             }
           ]
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
@@ -499,36 +793,56 @@ test: Srvr="srv";Ref="demo_test"
     "command": "status",
     "duration_ms": 0,
     "data": {
+      "deep": false,
       "infobases": [
         {
-          "alias": "origin",
-          "address": "File=\"/srv/ib/demo\"",
-          "memory": "available",
+          "name": "origin",
+          "selected": true,
+          "kind": "file",
+          "address": "file:/srv/ib/demo",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "unchanged"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "remembered",
+              "recorded": {
+                "token": "1111111111111111111111111111111111111111",
+                "tool": "designer",
+                "after": "dump",
+                "applied": true,
+                "recorded_at": "2026-10-06T10:00:00+00:00"
+              },
+              "changed_files": 0,
+              "detection": {
+                "path": "git"
+              }
             }
-          ]
+          ],
+          "holders": {
+            "marker": "/srv/ib/.demo.v8-runner.owners.json",
+            "owners": []
+          }
         },
         {
-          "alias": "test",
-          "address": "Srvr=\"srv\";Ref=\"demo_test\"",
-          "memory": "missing",
+          "name": "test",
+          "selected": false,
+          "kind": "cluster",
+          "address": "server:srv\\demo_test",
+          "new_owner_since": null,
           "source_sets": [
             {
-              "alias": "main",
-              "name": "ЖивоеИмяКонфигурации",
-              "states": [
-                "untracked_base"
-              ]
+              "name": "main",
+              "purpose": "CONFIGURATION",
+              "memory": "none",
+              "recorded": null,
+              "changed_files": null,
+              "detection": null
             }
           ]
         }
-      ]
+      ],
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []

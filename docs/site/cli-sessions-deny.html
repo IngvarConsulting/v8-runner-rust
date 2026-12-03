@@ -6,7 +6,7 @@
 <title>sessions deny — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -76,9 +77,9 @@
 <h1>sessions deny</h1>
 <p class="lede">Закройте вход в базу на время обслуживания.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
-<h2 class="command-variant" id="op-sessions-deny">sessions deny [--message] [--code] [--jobs] <span class="plan-badge">План</span></h2>
+<h2 class="command-variant" id="op-sessions-deny">sessions deny [--message] [--code] [--jobs]</h2>
 <pre data-output-command><code>v8-runner sessions deny --message &quot;Обслуживание&quot; --code service --jobs</code></pre>
-<p>запрещает начало новых сеансов и, с <code>--jobs</code>, регламентные задания; код разрешения пропускает своих <span class="ref">(<a href="platform.html#t57">57</a>)</span></p>
+<p>Запрещает новые сеансы в выбранной ИБ кластера. Существующие сеансы продолжают работать. <code>--jobs</code> запрещает также регламентные задания. <code>--code</code> задаёт код разрешения, с которым можно войти во время блокировки <span class="ref">(<a href="platform.html#t57">57</a>)</span>. Повторный вызов сохраняет настройки блокировки этой рабочей копии. Чужая блокировка даёт отказ.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
@@ -88,7 +89,7 @@
 </tbody>
 </table></div>
 <p class="hint">Причины отказов и различия между ошибкой команды, ошибкой шага и диагностикой запуска — в <a href="glossary.html#command-responses">словаре ответов</a>.</p>
-<h3>Варианты ответа</h3>
+<h3>Варианты ответа <span class="plan-badge" title="Плановый формат ответа">План</span></h3>
 <h4 id="sessions-deny-success">Вход закрыт</h4>
 <p>Установлен запрет новых сеансов и регламентных заданий. Код разрешения задан; его значение в ответе не раскрывается.</p>
 <pre data-output-example="sessions-deny-success" data-output-schema="planned"><code>origin: выбранная база

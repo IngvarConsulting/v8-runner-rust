@@ -6,7 +6,7 @@
 <title>v8project.yaml — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -150,7 +151,7 @@ v8-runner pull --infobase "Srvr=ci;Ref=job-417"  # адрес без правк�
 v8-runner status --all                           # все объявленные базы</code></pre>
 <h3 id="debug-endpoint">Адрес сервера отладки</h3>
 <p>Для файловой ИБ или внешнего кластера задайте HTTP-адрес сервера отладки в <code>debug.url</code> выбранной базы в локальном файле. Алиас необязателен. Для файловой базы это <code>DefAlias</code>, для кластерной — имя из <code>Ref</code>.</p>
-<p>Для внешнего кластера <a href="cli-debug-server.html#op-debug-server-start"><code>debug-server start</code></a> проверяет связку адреса и ИБ через управляемый профиль этой рабочей копии. Ответа RDBG для проверки недостаточно.</p>
+<p>Для внешнего кластера <a href="cli-debug-server.html#op-debug-server-start"><code>debug-server start</code></a> проверяет связку адреса и ИБ через управляемый профиль этой рабочей копии на Windows. Ответа RDBG для проверки недостаточно.</p>
 <pre data-config-example="local"><code># v8project.local.yaml
 infobases:
   origin:
@@ -200,16 +201,15 @@ tools:
     path: /opt/1cv8/x86_64/8.3.27.2074  # каталог установленной платформы</code></pre>
 <p>Если указаны оба ключа, <code>path</code> ограничивает поиск. <code>strict: true</code> включает проверку маски <code>version</code> внутри этого пути. По умолчанию маска внутри <code>path</code> не проверяется.</p>
 <p><code>version: sources</code> в проекте <code>DESIGNER</code> с основным набором требует выпуск по формату исходников независимо от <code>strict</code>. До первой выгрузки без <code>Configuration.xml</code> это требование не действует. Без <code>path</code> и <code>version</code> раннер ищет выпуск по формату исходников. Если не находит, берёт новейшую установку.</p>
-<h3 id="platform-versions">Поддерживаемые версии платформы <span class="plan-badge">План</span></h3>
-<p>Минимальная версия платформы — <strong>8.3.24</strong>. Платформу ниже раннер не запускает: команда, и её превью тоже, отказывает с кодом <code>environment_unavailable</code> и называет путь, найденную версию и минимум. Проверка идёт до запуска, потому что старая платформа может не отвергнуть незнакомую команду, а открыть окно и не завершиться, а срока у команды нет. Команды, которые платформу не запускают, например <a href="cli-init.html"><code>init</code></a> и <a href="cli-status.html"><code>status</code></a> без <code>--deep</code>, от версии не зависят.</p>
-<p>Два ответа устроены иначе. <a href="cli-status.html"><code>status --deep</code></a> — диагностика: он отвечает успехом, платформу не запускает, а причину называет в ответе о базе. <a href="cli-push.html"><code>push</code></a> без памяти о базе отказывает кодом <code>untracked_base</code>, а причина стоит в <code>skipped</code>; <code>push --force</code> отказывает с <code>environment_unavailable</code>.</p>
-<p>Версию раннер видит в пути установки, например <code>/opt/1cv8/x86_64/8.3.27.2074/bin/1cv8</code>, и запускать платформу ради ответа о версии не станет. Если версии в пути нет, отказа не будет, и платформа ниже минимума может зависнуть, поэтому указывайте каталог версии. Подключённый агент (<code>attached</code>) и SSH-шлюз автономного сервера не используют утилиты на машине раннера: их версию раннер не видит, и минимум к ним не применяется.</p>
-<p>Выше минимума команды и исполнители те же. Различия по версиям:</p>
+<h3 id="platform-versions">Поддерживаемые версии платформы</h3>
+<p>Минимальная версия — <strong>8.3.24</strong>. Если из пути видна более старая версия, раннер отказывает до запуска, в том числе в превью. <code>environment_unavailable</code> сообщает путь, найденную версию и минимум.</p>
+<p><a href="cli-init.html"><code>init</code></a> и обычный <a href="cli-status.html"><code>status</code></a> не зависят от версии. Если платформа ниже минимума, <code>status --deep</code> завершится успешно и укажет причину в ответе о базе. В этом случае <a href="cli-push.html"><code>push</code></a> без памяти о базе возвращает <code>untracked_base</code>, а причину указывает в <code>skipped</code>. <code>push --force</code> возвращает <code>environment_unavailable</code>.</p>
+<p>Указывайте путь с номером версии. Если раннер не видит версию в пути, он пропускает проверку и старая платформа может зависнуть. К подключённому агенту и SSH-шлюзу автономного сервера этот минимум не применяется.</p>
+<p>Ограничения зависят от версии:</p>
 <div class="tablewrap"><table><thead><tr><th>Версия</th><th>Что меняется</th><th>Что делает раннер</th></tr></thead><tbody>
 <tr><td>ниже 8.3.24</td><td>Ни у одного исполнителя нет ключа частичной загрузки</td><td>Платформа не запускается, ответы описаны выше</td></tr>
 <tr><td>8.3.24–8.3.26 <span class="pill measured">замер</span></td><td>Агент при восстановлении из <code>.dt</code> просит подтвердить свой перезапуск</td><td><a href="cli-infobase-restore.html"><code>infobase restore</code></a> выполняет Конфигуратор, агент попадает в <code>skipped</code> с причиной. Если агент назначен ключом <code>providers.infobase.restore</code>, команда отказывает и другого исполнителя не берёт</td></tr>
-<tr><td>8.3.24–8.3.26 <span class="pill measured">замер</span></td><td>Управляемый агент запускается около 46 с, на 8.3.27 — около 5 с (Windows, файловая база)</td><td>Результат тот же, команда идёт дольше на время запуска каждой сессии</td></tr>
-<tr><td>8.5.4 и новее</td><td><code>webinst</code> больше не знает <code>-apache22</code></td><td><a href="cli-web-publish.html"><code>web publish</code></a> с <code>apache22</code> отказывает и называет <code>apache24</code></td></tr>
+<tr><td>8.5.4 и новее</td><td><code>webinst</code> больше не знает <code>-apache22</code></td><td>Для публикации на Apache 2.4 в <a href="cli-web-publish.html"><code>web publish</code></a> укажите <code>apache24</code></td></tr>
 </tbody></table></div>
 <p>Версия формата выгрузки зависит от версии платформы <span class="pill measured">замер</span>:</p>
 <div class="tablewrap"><table><thead><tr><th>Платформа</th><th>8.3.24</th><th>8.3.25</th><th>8.3.26</th><th>8.3.27</th><th>8.5.1</th><th>8.5.4</th></tr></thead><tbody>

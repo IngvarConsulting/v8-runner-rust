@@ -6,7 +6,7 @@
 <title>extensions — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -74,13 +75,13 @@
 
 <main class="page">
 <h1>extensions</h1>
-<p class="lede">Посмотрите состав расширений, установленных в базе.</p>
+<p class="lede">Посмотрите список расширений и управляйте их активностью.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
-<h2 class="command-variant" id="op-extensions">extensions list <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
+<h2 class="command-variant" id="op-extensions">extensions list <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner extensions list</code></pre>
 <p>состав установленных расширений и их свойства: активность, безопасный режим, защита от опасных действий <span class="ref">(<a href="platform.html#t44">44</a>)</span></p>
-<p>Свойства отдаёт агент. Конфигуратор на кластере перечисляет только имена: запись содержит <code>name</code>, а <code>status --deep</code> показывает у такого расширения <code>active: null</code>. Остальные действия с расширениями Конфигуратор не выполняет: отказ называет агента.</p>
+<p>В списке от агента и <code>ibcmd</code> есть свойства расширений. Конфигуратор на кластере перечисляет только имена: запись содержит <code>name</code>, а <code>status --deep</code> показывает у такого расширения <code>active: null</code>. Остальные действия с расширениями Конфигуратор не выполняет: отказ называет агента.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
@@ -96,15 +97,16 @@
 <h3>Варианты ответа</h3>
 <h4 id="extensions-variant-1-outcome">Операция завершилась успешно</h4>
 <p>Фрагмент успешного текстового ответа:</p>
-<pre data-output-example="extensions-variant-1" data-output-schema="extensions-inventory"><code>extensions: none</code></pre>
+<pre data-output-example="extensions-variant-1" data-output-schema="extensions-inventory"><code>● Infobase extensions
+│   sales: properties unavailable</code></pre>
 <h4 id="extensions-empty">В базе нет расширений</h4>
 <p>Это успешное чтение всего состава, не preview и не ошибка поиска отдельного имени.</p>
-<pre data-output-example="extensions-empty" data-output-schema="extensions-inventory"><code>count: 0
-Extensions listed successfully</code></pre>
+<pre data-output-example="extensions-empty" data-output-schema="extensions-inventory"><code>● Infobase extensions
+│   no extensions are installed in the infobase</code></pre>
 <h4 id="extensions-not-found">Запрошенное расширение не найдено</h4>
-<p>Для чтения конкретного имени пустой список не подставляется вместо ошибки.</p>
+<p>Для <code>extensions info --name sales</code> отсутствие запрошенного расширения означает отказ.</p>
 <pre data-output-example="extensions-not-found" data-output-schema="refusal"><code>ERROR: invalid output: platform reported an extension inventory without the requested 'sales'</code></pre>
-<h2 class="command-variant" id="extensions-preview">extensions list --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
+<h2 class="command-variant" id="extensions-preview">extensions list --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner extensions list --dry-run</code></pre>
 <p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается; база и выходные файлы не меняются. Без <code>--dry-run</code> выполняется указанная операция.</p>
 <h3>Варианты ответа</h3>
@@ -131,13 +133,17 @@ v8-runner pull --all              и расширения, которых в п�
     type: extension
     path: src/ext       # в src/ext/Configuration.xml: Name, NamePrefix, назначение</code></pre>
 
-<p>Платформе имя, префикс и назначение нужны при заведении расширения <span class="ref">(<a href="platform.html#t35">35</a>)</span>. Раз они лежат в <code>Configuration.xml</code>, отправка создаёт отсутствующее расширение сама <span class="ref">(<a href="platform.html#t39">39</a>)</span>, как <code>git push -u</code> создаёт отсутствующую ветку. Отдельной команды «создать расширение» нет: создание — следствие первой отправки.</p>
+<p>Платформе имя, префикс и назначение нужны при заведении расширения <span class="ref">(<a href="platform.html#t35">35</a>)</span>. Раз они лежат в <code>Configuration.xml</code>, отправка создаёт отсутствующее расширение сама <span class="ref">(<a href="platform.html#t39">39</a>)</span>, как <code>git push -u</code> создаёт отсутствующую ветку. Расширение можно также зарегистрировать отдельно через <code>extensions create --name &lt;имя&gt; --name-prefix &lt;префикс&gt;</code>.</p>
 
 <h3>У расширения в базе без проекта есть имя</h3>
 
-<p>Расширение, установленное в базе и отсутствующее в проекте, — обычное состояние: его мог поставить кто-то другой или оно пришло с обновлением. <code>status --deep</code> показывает его так же, как гит показывает ветку, за которой никто не следит: с прочерком слева. <code>pull --all</code> выгружает и такие расширения: для каждого заводится набор <code>src/ext/&lt;имя&gt;</code> и запись в <code>v8project.yaml</code>, как <code>git fetch</code> заводит ссылку на новую ветку.</p>
+<p>Расширение, установленное в базе и отсутствующее в проекте, — обычное состояние: его мог поставить кто-то другой или оно пришло с обновлением. <code>status --deep</code> показывает его так же, как гит показывает ветку, за которой никто не следит: с прочерком слева. <code>pull --all</code> выгружает и такие расширения: для каждого обычного расширения без набора создаются каталог <code>src/ext/&lt;имя&gt;</code> и запись в <code>v8project.yaml</code>. Служебное расширение клиентского MCP пропускается.</p>
 
 <p><a href="project.html#keys">Настройка исполнителей и конфигурации проекта</a>.</p>
+<h2 class="command-variant" id="extensions-activate">extensions activate <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner extensions activate --name Sales --active yes</code></pre>
+<p>Укажите имя расширения из <a href="#op-extensions"><code>extensions list</code></a>. Для отключения передайте <code>--active no</code>. Расширение остаётся в базе. В ответе смотрите результат шага для этого расширения.</p>
+<p>Для предпросмотра добавьте <code>--dry-run</code>. Вызов Unica <code>extensions.set</code> поддерживает и изменение, и предпросмотр.</p>
 </main>
 <script type="application/json" id="output-examples">{
   "extensions-variant-1": {
@@ -146,7 +152,7 @@ v8-runner pull --all              и расширения, которых в п�
     "duration_ms": 0,
     "data": {
       "provider": {
-        "selected": "ibcmd",
+        "selected": "designer",
         "origin": {
           "kind": "default"
         }
@@ -156,7 +162,7 @@ v8-runner pull --all              и расширения, которых в п�
       "requested": {
         "kind": "all"
       },
-      "extensions": [],
+      "extensions": [{"name": "sales"}],
       "duration_ms": 0
     },
     "warnings": [],

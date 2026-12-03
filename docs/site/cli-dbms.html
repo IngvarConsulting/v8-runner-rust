@@ -6,7 +6,7 @@
 <title>dbms — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -74,7 +75,7 @@
 
 <main class="page">
 <h1>dbms</h1>
-<p class="lede">Команды <code>dbms</code> запускают и останавливают PostgreSQL для базы, объявленной <code>dbms.managed</code>, на машине раннера с Windows или Linux, без службы и без прав администратора. Вашу СУБД раннер только использует и не трогает её процессы.</p>
+<p class="lede">Команды <code>dbms</code> запускают и останавливают PostgreSQL для базы, объявленной <code>dbms.managed</code> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="PostgreSQL проекта настраивается в Designer 0.9.17" title="PostgreSQL проекта настраивается в Designer 0.9.17">, на машине раннера с Windows или Linux, без службы и без прав администратора. Вашу СУБД раннер только использует и не трогает её процессы.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-dbms-start">dbms start</h2>
 <pre data-output-command><code>v8-runner dbms start</code></pre>
@@ -98,7 +99,8 @@
 <tr><td>PostgreSQL поднят шагом <code>cluster start</code> или <code>standalone start</code></td><td>Парный <code>stop</code> гасит сервер и PostgreSQL</td></tr>
 <tr><td>После этого вызван <code>dbms start</code></td><td>PostgreSQL становится явным, <code>stop</code> сервера его не трогает</td></tr>
 <tr><td><code>dbms stop</code> или <code>dbms restart</code> при работающем своём сервере</td><td>Отказ с названием сервера</td></tr>
-<tr><td><code>cluster restart</code>, <code>standalone restart</code></td><td>PostgreSQL не трогают</td></tr>
+<tr><td><code>cluster restart</code>, <code>standalone restart</code></td><td>PostgreSQL продолжает работать</td></tr>
+<tr><td><code>cluster stop</code>, когда над той же СУБД работает свой автономный сервер этой базы</td><td>Кластер останавливается, а PostgreSQL остаётся у автономного сервера</td></tr>
 <tr><td>Отмена или сбой после подъёма PostgreSQL</td><td>Гасится только то, что подняла эта команда</td></tr>
 <tr><td>Сервер упал, неявный PostgreSQL жив</td><td>Парный <code>stop</code> гасит PostgreSQL</td></tr>
 <tr><td>PostgreSQL упал, свой сервер жив</td><td><code>dbms status</code> называет падение, <code>dbms start</code> поднимает его на прежнем порту, и он становится явным</td></tr>

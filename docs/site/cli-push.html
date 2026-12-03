@@ -6,7 +6,7 @@
 <title>push — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -78,33 +79,33 @@
 <p class="hint">Ход загрузки и применения можно читать в <a href="glossary.html#command-progress">потоке прогресса</a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
-<h2 class="command-variant" id="op-push">push --source-set main <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
-<pre data-output-command><code>v8-runner push --source-set main</code></pre>
-<p>Загружает выбранный набор в основную конфигурацию и применяет изменения к базе данных. Без <code>--source-set</code> обрабатывает все наборы проекта.</p>
+<h2 class="command-variant" id="op-push">push main <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner push main</code></pre>
+<p>Загружает выбранный набор конфигурации или расширения и применяет изменения. Объявленные зависимости набора включаются в эту же отправку.</p>
 <p class="hint">Результат: <a href="#push-variant-1-outcome">Исходники загружены</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
-<h2 class="command-variant" id="push-all">push</h2>
+<h2 class="command-variant" id="push-all">push <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push</code></pre>
-<p>Загружает все наборы проекта: основную конфигурацию, затем расширения. Применяет изменения к базе данных. Используйте, когда нужно отправить весь проект, а не один набор.</p>
+<p>Загружает и применяет наборы конфигурации и расширений. При объявленных зависимостях соблюдает их порядок.</p>
 <p class="hint">Результаты: <a href="#push-variant-1-outcome">исходники загружены</a> или <a href="#push-partial-failure">часть наборов не загружена</a>. Остальные отказы — в <a href="#refusals">разделе ошибок</a>.</p>
-<h2 class="command-variant" id="push-variant-2">push --no-apply <span class="plan-badge">План</span></h2>
+<h2 class="command-variant" id="push-variant-2">push --no-apply</h2>
 <pre data-output-command><code>v8-runner push --no-apply</code></pre>
-<p>Загружает исходники в основную конфигурацию без применения к базе данных. Используйте для подготовки изменений перед окном обслуживания.</p>
+<p>Загружает исходники без применения к базе данных. Следующим шагом можно вызвать <code>apply</code>. При плане с зависимостями команда требует обычный <code>push</code> с применением.</p>
 <p class="hint">Результат: <a href="#push-variant-2-outcome">Конфигурация подготовлена</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
-<h2 class="command-variant" id="push-variant-3">push --full <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
-<pre data-output-command><code>v8-runner push --full --source-set main</code></pre>
+<h2 class="command-variant" id="push-variant-3">push --full <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner push main --full</code></pre>
 <p>Отправляет выбранный каталог целиком вместо частичной загрузки; память о прошлой загрузке не определяет состав пакета. Контроль поколения базы сохраняется.</p>
 <p class="hint">Результат: <a href="#push-variant-3-outcome">Каталог загружен целиком</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
-<h2 class="command-variant" id="push-variant-4">push --force <span class="plan-badge">План</span> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
+<h2 class="command-variant" id="push-variant-4">push --force <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push --force</code></pre>
 <p>Разрешает перезапись основной конфигурации, если база ушла вперёд или памяти обмена ещё нет. Непринятые изменения на стороне базы теряются.</p>
 <p>Для набора расширения <code>push</code> без <code>--force</code>, в том числе с <code>--no-apply</code>, требует <code>ibcmd</code> и совпадения сохранённого и текущего поколений загруженного расширения от <code>ibcmd</code>. Другой исполнитель, отсутствие сравнимого поколения или расхождение дают <code>non_fast_forward</code> до загрузки. <code>--force</code> пропускает сверку у всех исполнителей, включая <code>ibcmd</code>. Проверки доступа и замки действуют.</p>
 <p class="hint">Результат: <a href="#push-variant-4-outcome">Конфигурация перезаписана</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
-<h2 class="command-variant" id="push-variant-5">push --delete &lt;ссылка&gt; <span class="plan-badge">План</span> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
+<h2 class="command-variant" id="push-variant-5">push --delete &lt;ссылка&gt; <span class="plan-badge">План</span></h2>
 <pre data-output-command><code>v8-runner push --delete my-ext</code></pre>
-<p>Удаляет выбранное расширение из базы вместе с его данными. Имя указывает расширение, которое нужно удалить.</p>
+<p>Удаляет выбранное расширение из базы вместе с его данными. Имя указывает расширение, которое нужно удалить. Unica выполняет этот сценарий через <code>extensions delete</code> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0 для удаления расширения через extensions delete" title="Используется в Unica 0.17.0 для удаления расширения через extensions delete">.</p>
 <p class="hint">Результат: <a href="#push-variant-5-outcome">Расширение удалено</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
-<h2 class="command-variant" id="push-preview">push --source-set main --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
-<pre data-output-command><code>v8-runner push --source-set main --dry-run</code></pre>
+<h2 class="command-variant" id="push-preview">push main --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner push main --dry-run</code></pre>
 <p>Проверяет настройки, доступность исполнителя и подготавливает план загрузки. Платформу не запускает; базу и выходные файлы не меняет.</p>
 <p class="hint">Результат: <a href="#push-example-outcome">План загрузки</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
 <h2 id="push-source-format">Особенности исходников</h2>
@@ -154,8 +155,8 @@ my-ext: удалён</code></pre>
 <h2 id="refusals">Ошибки и отказы</h2>
 <p class="hint">Общие формы и диагностика парсера — в <a href="glossary.html#command-responses">словаре ответов</a>. Ошибка не означает откат; код выхода CLI отличается от кода внешней утилиты.</p>
 <p>При подтверждённой блокировке файловой базы Конфигуратором загрузка останавливается с <a href="glossary.html#response-infobase_designer_busy"><code>infobase_designer_busy</code></a>. Закройте Конфигуратор и повторите команду.</p>
-<h4 id="push-ahead" data-response-class="planned">База ушла вперёд</h4>
-<p>Для <a href="#op-push">обычного push</a>, <a href="#push-variant-2">--no-apply</a> и <a href="#push-variant-3">--full</a> без <code>--force</code>. <span class="plan-badge">План</span> <code>non_fast_forward</code>: загрузка не начата, база не изменена. Сначала получите и разберите изменения через <code>pull</code>; перезапись допустима только при осознанном выборе <code>--force</code>.</p>
+<h4 id="push-ahead" data-response-class="planned">База ушла вперёд <span class="plan-badge" title="Плановый формат ответа">План</span></h4>
+<p>Для <a href="#op-push">обычного push</a>, <a href="#push-variant-2">--no-apply</a> и <a href="#push-variant-3">--full</a> без <code>--force</code>. <code>non_fast_forward</code>: загрузка не начата, база не изменена. Сначала получите и разберите изменения через <code>pull</code>; перезапись допустима только при осознанном выборе <code>--force</code>.</p>
 <pre data-output-example="push-ahead-refusal" data-output-schema="planned"><code>$ v8-runner push
 ✖ Отправка отклонена: база ушла вперёд с вашей последней выгрузки
   поколение базы:  7f3a…
@@ -182,7 +183,7 @@ my-ext: удалён</code></pre>
 <p>Для <a href="#op-push">загрузки</a> и <a href="#push-preview">превью</a>, если другой вызов владеет <code>workPath</code>. <code>workspace_busy</code>, выход CLI 3. Этот запуск ничего не изменил. Дождитесь завершения владельца каталога.</p>
 <pre data-output-example="push-workspace-busy" data-output-schema="refusal"><code>ERROR: workspace busy: workPath is locked by another command</code></pre>
 <h4 id="push-partial-failure" data-response-class="partial">Основная конфигурация загружена, расширение не загружено</h4>
-<p>Для <a href="#push-all">push без --source-set</a>, когда выбрано несколько наборов. <code>platform_failure</code>, выход CLI 4. В этом примере основная конфигурация загружена, затем загрузка расширения завершилась ошибкой до применения основной конфигурации к базе данных. JSON сохраняет оба шага; <code>applied: false</code> означает, что применение не выполнялось. Проверьте состояние базы и журнал неуспешного шага перед повторным запуском.</p>
+<p>Для <a href="#push-all">push без указания набора</a>, когда выбрано несколько наборов. <code>platform_failure</code>, выход CLI 4. В этом примере основная конфигурация загружена, затем загрузка расширения завершилась ошибкой до применения основной конфигурации к базе данных. JSON сохраняет оба шага; <code>applied: false</code> означает, что применение не выполнялось. Проверьте состояние базы и журнал неуспешного шага перед повторным запуском.</p>
 <pre data-output-example="push-partial-failure" data-output-schema="push"><code>Build failed
 ERROR: platform error: extension load failed</code></pre>
 <h4 id="push-load-failed" data-response-class="failure">Загрузка не завершилась</h4>

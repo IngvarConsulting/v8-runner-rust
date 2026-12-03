@@ -6,7 +6,7 @@
 <title>check — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -75,15 +76,16 @@
 <main class="page">
 <h1>check</h1>
 <p class="lede">Проверьте конфигурацию или проект EDT.</p>
+<p>Чтобы проверить вход в базу, используйте <a href="cli-infobase-check.html#op-infobase-check"><code>infobase check</code></a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-check">check</h2>
 <pre data-output-command><code>v8-runner check</code></pre>
-<p>Выбирает проверку по формату проекта.</p>
+<p>Выбирает проверку по формату проекта. Для <code>DESIGNER</code> без ключей режима выполняется стандартный набор проверок: <code>--thin-client --server --unreference-procedures --handlers-existence --empty-handlers --extended-modules-check</code>.</p>
 <h3 id="check-source-format">Формат исходников</h3>
 <dl class="mode-behavior" aria-label="Поведение по форматам исходников">
   <div class="mode-row"><dt><a class="mode-label mode-designer" href="glossary.html#format-designer"><span class="mode-icon" aria-hidden="true"></span>Конфигуратор</a></dt><dd>Проверяет конфигурацию базы через <code>/CheckConfig</code>: целостность, ссылки, синтаксис, обработчики и модальность <span class="ref">(<a href="platform.html#t79">79</a>)</span>.</dd></div>
-  <div class="mode-row"><dt><a class="mode-label mode-edt" href="glossary.html#format-edt"><span class="mode-icon" aria-hidden="true"></span>EDT</a></dt><dd>Проверяет проекты исходников через EDT CLI. Для выбора проекта используйте <code>--project</code>. Ключи режимов <code>/CheckConfig</code> здесь не применяются.</dd></div>
+  <div class="mode-row"><dt><a class="mode-label mode-edt" href="glossary.html#format-edt"><span class="mode-icon" aria-hidden="true"></span>EDT</a></dt><dd>Проверяет проекты исходников через EDT CLI. База для этой проверки не нужна. Для выбора проекта используйте <code>--project</code>. Ключи режимов <code>/CheckConfig</code> предназначены для формата <code>DESIGNER</code>.</dd></div>
 </dl>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
@@ -102,12 +104,12 @@
 <p>Фрагмент успешного текстового ответа:</p>
 <pre data-output-example="check-variant-1" data-output-schema="check"><code>status: clean (exit 0, errors 0, warnings 0, info 0, duration 3 ms)</code></pre>
 <h4 id="check-issues">Найдены проблемы конфигурации</h4>
-<p>Вердикт issues_found отличается от сбоя инструмента. В JSON ошибка команды имеет kind: runtime; сами замечания находятся в data.issues.</p>
+<p>Раннер получил замечания. Итоговый код выхода CLI — 3, а замечания перечислены в <code>data.issues</code>. Число в <code>data.exit_code</code> относится к утилите платформы.</p>
 <pre data-output-example="check-issues" data-output-schema="check"><code>status: issues_found (exit 101, errors 1, warnings 0, info 0, duration 3 ms)
 [issue] CommonModules/Demo/Module.bsl:12 — Ошибка синтаксиса
 ERROR: runtime error: syntax check &#x27;designer-config&#x27; finished with status IssuesFound (exit code 101)</code></pre>
 <h4 id="check-tool-failed">Журнал проверки не прочитан</h4>
-<p>Даже при exit_code: 0 неполученный журнал не позволяет заявить clean. Вердикт — tool_failed.</p>
+<p>Если журнал проверки нельзя прочитать, результат — <code>tool_failed</code>, даже когда утилита завершилась с кодом 0. Код выхода CLI — 3.</p>
 <pre data-output-example="check-tool-failed" data-output-schema="check"><code>status: tool_failed (exit 0, errors 0, warnings 0, info 0, duration 3 ms)
 [warning] log cannot read platform log
 ERROR: runtime error: syntax check &#x27;designer-config&#x27; finished with status ToolFailed (exit code 0)</code></pre>

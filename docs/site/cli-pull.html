@@ -6,7 +6,7 @@
 <title>pull — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -74,13 +75,13 @@
 
 <main class="page">
 <h1>pull</h1>
-<p class="lede">Выгрузите основную конфигурацию базы в исходники.</p>
+<p class="lede">Выгружает основную конфигурацию или расширение из базы в исходники.</p>
 <p class="hint">Ход выгрузки можно читать в <a href="glossary.html#command-progress">потоке прогресса</a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
-<h2 class="command-variant" id="pull-current-full-command">pull --mode full</h2>
-<pre data-output-command><code>v8-runner pull --mode full --source-set main</code></pre>
-<p>Полная выгрузка основной конфигурации в выбранный набор исходников.</p>
+<h2 class="command-variant" id="pull-current-full-command">pull main --force <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner pull main --force</code></pre>
+<p>Полностью заменяет каталог выбранного набора состоянием базы. Незакоммиченные изменения и файлы вне системы версий в этом каталоге теряются.</p>
 <h3 id="pull-source-format">Формат исходников</h3>
 <dl class="mode-behavior" aria-label="Поведение по форматам исходников">
   <div class="mode-row"><dt><a class="mode-label mode-designer" href="glossary.html#format-designer"><span class="mode-icon" aria-hidden="true"></span>Конфигуратор</a></dt><dd>Выгружает конфигурацию базы в XML-исходники платформы.</dd></div>
@@ -97,7 +98,7 @@
 <tr data-response-class="refusal"><td>Выгрузка не разрешена</td><td>Неверный набор/селекторы, неподходящий исполнитель или небезопасная замена цели.</td></tr>
 <tr data-response-class="failure"><td>Выгрузка или сохранение результата сорвались</td><td><code>ok: false</code>; target_path не является доказательством готового результата.</td></tr>
 <tr data-response-class="interruption"><td>Выполнение прервано</td><td>Отмена или таймаут. Успешно завершённая публикация может сохранить успех и сообщение об отложенном прерывании.</td></tr>
-<tr data-response-class="planned"><td>Слияние отклонено</td><td><span class="plan-badge">План</span> Обычный pull не теряет несохранённую работу; для EDT слияния нет. <code>--force</code> задаёт замену.</td></tr></tbody>
+<tr data-response-class="planned"><td>Слияние отклонено</td><td>Обычный pull не теряет несохранённую работу; для EDT слияния нет. <code>--force</code> задаёт замену.</td></tr></tbody>
 </table></div>
 <p class="hint">Причины отказов и различия между ошибкой команды, ошибкой шага и диагностикой запуска — в <a href="glossary.html#command-responses">словаре ответов</a>.</p>
 <h3>Варианты ответа</h3>
@@ -106,7 +107,7 @@
 mode: full
 output: src/cf</code></pre>
 <h4 id="pull-unchanged">Выгрузка пропущена</h4>
-<p>Этот ответ относится к инкрементальной выгрузке, а не к показанному выше --mode full. up_to_date отличает пропуск от выполненной выгрузки.</p>
+<p>Инкрементальная выгрузка пропущена, поскольку поколение базы совпало с сохранённым. В JSON это <code>up_to_date: true</code>.</p>
 <pre data-output-example="pull-unchanged" data-output-schema="pull"><code>Dump skipped: configuration unchanged
 source-set: main
 mode: incremental
@@ -118,25 +119,25 @@ mode: full
 output: src/cf
 Dump failed
 ERROR: platform error: dump failed</code></pre>
-<h2 class="command-variant" id="op-pull">pull <span class="plan-badge">План</span></h2>
+<h2 class="command-variant" id="op-pull">pull <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner pull</code></pre>
 <p>База → исходники. Для формата Конфигуратора сливает пообъектно и отказывается, когда потерялась бы работа, которую система версий не вернёт. Для EDT слияния нет: выгрузка либо заменяет проект, либо отказывается. Подробнее — <a href="sources.html#merge">слияние и замена исходников</a>.</p>
 <h3>Варианты ответа</h3>
-<h4 id="pull-variant-1-outcome">Набор синхронизирован</h4>
+<h4 id="pull-variant-1-outcome">Набор синхронизирован <span class="plan-badge" title="Плановый формат ответа">План</span></h4>
 <p>Ответ называет базу, выбранный набор и результат обмена.</p>
 <pre data-output-example="pull-variant-1" data-output-schema="planned"><code>origin: Srvr=&quot;srv:1541&quot;;Ref=&quot;demo&quot;
 main: получен</code></pre>
-<h2 class="command-variant" id="pull-variant-2">pull --force <span class="plan-badge">План</span> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
+<h2 class="command-variant" id="pull-variant-2">pull --force <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner pull --force</code></pre>
 <p>приводит каталог ровно к базе, уничтожая лишнее</p>
 <h3>Варианты ответа</h3>
-<h4 id="pull-variant-2-outcome">Набор синхронизирован</h4>
+<h4 id="pull-variant-2-outcome">Набор синхронизирован <span class="plan-badge" title="Плановый формат ответа">План</span></h4>
 <p>Ответ называет базу, выбранный набор и результат обмена.</p>
 <pre data-output-example="pull-variant-2" data-output-schema="planned"><code>origin: Srvr=&quot;srv:1541&quot;;Ref=&quot;demo&quot;
 main: получен</code></pre>
-<h2 class="command-variant" id="pull-preview">pull --mode full --source-set main --dry-run</h2>
-<pre data-output-command><code>v8-runner pull --mode full --source-set main --dry-run</code></pre>
-<p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается; база и выходные файлы не меняются. Без <code>--dry-run</code> выполняется указанная операция. Режим <code>full</code> выгружает выбранный набор целиком; обычный <code>pull</code> выполняет пообъектное слияние.</p>
+<h2 class="command-variant" id="pull-preview">pull main --force --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner pull main --force --dry-run</code></pre>
+<p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается; база и выходные файлы не меняются. Без <code>--dry-run</code> выполняется указанная операция. Для <code>--force</code> план показывает число путей, которые исчезнут при замене, и первые имена в этом списке.</p>
 <h3>Варианты ответа</h3>
 <h4 id="pull-example-outcome">План выгрузки подготовлен</h4>
 <p>Успех превью подтверждает подготовку плана, а не выполнение операции. Фрагмент текстового ответа:</p>
@@ -146,6 +147,12 @@ output: src/cf</code></pre>
 
 
 <p><a href="project.html#keys">Настройка исполнителей и конфигурации проекта</a>.</p>
+<h3 id="pull-snapshot">Снимок для сравнения с ИБ</h3>
+<p>В режиме <code>--snapshot-only</code> раннер выгружает снимок в отдельный каталог. <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.18.0-alpha.3 для получения исходников через fetch" title="Используется в Unica 0.18.0-alpha.3 для получения исходников через fetch"> Рабочие исходники и память обмена сохраняются. В файловой ИБ снимок читает <code>ibcmd</code>. Снимок напрямую подключённой кластерной ИБ можно посмотреть. Подтверждаемая база сравнения доступна для именованной файловой ИБ.</p>
+<p>Подготовьте пустой каталог вне набора исходников, каталогов раннера и файловой ИБ. Для набора формата <code>DESIGNER</code> интеграция вызывает <code>pull &lt;НАБОР&gt; --force --snapshot-only --publication-stdio &lt;ПУСТОЙ_КАТАЛОГ&gt;</code>. На кадр <code>selected</code> вызывающая сторона отвечает <code>continue</code>, на <code>ready</code> — <code>rejected</code>. Путь к снимку указан в <code>ready.stage_path</code>. Итоговый кадр подтверждает <code>publication: not_published</code> и <code>memory: unchanged</code>.</p>
+<p>Для предпросмотра есть <code>pull &lt;НАБОР&gt; --force --snapshot-only --dry-run</code>. В его JSON-ответе <code>data.target_path</code> указывает на обычный каталог исходников набора.</p>
+<h3 id="pull-merge-baseline">Проверка и принятие базы сравнения</h3>
+<p>Запросите <code>--prepare-merge-baseline</code> при получении файлового снимка. Если раннер подтвердит поколение, кадр <code>ready</code> будет содержать идентификатор в <code>merge_baseline.id</code>. Перед принятием вызовите <code>pull &lt;НАБОР&gt; --check-merge-baseline &lt;ID&gt;</code>. Когда результат сравнения принят, <code>pull &lt;НАБОР&gt; --accept-merge-baseline &lt;ID&gt;</code> запишет базу сравнения в память обмена. <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.18.0-alpha.3 для проверки и принятия через fetch.accept" title="Используется в Unica 0.18.0-alpha.3 для проверки и принятия через fetch.accept"> Если поколение ИБ изменилось, получите новый снимок.</p>
 </main>
 <script type="application/json" id="output-examples">{
   "pull-variant-1": {
@@ -244,7 +251,7 @@ output: src/cf</code></pre>
       "duration_ms": 0,
       "up_to_date": true,
       "message": "configuration unchanged",
-      "requested_mode": "FULL"
+      "requested_mode": "INCREMENTAL"
     },
     "warnings": [],
     "steps": []

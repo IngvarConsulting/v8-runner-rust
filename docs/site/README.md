@@ -125,16 +125,10 @@ Reintroduction guard: PowerShell превращает обычный `$null` в 
 На всех `cli-*.html` переключатель CLI / JSON меняет команды и примеры ответов.
 Команда JSON использует глобальный `--json-message`; внешний конверт соответствует
 `src/command_envelope.rs`. Пользователь согласовал проектирование контракта в справке.
-Данные примеров владеют формой `data.infobases[]`: `alias`, `address`, `memory`
-(`missing` или `available`), `source_sets[]`. Каждый набор содержит `alias` (null
-только при отсутствии набора в проекте), `name`, `states[]` и необязательный
-`changed_files` — число изменённых файлов; отсутствие поля не означает ноль.
-Состояния: `untracked_base`, `unchanged`, `changed`, `pending_changes`, `ahead`,
-`untracked`, `dynamic_update`. `untracked_base`, `unchanged` и `untracked` используются
-отдельно; `changed` допускает `pending_changes`. `memory: missing` отличает
-неизвестное сохранённое состояние базы от известного пустого состава наборов.
-Форма одинакова для обычного status, deep и all. При расширении сочетаний состояний
-сначала согласуйте их смысл; примеры JSON должны сохранять все факты текстового ответа.
+Примеры `status` проверяются по `docs/schemas/command-data/status.schema.json`.
+Обычный вызов и `--all` показывают локальную память и владельцев файловой базы.
+У `--deep` добавляются результаты чтения поколения и расширений. Недоступный
+ответ передаётся как `null` с причиной.
 
 Пользователь согласовал удаление `tools.platform.strict` из описываемого контракта.
 `path` и `version` — альтернативные способы выбора платформы; оба в итоговом
@@ -300,8 +294,8 @@ client/cluster/web путей к базе; результаты «Подбора
 
 Целевой `clone` использует `src/cf` по умолчанию,
 `--source-dir` меняет этот путь. `clone --from` объявляет проект и выполняет первую
-выгрузку. Init не создаёт ИБ. Clone проверяет существование конкретных целей;
-прочие файлы в каталоге допускаются. Синтаксис и результаты следуют согласованным сценариям.
+выгрузку в пустой каталог. Допускаются `.git` и служебная подготовка раннера.
+`--force` разрешает непустой каталог, сохраняя проверку незакоммиченных исходников. Init не создаёт ИБ.
 Объяснения аналогии с Git не заменяют справку по параметрам; старая ссылка `model`
 ведёт к владельцу модели исходников.
 
@@ -328,7 +322,7 @@ Runtime-схемы проверяют совместимые формы. Пол�
 - `cli-sessions-list`: база и сеансы с ID, пользователем, клиентом, машиной и временем начала.
 - `cli-sessions-deny` / `allow`: база и настройки запрета сеансов/заданий.
 - `cli-sessions-terminate`: база, запрошенные/завершённые ID и отдельные ошибки.
-- Плановые варианты `push` / `pull` / `clone --from`: предмет и результат именно
+- Плановые варианты `push` / `pull`: предмет и результат именно
   показанной операции; runtime-схемы остаются вне этой работы.
 
 Reintroduction guard: причина прежнего дефекта — жёсткие `command: status` и
@@ -340,40 +334,50 @@ Reintroduction guard: причина прежнего дефекта — жёс�
 копирование успешного ответа для другого предмета под новым ID. Этот guard
 выполняется в Pages workflow до публикации.
 
-Знак `.unica-usage` в заголовке варианта означает «Используется в Unica 0.13»;
-версия указана в `title` и `alt`. Пометка относится к эквивалентной операции,
-без привязки к буквальному argv: опубликованный `unica.run` использует runner 0.14,
-тогда как эта справка описывает согласованную целевую модель.
-Поэтому знак не снимает соседний бейдж «План».
+Знак `.unica-usage` показывает, что опубликованная Unica использует этот вариант
+или эквивалентную операцию. Версия и при необходимости область использования
+указаны в `title` и `alt`. Значок ставится рядом с подтверждённым вариантом,
+а превью проверяется независимо. Общий знак на семейство команд не наследуется.
+Если команда уже работает, но у примера ответа остаётся целевая форма, бейдж
+«План» ставится у ответа. Значок Unica может соседствовать с «Планом»,
+если Unica выполняет эту операцию через другой вызов раннера.
 
-Источник — tag `v0.13.0` репозитория `IngvarConsulting/unica`, commit
-`67c3f6a7be132a63dcf38e628d896d847cdff100`: каталог
-`crates/unica-coder/src/application/v13/tool_catalog.rs`, реализация в
-`crates/unica-coder/src/infrastructure/daemon/`. Старый `runtime.execute`
-и его mapper не описывают опубликованную V13-поверхность.
-Проверенные соответствия (первый ID — исполнение, `preview` — отдельный
-подтверждённый вызов с `--dry-run`):
+Сверка по репозиторию `IngvarConsulting/unica`:
+- стабильный `v0.17.0`, коммит `b5c5547f64f4e794ab640e5291a0147d61a0c335`;
+- предварительный `v0.18.0-alpha.3`, коммит `a5bb0d654087a709857dc66084d7534392abbec3`.
 
-| Страница CLI | ID заголовков со знаком | Реализация в Unica 0.13 |
-| --- | --- | --- |
-| push | op-push, push-variant-3, push-variant-4, push-variant-5, push-preview | v13_source_import.rs: загрузка, full, force, delete; noApply недоступен |
-| pull | pull-variant-2 | v13_source_export.rs: требуется force, весь набор заменяется |
-| make | op-make, make-preview | v13_artifact_build.rs: CF/CFE |
-| download | op-download, download-preview | v13_infobase_exports.rs: working/database |
-| infobase-create | op-infobase-create, infobase-create-preview | v13_infobase_create.rs |
-| infobase-dump | op-infobase-dump, infobase-dump-preview | v13_infobase_exports.rs |
-| infobase-restore | op-infobase-restore, infobase-restore-preview | v13_infobase_exports.rs: replace/create |
-| extensions | op-extensions, extensions-preview | v13_extensions.rs: list |
-| launch | op-launch, launch-preview | v13_client_run.rs: designer; web недоступен |
+Проверяются каталог `crates/unica-application/src/application/v13/tool_catalog.rs`
+и используемые им ветки вызова в `crates/unica-daemon/src/infrastructure/daemon/`.
+Одной записи во внутреннем сопоставлении имён недостаточно: нужен вызов из
+работающего сценария. Удаление расширения подтверждено: операция Unica
+`push` с `delete` выполняется через `extensions delete`.
+Подготовка веб-отладки подтверждена для `web publish --prepare-debug`. Для настроек
+управляемых компонентов тот же значок ставится рядом с полем профиля и
+подписывается «Настраивается в Designer». Источник — Designer `v0.9.17`,
+`apps/desktop/src/main/infobase-profile-config.ts`.
 
-`pull-preview` этой страницы не помечен: в показанном вызове нет обязательного
-для Unica `force`. Нельзя наследовать знак на всё семейство команды или
-неподтверждённые flags. В HTML находятся 20 пометок; отдельного JS-реестра нет.
-При обновлении Unica повторно сверяйте каталог и ветви argv, включая previews;
-сохраняйте текст заголовков, якоря, поисковый индекс и команды копирования.
+| Страница CLI | Подтверждённые варианты в стабильной Unica 0.17.0 |
+| --- | --- |
+| infobase check | проверка входа |
+| init | `--infobase` для объявления своей файловой ИБ |
+| infobase create | создание, превью и `--recreate` после подтверждения |
+| infobase dump, infobase restore | исполнение и превью |
+| push | выбранный набор, запуск без набора, `--full`, `--force`, удаление, превью |
+| pull | обычная выгрузка, полная замена, превью |
+| download, extensions list, make | исполнение и превью |
+| web | `web publish --prepare-debug`, включая превью |
+| extensions activate | включение и отключение установленного расширения и превью |
+| launch | Конфигуратор, тонкий, толстый и обычный клиенты и их превью, веб-клиент, отладка тонкого клиента и её превью, интерактивный вход |
+| debug-server | `start`, его превью и `stop` |
+| standalone | `restart` с подтверждением перезапуска при повторе `push` |
+
+Пометки с версией `0.18.0-alpha.3` добавлены у `infobase create --empty`,
+`infobase create --input` для CF/DT и `tools download --cache-only`
+для Vanessa и YAxUnit, а также у получения, проверки и принятия снимка
+через `fetch` и `fetch.accept`. Источник привязки значков — разметка соответствующих статей.
 
 `assets/unica-mark-blue.svg` скопирован без изменения байтов из
-`docs/visual-kit/logos/unica-mark-blue.svg` того же tag. SHA-256:
+`docs/visual-kit/logos/unica-mark-blue.svg` тега `v0.13.0`. SHA-256:
 `616493aae4bd25d8d558bc77e516913d05970cb50d857081974e5e1ddc3e4510`.
 Размер знака — рекомендованный визуальным китом минимум 24 px; общий CSS
 выравнивает его по центру строки рядом с названием и бейджем «План».

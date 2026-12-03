@@ -6,7 +6,7 @@
 <title>make — v8-runner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=42">
+<link rel="stylesheet" href="styles.css?v=45">
 <style>
   td.k { white-space: nowrap; }
   td.k code { white-space: nowrap; }
@@ -38,6 +38,7 @@
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
     <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
     <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
@@ -77,9 +78,9 @@
 <p class="lede">Соберите пакет из исходников проекта.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
-<h2 class="command-variant" id="op-make">make --output build/main.cf --source-set main <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
-<pre data-output-command><code>v8-runner make --output build/main.cf --source-set main</code></pre>
-<p>собирает пакет из исходников: <code>.cf</code>, <code>.cfe</code>, <code>.epf</code>, <code>.erf</code>. База проекта не нужна: раннер держит свою базу сборки в <code>workPath/temp/build-infobase</code>. Повторная сборка без изменений только выгружает пакет, изменённое загружается частично. Ответ называет в <code>execution.payload</code> режим <code>build.mode</code> (<code>full</code>, <code>partial</code>, <code>unchanged</code>) и причину <code>build.reason</code>.</p>
+<h2 class="command-variant" id="op-make">make main --output build/main.cf <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner make main --output build/main.cf</code></pre>
+<p>Собирает пакет выбранного набора. Команда использует свою базу сборки в <code>workPath/temp/build-infobase</code> и не принимает <code>--infobase</code>. Если исходники не менялись, раннер выгружает пакет из готовой базы сборки. При изменениях он загружает их частично, когда это возможно. В итоговой квитанции <code>execution.payload.build</code> сообщает режим сборки и причину.</p><p>Без имени набора <code>--output</code> задаёт каталог: раннер кладёт туда пакеты <code>&lt;набор&gt;.cf</code> и <code>&lt;набор&gt;.cfe</code>, а внешние обработки и отчёты собирает в отдельный подкаталог для каждого набора. Относительный путь считается от текущего каталога. При первой ошибке обход останавливается.</p>
 <h3 id="make-external-format">Формат исходников внешних обработок и отчётов</h3>
 <p>При сборке <code>.epf</code> и <code>.erf</code> подготовка исходников различается:</p>
 <dl class="mode-behavior" aria-label="Поведение по форматам исходников">
@@ -92,7 +93,7 @@
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
 <tbody><tr data-response-class="success"><td>Пакет собран и опубликован</td><td>В execution.payload — опубликованные имена и <code>published: true</code>.</td></tr>
 <tr data-response-class="warning"><td>Пакет опубликован с предупреждением</td><td>Публикация завершилась; ошибка последующей уборки или отложенная отмена описаны в message.</td></tr>
-<tr data-response-class="preview"><td>План сборки подготовлен</td><td><code>published: false</code>; пакета ещё нет.</td></tr>
+<tr data-response-class="preview"><td>План сборки подготовлен</td><td><code>published: false</code> — превью не публикует пакет.</td></tr>
 <tr data-response-class="refusal"><td>Сборка отклонена</td><td>Неверный набор/тип, неподходящий исполнитель, пересечение выходного пути с исходниками или занятый каталог.</td></tr>
 <tr data-response-class="failure"><td>Утилита или публикация завершились ошибкой</td><td>Пакет не опубликован; execution сохраняет диагностику и доступные артефакты.</td></tr>
 <tr data-response-class="invalid_output"><td>Утилита не создала ожидаемый пакет</td><td><code>execution.status: invalid_output</code>; нулевого кода выхода недостаточно. Ошибка означает отсутствие подтверждённого результата сборки.</td></tr>
@@ -110,10 +111,10 @@ output: build/main.cf</code></pre>
 execution status: invalid_output
 ERROR: invalid output: expected output artifact was not produced</code></pre>
 <h2 class="command-variant" id="make-full">make --full</h2>
-<pre data-output-command><code>v8-runner make --output build/main.cf --source-set main --full</code></pre>
+<pre data-output-command><code>v8-runner make main --output build/main.cf --full</code></pre>
 <p>Пересоздаёт базу сборки и заново переводит исходники EDT каждого набора прогона. Без ключа раннер делает то же сам, если сменилась платформа, память о базе неверна или изменения нельзя загрузить частично.</p>
-<h2 class="command-variant" id="make-preview">make --output build/main.cf --source-set main --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.13" title="Используется в Unica 0.13"></h2>
-<pre data-output-command><code>v8-runner make --output build/main.cf --source-set main --dry-run</code></pre>
+<h2 class="command-variant" id="make-preview">make main --output build/main.cf --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner make main --output build/main.cf --dry-run</code></pre>
 <p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается; база и выходные файлы не меняются. Без <code>--dry-run</code> выполняется указанная операция.</p>
 <h3>Варианты ответа</h3>
 <h4 id="make-example-outcome">План сборки подготовлен</h4>
