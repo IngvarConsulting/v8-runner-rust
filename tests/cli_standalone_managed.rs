@@ -66,12 +66,22 @@ fn start_without_an_infobase_names_infobase_create() {
     let (code, answer) = run(dir.path(), &["standalone", "start"]);
     assert_ne!(code, 0, "{answer}");
     let text = answer.to_string();
-    let expected = if cfg!(windows) {
-        "infobase create"
+    #[cfg(target_os = "linux")]
+    // SAFETY: geteuid has no arguments or side effects.
+    let unprivileged_linux = unsafe { libc::geteuid() != 0 };
+    #[cfg(not(target_os = "linux"))]
+    let unprivileged_linux = false;
+
+    if cfg!(windows) || unprivileged_linux {
+        assert_eq!(answer["error"]["code"], "invalid_argument", "{answer}");
+        assert!(text.contains("infobase create"), "{text}");
     } else {
-        "Windows"
-    };
-    assert!(text.contains(expected), "{text}");
+        assert_eq!(
+            answer["error"]["code"], "environment_unavailable",
+            "{answer}"
+        );
+        assert!(text.contains("ordinary user"), "{text}");
+    }
 }
 
 #[test]

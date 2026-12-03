@@ -777,7 +777,7 @@ infobases:
 `dbms start` и `dbms restart` отказывают и называют, где взять бесплатную сборку и на каких условиях; работающий PostgreSQL `restart` не трогает.
 На Linux для `initdb` нужна локаль `ru_RU.utf8`.
 
-`standalone.managed: { name, db-path }` поручает `ibsrv` раннеру (команды `standalone`, только Windows): `db-path` — файловая
+`standalone.managed: { name, db-path }` поручает `ibsrv` раннеру (команды `standalone`, Windows и Linux, на Linux от обычного пользователя): `db-path` — файловая
 база сервера, от каталога конфигурации. Шлюзы и адреса не объявляются. Вместо `db-path` можно объявить секцию `dbms`: управляемую
 или вашу. Рядом с автономным сервером, который поднимаете вы, `dbms` остаётся отказом. `cluster.managed: { name }` поручает кластер раннеру (команды `cluster`, Windows и Linux; `name` — имя базы в кластере, `Ref=`, по умолчанию — имя базы в `infobases`, так же у `standalone.managed`): `connection` рядом — отказ,
 адрес раннер выводит из своей записи. База кластера живёт в СУБД — `dbms.managed` или ваша секция `dbms`; без `dbms`

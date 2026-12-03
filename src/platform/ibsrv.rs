@@ -95,17 +95,40 @@ pub fn file_base_keys(db_path: &Path) -> Vec<String> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum FileServerCheckError {
+pub(crate) enum FileServerCheckError {
     #[error("could not identify the target directory: {0}")]
     Target(#[source] std::io::Error),
     #[error(transparent)]
     Process(#[from] super::service::ProcessInspectionError),
 }
 
+#[derive(Clone, Copy)]
+enum FilePathEvidence {
+    ExplicitAbsolute,
+    #[cfg(target_os = "linux")]
+    RequireUnambiguous,
+}
+
 /// A local ibsrv which names this physical file base in its launch arguments.
 pub(super) fn file_server_pid(
     base: &Path,
     cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<Option<u32>, FileServerCheckError> {
+    find_file_server(base, cancellation, FilePathEvidence::ExplicitAbsolute)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn managed_file_server_pid(
+    base: &Path,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<Option<u32>, FileServerCheckError> {
+    find_file_server(base, cancellation, FilePathEvidence::RequireUnambiguous)
+}
+
+fn find_file_server(
+    base: &Path,
+    cancellation: &tokio_util::sync::CancellationToken,
+    evidence: FilePathEvidence,
 ) -> Result<Option<u32>, FileServerCheckError> {
     use crate::platform::file_base_hold::DATABASE_FILE;
 
@@ -118,10 +141,31 @@ pub(super) fn file_server_pid(
     let data = identity_if_present(&base.join(DATABASE_FILE));
     super::service::first_process_with_arguments(
         "ibsrv",
+        match evidence {
+            FilePathEvidence::ExplicitAbsolute => super::service::ArgumentScope::Filesystem,
+            #[cfg(target_os = "linux")]
+            FilePathEvidence::RequireUnambiguous => {
+                super::service::ArgumentScope::ManagedFilesystem
+            }
+        },
         || cancellation.is_cancelled(),
         |arguments| {
             let Some(path) = explicit_file_base(arguments) else {
-                return Some(false);
+                return match evidence {
+                    FilePathEvidence::ExplicitAbsolute => Some(false),
+                    #[cfg(target_os = "linux")]
+                    FilePathEvidence::RequireUnambiguous => {
+                        // A relative or repeated argument can still denote this file base.
+                        let has_file_argument = arguments.iter().skip(1).any(|argument| {
+                            let key = argument
+                                .as_encoded_bytes()
+                                .split(|byte| *byte == b'=')
+                                .next();
+                            key.is_some_and(is_file_base_key)
+                        });
+                        (!has_file_argument).then_some(false)
+                    }
+                };
             };
             let server_directory = identity_if_present(path);
             if server_directory
@@ -163,7 +207,7 @@ fn explicit_file_base<'a>(argv: &[&'a OsStr]) -> Option<&'a Path> {
             .iter()
             .position(|&byte| byte == b'=')
             .unwrap_or(bytes.len());
-        if !matches!(&bytes[..end], b"--db-path" | b"--database-path") {
+        if !is_file_base_key(&bytes[..end]) {
             continue;
         }
         let value = if end == bytes.len() {
@@ -180,9 +224,39 @@ fn explicit_file_base<'a>(argv: &[&'a OsStr]) -> Option<&'a Path> {
     path.filter(|path| path.is_absolute())
 }
 
+fn is_file_base_key(key: &[u8]) -> bool {
+    matches!(key, b"--db-path" | b"--database-path")
+}
+
 /// Ключи запуска, которые называют базу в СУБД. По ним же узнают чужой сервер над ней.
 pub fn database_keys(server: &str, name: &str) -> Vec<String> {
     vec![format!("--db-server={server}"), format!("--db-name={name}")]
+}
+
+/// An existing Linux server that explicitly names this database in its arguments.
+#[cfg(target_os = "linux")]
+pub(crate) fn database_server_pid(
+    keys: &[String],
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<Option<u32>, String> {
+    super::service::first_process_with_arguments(
+        "ibsrv",
+        super::service::ArgumentScope::Network,
+        || cancellation.is_cancelled(),
+        |arguments| {
+            Some(keys.iter().all(|key| {
+                let Some((option, value)) = key.split_once('=') else {
+                    return false;
+                };
+                let combined = arguments.contains(&std::ffi::OsStr::new(key));
+                let separate = arguments.windows(2).any(|pair| {
+                    pair == [std::ffi::OsStr::new(option), std::ffi::OsStr::new(value)]
+                });
+                combined || separate
+            }))
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Запуск сервера. Без `--enable-extended-designer-features`: с ним сервер не сообщает о готовности,

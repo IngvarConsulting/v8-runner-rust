@@ -238,16 +238,26 @@ fn windows_processes(images: &[&str], cancelled: impl Fn() -> bool) -> Option<Ve
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-pub(super) enum ProcessInspectionError {
+pub(crate) enum ProcessInspectionError {
     #[error("process inventory unavailable")]
     Inventory,
     #[error("could not inspect ibsrv pid {0}")]
     Process(u32),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ArgumentScope {
+    Filesystem,
+    #[cfg(target_os = "linux")]
+    ManagedFilesystem,
+    #[cfg(target_os = "linux")]
+    Network,
+}
+
 /// Finds a matching live process, or reports an inventory or candidate we could not inspect.
 pub(super) fn first_process_with_arguments(
     image: &str,
+    _scope: ArgumentScope,
     cancelled: impl Fn() -> bool,
     matches: impl Fn(&[&std::ffi::OsStr]) -> Option<bool>,
 ) -> Result<Option<u32>, ProcessInspectionError> {
@@ -290,7 +300,7 @@ pub(super) fn first_process_with_arguments(
     }
     #[cfg(target_os = "linux")]
     {
-        linux_process_with_arguments(Path::new("/proc"), image, cancelled, matches)
+        linux_process_with_arguments(Path::new("/proc"), image, _scope, cancelled, matches)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -303,6 +313,7 @@ pub(super) fn first_process_with_arguments(
 fn linux_process_with_arguments(
     proc_root: &Path,
     image: &str,
+    scope: ArgumentScope,
     cancelled: impl Fn() -> bool,
     matches: impl Fn(&[&std::ffi::OsStr]) -> Option<bool>,
 ) -> Result<Option<u32>, ProcessInspectionError> {
@@ -316,10 +327,15 @@ fn linux_process_with_arguments(
     if !has_unfiltered_proc_mount(&mountinfo) {
         return Err(ProcessInspectionError::Inventory);
     }
-    let mounts =
-        std::fs::read_link("/proc/self/ns/mnt").map_err(|_| ProcessInspectionError::Inventory)?;
-    let root = filesystem_object_identity(Path::new("/"))
-        .map_err(|_| ProcessInspectionError::Inventory)?;
+    let filesystem = match scope {
+        ArgumentScope::Filesystem | ArgumentScope::ManagedFilesystem => Some((
+            std::fs::read_link("/proc/self/ns/mnt")
+                .map_err(|_| ProcessInspectionError::Inventory)?,
+            filesystem_object_identity(Path::new("/"))
+                .map_err(|_| ProcessInspectionError::Inventory)?,
+        )),
+        ArgumentScope::Network => None,
+    };
     let mut unverified = None;
     let found = visit_linux_processes(
         proc_root,
@@ -332,10 +348,16 @@ fn linux_process_with_arguments(
                     return None;
                 }
                 // Identical path strings may identify different bases across container roots.
-                if std::fs::read_link(process.dir.join("ns/mnt")).ok()? != mounts
-                    || filesystem_object_identity(&process.dir.join("root")).ok()? != root
-                {
-                    return Some(false);
+                if let Some((mounts, root)) = &filesystem {
+                    if std::fs::read_link(process.dir.join("ns/mnt"))
+                        .ok()?
+                        .as_path()
+                        != mounts
+                        || &filesystem_object_identity(&process.dir.join("root")).ok()? != root
+                    {
+                        // A bind mount can expose the same data across namespaces.
+                        return matches!(scope, ArgumentScope::Filesystem).then_some(false);
+                    }
                 }
                 let argv = process
                     .argv?
@@ -426,7 +448,13 @@ mod process_inspection_tests {
     fn restricted_procfs_is_not_an_empty_process_list() {
         let listed = |mountinfo: &str| {
             let proc = process_inventory_fixture(mountinfo);
-            linux_process_with_arguments(proc.path(), "ibsrv", || false, |_| Some(false))
+            linux_process_with_arguments(
+                proc.path(),
+                "ibsrv",
+                ArgumentScope::Filesystem,
+                || false,
+                |_| Some(false),
+            )
         };
         assert_eq!(listed(UNRESTRICTED_PROC), Ok(None));
         assert_eq!(
@@ -466,7 +494,45 @@ mod process_inspection_tests {
         .unwrap();
 
         assert_eq!(
-            linux_process_with_arguments(proc.path(), "ibsrv", || false, |_| Some(false)),
+            linux_process_with_arguments(
+                proc.path(),
+                "ibsrv",
+                ArgumentScope::Filesystem,
+                || false,
+                |_| Some(false)
+            ),
+            Err(ProcessInspectionError::Process(42))
+        );
+    }
+
+    #[test]
+    fn a_managed_file_server_in_another_namespace_cannot_be_ruled_out() {
+        use std::os::unix::fs::symlink;
+
+        let proc = process_inventory_fixture(UNRESTRICTED_PROC);
+        let row = proc.path().join("42");
+        std::fs::create_dir_all(row.join("ns")).unwrap();
+        symlink("/opt/1cv8/ibsrv", row.join("exe")).unwrap();
+        symlink("mnt:[1]", row.join("ns/mnt")).unwrap();
+        std::fs::write(
+            row.join("stat"),
+            "42 (ibsrv) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123",
+        )
+        .unwrap();
+        std::fs::write(row.join("cmdline"), b"ibsrv\0--db-path=/data\0").unwrap();
+
+        let find = |scope| {
+            linux_process_with_arguments(
+                proc.path(),
+                "ibsrv",
+                scope,
+                || false,
+                |_| panic!("arguments from another mount namespace cannot rule out a shared file"),
+            )
+        };
+        assert_eq!(find(ArgumentScope::Filesystem), Ok(None));
+        assert_eq!(
+            find(ArgumentScope::ManagedFilesystem),
             Err(ProcessInspectionError::Process(42))
         );
     }
@@ -478,6 +544,7 @@ mod process_inspection_tests {
             linux_process_with_arguments(
                 &proc.path().join("missing"),
                 "ibsrv",
+                ArgumentScope::Filesystem,
                 || false,
                 |_| Some(false)
             ),

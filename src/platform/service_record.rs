@@ -189,7 +189,16 @@ impl ServicePaths {
     /// Запись о службе, если она записана здесь: по копии из чужого `localPath` или проекта
     /// раннер ничего не снимает.
     pub fn own_record(&self) -> Option<ServiceRecord> {
-        read_json::<ServiceRecord>(&self.record()).filter(|record| self.wrote(record))
+        self.read_own_record().ok().flatten()
+    }
+
+    /// Like `own_record`, but distinguishes an unreadable record from an absent or foreign one.
+    pub(crate) fn read_own_record(&self) -> std::io::Result<Option<ServiceRecord>> {
+        match read_json_checked(&self.record()) {
+            Ok(record) => Ok(Some(record).filter(|record| self.wrote(record))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Записана ли запись здесь: у службы стенда место в записи совпало с её местом.
@@ -539,7 +548,11 @@ impl ServiceRecord {
 }
 
 pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    read_json_checked(path).ok()
+}
+
+fn read_json_checked<T: for<'de> Deserialize<'de>>(path: &Path) -> std::io::Result<T> {
+    serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::other)
 }
 
 /// Заменяет файл атомарно: `INV.USE-CASES.A-SERVICE-RECORD-IS-REPLACED-ATOMICALLY`.

@@ -27,7 +27,7 @@ use crate::use_cases::interruption::interruption_before_safe_point;
 use crate::use_cases::result::EnvironmentReason;
 
 use super::super::{
-    await_rdbg, await_service_end, cluster, debug_process_ended, environment, io_failure,
+    await_rdbg, await_service_end, cluster, environment, io_failure, recorded_process_ended,
     spawn_recorded_debugger, stop_with_confirmation, DebuggerJournal, DebuggerLaunch,
     DebuggerSpawn, RdbgWait, SpawnedDebugger, POLL,
 };
@@ -527,7 +527,7 @@ impl DebugServer<'_> {
             self.context,
             "waiting for the prepared debug server",
             &|| dbgs::notified_port(&notify),
-            &|| !debug_process_ended(self.host, &record, pid),
+            &|| !recorded_process_ended(self.host, &record, pid),
             &|port| self.prepared_endpoint(&record, port),
         ) {
             RdbgWait::Ready(port) => Ok(port),
@@ -739,7 +739,7 @@ impl DebugServer<'_> {
         record.machine.as_deref() == self.host.machine().as_deref()
             && record
                 .pid
-                .is_some_and(|pid| debug_process_ended(self.host, record, pid))
+                .is_some_and(|pid| recorded_process_ended(self.host, record, pid))
     }
 
     fn end_prepare_process(&self, record: &ServiceRecord) -> Result<(), UseCaseError> {
@@ -753,9 +753,9 @@ impl DebugServer<'_> {
             self.host,
             self.runner,
             self.context,
-            pid,
-            record.started,
+            record,
             Duration::ZERO,
+            || true,
             |timeout| await_service_end(self.host, timeout, || self.process_ended(record)),
         ) {
             Ok(())

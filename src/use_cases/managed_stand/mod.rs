@@ -58,9 +58,6 @@ const SERVERS: [(StandService, &str); 2] = [
 /// Что о машине и её процессах нужно сценарию. Подменяется в тестах.
 pub(crate) trait ServiceHost {
     fn supported(&self) -> bool;
-    fn standalone_supported(&self) -> bool {
-        self.supported()
-    }
     /// Службы стенда не запускаются от root: единственное место, где раннер спрашивает
     /// систему о своих правах.
     fn can_start_as_current_user(&self) -> bool {
@@ -71,6 +68,26 @@ pub(crate) trait ServiceHost {
     fn machine(&self) -> Option<String>;
     fn listening_pid(&self, port: u16) -> Option<u32>;
     fn port_answers(&self, port: u16) -> bool;
+    fn find_standalone_server(
+        &self,
+        _file: Option<&std::path::Path>,
+        keys: &[String],
+        _cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<u32>, UseCaseError> {
+        let rows = self
+            .processes(&[standalone::IBSRV_IMAGE])
+            .unwrap_or_default();
+        Ok(service::first_with_keys(&rows, keys))
+    }
+    fn standalone_requires_exit_evidence(&self) -> bool {
+        false
+    }
+    fn standalone_ready(&self, _pid: u32, port: u16) -> bool {
+        self.port_answers(port)
+    }
+    fn standalone_debugger_ready(&self, _pid: u32, port: u16) -> bool {
+        self.rdbg_answers(port)
+    }
     fn can_confirm_debug_endpoint(&self) -> bool {
         cfg!(any(windows, target_os = "macos"))
     }
@@ -143,8 +160,6 @@ pub(crate) trait ServiceHost {
 struct System {
     /// `dbms`, `cluster` и `web`.
     services: bool,
-    /// `standalone`: `ibsrv` замерен только на Windows.
-    standalone: bool,
     /// `webinst` публикует только от root (замер #610).
     webinst_needs_root: bool,
     /// Работает ли раннер от root: службы стенда от root не запускаются.
@@ -154,19 +169,16 @@ struct System {
 impl System {
     const WINDOWS: Self = Self {
         services: true,
-        standalone: true,
         webinst_needs_root: false,
         privileged: never_privileged,
     };
     const LINUX: Self = Self {
         services: true,
-        standalone: false,
         webinst_needs_root: true,
         privileged: effective_root,
     };
     const OTHER: Self = Self {
         services: false,
-        standalone: false,
         webinst_needs_root: false,
         privileged: never_privileged,
     };
@@ -214,9 +226,6 @@ impl ServiceHost for RealHost {
     fn supported(&self) -> bool {
         self.system.services
     }
-    fn standalone_supported(&self) -> bool {
-        self.system.standalone
-    }
     fn can_start_as_current_user(&self) -> bool {
         !(self.system.privileged)()
     }
@@ -238,6 +247,34 @@ impl ServiceHost for RealHost {
     #[cfg(target_os = "linux")]
     fn can_confirm_owned_debug_endpoint(&self) -> bool {
         true
+    }
+    #[cfg(target_os = "linux")]
+    fn find_standalone_server(
+        &self,
+        file: Option<&std::path::Path>,
+        keys: &[String],
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<u32>, UseCaseError> {
+        use crate::platform::ibsrv;
+        match file {
+            Some(path) => ibsrv::managed_file_server_pid(path, cancellation)
+                .map_err(|error| environment(error.to_string())),
+            None => ibsrv::database_server_pid(keys, cancellation).map_err(environment),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn standalone_requires_exit_evidence(&self) -> bool {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    fn standalone_ready(&self, pid: u32, port: u16) -> bool {
+        service::listens_on(pid, port) && self.port_answers(port) && service::listens_on(pid, port)
+    }
+    #[cfg(target_os = "linux")]
+    fn standalone_debugger_ready(&self, pid: u32, port: u16) -> bool {
+        self.debug_loopback_owner(pid, port)
+            && self.debug_rdbg_answers(pid, port) == Some(true)
+            && self.debug_loopback_owner(pid, port)
     }
     #[cfg(windows)]
     fn debug_loopback_owner(&self, pid: u32, port: u16) -> bool {
@@ -602,9 +639,25 @@ fn spawn_recorded_debugger(
     record.started = Some(facts.started);
     record.image = Some(facts.image);
     if let Err(error) = store(DebuggerJournal::Save(&record)) {
-        if stop_confirmed(host, runner, context, pid, record.started, Duration::ZERO)
-            && (!launch.protect_unidentified || debug_process_ended(host, &record, pid))
-        {
+        let stopped = stop_with_confirmation(
+            host,
+            runner,
+            context,
+            &record,
+            Duration::ZERO,
+            || {
+                !launch.protect_unidentified
+                    || record.is_own(host.facts(pid).as_ref(), record.machine.as_deref())
+            },
+            |timeout| {
+                if launch.protect_unidentified {
+                    await_service_end(host, timeout, || recorded_process_ended(host, &record, pid))
+                } else {
+                    await_gone(host, pid, record.started, timeout)
+                }
+            },
+        );
+        if stopped {
             return DebuggerSpawn::Failed(match store(DebuggerJournal::Forget) {
                 Ok(()) => error,
                 Err(cleanup) => error.followed_by(cleanup.to_string()),
@@ -634,41 +687,36 @@ const DEBUGGER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// (`INV.PLATFORM.A-SERVICE-STOP-IS-CONFIRMED`) для серверов отладки: сначала `grace` — процесс
 /// может выйти сам (`dbgs` выходит вместе со своим владельцем), затем мягко, затем
 /// принудительно. `true` — конец подтверждён.
-fn stop_confirmed(
-    host: &dyn ServiceHost,
-    runner: &dyn ProcessRunner,
-    context: &ExecutionContext,
-    pid: u32,
-    started: Option<u64>,
-    grace: Duration,
-) -> bool {
-    stop_with_confirmation(host, runner, context, pid, started, grace, |timeout| {
-        await_gone(host, pid, started, timeout)
-    })
-}
-
 fn stop_with_confirmation(
     host: &dyn ServiceHost,
     runner: &dyn ProcessRunner,
     context: &ExecutionContext,
-    pid: u32,
-    started: Option<u64>,
+    record: &ServiceRecord,
     grace: Duration,
+    can_signal: impl Fn() -> bool,
     wait_for_exit: impl Fn(Duration) -> bool,
 ) -> bool {
+    let Some(pid) = record.pid else {
+        return false;
+    };
+    let started = record.started;
     let patience = host.patience(DEBUGGER_STOP_TIMEOUT);
     if !grace.is_zero() && wait_for_exit(host.patience(grace)) {
         return true;
     }
-    host.soft_stop(runner, pid, started, context);
+    if can_signal() {
+        host.soft_stop(runner, pid, started, context);
+    }
     if wait_for_exit(patience) {
         return true;
     }
-    host.hard_stop(runner, pid, started, context);
+    if can_signal() {
+        host.hard_stop(runner, pid, started, context);
+    }
     wait_for_exit(patience)
 }
 
-fn debug_process_ended(host: &dyn ServiceHost, record: &ServiceRecord, pid: u32) -> bool {
+fn recorded_process_ended(host: &dyn ServiceHost, record: &ServiceRecord, pid: u32) -> bool {
     host.facts(pid).map_or_else(
         || host.debug_process_gone(pid),
         |facts| {
