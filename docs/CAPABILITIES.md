@@ -872,7 +872,8 @@ v8-runner standalone stop [--dry-run]
 v8-runner standalone restart [--dry-run] [--debug | --no-debug]
 ```
 
-- Поднимают `ibsrv` базы из `standalone.managed` на Windows, без службы. Адрес, SSH-шлюз и HTTP называет `status`,
+- Поднимают `ibsrv` базы из `standalone.managed` на Windows и Linux без системной службы. На Linux запускайте
+  от обычного пользователя. Адрес, SSH-шлюз и HTTP называет `status`,
   остальные команды берут их из записи и работают с базой как с обычным автономным сервером.
 - Цикл: `infobase create` (файловая база в `db-path`, до запуска сервера) → `standalone start` → `push` → `test` →
   `standalone stop`. Без сервера рабочая команда отказывает и называет `standalone start`.
@@ -881,8 +882,10 @@ v8-runner standalone restart [--dry-run] [--debug | --no-debug]
   `restart` берут новый свободный блок (не задевая порт PostgreSQL раннера) и закрепляют его, когда сервер на нём
   поднялся; чужой процесс остаётся работать. Ответ называет новые `connection`, `gate` и `http`, прямой порт прежнего
   блока в `previous_port`, а `warnings` — порт и pid занявшего или порт PostgreSQL. Ключ и отпечаток шлюза
-  прежние. Отказ `workspace_busy` остаётся, если над той же базой работает чужой `ibsrv` или перечня процессов нет;
-  свободного блока нет — `environment_unavailable`.
+  прежние. Чужой `ibsrv` над той же базой и конфликт порта без доступного списка процессов дают
+  `workspace_busy`. На Linux запуск также отказывает с `environment_unavailable`, если при поиске чужого
+  `ibsrv` нельзя проверить процессы или установить, обслуживает ли найденный сервер эту файловую базу.
+  Тот же код возвращается, если свободного блока нет.
 - Адрес стенда живёт только в его состоянии под `localPath`: `v8project*.yaml` раннер не правит. Адрес берут из ответа
   `start` или `status` и не кешируют.
 - Данные, запись и ключ сервера лежат под `localPath/infobases/<база>/managed/standalone/`: удаление `workPath`

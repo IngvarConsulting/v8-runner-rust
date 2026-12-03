@@ -249,6 +249,8 @@ pub(crate) enum ProcessInspectionError {
 pub(super) enum ArgumentScope {
     Filesystem,
     #[cfg(target_os = "linux")]
+    ManagedFilesystem,
+    #[cfg(target_os = "linux")]
     Network,
 }
 
@@ -326,7 +328,7 @@ fn linux_process_with_arguments(
         return Err(ProcessInspectionError::Inventory);
     }
     let filesystem = match scope {
-        ArgumentScope::Filesystem => Some((
+        ArgumentScope::Filesystem | ArgumentScope::ManagedFilesystem => Some((
             std::fs::read_link("/proc/self/ns/mnt")
                 .map_err(|_| ProcessInspectionError::Inventory)?,
             filesystem_object_identity(Path::new("/"))
@@ -353,7 +355,8 @@ fn linux_process_with_arguments(
                         != mounts
                         || &filesystem_object_identity(&process.dir.join("root")).ok()? != root
                     {
-                        return Some(false);
+                        // A bind mount can expose the same data across namespaces.
+                        return matches!(scope, ArgumentScope::Filesystem).then_some(false);
                     }
                 }
                 let argv = process
@@ -498,6 +501,38 @@ mod process_inspection_tests {
                 || false,
                 |_| Some(false)
             ),
+            Err(ProcessInspectionError::Process(42))
+        );
+    }
+
+    #[test]
+    fn a_managed_file_server_in_another_namespace_cannot_be_ruled_out() {
+        use std::os::unix::fs::symlink;
+
+        let proc = process_inventory_fixture(UNRESTRICTED_PROC);
+        let row = proc.path().join("42");
+        std::fs::create_dir_all(row.join("ns")).unwrap();
+        symlink("/opt/1cv8/ibsrv", row.join("exe")).unwrap();
+        symlink("mnt:[1]", row.join("ns/mnt")).unwrap();
+        std::fs::write(
+            row.join("stat"),
+            "42 (ibsrv) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123",
+        )
+        .unwrap();
+        std::fs::write(row.join("cmdline"), b"ibsrv\0--db-path=/data\0").unwrap();
+
+        let find = |scope| {
+            linux_process_with_arguments(
+                proc.path(),
+                "ibsrv",
+                scope,
+                || false,
+                |_| panic!("arguments from another mount namespace cannot rule out a shared file"),
+            )
+        };
+        assert_eq!(find(ArgumentScope::Filesystem), Ok(None));
+        assert_eq!(
+            find(ArgumentScope::ManagedFilesystem),
             Err(ProcessInspectionError::Process(42))
         );
     }

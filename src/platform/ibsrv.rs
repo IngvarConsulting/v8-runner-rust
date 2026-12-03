@@ -141,7 +141,13 @@ fn find_file_server(
     let data = identity_if_present(&base.join(DATABASE_FILE));
     super::service::first_process_with_arguments(
         "ibsrv",
-        super::service::ArgumentScope::Filesystem,
+        match evidence {
+            FilePathEvidence::ExplicitAbsolute => super::service::ArgumentScope::Filesystem,
+            #[cfg(target_os = "linux")]
+            FilePathEvidence::RequireUnambiguous => {
+                super::service::ArgumentScope::ManagedFilesystem
+            }
+        },
         || cancellation.is_cancelled(),
         |arguments| {
             let Some(path) = explicit_file_base(arguments) else {

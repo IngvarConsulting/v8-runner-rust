@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::{
-    await_gone, await_rdbg, being_started, block_conflict, cluster_over, environment, first_taken,
-    forget_record, io_failure, owned_by_a_cluster, port_offsets, spawn_debugger, stop_confirmed,
-    validation, write_record, Database, DbmsAccess, DebugChoice, DebuggerLaunch, DebuggerSpawn,
-    MoveCause, RdbgWait, ServiceHost, SpawnedDebugger, Stand, DEBUG_READY_TIMEOUT,
+    await_rdbg, await_service_end, being_started, block_conflict, cluster_over, environment,
+    first_taken, forget_record, io_failure, owned_by_a_cluster, port_offsets,
+    recorded_process_ended, spawn_debugger, stop_with_confirmation, validation, write_record,
+    Database, DbmsAccess, DebugChoice, DebuggerLaunch, DebuggerSpawn, MoveCause, RdbgWait,
+    ServiceHost, SpawnedDebugger, Stand, DEBUG_READY_TIMEOUT,
 };
 use crate::config::model::AppConfig;
 use crate::config::model::{InfobaseConfig, InfobaseDbmsConfig};
@@ -137,6 +138,71 @@ impl Server<'_> {
             &|pid| host.facts(pid),
             &|record| adopt_recorded_pid(record, &|pid| host.facts(pid), machine.as_deref()),
         )
+    }
+
+    fn process_ended(&self, record: &ServiceRecord, pid: u32) -> bool {
+        if self.host.standalone_requires_exit_evidence() {
+            return recorded_process_ended(self.host, record, pid);
+        }
+        self.host
+            .facts(pid)
+            .is_none_or(|facts| Some(facts.started) != record.started)
+    }
+
+    fn identifies_process(&self, record: &ServiceRecord, pid: u32) -> bool {
+        let facts = self.host.facts(pid);
+        if self.host.standalone_requires_exit_evidence() {
+            record.is_own(facts.as_ref(), record.machine.as_deref())
+        } else {
+            facts.is_some_and(|facts| Some(facts.started) == record.started)
+        }
+    }
+
+    fn can_signal(&self, record: &ServiceRecord, pid: u32) -> bool {
+        !self.host.standalone_requires_exit_evidence() || self.identifies_process(record, pid)
+    }
+
+    fn direct_gate_ready(&self, record: &ServiceRecord, pid: u32) -> bool {
+        self.identifies_process(record, pid)
+            && self.host.standalone_ready(pid, record.port)
+            && self.identifies_process(record, pid)
+    }
+
+    fn record_is_absent(paths: &ServicePaths) -> bool {
+        std::fs::symlink_metadata(paths.record())
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    fn verify_no_record(&self, paths: &ServicePaths, name: &str) -> Result<(), UseCaseError> {
+        if self.host.standalone_requires_exit_evidence() && !Self::record_is_absent(paths) {
+            return Err(environment(format!(
+                "cannot read the {name} record; it was retained"
+            )));
+        }
+        Ok(())
+    }
+
+    fn verify_stale_record(&self, paths: &ServicePaths, name: &str) -> Result<(), UseCaseError> {
+        if !self.host.standalone_requires_exit_evidence() {
+            return Ok(());
+        }
+        let Some(record) = paths
+            .read_own_record()
+            .map_err(|_| environment(format!("cannot read the {name} record; it was retained")))?
+        else {
+            return Ok(());
+        };
+        if let Some(pid) = record.pid {
+            match self.host.machine() {
+                Some(machine) if record.machine.as_deref() != Some(&machine) => return Ok(()),
+                Some(_) if self.process_ended(&record, pid) => return Ok(()),
+                None if self.host.debug_process_gone(pid) => return Ok(()),
+                _ => return Err(environment(format!(
+                    "cannot confirm the identity or exit of {name} pid {pid}; its record was retained"
+                ))),
+            }
+        }
+        Ok(())
     }
 
     /// Файловая база сервера, если он над файловой базой.
@@ -384,14 +450,23 @@ impl Server<'_> {
                 );
                 result.ready = record
                     .pid
-                    .is_some_and(|pid| self.host.standalone_ready(pid, record.port));
+                    .is_some_and(|pid| self.direct_gate_ready(&record, pid));
                 return Ok(self.describe(result, record.pid));
             }
             Observed::Starting(_) => {
                 return Err(being_started("the server", &self.declared.infobase))
             }
-            Observed::Stale => true,
-            Observed::Nothing => false,
+            Observed::Stale => {
+                self.verify_stale_record(&self.paths, "ibsrv")?;
+                if self.host.standalone_requires_exit_evidence() {
+                    self.forget_record();
+                }
+                true
+            }
+            Observed::Nothing => {
+                self.verify_no_record(&self.paths, "ibsrv")?;
+                false
+            }
         };
         // `dbgs` упавшего сервера гаснет с ним сам, но не сразу: его порт не должен выглядеть
         // занятым чужим процессом.
@@ -432,7 +507,10 @@ impl Server<'_> {
         match self.start_process(stale, machine, stand.as_ref(), moved) {
             Ok(result) => Ok(result),
             Err(error) => {
-                if raised {
+                // A start that left its process record did not confirm that the server exited.
+                let rollback_dbms = !self.host.standalone_requires_exit_evidence()
+                    || Self::record_is_absent(&self.paths);
+                if raised && rollback_dbms {
                     if let Some(stand) = &stand {
                         let _ = stand.stop_if_step();
                     }
@@ -551,18 +629,31 @@ impl Server<'_> {
                     environment(error.to_string())
                 }
             })?;
-        let Some(facts) = self.host.facts(pid) else {
+        record.pid = Some(pid);
+        let facts = self.host.facts(pid).filter(|facts| {
+            !self.host.standalone_requires_exit_evidence()
+                || facts.image == crate::platform::service::image_name(&ibsrv)
+        });
+        let Some(facts) = facts else {
+            if !self.process_ended(&record, pid) {
+                let error = self.not_ready(&format!(
+                    "the system could not identify ibsrv pid {pid}; its record was retained"
+                ));
+                return Err(match self.write_record(&record) {
+                    Ok(()) => error,
+                    Err(write_error) => error.followed_by(write_error.to_string()),
+                });
+            }
             self.forget_record();
             return Err(self.not_ready("ibsrv exited as soon as it started"));
         };
-        record.pid = Some(pid);
         record.started = Some(facts.started);
         record.image = Some(facts.image);
         if let Err(error) = self.write_record(&record) {
             self.stop_process(&record);
             return Err(error);
         }
-        self.await_ready(&record, ports)?;
+        self.await_ready(&record)?;
         if debug {
             if let Some(error) =
                 interruption_before_safe_point(self.context, "starting the debug server of ibsrv")
@@ -606,23 +697,18 @@ impl Server<'_> {
         }
     }
 
-    fn await_ready(&self, record: &ServiceRecord, ports: ServerPorts) -> Result<(), UseCaseError> {
+    fn await_ready(&self, record: &ServiceRecord) -> Result<(), UseCaseError> {
         let deadline = Instant::now() + self.host.patience(READY_TIMEOUT);
         let pid = record.pid.expect("a started server has a pid");
-        let alive = || {
-            self.host
-                .facts(pid)
-                .is_some_and(|facts| Some(facts.started) == record.started)
-        };
         loop {
             if let Some(error) = interruption_before_safe_point(self.context, "waiting for ibsrv") {
                 self.stop_process(record);
                 return Err(error.into());
             }
-            if alive() && self.host.standalone_ready(pid, ports.direct) && alive() {
+            if self.direct_gate_ready(record, pid) {
                 return Ok(());
             }
-            if !alive() {
+            if self.process_ended(record, pid) {
                 self.forget_record();
                 return Err(
                     self.not_ready("ibsrv exited before its direct gate accepted a connection")
@@ -666,13 +752,17 @@ impl Server<'_> {
         let Some(pid) = record.pid else {
             return false;
         };
-        self.host
-            .soft_stop(self.runner, pid, record.started, self.context);
-        let mut gone = self.await_gone(pid, record.started, self.host.patience(SOFT_STOP_TIMEOUT));
-        if !gone {
+        if self.can_signal(record, pid) {
             self.host
-                .hard_stop(self.runner, pid, record.started, self.context);
-            gone = self.await_gone(pid, record.started, self.host.patience(SOFT_STOP_TIMEOUT));
+                .soft_stop(self.runner, pid, record.started, self.context);
+        }
+        let mut gone = self.await_gone(record, pid, self.host.patience(SOFT_STOP_TIMEOUT));
+        if !gone {
+            if self.can_signal(record, pid) {
+                self.host
+                    .hard_stop(self.runner, pid, record.started, self.context);
+            }
+            gone = self.await_gone(record, pid, self.host.patience(SOFT_STOP_TIMEOUT));
         }
         if gone {
             self.forget_record();
@@ -680,8 +770,20 @@ impl Server<'_> {
         gone
     }
 
-    fn await_gone(&self, pid: u32, started: Option<u64>, timeout: Duration) -> bool {
-        await_gone(self.host, pid, started, timeout)
+    fn await_gone(&self, record: &ServiceRecord, pid: u32, timeout: Duration) -> bool {
+        await_service_end(self.host, timeout, || self.process_ended(record, pid))
+    }
+
+    fn stop_owned_debugger(&self, record: &ServiceRecord, pid: u32, grace: Duration) -> bool {
+        stop_with_confirmation(
+            self.host,
+            self.runner,
+            self.context,
+            record,
+            grace,
+            || self.can_signal(record, pid),
+            |timeout| self.await_gone(record, pid, timeout),
+        )
     }
 
     fn stop(&self, dry_run: bool) -> Result<StandaloneResult, UseCaseError> {
@@ -712,8 +814,12 @@ impl Server<'_> {
             Observed::Starting(_) => {
                 return Err(being_started("the server", &self.declared.infobase))
             }
-            Observed::Nothing => return Ok(self.nothing_to_stop(false)),
+            Observed::Nothing => {
+                self.verify_no_record(&self.paths, "ibsrv")?;
+                return Ok(self.nothing_to_stop(false));
+            }
             Observed::Stale => {
+                self.verify_stale_record(&self.paths, "ibsrv")?;
                 self.forget_record();
                 return Ok(self.nothing_to_stop(true));
             }
@@ -747,14 +853,14 @@ impl Server<'_> {
         }
     }
 
-    fn status(&self) -> StandaloneResult {
-        match self.observe() {
+    fn status(&self, observed: Observed) -> StandaloneResult {
+        match observed {
             Observed::Own(record) => {
                 let mut result =
                     self.result(ServiceState::StartedByThisCopy, ServiceAction::Reported);
                 result.ready = record
                     .pid
-                    .is_some_and(|pid| self.host.standalone_ready(pid, record.port));
+                    .is_some_and(|pid| self.direct_gate_ready(&record, pid));
                 self.describe(result, record.pid)
             }
             Observed::Starting(record) => {
@@ -853,7 +959,7 @@ impl Server<'_> {
             owner: Some(owner),
             machine,
             version: None,
-            protect_unidentified: false,
+            protect_unidentified: self.host.standalone_requires_exit_evidence(),
         };
         let SpawnedDebugger { mut record, pid } =
             match spawn_debugger(self.host, self.runner, self.context, launch) {
@@ -865,11 +971,7 @@ impl Server<'_> {
                     return Err(error)
                 }
             };
-        let alive = || {
-            self.host
-                .facts(pid)
-                .is_some_and(|facts| Some(facts.started) == record.started)
-        };
+        let alive = || self.identifies_process(&record, pid);
         // Порт держит этот `dbgs`, а не чужой процесс (на Unix слушающего система не называет).
         let ours = || {
             Some(port).filter(|port| {
@@ -883,7 +985,7 @@ impl Server<'_> {
             self.context,
             "waiting for the debug server of ibsrv",
             &ours,
-            &alive,
+            &|| !self.process_ended(&record, pid),
             &|port| alive() && self.host.standalone_debugger_ready(pid, port) && alive(),
         ) {
             RdbgWait::Ready(_) => {
@@ -907,14 +1009,7 @@ impl Server<'_> {
             RdbgWait::Interrupted(error) => error,
         };
         // Срок, отмена или запись не легла: свой `dbgs` гасится здесь же, а не ждёт `ibsrv`.
-        if stop_confirmed(
-            self.host,
-            self.runner,
-            self.context,
-            pid,
-            record.started,
-            Duration::ZERO,
-        ) {
+        if self.stop_owned_debugger(&record, pid, Duration::ZERO) {
             forget_record(&self.debugger);
             Err(failure)
         } else {
@@ -962,23 +1057,20 @@ impl Server<'_> {
                 return Err(being_started("the debug server", &self.declared.infobase))
             }
             Observed::Stale => {
+                self.verify_stale_record(&self.debugger, "dbgs")?;
                 forget_record(&self.debugger);
                 return Ok(None);
             }
-            Observed::Nothing => return Ok(None),
+            Observed::Nothing => {
+                self.verify_no_record(&self.debugger, "dbgs")?;
+                return Ok(None);
+            }
         };
         let Some(pid) = record.pid else {
             forget_record(&self.debugger);
             return Ok(None);
         };
-        if !stop_confirmed(
-            self.host,
-            self.runner,
-            self.context,
-            pid,
-            record.started,
-            SOFT_STOP_TIMEOUT,
-        ) {
+        if !self.stop_owned_debugger(&record, pid, SOFT_STOP_TIMEOUT) {
             return Err(UseCaseError::new(
                 UseCaseErrorKind::Platform,
                 format!("dbgs pid {pid} did not stop; repeat standalone stop"),
@@ -989,7 +1081,7 @@ impl Server<'_> {
     }
 
     fn failed(&self) -> StandaloneResult {
-        let mut result = self.status();
+        let mut result = self.status(self.observe());
         result.ok = false;
         result.log_path = Some(self.paths.log());
         result
@@ -1014,7 +1106,15 @@ pub(super) fn run_standalone(
         .map_err(UseCaseFailure::without_payload)?;
     let outcome = match command {
         StandaloneCommand::Start { .. } => server.start(dry_run),
-        StandaloneCommand::Status => Ok(server.status()),
+        StandaloneCommand::Status => {
+            let observed = server.observe();
+            let checked = match observed {
+                Observed::Stale => server.verify_stale_record(&server.paths, "ibsrv"),
+                Observed::Nothing => server.verify_no_record(&server.paths, "ibsrv"),
+                _ => Ok(()),
+            };
+            checked.map(|()| server.status(observed))
+        }
         StandaloneCommand::Stop => server.stop(dry_run),
         StandaloneCommand::Restart { .. } => server.restart(dry_run),
     };
@@ -1354,6 +1454,10 @@ mod tests {
     struct Host {
         unsupported: Cell<bool>,
         privileged: Cell<bool>,
+        require_exit_evidence: Cell<bool>,
+        lose_identity_on_stop: Cell<bool>,
+        identity_hidden: Cell<bool>,
+        machine_unavailable: Cell<bool>,
         processes: RefCell<HashMap<u32, ProcessFacts>>,
         listeners: RefCell<HashMap<u16, u32>>,
         spawned: Cell<u32>,
@@ -1485,10 +1589,19 @@ mod tests {
             Ok(PID)
         }
         fn facts(&self, pid: u32) -> Option<ProcessFacts> {
+            if pid == PID && self.identity_hidden.get() {
+                return None;
+            }
             self.processes.borrow().get(&pid).cloned()
         }
+        fn standalone_requires_exit_evidence(&self) -> bool {
+            self.require_exit_evidence.get()
+        }
+        fn debug_process_gone(&self, pid: u32) -> bool {
+            !self.processes.borrow().contains_key(&pid)
+        }
         fn machine(&self) -> Option<String> {
-            Some(MACHINE.to_owned())
+            (!self.machine_unavailable.get()).then(|| MACHINE.to_owned())
         }
         fn listening_pid(&self, port: u16) -> Option<u32> {
             self.listeners.borrow().get(&port).copied()
@@ -1504,6 +1617,9 @@ mod tests {
             _context: &ExecutionContext,
         ) {
             self.soft_stops.borrow_mut().insert(pid);
+            if pid == PID && self.lose_identity_on_stop.get() {
+                self.identity_hidden.set(true);
+            }
             if !self.ignores_soft_stop.get() {
                 self.end(pid);
             }
@@ -2839,6 +2955,69 @@ mod tests {
         assert_eq!(stopped.stopped_pid, Some(PID));
         assert_eq!(stopped.stopped_dbms_pid, Some(PG_PID));
         assert!(host.processes.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_unidentified_new_server_keeps_its_pid_and_its_postgres() {
+        let setup = over_postgres();
+        let host = Host::default();
+        host.require_exit_evidence.set(true);
+        host.database_exists.set(true);
+        host.identity_hidden.set(true);
+        let error = setup.run(ServiceCommand::Start, false, &host).unwrap_err();
+        assert!(error.to_string().contains("could not identify"), "{error}");
+        let record = setup.paths().own_record().expect("the starting record");
+        assert_eq!(record.pid, Some(PID));
+        assert!(host.processes.borrow().contains_key(&PG_PID));
+        assert!(host.soft_stops.borrow().is_empty());
+        assert!(host.hard_stops.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_unverified_server_exit_keeps_the_record_and_its_postgres() {
+        let setup = over_postgres();
+        let host = Host::default();
+        host.require_exit_evidence.set(true);
+        host.database_exists.set(true);
+        setup.run(ServiceCommand::Start, false, &host).unwrap();
+
+        host.ignores_soft_stop.set(true);
+        host.immortal.set(true);
+        host.lose_identity_on_stop.set(true);
+        let refusal = setup.run(ServiceCommand::Stop, false, &host).unwrap_err();
+        assert!(refusal.to_string().contains("did not stop"), "{refusal}");
+        assert!(setup.paths().record().is_file());
+        assert!(host.processes.borrow().contains_key(&PG_PID));
+
+        // A retry must not clear a record for a PID that still cannot be inspected.
+        let refusal = setup.run(ServiceCommand::Stop, false, &host).unwrap_err();
+        assert!(refusal.to_string().contains("cannot confirm"), "{refusal}");
+        assert!(setup.paths().record().is_file());
+        assert!(host.processes.borrow().contains_key(&PG_PID));
+
+        host.identity_hidden.set(false);
+        host.processes.borrow_mut().get_mut(&PID).unwrap().image = "another-program".to_owned();
+        let refusal = setup.run(ServiceCommand::Stop, false, &host).unwrap_err();
+        assert!(refusal.to_string().contains("cannot confirm"), "{refusal}");
+        host.processes.borrow_mut().get_mut(&PID).unwrap().image = image();
+
+        host.machine_unavailable.set(true);
+        let refusal = setup.run(ServiceCommand::Stop, false, &host).unwrap_err();
+        assert!(refusal.to_string().contains("cannot confirm"), "{refusal}");
+        let record_path = setup.paths().record();
+        let saved = std::fs::read(&record_path).unwrap();
+        std::fs::write(&record_path, b"{").unwrap();
+        let refusal = setup.run(ServiceCommand::Stop, false, &host).unwrap_err();
+        assert!(refusal.to_string().contains("cannot read"), "{refusal}");
+        assert!(host.processes.borrow().contains_key(&PG_PID));
+        assert!(!host.hard_stops.borrow().contains(&PID));
+
+        std::fs::write(&record_path, saved).unwrap();
+        host.machine_unavailable.set(false);
+        host.end(PID);
+        let result = setup.run(ServiceCommand::Stop, false, &host).unwrap();
+        assert_eq!(result.stopped_dbms_pid, Some(PG_PID));
+        assert!(!setup.paths().record().exists());
     }
 
     #[test]
