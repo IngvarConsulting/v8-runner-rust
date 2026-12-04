@@ -2319,6 +2319,29 @@ fn confirm_current_test_sources(
         context.command().as_str(),
         None,
     );
+    if let Some(extension) = extension.filter(|_| utility == UtilityType::Ibcmd) {
+        let dsl = crate::use_cases::dump_config::helpers::build_ibcmd_dsl(
+            context,
+            config,
+            &binary,
+            utilities.runner_for(utility),
+            InterruptionSafetyClass::GracefulThenKill,
+        )?;
+        use crate::use_cases::generation_reader::{ibcmd_applied_extension, AppliedExtensionState};
+        match ibcmd_applied_extension(&dsl, extension, &record.token)? {
+            AppliedExtensionState::Confirmed => {
+                confirm_generation(&mut utilities)?;
+                return Ok(true);
+            }
+            AppliedExtensionState::Contradicted => {
+                return Err(test_preparation_refused(
+                    name,
+                    "ibcmd inventory contradicts the applied extension generation",
+                ));
+            }
+            AppliedExtensionState::Unavailable => {}
+        }
+    }
     let unapplied = read_unapplied(
         context,
         config,

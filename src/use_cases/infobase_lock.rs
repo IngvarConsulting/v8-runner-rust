@@ -34,6 +34,8 @@ pub enum BaseAccess {
     Writes,
     /// Takes writer locks, but records ownership only after a new file base is created.
     Creates,
+    /// Locks the admitted parent and leaf spelling without following the final path.
+    CreatesNewFile,
 }
 
 /// Замок базы, взятый командой, или предупреждение, что команда чтения идёт без него.
@@ -64,9 +66,17 @@ pub(crate) fn acquire_infobase_lock(
     let writes = match access {
         BaseAccess::Untouched => return Ok(InfobaseLock::default()),
         BaseAccess::Reads | BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory => false,
-        BaseAccess::Writes | BaseAccess::Creates => true,
+        BaseAccess::Writes | BaseAccess::Creates | BaseAccess::CreatesNewFile => true,
     };
-    let Some(base_dir) = config.v8_connection().file_infobase_dir(&config.base_path) else {
+    let connection = config.v8_connection();
+    let base_dir = if access == BaseAccess::CreatesNewFile {
+        connection
+            .file_path()
+            .map(|path| crate::support::path::resolve_from(&config.base_path, Path::new(path)))
+    } else {
+        connection.file_infobase_dir(&config.base_path)
+    };
+    let Some(base_dir) = base_dir else {
         if matches!(
             access,
             BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory

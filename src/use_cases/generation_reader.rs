@@ -313,6 +313,99 @@ pub(crate) fn read_with_record_tool(
     }
 }
 
+/// Applied-generation evidence from the extension inventory, independent of the loaded token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppliedExtensionState {
+    Confirmed,
+    Contradicted,
+    Unavailable,
+}
+
+pub(crate) fn ibcmd_applied_extension(
+    dsl: &crate::platform::ibcmd::IbcmdDsl<'_>,
+    extension: &str,
+    generation: &str,
+) -> Result<AppliedExtensionState, AppError> {
+    let result = dsl.infobase_extension_list()?;
+    if result.process.outcome().is_err() {
+        return Ok(AppliedExtensionState::Unavailable);
+    }
+    let output = result.process.stdout.replace("\r\n", "\n");
+    Ok(compare_applied_extension(&output, extension, generation))
+}
+
+fn compare_applied_extension(
+    output: &str,
+    extension: &str,
+    generation: &str,
+) -> AppliedExtensionState {
+    use crate::platform::extension_inventory::parse_extension_inventory;
+    use crate::use_cases::extension_identity::extension_name_key;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use AppliedExtensionState::{Confirmed, Contradicted, Unavailable};
+
+    let Ok(entries) = parse_extension_inventory(output) else {
+        return Unavailable;
+    };
+    let wanted = extension_name_key(extension);
+    let mut matches = entries
+        .iter()
+        .filter(|entry| extension_name_key(&entry.name) == wanted);
+    let Some(entry) = matches.next().filter(|entry| entry.active) else {
+        return Contradicted;
+    };
+    if matches.next().is_some() {
+        return Contradicted;
+    }
+    let Ok(bytes) = STANDARD.decode(&entry.hash_sum) else {
+        return Unavailable;
+    };
+    if bytes.len() != 20 || generation.len() != 40 {
+        return Unavailable;
+    }
+    let matches = bytes
+        .iter()
+        .zip(generation.as_bytes().as_chunks::<2>().0)
+        .all(|(&byte, pair)| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                == Some(byte)
+        });
+    if matches {
+        Confirmed
+    } else {
+        Contradicted
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ibcmd_extension_applied_hash_requires_unique_active_matching_record() {
+    use AppliedExtensionState::{Confirmed, Contradicted, Unavailable};
+
+    let token = "11".repeat(20);
+    let row = "name: Tests\nversion: \nactive: yes\npurpose: add-on\nsafe-mode: yes\nsecurity-profile-name: \nunsafe-action-protection: yes\nused-in-distributed-infobase: no\nscope: infobase\nhash-sum: ERERERERERERERERERERERERERE=\n";
+    assert_eq!(compare_applied_extension(row, "tests", &token), Confirmed);
+    assert_eq!(
+        compare_applied_extension(row, "tests", &"22".repeat(20)),
+        Contradicted
+    );
+    let inactive = row.replace("active: yes", "active: no");
+    assert_eq!(
+        compare_applied_extension(&inactive, "tests", &token),
+        Contradicted
+    );
+    assert_eq!(
+        compare_applied_extension(&format!("{row}\n{row}"), "tests", &token),
+        Contradicted
+    );
+    assert_eq!(
+        compare_applied_extension("unparseable", "tests", &token),
+        Unavailable
+    );
+}
+
 /// Есть ли непринятое: основная конфигурация (или расширение `extension`) отличается от
 /// конфигурации базы данных. Признак — побайтное неравенство двух сохранений: `/DumpCfg` и
 /// `/DumpDBCfg` у Конфигуратора, `config save` и `config save --db` у `ibcmd` (замер #412:

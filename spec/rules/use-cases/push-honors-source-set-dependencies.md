@@ -10,6 +10,7 @@ check:
   - tests/cli_build.rs::scoped_push_preview_includes_the_declared_base_before_its_extension
   - tests/cli_build.rs::push_refuses_to_defer_application_of_a_dependency_plan
   - src/use_cases/build_project/coordinator.rs::test_preparation_applies_only_a_matching_generation_and_requires_its_new_record
+  - src/use_cases/generation_reader.rs::ibcmd_extension_applied_hash_requires_unique_active_matching_record
   - tests/cli_test.rs::scoped_yaxunit_never_launches_without_confirmed_dependency_state
   - src/use_cases/run_tests.rs::scoped_yaxunit_rejects_ambiguous_or_conflicting_profile_addresses
 ---
@@ -36,4 +37,8 @@ check:
 набор должен быть применён защищённой отправкой или подтверждён как актуальный и
 применённый. Неподтверждённый пропуск, расхождение поколения и отмена подготовки
 останавливают запуск. Для просмотра порядка используется `push --source-set … --dry-run`.
-Подготовка не включает другие исходники или служебные расширения из настроек проекта.
+Подготовка не включает другие исходники или служебные расширения из настроек проекта. У `ibcmd`
+применение расширения подтверждает единственная активная запись в нативном списке
+с хешем применённой конфигурации, совпадающим с повторно подтверждённым загруженным
+поколением. При противоречии проверка отказывает. При недоступном ответе списка
+защищённая подготовка использует прежнюю проверку сохранений.

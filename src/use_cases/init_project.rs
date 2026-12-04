@@ -42,6 +42,8 @@ pub(crate) mod copy;
 mod dt_publication;
 pub(crate) mod file_seed;
 mod recreate;
+#[cfg(windows)]
+pub(crate) mod scoped_seed;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InitRequest {
@@ -52,6 +54,11 @@ pub struct InitRequest {
     pub recreate: bool,
     /// Explicit creation options for a new file infobase.
     pub(crate) file_creation: Option<file_seed::FileCreation>,
+    pub(crate) source_set: Option<String>,
+    #[cfg(windows)]
+    pub(crate) trust_extensions: Vec<String>,
+    #[cfg(windows)]
+    pub(crate) logical_target: Option<PathBuf>,
 }
 
 pub fn execute(
@@ -81,7 +88,25 @@ fn run_init(
     args: &InitRequest,
 ) -> UseCaseResult<InitResult> {
     let started = Instant::now();
-    let answer = if let Some(creation) = &args.file_creation {
+    let answer = if let Some(source_set) = &args.source_set {
+        #[cfg(windows)]
+        {
+            scoped_seed::execute(context, config, source_set, args)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut result = init_result(started, Vec::new(), false);
+            result.preparation = Some(crate::domain::init::InitialSourcePreparation {
+                source_set: source_set.clone(),
+                publication: crate::domain::init::InitialPublication::NotPublished,
+                trusted_extensions: Vec::new(),
+            });
+            Err(InitExecutionFailure::with_payload(
+                AppError::capability("scoped file infobase creation requires Windows"),
+                result,
+            ))
+        }
+    } else if let Some(creation) = &args.file_creation {
         creation.execute(context, config, args.dry_run)
     } else if args.recreate {
         recreate_infobase(context, config, args, started)
@@ -486,6 +511,7 @@ fn init_result(started: Instant, steps: Vec<InitStep>, ok: bool) -> InitResult {
         steps,
         source: None,
         removed: None,
+        preparation: None,
         duration_ms: started.elapsed().as_millis() as u64,
     }
 }

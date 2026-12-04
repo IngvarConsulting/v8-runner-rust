@@ -33,6 +33,14 @@ v8-runner --infobase <IB> --json-message test yaxunit --source-set <TEST_SET> pr
 v8-runner --infobase <IB> --json-message test yaxunit --source-set <TEST_SET> --debug <DBGS_URL> rerun --test <MODULE.METHOD>
 ```
 
+For a new named file infobase with Designer sources, use
+`v8-runner --infobase <IB> --json-message infobase create --source-set <TEST_SET>` on Windows.
+The entire target directory must be absent. A successful reply confirms the test closure
+is applied and the infobase is published. If the caller trusts YaXUnit, pass
+`--trust-extension YaXUnit` to allow that extension to read the run configuration.
+Repeat `--trust-extension <NAME>` for other trusted extensions in the selected closure.
+Then use the regular scoped test command.
+
 Scoped tests prepare the selected dependency chain and require generation and application proof before launching. Supply the current DBGS URL from the caller's debug session when debugging. Run the same command with `all` or `module <MODULE>` to change scope. For a rerun, take the method from the reported case's `class_name` and append the suite's `context` when present. Repeated `--test` values select multiple methods. The full report is available on test failures and errors.
 
 ## Vanessa Automation

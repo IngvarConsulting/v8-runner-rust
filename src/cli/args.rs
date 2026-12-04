@@ -1117,6 +1117,12 @@ pub struct InfobaseCreateArgs {
     /// Replace the existing infobase of this working copy: remove it, then create it anew
     #[arg(long)]
     pub recreate: bool,
+    /// Prepare the selected sources and their dependencies in a new named file infobase
+    #[arg(long, value_name = "SET", conflicts_with_all = ["empty", "input", "from", "recreate"])]
+    pub source_set: Option<String>,
+    /// Disable safe mode for a named extension in the new infobase; repeat for multiple extensions
+    #[arg(long = "trust-extension", value_name = "NAME", requires = "source_set")]
+    pub trust_extensions: Vec<String>,
 }
 
 impl InfobaseCreateArgs {

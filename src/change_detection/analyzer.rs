@@ -1056,6 +1056,47 @@ fn prepare_snapshot(
     })
 }
 
+/// Freeze the bytes that will be loaded and record their baseline for the original source set.
+#[cfg(windows)]
+pub(crate) fn freeze_source_snapshot(
+    context: &SourceSetContext,
+    work_path: &Path,
+    destination: &Path,
+) -> Result<FullSnapshot, crate::support::error::AppError> {
+    use crate::support::error::AppError;
+
+    let snapshot = prepare_source_snapshot(context, work_path)
+        .map_err(|error| AppError::Runtime(error.to_string()))?;
+    let io_error = |error| {
+        AppError::Runtime(format!(
+            "cannot stage source-set '{}': {error}",
+            context.name()
+        ))
+    };
+    for relative in snapshot.snapshot.keys() {
+        let target = destination.join(relative);
+        let parent = target.parent().expect("staged source path has a parent");
+        std::fs::create_dir_all(parent).map_err(io_error)?;
+        std::fs::copy(context.path().join(relative), &target).map_err(io_error)?;
+    }
+    let frozen = prepare_full_snapshot(context, destination)
+        .map_err(|error| AppError::Runtime(error.to_string()))?;
+    let same_files = frozen.snapshot.len() == snapshot.snapshot.len()
+        && snapshot.snapshot.iter().all(|(path, original)| {
+            frozen
+                .snapshot
+                .get(path)
+                .is_some_and(|copy| copy.hash == original.hash)
+        });
+    if !same_files {
+        return Err(AppError::Validation(format!(
+            "source-set '{}' changed while its load inputs were staged",
+            context.name()
+        )));
+    }
+    Ok(snapshot)
+}
+
 /// Commit after successful publication or full loading, replacing a foreign identity.
 pub fn commit_full_snapshot(
     context: &SourceSetContext,

@@ -1605,6 +1605,14 @@ v8-runner test [--no-push] va --feature login --filter-tag @smoke
   прогонов должен находиться внутри проекта. После итогового ответа читайте
   `data.retained_paths.junit_xml`. Когда чтение закончено, можно удалить
   `data.retained_paths.run_dir`. Без ключа раннер убирает каталог успешного прогона сам.
+- Для первой установки YaXUnit в новую файловую ИБ на Windows используйте
+  `v8-runner --infobase <имя> --json-message infobase create --source-set <набор-тестов>`.
+  Раннер применяет выбранные набор и зависимости во временной ИБ. Итоговый каталог
+  должен отсутствовать. Если путь заняла другая операция, ответ содержит `target_exists`.
+  Публикацию показывает `data.preparation.publication`. Если вы доверяете YaXUnit,
+  передайте `--trust-extension YaXUnit`, чтобы оно могло прочитать файл параметров.
+  Ключ можно повторить для других расширений из выбранного набора и его зависимостей. После успеха запускайте
+  обычный `test yaxunit --source-set`.
 - Для запуска из Designer сначала запросите план защиты и подготовки
   `v8-runner --infobase <имя> --json-message push --source-set <набор-тестов> --dry-run`.
   Затем выполните `v8-runner --infobase <имя> --json-message test --full yaxunit

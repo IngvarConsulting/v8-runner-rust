@@ -157,7 +157,7 @@ impl SafetySetter<'_> {
             Self::Ibcmd(dsl) => {
                 let (result, warnings) = collecting_deferrals(|deferrals| {
                     let result = dsl
-                        .infobase_extension_update_properties(target, false, false)
+                        .infobase_extension_update_properties(target, false, Some(false))
                         .map_err(|error| map_extension_update_error(target, error))?;
                     deferrals.note_result(SAFETY_UPDATE_LABEL, &result);
                     Ok(result)

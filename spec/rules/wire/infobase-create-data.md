@@ -1,8 +1,9 @@
 ---
 id: CTR.WIRE.INFOBASE-CREATE-DATA
-version: 7
+version: 8
 artifact: docs/schemas/command-data/infobase-create.schema.json
 check:
+  - tests/cli_infobase_cross_platform.rs::cold_yaxunit_creation_will_not_publish_over_a_late_target
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/cli_init.rs::init_dry_run_plans_the_infobase_without_creating_it
@@ -25,6 +26,22 @@ check:
 Под превью шаг, который был бы выполнен, отвечает `status: planned`, а `provider_dispatched` —
 `false`: план построен, платформа найдена, но ничего не создано. Что значит признак, говорит
 [общее правило](provider-dispatched-says-whether-an-executor-got-work.md).
+
+**Что изменила версия 8.** `infobase create --source-set <SET>` добавляет
+`data.preparation` с `source_set` и `publication` (`planned`, `not_published`,
+`published`, `unconfirmed`). Шаги `create_stage`, `prepare_source_set` по
+порядку зависимостей, `publish` и `record_generation` сообщают, до чего дошла
+команда. Коллизия отвечает `target_exists` и `not_published`. Ранняя коллизия
+и превью отвечают `provider_dispatched: false`; при поздней коллизии выполненная
+подготовка отвечает `true`. Успешный вызов подтверждает публикацию и память о
+применённых поколениях. Отказ после подтверждённого переноса отвечает
+`ok: false` и `published`, а неопределённый перенос — `ok: false` и
+`unconfirmed` с путями сохранённых материалов. Обычная команда без выбора
+набора сохраняет прежнюю форму.
+
+Повторяемый `--trust-extension <NAME>` добавляет шаг `configure_extension` для каждого
+выбранного расширения. `data.preparation.trusted_extensions` содержит имена этих
+наборов только после подтверждённой публикации; пустой список опускается.
 
 **Что изменила версия 7.** При создании новой файловой ИБ командой `infobase create --input <файл.dt>`
 код отказа остаётся `platform_failure`. Необязательное `data.platform_cause: "platform_license_unavailable"`
