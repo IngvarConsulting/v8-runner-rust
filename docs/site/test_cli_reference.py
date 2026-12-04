@@ -58,6 +58,24 @@ def examples(page):
 
 
 class CliReferenceTests(unittest.TestCase):
+    def test_agent_commands_have_a_page_in_navigation(self):
+        forms = json.loads((SCHEMAS / "command-data/index.json").read_text())["forms"]
+        commands = {name for name in forms if name.startswith("agent ")}
+        self.assertTrue(commands)
+
+        page = "cli-agent.html"
+        link = f'href="{page}#op-agent-hold"'
+        for shell in sorted(ROOT.glob("*.html")) + [ROOT / "platform.py"]:
+            source = shell.read_text(encoding="utf-8")
+            if "<nav>" in source:
+                with self.subTest(shell=shell.name):
+                    self.assertIn(link, source, "agent is missing from navigation")
+
+        source = (ROOT / page).read_text(encoding="utf-8")
+        variants = re.findall(r'<h2[^>]+class="command-variant"[^>]*>([^<]+)</h2>', source)
+        documented = {" ".join(variant.split()[:2]) for variant in variants}
+        self.assertEqual(documented, commands)
+
     def test_every_operation_has_structure_and_paired_outputs(self):
         for page in sorted(ROOT.glob("cli-*.html")):
             with self.subTest(page=page.name):

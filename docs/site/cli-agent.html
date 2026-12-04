@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent — v8-runner</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="styles.css?v=45">
+<style>
+  td.k { white-space: nowrap; }
+  td.k code { white-space: nowrap; }
+  table.map td:first-child { width: 30%; }
+  table.map td:last-child { white-space: nowrap; width: 12%; }
+  pre.sh { background: var(--code-bg); padding: 12px 16px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+  pre.sh code { background: none; padding: 0; }
+  .ref { font-size: 0.9em; color: var(--muted, #7a7f87); }
+</style>
+</head>
+<body>
+<div class="topbar"><div class="in">
+  <a class="brand" href="index.html">v8-runner</a>
+  <nav>
+    <a href="index.html">Начало</a>
+    <a href="glossary.html">Словарь</a>
+    <a href="project.html">v8project.yaml</a>
+    <a class="project-variant" href="variant-file.html">Файловая база</a>
+    <a class="project-variant" href="variant-cluster.html">Кластер 1С</a>
+
+    <a class="project-variant" href="variant-standalone.html">Автономный сервер</a>
+    <a class="project-variant" href="variant-containers.html">Контейнеры 1С</a>
+    <a class="project-variant" href="variant-publication.html">Веб-публикация</a>
+    <a class="project-variant" href="variant-debug-server.html">Сервер отладки</a>
+    <a href="platform.html">Платформа</a>
+    <a href="problems.html">Трудности</a>
+    <a href="architecture.html">Компоненты</a>
+    <a href="sources.html">Исходники</a>
+    <a class="cli-operation" data-cli-group="Начало работы" href="cli-init.html#op-init">init</a>
+    <a class="cli-operation" data-cli-group="Начало работы" href="cli-clone.html#op-clone">clone</a>
+    <a class="cli-operation" data-cli-group="Начало работы" href="cli-status.html#op-status">status</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-check.html#op-infobase-check">infobase check</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-create.html#op-infobase-create">infobase create</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-dump.html#op-infobase-dump">infobase dump</a>
+    <a class="cli-operation" data-cli-group="Инфобаза" href="cli-infobase-restore.html#op-infobase-restore">infobase restore</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-diff.html#op-diff">diff</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-pull.html#op-pull">pull</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-push.html#op-push">push</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-apply.html#op-apply">apply</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-reset.html#op-reset">reset</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-upload.html#op-upload">upload</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-download.html#op-download">download</a>
+    <a class="cli-operation" data-cli-group="Конфигурация" href="cli-extensions.html#op-extensions">extensions</a>
+    <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-make.html#op-make">make</a>
+    <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-check.html#op-check">check</a>
+    <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-test.html#op-test">test</a>
+    <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-convert.html#op-convert">convert</a>
+    <a class="cli-operation" data-cli-group="Сеансы" href="cli-sessions-list.html#op-sessions-list">sessions list</a>
+    <a class="cli-operation" data-cli-group="Сеансы" href="cli-sessions-terminate.html#op-sessions-terminate">sessions terminate</a>
+    <a class="cli-operation" data-cli-group="Сеансы" href="cli-sessions-deny.html#op-sessions-deny">sessions deny</a>
+    <a class="cli-operation" data-cli-group="Сеансы" href="cli-sessions-allow.html#op-sessions-allow">sessions allow</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-version.html#op-version">version</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-web-publish.html#managed-web">web</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-launch.html#op-launch">launch</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-tools-download.html#op-tools-download">tools download</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-standalone.html#op-standalone-start">standalone</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-cluster.html#op-cluster-start">cluster</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-dbms.html#op-dbms-start">dbms</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-agent.html#op-agent-hold" aria-current="page">agent</a>
+    <a class="cli-operation" data-cli-group="Окружение" href="cli-debug-server.html#op-debug-server-start">debug-server</a>
+    <a href="scenarios.html">Подбор</a>
+    <a href="usecases.html">Сценарии</a>
+    <a href="deployments.html">Расстановки</a>
+    <a class="gh" href="https://github.com/IngvarConsulting/v8-runner-rust" aria-label="GitHub"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="gh-stars" hidden></span></a>
+  </nav>
+</div></div>
+
+<main class="page">
+<h1>agent</h1>
+<p class="lede">Команды <code>agent</code> управляют живым агентом Конфигуратора. Агент остаётся запущенным между командами одной рабочей копии. Его можно удержать, отключить от базы, остановить или проверить его состояние.</p>
+<fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
+<h2 class="command-variant" id="op-agent-hold">agent hold --holder-pid</h2>
+<pre data-output-command><code>v8-runner agent hold --holder-pid 4242</code></pre>
+<p>Ставит держателя на живого агента цели проекта (<code>--config</code>, <code>--infobase</code>) и поднимает агента, если его нет. Пока процесс-держатель работает, агент не закрывается по простою. Когда завершается последний процесс-держатель и других держателей нет, агент останавливается сразу. <code>--holder-started-at &lt;RFC3339&gt;</code> называет время старта процесса: раннер сверяет его с точностью до секунды, и номер, который ОС уже отдала другому процессу, не держит агента.</p>
+<p>Повторный <code>hold</code> того же держателя второй отметки не ставит.</p>
+<p>Результаты: <a href="#agent-hold-started">агент удержан</a>, <a href="#agent-hold-off">живой агент выключен</a>, <a href="#agent-hold-limit">предел живых агентов</a>, <a href="#agent-hold-job">раннер в Job</a>, <a href="#agent-hold-holder">держатель не подходит</a>, <a href="#agent-hold-keeper">сторож не поднялся</a>, <a href="#agent-not-managed">агент не управляемый</a>.</p>
+<h2 class="command-variant" id="agent-hold-ttl">agent hold --ttl</h2>
+<pre data-output-command><code>v8-runner agent hold --ttl 3600</code></pre>
+<p>Держатель — срок в секундах. Агент закрывается сразу, если истёк срок последнего держателя. Повторный <code>hold --ttl</code> срок не укорачивает: остаётся поздний из двух. Для длинной серии команд повторяйте его до истечения срока. <code>--holder-pid</code> и <code>--ttl</code> вместе не задаются.</p>
+<p>Результаты: <a href="#agent-hold-started">агент удержан</a> и те же отказы, что у <a href="#op-agent-hold">--holder-pid</a>.</p>
+<h2 class="command-variant" id="op-agent-release">agent release --holder-pid / --ttl</h2>
+<pre data-output-command><code>v8-runner agent release --holder-pid 4242</code></pre>
+<p>Снимает отметку держателя: процесса (<code>--holder-pid</code>, при <code>--holder-started-at</code> — только его отметку) или срока <code>hold --ttl</code> (<code>--ttl</code> без значения). Затем отключает живого агента от базы, если он не занят командой. После явного снятия последнего держателя агент закрывается через 15 минут простоя.</p>
+<p>Результаты: <a href="#agent-release-done">отметка снята</a>, <a href="#agent-release-nothing">снимать нечего</a>.</p>
+<h2 class="command-variant" id="agent-release-disconnect">agent release</h2>
+<pre data-output-command><code>v8-runner agent release</code></pre>
+<p>Без ключей только отключает живого агента от базы; держателей не трогает. Вызывайте перед тем, как открыть базу своим Конфигуратором или отдать её чужой монопольной операции: подключённый агент держит базу как сеанс Конфигуратора. Следующая команда раннера подключит агента снова.</p>
+<p>Результаты: <a href="#agent-release-disconnected">агент отключён от базы</a>, <a href="#agent-release-nothing">снимать нечего</a>.</p>
+<h2 class="command-variant" id="op-agent-stop">agent stop</h2>
+<pre data-output-command><code>v8-runner agent stop</code></pre>
+<p>Снимает живого агента цели проекта и освобождает сеанс лицензии. Нужен проект и его платформа: по ним считается ключ агента. Живого агента нет — успех с пустым <code>stopped</code> и выходом 0, поэтому вызов безопасно делать без проверки.</p>
+<p>Результаты: <a href="#agent-stop-done">агент снят</a>, <a href="#agent-stop-closing">агент уйдёт после команды</a>, <a href="#agent-stop-nothing">снимать нечего</a>, <a href="#agent-stop-failed">агент не снят</a>, <a href="#agent-not-managed">агент не управляемый</a>.</p>
+<h2 class="command-variant" id="agent-stop-all">agent stop --all</h2>
+<pre data-output-command><code>v8-runner agent stop --all</code></pre>
+<p>Снимает всех живых агентов учётной записи ОС, в том числе других рабочих копий и проектов. Проект и платформа не нужны. На стороже, который не ответил, обход не останавливается: такой агент назван в <code>refused</code>, а ответ остаётся успешным.</p>
+<p>Результаты: <a href="#agent-stop-done">агенты сняты</a>, <a href="#agent-stop-nothing">снимать нечего</a>, <a href="#agent-stop-refused">часть агентов не снята</a>.</p>
+<h2 class="command-variant" id="op-agent-status">agent status</h2>
+<pre data-output-command><code>v8-runner agent status</code></pre>
+<p>Называет живого агента цели проекта: базу без учётных данных, держателей, подключён ли он к базе, занят ли командой или сколько простаивает. Ничего не поднимает. Нужна платформа проекта: по ней считается ключ агента.</p>
+<p>Результаты: <a href="#agent-status-project">агент назван</a>, <a href="#agent-status-none">живого агента нет</a>, <a href="#agent-not-managed">агент не управляемый</a>.</p>
+<h2 class="command-variant" id="agent-status-all">agent status --all</h2>
+<pre data-output-command><code>v8-runner agent status --all</code></pre>
+<p>Все живые агенты учётной записи ОС. Проект и платформа не нужны; <code>this_project</code> у всех <code>false</code>.</p>
+<p>Результаты: <a href="#agent-status-all-list">агенты учётной записи</a>, <a href="#agent-status-none">живых агентов нет</a>.</p>
+<h2 id="live-agent">Живой агент</h2>
+<p>Управляемый агент Конфигуратора по умолчанию живой (<code>tools.designer_agent.live</code>). Его процесс и сессию SSH держит сторож — процесс раннера, запущенный из копии исполняемого файла. Следующая команда той же базы, платформы, пользователя, <code>workPath</code>, версии и сборки раннера берёт этого агента и не тратит секунды на подъём.</p>
+<p>Между командами агент остаётся подключённым к базе: следующая команда не делает <code>connect-ib</code>. Пока он подключён, он держит базу как сеанс Конфигуратора (у файловой базы — <code>1Cv8.cgr</code>) и сеанс лицензии. Без держателя агент закрывается после 15 минут простоя; удерживаемый агент не закрывается по простою.</p>
+<p>Команды раннера, которым база нужна без агента (другой исполнитель, <code>test</code>, <code>launch</code>, <code>infobase restore</code>, пересоздание, остановка кластера или его СУБД), отключают его сами. Чужому Конфигуратору или чужой монопольной операции базу отпускает <a href="#agent-release-disconnect"><code>agent release</code></a>. Отказы <a href="glossary.html#response-infobase_sessions"><code>infobase_sessions</code></a> и <a href="glossary.html#response-infobase_designer_busy"><code>infobase_designer_busy</code></a> называют подключённых живых агентов базы и этот выход.</p>
+<p>Предел числа живых агентов для учётной записи ОС задаёт <code>tools.designer_agent.live-max</code> (по умолчанию 2). Сверх предела раннер сначала снимает свой простаивающий агент без держателей. <code>live: false</code> выключает живого агента: команда снимает своего агента после работы. Подключённого агента (<code>tools.designer_agent.attach</code>) и шлюз автономного сервера раннер живыми не держит.</p>
+<h3 id="agent-one-shot">Обычная команда не отказывает из-за живого агента</h3>
+<p>Предел, <code>live: false</code>, Job без права выхода, занятый другой командой агент или сторож, который не поднялся, — отказы только для <code>agent hold</code>. Обычная команда в этих случаях работает с разовым агентом и называет это в квитанции <code>provider.endpoint.live</code>: <code>kept: false</code> и <code>reason</code> — <code>live_agent_off</code>, <code>limit</code>, <code>job</code>, <code>busy</code> или <code>keeper_failed</code>. <code>interrupted</code> — команду прервали посреди запроса агенту, <code>removed</code> — сторож снял агента после команды. Фрагмент квитанции:</p>
+<pre><code>"endpoint": {
+  "mode": "managed",
+  "address": "127.0.0.1:1600",
+  "live": { "reused": false, "holders": [], "kept": false, "reason": "limit" }
+}</code></pre>
+<h2 id="agent-home">Где живёт агент</h2>
+<p>Всё живого агента лежит в рабочей копии, в <code>workPath/agent/live</code>:</p>
+<ul>
+  <li><code>workPath/agent/live/&lt;ключ16&gt;/</code> — дом агента: запись сторожа, <code>AgentBaseDir</code>, текущий каталог агента и ключ хоста. <code>&lt;ключ16&gt;</code> — первые 16 знаков ключа <code>key</code> из ответа.</li>
+  <li><code>workPath/agent/live/&lt;ключ16&gt;.log</code> — вывод сторожа. Он лежит вне дома и переживает уборку: его называет отказ <a href="#agent-hold-keeper">сторож не поднялся</a>.</li>
+  <li><code>workPath/agent/live/bin/</code> — копия раннера, из которой запущен сторож.</li>
+</ul>
+<p>Соль ключа живого агента лежит в <code>localPath/agent</code>. Сторож, уходя, убирает дом агента; если дом убрали при живом стороже, сторож уходит сам, а следующая команда поднимает нового агента.</p>
+<h3 id="agent-cleanup">Уборка рабочей копии</h3>
+<p>Сторож держит <code>workPath/agent/live</code> своим текущим каталогом. На Windows рабочую копию, пока агент жив, не удалить. Уборка рабочей копии — <code>git worktree remove</code>, <code>git clean</code>, удаление каталога — на любой ОС начинается с <code>agent stop</code>:</p>
+<pre><code>v8-runner agent stop
+git worktree remove ../feature-x</code></pre>
+<p>Ненулевой выход <code>agent stop</code> не глушите: либо агент был и не снят (<a href="#agent-stop-failed">агент не снят</a>), либо раннер не смог найти агента проекта. В обоих случаях каталог может остаться занятым.</p>
+<h2 id="agent-execution">Исполнение</h2>
+<p><code>agent hold</code> и <code>agent release</code> работают под замком <code>workPath</code>. <code>agent stop</code> и <code>agent status</code> замок <code>workPath</code> не берут; с <code>--all</code> они не читают проект. Ни один отказ <code>hold</code> платформу не запускает.</p>
+<p>На пределе <code>live-max</code> <code>hold</code> ждёт агентов, которые освободятся сами: выполняют команду без держателей, свежих или закрывающихся. Ожидание называет их команду и рабочую копию, верхнего срока у него нет, Ctrl-C его прерывает. Отказ <code>agent_limit</code> приходит, только когда все агенты на пределе удерживаются или не отвечают.</p>
+<p><code>agent stop</code> бросает некритическую команду агента, а критическую доводит до исхода. Если не дождался её, агент назван в <code>stopped</code> с <code>closing: true</code> и уйдёт после команды.</p>
+<p><code>agent status</code> и <code>agent release</code> без живого агента ничего не создают и не поднимают.</p>
+<h2 id="response-classes" class="response-classes">Успешные результаты</h2>
+<p>Примеры ответов; ключи, номера процессов, пути и длительность зависят от запуска.</p>
+<h4 id="agent-hold-started" data-response-class="success">Агент удержан</h4>
+<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a>. <code>reused: false</code> — <code>hold</code> поднял агента сам, <code>true</code> — взял уже живого. <code>holders</code> — все держатели после вызова, этот среди них. Первый пример — держатель-процесс, второй — срок.</p>
+<pre data-output-example="hold-started" data-output-schema="agent-hold"><code>started and holding the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 (keeper pid 5120), holders: process 4242</code></pre>
+<pre data-output-example="hold-ttl" data-output-schema="agent-hold"><code>holding the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 (keeper pid 5120), holders: until 2026-11-16T10:30:00Z</code></pre>
+<h4 id="agent-release-done" data-response-class="success">Отметка снята</h4>
+<p>Для <a href="#op-agent-release">agent release --holder-pid / --ttl</a>. <code>released: true</code> — отметка была и снята; <code>holders</code> — держатели, которые остались. <code>disconnected: true</code> — агент отключён от базы; <code>false</code> — он не был подключён или занят командой.</p>
+<pre data-output-example="release-done" data-output-schema="agent-release"><code>released; holders left: none</code></pre>
+<h4 id="agent-release-disconnected" data-response-class="success">Агент отключён от базы</h4>
+<p>Для <a href="#agent-release-disconnect">agent release</a> без ключей. Держатели остались (<code>released: false</code>), а агент отпустил базу: <code>disconnected: true</code>. Текст CLI называет только отметки, поэтому факт отключения читайте в JSON.</p>
+<pre data-output-example="release-disconnect" data-output-schema="agent-release"><code>nothing to release</code></pre>
+<h4 id="agent-release-nothing" data-response-class="success">Снимать нечего</h4>
+<p>Для <a href="#op-agent-release">agent release --holder-pid / --ttl</a> и <a href="#agent-release-disconnect">agent release</a>: живого агента нет. Успех с <code>key: null</code>, <code>released: false</code> и <code>disconnected: false</code>.</p>
+<pre data-output-example="release-nothing" data-output-schema="agent-release"><code>nothing to release</code></pre>
+<h4 id="agent-stop-done" data-response-class="success">Агент снят</h4>
+<p>Для <a href="#op-agent-stop">agent stop</a> и <a href="#agent-stop-all">agent stop --all</a>. <code>stopped</code> называет снятых агентов в том состоянии, в каком их застал вызов. Сеанс лицензии и база освобождены, дом агента сторож убирает, уходя.</p>
+<pre data-output-example="stop-done" data-output-schema="agent-stop"><code>stopped the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5</code></pre>
+<h4 id="agent-stop-closing" data-response-class="warning">Агент уйдёт после команды</h4>
+<p>Для <a href="#op-agent-stop">agent stop</a>: агент выполнял критическую команду, и <code>stop</code> не дождался её конца. Агент назван в <code>stopped</code> с <code>closing: true</code>: сторож снимет его, как только команда кончится. Перед удалением рабочей копии повторите <code>agent stop</code> или проверьте <code>agent status</code>.</p>
+<pre data-output-example="stop-closing" data-output-schema="agent-stop"><code>the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 stops after its command</code></pre>
+<h4 id="agent-stop-nothing" data-response-class="success">Снимать нечего</h4>
+<p>Для <a href="#op-agent-stop">agent stop</a> и <a href="#agent-stop-all">agent stop --all</a>: живого агента нет. Успех с пустыми <code>stopped</code> и <code>refused</code>, выход 0.</p>
+<pre data-output-example="stop-nothing" data-output-schema="agent-stop"><code>nothing to stop</code></pre>
+<h4 id="agent-stop-refused" data-response-class="warning">Часть агентов не снята</h4>
+<p>Для <a href="#agent-stop-all">agent stop --all</a>: сторож одного из агентов отказал или не ответил. Обход дошёл до конца, ответ успешный и выход 0, а агент назван в <code>refused</code> с причиной. Проверяйте <code>refused</code>, а не только выход.</p>
+<pre data-output-example="stop-all-refused" data-output-schema="agent-stop"><code>stopped the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5
+the live agent 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c was not stopped: the live agent keeper failed: the keeper refused an unconditional stop</code></pre>
+<h4 id="agent-status-project" data-response-class="success">Агент назван</h4>
+<p>Для <a href="#op-agent-status">agent status</a>. <code>attached</code> — подключён ли агент к базе, <code>connected</code> — идёт ли сессия команды, <code>busy</code> — команда агента, <code>idle_ms</code> — простой, <code>closing</code> — сторож уже решил его снять. <code>infobase</code> — база в каноническом виде: <code>file:…</code> или <code>server:…</code>; строка подключения иной формы — только отпечатком <code>connection:&lt;sha256&gt;</code>.</p>
+<pre data-output-example="status-project" data-output-schema="agent-status"><code>3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 (this project) on server:srv\demo: idle 412 s, connected to the infobase, holders: process 4242</code></pre>
+<h4 id="agent-status-none" data-response-class="success">Живого агента нет</h4>
+<p>Для <a href="#op-agent-status">agent status</a> и <a href="#agent-status-all">agent status --all</a>: пустой список <code>agents</code>.</p>
+<pre data-output-example="status-none" data-output-schema="agent-status"><code>no live agents</code></pre>
+<h4 id="agent-status-all-list" data-response-class="success">Агенты учётной записи</h4>
+<p>Для <a href="#agent-status-all">agent status --all</a>: все живые агенты учётной записи ОС, в том числе других рабочих копий.</p>
+<pre data-output-example="status-all" data-output-schema="agent-status"><code>3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\demo: idle 412 s, connected to the infobase, holders: none
+9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\erp: busy with 'pull', holders: until 2026-11-16T10:30:00Z</code></pre>
+<h2 id="agent-errors">Ошибки и отказы</h2>
+<h4 id="agent-hold-off" data-response-class="refusal">Живой агент выключен</h4>
+<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a> при <code>tools.designer_agent.live: false</code>. Код <a href="glossary.html#response-live_agent_off"><code>live_agent_off</code></a>, выход 2. Платформа не запускается. Уберите ключ, чтобы держать агента.</p>
+<pre data-output-example="hold-off" data-output-schema="refusal"><code>ERROR: live agent off: tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one</code></pre>
+<h4 id="agent-hold-limit" data-response-class="refusal">Предел живых агентов</h4>
+<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a>: живых агентов уже <code>live-max</code>, и все они удерживаются или не отвечают. Сообщение называет агентов, их базы, рабочие копии, держателей и сроки. Код <a href="glossary.html#response-agent_limit"><code>agent_limit</code></a>, выход 2. Отпустите агента (<code>agent release</code> в его проекте), снимите его (<code>agent stop</code>) или поднимите <code>live-max</code>.</p>
+<pre data-output-example="hold-limit" data-output-schema="refusal"><code>ERROR: live agent limit: the OS account already keeps 2 live agents (tools.designer_agent.live-max), and every one of them is held or not answering: 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\demo (working copy C:\work\demo\.build\v8-runner) held by until 2026-11-16T10:30:00Z; 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\erp (working copy C:\work\erp\.build\v8-runner) held by process 7310; release one of them, stop it with `agent stop`, or raise live-max</code></pre>
+<h4 id="agent-hold-job" data-response-class="refusal">Раннер в Job</h4>
+<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a>: раннер запущен в Job, который завершает свои процессы при закрытии и не даёт из него выйти; живой агент умер бы вместе с ним. Код <a href="glossary.html#response-live_agent_job"><code>live_agent_job</code></a>, выход 2. Запускайте <code>hold</code> вне такого Job.</p>
+<pre data-output-example="hold-job" data-output-schema="refusal"><code>ERROR: live agent impossible in this job: the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing</code></pre>
+<h4 id="agent-hold-holder" data-response-class="refusal">Держатель не подходит</h4>
+<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a>: процесс не запущен, работает под другой учётной записью ОС или стартовал не в <code>--holder-started-at</code> — номер уже у другого процесса. Код <a href="glossary.html#response-invalid_argument"><code>invalid_argument</code></a>, выход 2. Назовите свой работающий процесс.</p>
+<pre data-output-example="hold-holder" data-output-schema="refusal"><code>ERROR: validation error: process 4242 is not running: it cannot hold the live agent</code></pre>
+<h4 id="agent-hold-keeper" data-response-class="refusal">Сторож не поднялся</h4>
+<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a>: сторож вышел, не ответив, или не ответил вовремя. Сообщение называет его вывод <code>workPath/agent/live/&lt;ключ16&gt;.log</code>. Код <a href="glossary.html#response-environment_unavailable"><code>environment_unavailable</code></a> с <code>layer: agent_start</code>, выход 2. Прочитайте вывод сторожа.</p>
+<pre data-output-example="hold-keeper" data-output-schema="refusal"><code>ERROR: environment unavailable: the keeper of the live agent exited before answering; see C:\work\demo\.build\v8-runner\agent\live\3f9a1c0e7b2d4a65.log</code></pre>
+<h4 id="agent-not-managed" data-response-class="refusal">Агент не управляемый</h4>
+<p>Для <a href="#op-agent-hold">agent hold</a>, <a href="#op-agent-release">agent release</a>, <a href="#op-agent-stop">agent stop</a> и <a href="#op-agent-status">agent status</a> в проекте, где агента раннер не поднимает: <code>tools.designer_agent.attach</code> или автономный сервер со своим шлюзом. Живого агента у такого проекта не бывает. Код <a href="glossary.html#response-capability_unavailable"><code>capability_unavailable</code></a>, выход 2.</p>
+<pre data-output-example="agent-not-managed" data-output-schema="refusal"><code>ERROR: capability unavailable: tools.designer_agent.attach names an agent the runner did not start: the runner keeps no live agent for it</code></pre>
+<h4 id="agent-stop-failed" data-response-class="failure">Агент не снят</h4>
+<p>Для <a href="#op-agent-stop">agent stop</a>: живой агент есть, а его сторож отказал или не ответил. Код <a href="glossary.html#response-environment_unavailable"><code>environment_unavailable</code></a>, выход 2. Агент, его сеанс лицензии и занятый каталог остаются. Не продолжайте уборку рабочей копии: посмотрите <code>agent status</code> и повторите <code>agent stop</code>.</p>
+<pre data-output-example="stop-failed" data-output-schema="refusal"><code>ERROR: environment unavailable: the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 was not stopped: the live agent keeper failed: the keeper refused an unconditional stop</code></pre>
+<p>Неизвестный ключ, <code>--holder-pid</code> вместе с <code>--ttl</code>, <code>hold</code> без держателя или <code>--ttl 0</code> отклоняются парсером с диагностикой и Usage, выход CLI 2; JSON-конверт при этом не обещается. У <code>agent</code> нет варианта <code>--dry-run</code>.</p>
+<p class="hint">Причины отказов и уровни ошибок — в <a href="glossary.html#command-responses">словаре ответов</a>.</p>
+</main>
+<script type="application/json" id="output-examples">{
+  "hold-started": {
+    "ok": true,
+    "command": "agent hold",
+    "duration_ms": 4210,
+    "data": {
+      "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+      "reused": false,
+      "holders": [
+        {
+          "pid": 4242,
+          "started_at": "2026-11-16T09:12:03Z"
+        }
+      ],
+      "keeper_pid": 5120,
+      "agent_pid": 5188,
+      "duration_ms": 4210
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "hold-ttl": {
+    "ok": true,
+    "command": "agent hold",
+    "duration_ms": 35,
+    "data": {
+      "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+      "reused": true,
+      "holders": [
+        {
+          "until": "2026-11-16T10:30:00Z"
+        }
+      ],
+      "keeper_pid": 5120,
+      "agent_pid": 5188,
+      "duration_ms": 35
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "release-done": {
+    "ok": true,
+    "command": "agent release",
+    "duration_ms": 310,
+    "data": {
+      "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+      "released": true,
+      "holders": [],
+      "disconnected": true,
+      "duration_ms": 310
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "release-disconnect": {
+    "ok": true,
+    "command": "agent release",
+    "duration_ms": 290,
+    "data": {
+      "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+      "released": false,
+      "holders": [
+        {
+          "pid": 4242,
+          "started_at": "2026-11-16T09:12:03Z"
+        }
+      ],
+      "disconnected": true,
+      "duration_ms": 290
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "release-nothing": {
+    "ok": true,
+    "command": "agent release",
+    "duration_ms": 4,
+    "data": {
+      "key": null,
+      "released": false,
+      "holders": [],
+      "disconnected": false,
+      "duration_ms": 4
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "stop-done": {
+    "ok": true,
+    "command": "agent stop",
+    "duration_ms": 1830,
+    "data": {
+      "stopped": [
+        {
+          "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+          "infobase": "server:srv\\demo",
+          "this_project": true,
+          "keeper_pid": 5120,
+          "agent_pid": 5188,
+          "holders": [],
+          "busy": null,
+          "connected": false,
+          "attached": true,
+          "idle_ms": 412000,
+          "closing": false
+        }
+      ],
+      "refused": [],
+      "duration_ms": 1830
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "stop-closing": {
+    "ok": true,
+    "command": "agent stop",
+    "duration_ms": 30020,
+    "data": {
+      "stopped": [
+        {
+          "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+          "infobase": "server:srv\\demo",
+          "this_project": true,
+          "keeper_pid": 5120,
+          "agent_pid": 5188,
+          "holders": [],
+          "busy": "push",
+          "connected": true,
+          "attached": true,
+          "idle_ms": 0,
+          "closing": true
+        }
+      ],
+      "refused": [],
+      "duration_ms": 30020
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "stop-nothing": {
+    "ok": true,
+    "command": "agent stop",
+    "duration_ms": 3,
+    "data": {
+      "stopped": [],
+      "refused": [],
+      "duration_ms": 3
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "stop-all-refused": {
+    "ok": true,
+    "command": "agent stop",
+    "duration_ms": 2410,
+    "data": {
+      "stopped": [
+        {
+          "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+          "infobase": "server:srv\\demo",
+          "this_project": false,
+          "keeper_pid": 5120,
+          "agent_pid": 5188,
+          "holders": [],
+          "busy": null,
+          "connected": false,
+          "attached": true,
+          "idle_ms": 412000,
+          "closing": false
+        }
+      ],
+      "refused": [
+        {
+          "key": "9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+          "message": "the live agent keeper failed: the keeper refused an unconditional stop"
+        }
+      ],
+      "duration_ms": 2410
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "status-project": {
+    "ok": true,
+    "command": "agent status",
+    "duration_ms": 12,
+    "data": {
+      "agents": [
+        {
+          "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+          "infobase": "server:srv\\demo",
+          "this_project": true,
+          "keeper_pid": 5120,
+          "agent_pid": 5188,
+          "holders": [
+            {
+              "pid": 4242,
+              "started_at": "2026-11-16T09:12:03Z"
+            }
+          ],
+          "busy": null,
+          "connected": false,
+          "attached": true,
+          "idle_ms": 412000,
+          "closing": false
+        }
+      ],
+      "duration_ms": 12
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "status-none": {
+    "ok": true,
+    "command": "agent status",
+    "duration_ms": 2,
+    "data": {
+      "agents": [],
+      "duration_ms": 2
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "status-all": {
+    "ok": true,
+    "command": "agent status",
+    "duration_ms": 18,
+    "data": {
+      "agents": [
+        {
+          "key": "3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+          "infobase": "server:srv\\demo",
+          "this_project": false,
+          "keeper_pid": 5120,
+          "agent_pid": 5188,
+          "holders": [],
+          "busy": null,
+          "connected": false,
+          "attached": true,
+          "idle_ms": 412000,
+          "closing": false
+        },
+        {
+          "key": "9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+          "infobase": "server:srv\\erp",
+          "this_project": false,
+          "keeper_pid": 6230,
+          "agent_pid": 6301,
+          "holders": [
+            {
+              "until": "2026-11-16T10:30:00Z"
+            }
+          ],
+          "busy": "pull",
+          "connected": true,
+          "attached": true,
+          "idle_ms": 0,
+          "closing": false
+        }
+      ],
+      "duration_ms": 18
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "hold-off": {
+    "ok": false,
+    "command": "agent hold",
+    "duration_ms": 0,
+    "data": {
+      "message": "tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one"
+    },
+    "warnings": [],
+    "steps": [],
+    "error": {
+      "code": "live_agent_off",
+      "kind": "capability",
+      "message": "tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one"
+    }
+  },
+  "hold-limit": {
+    "ok": false,
+    "command": "agent hold",
+    "duration_ms": 0,
+    "data": {
+      "message": "the OS account already keeps 2 live agents (tools.designer_agent.live-max), and every one of them is held or not answering: 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\\demo (working copy C:\\work\\demo\\.build\\v8-runner) held by until 2026-11-16T10:30:00Z; 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\\erp (working copy C:\\work\\erp\\.build\\v8-runner) held by process 7310; release one of them, stop it with `agent stop`, or raise live-max"
+    },
+    "warnings": [],
+    "steps": [],
+    "error": {
+      "code": "agent_limit",
+      "kind": "environment",
+      "message": "the OS account already keeps 2 live agents (tools.designer_agent.live-max), and every one of them is held or not answering: 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\\demo (working copy C:\\work\\demo\\.build\\v8-runner) held by until 2026-11-16T10:30:00Z; 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\\erp (working copy C:\\work\\erp\\.build\\v8-runner) held by process 7310; release one of them, stop it with `agent stop`, or raise live-max"
+    }
+  },
+  "hold-job": {
+    "ok": false,
+    "command": "agent hold",
+    "duration_ms": 0,
+    "data": {
+      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing"
+    },
+    "warnings": [],
+    "steps": [],
+    "error": {
+      "code": "live_agent_job",
+      "kind": "environment",
+      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing"
+    }
+  },
+  "hold-holder": {
+    "ok": false,
+    "command": "agent hold",
+    "duration_ms": 0,
+    "data": {
+      "message": "process 4242 is not running: it cannot hold the live agent"
+    },
+    "warnings": [],
+    "steps": [],
+    "error": {
+      "code": "invalid_argument",
+      "kind": "validation",
+      "message": "process 4242 is not running: it cannot hold the live agent"
+    }
+  },
+  "hold-keeper": {
+    "ok": false,
+    "command": "agent hold",
+    "duration_ms": 0,
+    "data": {
+      "message": "the keeper of the live agent exited before answering; see C:\\work\\demo\\.build\\v8-runner\\agent\\live\\3f9a1c0e7b2d4a65.log"
+    },
+    "warnings": [],
+    "steps": [],
+    "error": {
+      "code": "environment_unavailable",
+      "kind": "environment",
+      "message": "the keeper of the live agent exited before answering; see C:\\work\\demo\\.build\\v8-runner\\agent\\live\\3f9a1c0e7b2d4a65.log",
+      "layer": "agent_start"
+    }
+  },
+  "agent-not-managed": {
+    "ok": false,
+    "command": "agent hold",
+    "duration_ms": 0,
+    "data": {
+      "message": "tools.designer_agent.attach names an agent the runner did not start: the runner keeps no live agent for it"
+    },
+    "warnings": [],
+    "steps": [],
+    "error": {
+      "code": "capability_unavailable",
+      "kind": "capability",
+      "message": "tools.designer_agent.attach names an agent the runner did not start: the runner keeps no live agent for it"
+    }
+  },
+  "stop-failed": {
+    "ok": false,
+    "command": "agent stop",
+    "duration_ms": 0,
+    "data": {
+      "message": "the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 was not stopped: the live agent keeper failed: the keeper refused an unconditional stop"
+    },
+    "warnings": [],
+    "steps": [],
+    "error": {
+      "code": "environment_unavailable",
+      "kind": "environment",
+      "message": "the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 was not stopped: the live agent keeper failed: the keeper refused an unconditional stop"
+    }
+  }
+}</script>
+<script src="site.js?v=27" defer></script>
+</body>
+</html>
