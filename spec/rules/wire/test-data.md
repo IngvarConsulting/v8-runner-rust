@@ -1,8 +1,9 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 6
+version: 7
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - tests/cli_infobase_cross_platform.rs::yaxunit_retains_the_native_junit_only_when_requested_on_success
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_test.rs::test_all_full_json_runs_build_first_and_returns_report
   - tests/cli_test.rs::yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run
@@ -52,6 +53,15 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 нативное `Модуль.Метод` и допишите `suites[].context` через точку, если указан.
 `name` может содержать пользовательский заголовок или параметры. Нативный
 фильтр повторяет метод в выбранном контексте со всеми его строками параметров.
+
+**Что изменила версия 7.** `test yaxunit --retain-junit` сохраняет каталог
+успешного прогона для всех областей запуска. `data.retained_paths.run_dir` и
+`data.retained_paths.junit_xml` доступны после итогового ответа, в том числе при
+`--events -`. XML остаётся в исходном виде. Вызывающая сторона может убрать
+только этот каталог после чтения отчёта. Остальные поля `retained_paths`
+называют обычные места артефактов и не гарантируют наличие каждого файла.
+Обычный успешный прогон по-прежнему удаляет свой каталог. Неуспешные прогоны
+сохраняют прежнее поведение.
 
 ## Пример
 

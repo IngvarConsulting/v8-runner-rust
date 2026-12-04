@@ -70,6 +70,117 @@ fn run_json(config: &Path, arguments: &[&str]) -> Value {
 }
 
 #[test]
+fn yaxunit_retains_the_native_junit_only_when_requested_on_success() {
+    const GREEN: &str = r#"<testsuites><testsuite name="Spec"><testcase name="pass" classname="Spec.Pass"/></testsuite></testsuites>"#;
+    const MIXED: &str = r#"<testsuites><testsuite name="Spec"><testcase name="pass"/><testcase name="fail"><failure message="assertion"/></testcase><testcase name="error"><error message="exception"/></testcase></testsuite></testsuites>"#;
+    let root = tempdir().expect("test root");
+    let platform = compile_fake_designer(&root.path().join("platform"));
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("1cv8c{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .expect("thin client fixture");
+    let config = write_config(root.path(), &platform);
+    let fixture = root.path().join("fixture.xml");
+    let run = |args: &[&str], events: bool| {
+        let mut command = support::v8_runner_command();
+        command.arg("--config").arg(&config).arg("--json-message");
+        if events {
+            command.args(["--events", "-"]);
+        }
+        let output = command
+            .args(["test", "--no-push", "--full", "yaxunit"])
+            .args(args)
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &fixture)
+            .output()
+            .expect("run YaXUnit");
+        let text = String::from_utf8(output.stdout).expect("UTF-8 CLI output");
+        let receipt: Value = serde_json::from_str(if events {
+            assert!(text.lines().count() > 1, "{text}");
+            text.lines().last().expect("terminal envelope")
+        } else {
+            &text
+        })
+        .unwrap_or_else(|error| {
+            panic!(
+                "{error}: {text}, {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        (output.status.success(), receipt)
+    };
+
+    let runs = root.path().join("work/temp/yaxunit/runs");
+    fs::write(&fixture, GREEN).expect("green JUnit");
+    let (success, cleaned) = run(&["all"], false);
+    assert!(
+        success && cleaned["data"]["retained_paths"].is_null(),
+        "{cleaned}"
+    );
+    assert_eq!(fs::read_dir(&runs).expect("runs").count(), 0);
+
+    let outside = tempdir().expect("outside the project");
+    let rejected = support::v8_runner_command()
+        .arg("--config")
+        .arg(&config)
+        .arg("--workdir")
+        .arg(outside.path())
+        .args([
+            "--json-message",
+            "test",
+            "--no-push",
+            "yaxunit",
+            "--retain-junit",
+            "all",
+        ])
+        .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &fixture)
+        .output()
+        .expect("reject a run directory outside the project");
+    assert!(!rejected.status.success());
+    let response = String::from_utf8_lossy(&rejected.stdout);
+    assert!(response.contains("--retain-junit requires"), "{response}");
+    assert!(!outside.path().join("temp/yaxunit").exists());
+
+    let mut previous = Vec::new();
+    for scope in [
+        &["all", "--retain-junit"][..],
+        &["--retain-junit", "module", "Spec"][..],
+    ] {
+        let (success, receipt) = run(scope, scope.contains(&"module"));
+        assert!(success && receipt["ok"] == true, "{scope:?}: {receipt}");
+        assert_eq!(receipt["data"]["report"]["summary"]["total"], 1);
+        let paths = &receipt["data"]["retained_paths"];
+        let run_dir = PathBuf::from(paths["run_dir"].as_str().expect("retained directory"));
+        let report = Path::new(paths["junit_xml"].as_str().expect("retained report"));
+        assert!(run_dir.starts_with(&runs), "{run_dir:?}");
+        assert!(!previous.contains(&run_dir), "{run_dir:?}");
+        assert_eq!(report, run_dir.join("report.xml"));
+        assert_eq!(
+            fs::read_to_string(report).expect("read retained report"),
+            GREEN
+        );
+        assert!(!run_dir.join("run.inprogress").exists(), "{run_dir:?}");
+        previous.push(run_dir);
+    }
+
+    fs::write(&fixture, MIXED).expect("mixed JUnit");
+    let (success, receipt) = run(&["--retain-junit", "all"], false);
+    assert!(!success, "{receipt}");
+    let data = &receipt["data"];
+    assert_eq!(data["error_kind"], "test_failures", "{receipt}");
+    assert_eq!(data["report"]["summary"]["passed"], 1);
+    assert_eq!(data["report"]["summary"]["failed"], 1);
+    assert_eq!(data["report"]["summary"]["errors"], 1);
+    let path = data["retained_paths"]["junit_xml"]
+        .as_str()
+        .expect("failed JUnit path");
+    assert_eq!(
+        fs::read_to_string(path).expect("read failure report"),
+        MIXED
+    );
+}
+
+#[test]
 fn a_root_designers_push_skips_project_files_and_old_rows_but_keeps_dump_resources() {
     let stand = tempdir().expect("test stand");
     let platform = compile_fake_designer(&stand.path().join("platform"));

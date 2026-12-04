@@ -4,6 +4,10 @@ Use tests when behavior matters. Test commands run `push` first, so do not run a
 
 ## YaXUnit
 
+Use `test yaxunit --retain-junit <scope>` when you need the raw JUnit XML after a successful run.
+Keep the run directory inside the project. After the terminal response, read
+`data.retained_paths.junit_xml` and remove only `data.retained_paths.run_dir` once consumed.
+
 All tests:
 
 ```bash

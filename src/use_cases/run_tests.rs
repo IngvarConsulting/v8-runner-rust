@@ -143,6 +143,10 @@ fn build_yaxunit_config(
     }
 }
 
+fn test_runs_root(config: &AppConfig, runner_id: &str) -> PathBuf {
+    config.work_path.join("temp").join(runner_id).join("runs")
+}
+
 fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<RunArtifacts> {
     let run_id = format!(
         "{}-{}-{}",
@@ -150,12 +154,7 @@ fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<
         std::process::id(),
         Uuid::new_v4().simple()
     );
-    let run_dir = config
-        .work_path
-        .join("temp")
-        .join(runner_id)
-        .join("runs")
-        .join(&run_id);
+    let run_dir = test_runs_root(config, runner_id).join(&run_id);
     debug!(path = %run_dir.display(), "creating test artifact directory");
     fs::create_dir_all(&run_dir)?;
     set_dir_permissions(&run_dir)?;
@@ -441,11 +440,8 @@ fn truncate_stack_trace(trace: &str) -> String {
     format!("{truncated}... (truncated, use --full to see complete trace)")
 }
 
-fn retain_run_artifacts(
-    _config: &AppConfig,
-    artifacts: &RunArtifacts,
-) -> std::io::Result<ArtifactSet> {
-    Ok(crate::domain::test::RetainedPaths {
+fn retain_run_artifacts(artifacts: &RunArtifacts) -> ArtifactSet {
+    crate::domain::test::RetainedPaths {
         run_dir: artifacts.run_dir.clone(),
         config_json: artifacts.config_json.clone(),
         junit_xml: artifacts.junit_xml.clone(),
@@ -453,7 +449,7 @@ fn retain_run_artifacts(
         platform_log: artifacts.platform_log.clone(),
         sentinel: artifacts.sentinel.clone(),
     }
-    .into_artifact_set())
+    .into_artifact_set()
 }
 
 fn cleanup_run_dir(artifacts: &RunArtifacts) {
@@ -870,7 +866,6 @@ mod tests {
     #[test]
     fn vanessa_junit_parse_failure_retains_materialized_runner_log() {
         let dir = tempdir().expect("tempdir");
-        let config = config(dir.path());
         let artifacts = create_artifacts(dir.path());
         std::fs::create_dir_all(&artifacts.run_dir).expect("run dir");
         std::fs::write(&artifacts.platform_log, b"enterprise /Out").expect("platform log");
@@ -883,7 +878,7 @@ mod tests {
             TestErrorKind::JunitNotProduced.code()
         );
 
-        let retained = retain_run_artifacts(&config, &artifacts).expect("retain artifacts");
+        let retained = retain_run_artifacts(&artifacts);
         let retained_paths = crate::domain::test::RetainedPaths::from_artifact_set(&retained)
             .expect("retained paths");
         assert!(retained_paths.yaxunit_log.exists());

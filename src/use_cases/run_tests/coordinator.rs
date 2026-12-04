@@ -98,10 +98,15 @@ pub(super) fn run_tests(
         .execution
         .client_mode
         .unwrap_or(LaunchClientModeRequest::Thin);
-    let preflight = selected_test_extension(config, args, client_mode).and_then(|extension| {
-        super::helpers::test_client_address(config, client_mode.into())
-            .map(|address| (extension, address))
-    });
+    let retain_junit = yaxunit && args.execution.policy.retain_artifacts_on_success;
+    let preflight = (|| -> Result<_, AppError> {
+        if retain_junit {
+            validate_retained_run_root(config, runner_id)?;
+        }
+        let extension = selected_test_extension(config, args, client_mode)?;
+        let address = super::helpers::test_client_address(config, client_mode.into())?;
+        Ok((extension, address))
+    })();
     let (extension, client_address) = match preflight {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -251,7 +256,13 @@ pub(super) fn run_tests(
 
     debug!("preparing test run artifacts");
     let prepare_artifacts_started = Instant::now();
-    let mut artifacts = match create_run_artifacts(config, runner_id) {
+    let artifacts = (|| {
+        if retain_junit {
+            validate_retained_run_root(config, runner_id).map_err(std::io::Error::other)?;
+        }
+        create_run_artifacts(config, runner_id)
+    })();
+    let mut artifacts = match artifacts {
         Ok(artifacts) => artifacts,
         Err(error) => {
             let app_error =
@@ -330,7 +341,7 @@ pub(super) fn run_tests(
                         error.to_string(),
                     )]),
                 );
-                let retained_paths = retain_run_artifacts(config, &artifacts).ok();
+                let retained_paths = Some(retain_run_artifacts(&artifacts));
                 let outcome = with_retained_artifacts(
                     ExecutionOutcome::new(ExecutionStatus::Failed)
                         .with_diagnostics(vec![error.to_string()])
@@ -388,7 +399,7 @@ pub(super) fn run_tests(
                     error.to_string(),
                 )]),
             );
-            let retained_paths = retain_run_artifacts(config, &artifacts).ok();
+            let retained_paths = Some(retain_run_artifacts(&artifacts));
             let outcome = with_retained_artifacts(
                 ExecutionOutcome::new(ExecutionStatus::Failed)
                     .with_diagnostics(vec![error.to_string()])
@@ -454,7 +465,7 @@ pub(super) fn run_tests(
                 .with_target(artifacts.platform_log.display().to_string())
                 .with_errors(step_errors),
             );
-            let retained_paths = retain_run_artifacts(config, &artifacts).ok();
+            let retained_paths = Some(retain_run_artifacts(&artifacts));
             let outcome = with_retained_artifacts(outcome, retained_paths);
             let result = make_test_result(
                 target,
@@ -526,7 +537,7 @@ pub(super) fn run_tests(
                 .with_target(artifacts.junit_xml.display().to_string())
                 .with_errors(vec![error.clone()]),
             );
-            let retained_paths = retain_run_artifacts(config, &artifacts).ok();
+            let retained_paths = Some(retain_run_artifacts(&artifacts));
             let diagnostics = collect_diagnostics(&platform_result, vec![message.clone()], config);
             let outcome = with_retained_artifacts(
                 ExecutionOutcome::new(test_execution_status(Some(kind.clone()), false))
@@ -595,7 +606,7 @@ pub(super) fn run_tests(
             process_failed,
             has_test_failures, "retaining failed test artifacts"
         );
-        let retained_paths = retain_run_artifacts(config, &artifacts).ok();
+        let retained_paths = Some(retain_run_artifacts(&artifacts));
         let outcome = with_retained_artifacts(
             ExecutionOutcome::new(test_execution_status(Some(kind.clone()), false))
                 .with_diagnostics(diagnostics)
@@ -618,19 +629,86 @@ pub(super) fn run_tests(
         ));
     }
 
-    debug!(path = %artifacts.run_dir.display(), "cleaning successful test run directory");
-    cleanup_run_dir(&artifacts);
+    if retain_junit {
+        if let Err(error) = validate_retained_junit(config, runner_id, &artifacts) {
+            let result = make_test_result(
+                target,
+                mode,
+                ExecutionOutcome::new(ExecutionStatus::Failed)
+                    .with_diagnostics(diagnostics)
+                    .with_errors(vec![test_execution_error(
+                        TestErrorKind::TestSetupFailed,
+                        error.to_string(),
+                    )])
+                    .with_metrics(ExecutionMetrics::from(&report.summary))
+                    .with_payload(rendered_report),
+                warnings,
+                steps,
+                started.elapsed().as_millis() as u64,
+            );
+            return Err(TestExecutionFailure::with_payload(error, result));
+        }
+    }
+
+    let outcome = ExecutionOutcome::new(ExecutionStatus::Succeeded)
+        .with_diagnostics(diagnostics)
+        .with_metrics(ExecutionMetrics::from(&report.summary))
+        .with_payload(rendered_report);
+    let outcome = if retain_junit {
+        let _ = fs::remove_file(&artifacts.sentinel);
+        outcome.with_artifacts(retain_run_artifacts(&artifacts))
+    } else {
+        debug!(path = %artifacts.run_dir.display(), "cleaning successful test run directory");
+        cleanup_run_dir(&artifacts);
+        outcome
+    };
     Ok(make_test_result(
         target,
         mode,
-        ExecutionOutcome::new(ExecutionStatus::Succeeded)
-            .with_diagnostics(diagnostics)
-            .with_metrics(ExecutionMetrics::from(&report.summary))
-            .with_payload(rendered_report),
+        outcome,
         warnings,
         steps,
         started.elapsed().as_millis() as u64,
     ))
+}
+
+fn validate_retained_run_root(config: &AppConfig, runner_id: &str) -> Result<PathBuf, AppError> {
+    use crate::support::path::nearest_existing_canonical_path;
+
+    let inspect = |path: &Path| {
+        nearest_existing_canonical_path(path).map_err(|error| {
+            AppError::Validation(format!("cannot resolve the test directory: {error}"))
+        })
+    };
+    let root = inspect(&config.base_path)?;
+    let runs = inspect(&test_runs_root(config, runner_id))?;
+    if !runs.starts_with(&root) || runs == root {
+        return Err(AppError::Validation(
+            "--retain-junit requires the test runs directory inside the project".to_owned(),
+        ));
+    }
+    Ok(runs)
+}
+
+fn validate_retained_junit(
+    config: &AppConfig,
+    runner_id: &str,
+    artifacts: &RunArtifacts,
+) -> Result<(), AppError> {
+    let runs = validate_retained_run_root(config, runner_id)?;
+    let run_name = artifacts.run_dir.file_name().expect("the unique run ID");
+    let expected = runs.join(run_name);
+    let dir = artifacts.run_dir.canonicalize().ok();
+    let report = artifacts.junit_xml.canonicalize().ok();
+    if dir.as_ref() != Some(&expected)
+        || report.as_ref() != Some(&expected.join("report.xml"))
+        || !artifacts.junit_xml.is_file()
+    {
+        return Err(AppError::Runtime(
+            "cannot retain the JUnit report in its own project run directory".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Что можно доказать о готовой базе, не запуская платформу.
