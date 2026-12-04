@@ -395,7 +395,7 @@ fn mask_report(report: &mut TestReport, config: &AppConfig) {
         for case in &mut suite.cases {
             mask_identifier(&mut case.name);
             case.class_name.iter_mut().for_each(mask_identifier);
-            case.context.iter_mut().for_each(mask_identifier);
+            case.context.iter_mut().for_each(mask);
             case.tags.iter_mut().for_each(mask);
             case.failure_message.iter_mut().for_each(mask);
             case.stack_trace.iter_mut().for_each(mask);

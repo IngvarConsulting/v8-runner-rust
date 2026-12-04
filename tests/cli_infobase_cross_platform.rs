@@ -459,6 +459,7 @@ fn yaxunit_reports_owned_tags_and_reruns_the_exact_case_context() {
                 {CLIENT_CASE}
                 <testcase name="same method" classname="Spec.Check" context="Сервер"/>
                 <testcase name="legacy entry" classname="Spec.Legacy"/>
+                <testcase name="redaction probe" classname="Spec.Probe" context="Pwd=context-secret"/>
             </testsuite>
         </testsuites>"#
         ),
@@ -484,6 +485,8 @@ fn yaxunit_reports_owned_tags_and_reruns_the_exact_case_context() {
     assert_eq!(suite["cases"][1]["context"], "Сервер");
     assert!(suite["cases"][1].get("tags").is_none());
     assert!(suite["cases"][2].get("context").is_none());
+    assert_eq!(suite["cases"][3]["context"], "Pwd=***");
+    assert!(!first.to_string().contains("context-secret"));
     assert_eq!(data["execution"]["payload"], data["report"]);
     assert!(Path::new(
         data["retained_paths"]["junit_xml"]
