@@ -530,7 +530,7 @@ impl<'a> IbcmdDsl<'a> {
         &self,
         name: &str,
         safe_mode: bool,
-        unsafe_action_protection: bool,
+        unsafe_action_protection: Option<bool>,
     ) -> Result<PlatformCommandResult, IbcmdError> {
         let mut args = self.authenticated_infobase_args(&["config", "extension", "update"]);
         push_option_value(&mut args, "--name", name);
@@ -539,15 +539,13 @@ impl<'a> IbcmdDsl<'a> {
             "--safe-mode",
             if safe_mode { "yes" } else { "no" },
         );
-        push_option_value(
-            &mut args,
-            "--unsafe-action-protection",
-            if unsafe_action_protection {
-                "yes"
-            } else {
-                "no"
-            },
-        );
+        if let Some(protected) = unsafe_action_protection {
+            push_option_value(
+                &mut args,
+                "--unsafe-action-protection",
+                if protected { "yes" } else { "no" },
+            );
+        }
         self.run(&args)
     }
 
@@ -2308,7 +2306,7 @@ mod tests {
             ProcessExecutionPolicy::default(),
         );
 
-        dsl.infobase_extension_update_properties("client_mcp", false, false)
+        dsl.infobase_extension_update_properties("client_mcp", false, Some(false))
             .expect("update");
 
         let args = fs::read_to_string(args_log).expect("args");

@@ -75,6 +75,38 @@
         }
       ]
     },
+    "InitialPublication": {
+      "enum": [
+        "planned",
+        "not_published",
+        "published",
+        "unconfirmed"
+      ],
+      "type": "string"
+    },
+    "InitialSourcePreparation": {
+      "additionalProperties": false,
+      "properties": {
+        "publication": {
+          "$ref": "#/$defs/InitialPublication"
+        },
+        "source_set": {
+          "type": "string"
+        },
+        "trusted_extensions": {
+          "description": "Extensions whose safe mode was explicitly disabled before confirmed publication.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "source_set",
+        "publication"
+      ],
+      "type": "object"
+    },
     "LiveAgentHolder": {
       "anyOf": [
         {
@@ -483,6 +515,17 @@
         }
       ],
       "description": "Подтверждённая причина отказа Конфигуратора при создании файловой ИБ из DT."
+    },
+    "preparation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InitialSourcePreparation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Present for scoped first-time test preparation."
     },
     "provider": {
       "anyOf": [

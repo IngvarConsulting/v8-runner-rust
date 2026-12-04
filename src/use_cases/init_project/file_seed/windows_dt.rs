@@ -138,6 +138,7 @@ pub(super) fn restore(
                             }
                         }
                         Publication::Unbound(error) => warnings.push(metadata_not_recorded(&error)),
+                        Publication::InstalledWithError(error) => return Err(error),
                         Publication::Uncertain(error) => {
                             uncertain_publication = true;
                             let failure = error.with_context(format!(

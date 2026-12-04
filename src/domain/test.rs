@@ -260,6 +260,8 @@ pub struct TestSuite {
     pub class_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub cases: Vec<TestCase>,
     pub duration_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -271,6 +273,10 @@ pub struct TestCase {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub status: TestStatus,
     pub duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

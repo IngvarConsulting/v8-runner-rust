@@ -390,10 +390,13 @@ fn mask_report(report: &mut TestReport, config: &AppConfig) {
         suite.package.iter_mut().for_each(mask_identifier);
         suite.class_name.iter_mut().for_each(mask_identifier);
         suite.context.iter_mut().for_each(mask_identifier);
+        suite.tags.iter_mut().for_each(mask);
         suite.problems.iter_mut().for_each(mask_problem);
         for case in &mut suite.cases {
             mask_identifier(&mut case.name);
             case.class_name.iter_mut().for_each(mask_identifier);
+            case.context.iter_mut().for_each(mask);
+            case.tags.iter_mut().for_each(mask);
             case.failure_message.iter_mut().for_each(mask);
             case.stack_trace.iter_mut().for_each(mask);
             case.problems.iter_mut().for_each(mask_problem);
@@ -1003,12 +1006,15 @@ mod tests {
                 package: None,
                 class_name: None,
                 context: None,
+                tags: Vec::new(),
                 problems: Vec::new(),
                 duration_ms: 10,
                 cases: vec![
                     TestCase {
                         name: "ok".to_owned(),
                         class_name: None,
+                        context: None,
+                        tags: Vec::new(),
                         status: TestStatus::Passed,
                         duration_ms: 1,
                         failure_message: None,
@@ -1018,6 +1024,8 @@ mod tests {
                     TestCase {
                         name: "bad".to_owned(),
                         class_name: None,
+                        context: None,
+                        tags: Vec::new(),
                         status: TestStatus::Failed,
                         duration_ms: 2,
                         failure_message: Some("boom".to_owned()),

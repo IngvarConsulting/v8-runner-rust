@@ -87,6 +87,7 @@ pub(super) struct Target {
     parent: File,
     // Missing and already-present directories have different publication rules.
     directory: Option<File>,
+    exclusive: bool,
 }
 
 pub(super) enum Publication {
@@ -94,6 +95,7 @@ pub(super) enum Publication {
     // The database was installed. A follow-up observation could not establish that the
     // final marker was still our marker, so metadata must be left alone.
     Unbound(AppError),
+    InstalledWithError(AppError),
     // A native forward or rollback rename has no confirmed completion. The caller keeps
     // both locations and must leave their metadata alone.
     Uncertain(AppError),
@@ -121,12 +123,27 @@ impl Published {
     }
 }
 
-pub(super) fn observe(target: &Path) -> Result<Target, AppError> {
+pub(super) fn pin_parent(target: &Path) -> Result<File, AppError> {
     let parent = parent_of(target)?;
-    let parent =
-        open_directory(parent, OpenFor::Parent).map_err(|error| access_error(parent, error))?;
+    open_directory(parent, OpenFor::Parent).map_err(|error| access_error(parent, error))
+}
+
+pub(super) fn observe(target: &Path) -> Result<Target, AppError> {
+    observe_target(target, false)
+}
+
+pub(super) fn observe_exclusive(target: &Path) -> Result<Target, AppError> {
+    observe_target(target, true)
+}
+
+fn observe_target(target: &Path, exclusive: bool) -> Result<Target, AppError> {
+    if exclusive {
+        require_absent_target(target)?;
+    }
+    let parent = pin_parent(target)?;
     let directory =
         match open_child(&parent, basename(target)?, OpenFor::Parent).and_then(require_directory) {
+            Ok(_) if exclusive => return Err(target_exists(target)),
             Ok(directory) => {
                 require_absent(&target.join(DATABASE))?;
                 Some(directory)
@@ -138,6 +155,7 @@ pub(super) fn observe(target: &Path) -> Result<Target, AppError> {
         path: target.to_path_buf(),
         parent,
         directory,
+        exclusive,
     })
 }
 
@@ -150,12 +168,14 @@ pub(super) fn publish(
         Ok(outcome) => Ok(outcome),
         Err(MoveFailure::Refused(error)) => Err(error),
         Err(MoveFailure::Uncertain(error)) => Ok(Publication::Uncertain(error)),
+        Err(MoveFailure::Installed(error)) => Ok(Publication::InstalledWithError(error)),
     }
 }
 
 enum MoveFailure {
     Refused(AppError),
     Uncertain(AppError),
+    Installed(AppError),
 }
 
 impl From<AppError> for MoveFailure {
@@ -190,16 +210,28 @@ fn publish_phase(
             };
             check_directory_binding(stage_base, &stage)?;
             check_directory_binding(parent_of(target)?, &observed.parent)?;
-            require_absent(target)?;
+            if observed.exclusive {
+                require_absent_target(target)?;
+            } else {
+                require_absent(target)?;
+            }
             permissions
                 .check_parent(&observed.parent)
                 .map_err(|error| access_error(target, error))?;
-            move_entry(&stage, &observed.parent, basename(target)?, target)?;
+            move_entry(
+                &stage,
+                &observed.parent,
+                basename(target)?,
+                target,
+                observed.exclusive,
+            )?;
             // Carry the same marker handle through permission changes and metadata.
             let marker = permissions
                 .apply(&observed.parent, [&stage], Some(&staged_identity))
-                .map_err(|error| installed_permissions_error(target, error))?
-                .ok_or_else(|| changed_marker(target))?;
+                .map_err(|error| {
+                    MoveFailure::Installed(installed_permissions_error(target, error))
+                })?
+                .ok_or_else(|| MoveFailure::Installed(changed_marker(target)))?;
             (stage, marker)
         }
         Some(directory) => {
@@ -267,7 +299,7 @@ fn publish_into_existing(
         let destination = target.join(&entry.name);
         let moved = check_directory_binding(target, directory)
             .map_err(MoveFailure::from)
-            .and_then(|()| move_entry(&entry.file, directory, &entry.name, &destination));
+            .and_then(|()| move_entry(&entry.file, directory, &entry.name, &destination, false));
         if let Err(failure) = moved {
             return Err(rollback_confirmed_failure(
                 &entries[..index],
@@ -286,7 +318,15 @@ fn publish_into_existing(
                 .map_err(|error| access_error(target, error))
         })
         .map_err(MoveFailure::from)
-        .and_then(|()| move_entry(&marker.file, directory, OsStr::new(DATABASE), &destination));
+        .and_then(|()| {
+            move_entry(
+                &marker.file,
+                directory,
+                OsStr::new(DATABASE),
+                &destination,
+                false,
+            )
+        });
     if let Err(failure) = committed {
         return Err(rollback_confirmed_failure(
             &entries, &stage, stage_base, target, failure,
@@ -324,13 +364,15 @@ fn rollback_confirmed_failure(
                 let destination = stage_path.join(&entry.name);
                 let reversed = check_directory_binding(stage_path, stage)
                     .map_err(MoveFailure::from)
-                    .and_then(|()| move_entry(&entry.file, stage, &entry.name, &destination));
+                    .and_then(|()| {
+                        move_entry(&entry.file, stage, &entry.name, &destination, false)
+                    });
                 match reversed {
                     Ok(()) => {}
                     Err(MoveFailure::Refused(error)) => {
                         retained.push(format!("'{}' ({error})", path.display()));
                     }
-                    Err(MoveFailure::Uncertain(error)) => {
+                    Err(MoveFailure::Uncertain(error) | MoveFailure::Installed(error)) => {
                         return MoveFailure::Uncertain(error.with_context(format!(
                             "DT publication failed ({cause}); rollback stopped at '{}' after an unconfirmed rename",
                             path.display()
@@ -361,9 +403,15 @@ fn move_entry(
     directory: &File,
     name: &OsStr,
     destination: &Path,
+    exclusive: bool,
 ) -> Result<(), MoveFailure> {
     match rename_no_replace(source, directory, name) {
         Ok(()) => Ok(()),
+        Err(NativeRenameFailure::Refused(error))
+            if exclusive && error.kind() == io::ErrorKind::AlreadyExists =>
+        {
+            Err(MoveFailure::Refused(target_exists(destination)))
+        }
         Err(NativeRenameFailure::Refused(error)) => {
             Err(MoveFailure::Refused(publication_error(destination, error)))
         }
@@ -399,6 +447,25 @@ fn changed_marker(base: &Path) -> AppError {
         "cannot bind the installed marker '{}' to the restored infobase",
         base.join(DATABASE).display()
     ))
+}
+
+fn require_absent_target(path: &Path) -> Result<(), AppError> {
+    match path.symlink_metadata() {
+        Ok(_) => Err(target_exists(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(access_error(path, error)),
+    }
+}
+
+fn target_exists(path: &Path) -> AppError {
+    use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
+    AppError::Refused(Box::new(UseCaseError::new(
+        UseCaseErrorKind::TargetExists,
+        format!(
+            "the target '{}' already exists and was left untouched",
+            path.display()
+        ),
+    )))
 }
 
 fn require_absent(path: &Path) -> Result<(), AppError> {
@@ -894,7 +961,9 @@ mod tests {
             let published = match committed {
                 Publication::Bound(published) => published,
                 Publication::Unbound(error) => panic!("could not bind the committed base: {error}"),
-                Publication::Uncertain(error) => panic!("publication was unconfirmed: {error}"),
+                Publication::Uncertain(error) | Publication::InstalledWithError(error) => {
+                    panic!("could not verify publication: {error}")
+                }
             };
             published.verify().unwrap();
             assert!(fs::rename(&marker, target.join("other")).is_err());

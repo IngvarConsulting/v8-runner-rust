@@ -193,7 +193,10 @@ fn acquire(
     // (`INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
     let memory_lock = if matches!(
         base,
-        BaseAccess::Writes | BaseAccess::Creates | BaseAccess::ReadsWithMemory
+        BaseAccess::Writes
+            | BaseAccess::Creates
+            | BaseAccess::CreatesNewFile
+            | BaseAccess::ReadsWithMemory
     ) {
         acquire_memory_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
             phase: InfobaseTransferPhase::WorkspaceLock,
@@ -212,7 +215,7 @@ fn acquire(
             phase: InfobaseTransferPhase::InfobaseLock,
             error: error.into(),
         })?;
-    if base != BaseAccess::Untouched {
+    if !matches!(base, BaseAccess::Untouched | BaseAccess::CreatesNewFile) {
         // `infobase create` снимает простаивающих агентов сам, после своих проверок и перед
         // тем, как тронуть базу (`INV.USE-CASES.RECREATE-REFUSES-A-BUSY-BASE-BEFORE-REMOVING`);
         // здесь только отказ занятой базы.

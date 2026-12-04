@@ -69,6 +69,466 @@ fn run_json(config: &Path, arguments: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).expect("JSON envelope")
 }
 
+#[cfg(windows)]
+#[test]
+fn cold_yaxunit_creation_will_not_publish_over_a_late_target() {
+    use std::io::{Read, Write};
+
+    let sandbox = tempdir().expect("workspace");
+    let root = sandbox.path();
+    let platform = compile_fake_designer(&root.join("platform"));
+    fs::copy(&platform, platform.with_file_name("ibcmd.exe")).expect("ibcmd");
+    fs::copy(&platform, platform.with_file_name("1cv8c.exe")).expect("thin client");
+    let config = root.join("v8project.yaml");
+    fs::write(&config, format!(
+        "workPath: work\nformat: DESIGNER\nsource-set:\n  - {{ name: Tests, type: EXTENSION, path: Tests, dependsOn: [YaXUnit] }}\n  - {{ name: Main, type: CONFIGURATION, path: Main }}\n  - {{ name: YaXUnit, type: EXTENSION, path: YaXUnit, dependsOn: [Main] }}\n  - {{ name: Plain, type: EXTENSION, path: Plain, dependsOn: [Main] }}\nproviders:\n  push: ibcmd\ntools:\n  platform:\n    path: '{}'\n",
+        platform.parent().expect("platform directory").display()
+    )).expect("project");
+    fs::write(
+        root.join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    connection: File=./.local/infobases/origin/db\n",
+    )
+    .expect("local profile");
+    let target = root.join(".local/infobases/origin/db");
+    fs::create_dir_all(target.parent().expect("target parent")).expect("parent");
+    for name in ["Main", "YaXUnit", "Tests", "Plain"] {
+        let directory = root.join(name);
+        fs::create_dir(&directory).expect("source directory");
+        fs::write(directory.join("Configuration.xml"), format!(
+            "<MetaDataObject><Configuration><Properties><Name>{name}</Name></Properties></Configuration></MetaDataObject>"
+        )).expect("source descriptor");
+    }
+    let arguments = [
+        "--infobase",
+        "origin",
+        "--json-message",
+        "infobase",
+        "create",
+        "--source-set",
+        "Tests",
+    ];
+    let planned = run_json(
+        &config,
+        &[
+            "--infobase",
+            "origin",
+            "infobase",
+            "create",
+            "--source-set",
+            "Tests",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(planned["data"]["preparation"]["publication"], "planned");
+    assert_eq!(planned["data"]["provider_dispatched"], false);
+    assert_eq!(
+        planned["data"]["steps"]
+            .as_array()
+            .expect("plan")
+            .iter()
+            .filter(|step| step["action"] == "prepare_source_set")
+            .map(|step| step["target"].as_str().expect("name"))
+            .collect::<Vec<_>>(),
+        ["Main", "YaXUnit", "Tests"]
+    );
+    assert!(!target.exists());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("collision gate");
+    listener.set_nonblocking(true).expect("nonblocking accept");
+    let mut runner = support::v8_runner_command()
+        .arg("--config")
+        .arg(&config)
+        .args(arguments)
+        .args(["--trust-extension", "YaXUnit"])
+        .env("V8_RUNNER_FAKE_COLD", "1")
+        .env(
+            "V8_RUNNER_FAKE_COLD_COLLISION_GATE",
+            listener.local_addr().expect("address").to_string(),
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start first creation");
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut gate = loop {
+        match listener.accept() {
+            Ok((gate, _)) => break gate,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                if runner.try_wait().expect("child state").is_some() {
+                    let output = runner.wait_with_output().expect("child output");
+                    panic!(
+                        "runner stopped before publish: {}",
+                        String::from_utf8_lossy(&output.stdout)
+                    );
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                let _ = runner.kill();
+                let _ = runner.wait();
+                panic!("stage did not reach collision gate: {error}");
+            }
+        }
+    };
+    gate.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("bounded gate");
+    let mut ready = [0];
+    gate.read_exact(&mut ready).expect("staging ready");
+    assert_eq!(ready, [1]);
+    fs::create_dir(&target).expect("independent target");
+    let foreign = target.join("1Cv8.1CD");
+    fs::write(&foreign, b"independent file").expect("foreign contents");
+    gate.write_all(&[1]).expect("release stage");
+    let output = runner.wait_with_output().expect("runner answer");
+    let result: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(output.status.code(), Some(2), "{result}");
+    assert_eq!(result["error"]["code"], "target_exists", "{result}");
+    assert_eq!(
+        result["data"]["preparation"]["publication"], "not_published",
+        "{result}"
+    );
+    assert_eq!(result["data"]["provider_dispatched"], true);
+    assert!(result["data"]["preparation"]
+        .get("trusted_extensions")
+        .is_none());
+    assert_eq!(
+        fs::read(&foreign).expect("foreign 1CD"),
+        b"independent file"
+    );
+    assert!(!target.with_file_name("generation.json").exists());
+    assert!(fs::read_dir(target.parent().expect("target parent"))
+        .expect("target entries")
+        .flatten()
+        .all(|entry| !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".v8-runner-test-seed-")));
+
+    let output = support::v8_runner_command()
+        .arg("--config")
+        .arg(&config)
+        .args(arguments)
+        .output()
+        .expect("early refusal");
+    let result: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(output.status.code(), Some(2), "{result}");
+    assert_eq!(result["error"]["code"], "target_exists", "{result}");
+    assert_eq!(result["data"]["provider_dispatched"], false);
+    assert_eq!(
+        fs::read(&foreign).expect("foreign 1CD"),
+        b"independent file"
+    );
+
+    let published = target.with_file_name("published");
+    fs::write(
+        root.join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    connection: File=./.local/infobases/origin/published\n",
+    )
+    .expect("new declared file target");
+    let successful = |args: &[&str]| {
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .env("V8_RUNNER_FAKE_COLD", "1")
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", root.join("junit.xml"))
+            .env("V8_RUNNER_FAKE_PLATFORM_CALLS", root.join("native-calls"))
+            .output()
+            .expect("runner answer");
+        let answer: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+        assert!(output.status.success(), "{answer}");
+        answer
+    };
+    let invalid = support::v8_runner_command()
+        .arg("--config")
+        .arg(&config)
+        .args(arguments)
+        .args(["--dry-run", "--trust-extension", "Main"])
+        .output()
+        .expect("scope refusal");
+    let refused: Value = serde_json::from_slice(&invalid.stdout).expect("JSON refusal");
+    assert!(!invalid.status.success() && refused["data"]["provider_dispatched"] == false);
+    assert!(!published.exists());
+    let created = successful(
+        &[
+            arguments.as_slice(),
+            &["--trust-extension", "YaXUnit", "--trust-extension", "Tests"],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        created["data"]["preparation"]["trusted_extensions"],
+        serde_json::json!(["YaXUnit", "Tests"])
+    );
+    assert!(published.join("fake-trusted-YAXUNIT").is_file());
+    assert!(published.join("fake-trusted-Tests").is_file());
+    assert!(created["data"]["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .any(|step| step["target"] == "YaXUnit"
+            && step["action"] == "configure_extension"
+            && step["status"] == "ok"));
+    assert_eq!(created["data"]["preparation"]["publication"], "published");
+    assert_eq!(
+        fs::read(published.join("1Cv8.1CD")).expect("our 1CD"),
+        b"staged database"
+    );
+    let ledger: Value = serde_json::from_slice(
+        &fs::read(published.with_file_name("generation.json")).expect("saved generations"),
+    )
+    .expect("ledger");
+    for set in ["Main", "YaXUnit", "Tests"] {
+        assert_eq!(ledger[set]["tool"], "ibcmd");
+        assert_eq!(ledger[set]["token"], "1".repeat(40));
+    }
+    fs::write(
+        root.join("junit.xml"),
+        r#"<testsuite name="Spec"><testcase name="pass" /></testsuite>"#,
+    )
+    .expect("green JUnit");
+    fs::write(root.join("native-calls"), "").expect("clear runner trace");
+    let tested = successful(&[
+        "--infobase",
+        "origin",
+        "--json-message",
+        "test",
+        "yaxunit",
+        "--source-set",
+        "Tests",
+        "all",
+    ]);
+    assert_eq!(tested["data"]["report"]["summary"]["passed"], 1);
+    let calls =
+        fs::read_to_string(root.join("native-calls")).expect("native read-only preparation");
+    assert!(calls.contains("RunUnitTests="), "{calls}");
+    assert!(
+        !calls.contains("\"import\"") && !calls.contains("\"apply\""),
+        "{calls}"
+    );
+    assert_eq!(fs::read(foreign).expect("foreign 1CD"), b"independent file");
+
+    fs::write(
+        root.join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    connection: File=./.local/infobases/origin/plain-db\n",
+    )
+    .expect("new independent file target");
+    let plain = successful(&[
+        "--infobase",
+        "origin",
+        "--json-message",
+        "infobase",
+        "create",
+        "--source-set",
+        "Plain",
+        "--trust-extension",
+        "Plain",
+    ]);
+    assert_eq!(
+        plain["data"]["preparation"]["trusted_extensions"],
+        serde_json::json!(["Plain"])
+    );
+    let steps = plain["data"]["steps"].as_array().expect("steps");
+    assert!(steps
+        .iter()
+        .all(|step| step["target"] != "YaXUnit" && step["target"] != "Tests"));
+    assert!(published
+        .with_file_name("plain-db")
+        .join("fake-trusted-Plain")
+        .is_file());
+}
+
+#[test]
+fn yaxunit_reports_owned_tags_and_reruns_the_exact_case_context() {
+    let root = tempdir().expect("test root");
+    let project = root.path();
+    let platform = compile_fake_designer(&project.join("platform"));
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("1cv8c{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .expect("thin client fixture");
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("ibcmd{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .expect("ibcmd fixture");
+    let ib = project.join("ib");
+    fs::create_dir(&ib).expect("infobase");
+    fs::write(ib.join("1Cv8.1CD"), "database").expect("infobase file");
+    for name in ["Main", "YaXUnit", "Tests"] {
+        let sources = project.join(name);
+        fs::create_dir(&sources).expect("source set");
+        fs::write(
+            sources.join("Configuration.xml"),
+            format!("<MetaDataObject><Configuration><Properties><Name>{name}</Name></Properties></Configuration></MetaDataObject>"),
+        )
+        .expect("native source descriptor");
+    }
+    let config = project.join("v8project.yaml");
+    fs::write(
+        &config,
+        format!(
+            "workPath: work\nformat: DESIGNER\nproviders:\n  push: ibcmd\nsource-set:\n  - {{ name: Main, type: CONFIGURATION, path: Main }}\n  - {{ name: YaXUnit, type: EXTENSION, path: YaXUnit, dependsOn: [Main] }}\n  - {{ name: tests, type: EXTENSION, path: Tests, dependsOn: [YaXUnit] }}\ntools:\n  platform:\n    path: '{}'\n",
+            platform.parent().expect("platform directory").display(),
+        ),
+    )
+    .expect("project config");
+    fs::write(
+        project.join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    connection: File=./ib\n",
+    )
+    .expect("named infobase");
+    use support::memory::{Base, Set};
+    support::memory::remember_base(
+        project,
+        "origin",
+        Base::File(&ib),
+        &[
+            Set::configuration("Main", &project.join("Main")),
+            Set::extension("YaXUnit", &project.join("YaXUnit")),
+            Set::extension("tests", &project.join("Tests")),
+        ],
+    );
+
+    let ledger = project.join(".local/infobases/origin/generation.json");
+    let mut generations: Value =
+        serde_json::from_slice(&fs::read(&ledger).expect("generation ledger")).expect("JSON");
+    for record in generations
+        .as_object_mut()
+        .expect("generation records")
+        .values_mut()
+    {
+        record["tool"] = Value::from("ibcmd");
+    }
+    fs::write(
+        &ledger,
+        serde_json::to_vec(&generations).expect("generation JSON"),
+    )
+    .expect("writer evidence");
+
+    let fixture = project.join("fixture.xml");
+    let captured = project.join("test-config.json");
+    let run = |args: &[&str]| {
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args([
+                "--infobase",
+                "origin",
+                "--json-message",
+                "test",
+                "yaxunit",
+                "--source-set",
+                "tests",
+            ])
+            .args(args)
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &fixture)
+            .env("V8_RUNNER_FAKE_PLATFORM_YAXUNIT_CONFIG", &captured)
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", "0".repeat(40))
+            .output()
+            .expect("run YaXUnit");
+        let receipt: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)));
+        (output.status.success(), receipt)
+    };
+
+    const CLIENT_CASE: &str = r#"<testcase name="display name" classname="Spec.Check" context="ТолстыйКлиент">
+        <properties>
+            <property name="tag" value="client&amp;smoke"/>
+            <property name="tag" value="case-only"/>
+            <property name="tag" value="Pwd=fixture-secret"/>
+            <property name="tag" value=""/>
+            <property name="tag"/>
+        </properties>
+        <failure message="assertion"/>
+    </testcase>"#;
+    fs::write(
+        &fixture,
+        format!(
+            r#"<testsuites>
+            <properties><property name="tag" value="root-only"/></properties>
+            <testsuite name="Spec" context="Сервер">
+                <properties>
+                    <property name="tag" value="suite&amp;smoke"/>
+                    <property name="tag" value="suite-only"/>
+                    <property name="category" value="not-a-tag"/>
+                    <wrapper><property name="tag" value="nested-only"/></wrapper>
+                </properties>
+                {CLIENT_CASE}
+                <testcase name="same method" classname="Spec.Check" context="Сервер"/>
+                <testcase name="legacy entry" classname="Spec.Legacy"/>
+                <testcase name="redaction probe" classname="Spec.Probe" context="Pwd=context-secret"/>
+            </testsuite>
+        </testsuites>"#
+        ),
+    )
+    .expect("mixed native JUnit");
+    let (success, first) = run(&["all"]);
+    let data = &first["data"];
+    assert!(!success && data["error_kind"] == "test_failures", "{first}");
+    let suite = &data["report"]["suites"][0];
+    assert_eq!(
+        suite["tags"],
+        serde_json::json!(["suite&smoke", "suite-only"])
+    );
+    assert_eq!(suite["context"], "Сервер");
+    let case = &suite["cases"][0];
+    assert_eq!(
+        case["tags"],
+        serde_json::json!(["client&smoke", "case-only", "Pwd=***"])
+    );
+    assert_eq!(case["context"], "ТолстыйКлиент");
+    assert_eq!(case["status"], "FAILED");
+    assert_eq!(suite["cases"][1]["class_name"], case["class_name"]);
+    assert_eq!(suite["cases"][1]["context"], "Сервер");
+    assert!(suite["cases"][1].get("tags").is_none());
+    assert!(suite["cases"][2].get("context").is_none());
+    assert_eq!(suite["cases"][3]["context"], "Pwd=***");
+    assert!(!first.to_string().contains("context-secret"));
+    assert_eq!(data["execution"]["payload"], data["report"]);
+    assert!(Path::new(
+        data["retained_paths"]["junit_xml"]
+            .as_str()
+            .expect("red JUnit")
+    )
+    .is_file());
+
+    let identifier = format!(
+        "{}.{}",
+        case["class_name"].as_str().expect("native test name"),
+        case["context"]
+            .as_str()
+            .or_else(|| suite["context"].as_str())
+            .expect("native context"),
+    );
+    fs::write(
+        &fixture,
+        r#"<testsuite name="Spec" context="Сервер"><testcase name="display name" classname="Spec.Check" context="ТолстыйКлиент"/></testsuite>"#,
+    )
+    .expect("successful rerun JUnit");
+    let (success, repeated) = run(&["rerun", "--test", &identifier]);
+    assert!(success, "{repeated}");
+    let capture: Value = serde_json::from_slice(&fs::read(captured).expect("generated filter"))
+        .expect("YaXUnit configuration");
+    assert_eq!(
+        capture["filter"],
+        serde_json::json!({"extensions": ["Tests"], "tests": ["Spec.Check.ТолстыйКлиент"]}),
+    );
+    let repeated_data = &repeated["data"];
+    assert_eq!(repeated_data["report"]["summary"]["total"], 1);
+    assert_eq!(repeated_data["report"]["summary"]["passed"], 1);
+    assert!(repeated_data["report"]["suites"][0].get("tags").is_none());
+    assert!(repeated_data["retained_paths"].is_null());
+    assert_eq!(
+        fs::read_dir(project.join("work/temp/yaxunit/runs"))
+            .expect("runs")
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn yaxunit_retains_the_native_junit_only_when_requested_on_success() {
     const GREEN: &str = r#"<testsuites><testsuite name="Spec"><testcase name="pass" classname="Spec.Pass"/></testsuite></testsuites>"#;

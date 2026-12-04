@@ -1383,6 +1383,18 @@ fn execute_init(
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
+    #[cfg(windows)]
+    let bound = args
+        .source_set
+        .as_ref()
+        .map(|_| {
+            init_project::scoped_seed::BoundTarget::bind(config)
+                .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Init, error))
+        })
+        .transpose()?;
+    #[cfg(windows)]
+    let config = bound.as_ref().map_or(config, |bound| &bound.config);
+
     let context = cli_context(config, CommandName::Init, cancellation);
     let file_creation = if args.seeds_a_new_file_base() {
         let creation = init_project::file_seed::FileCreation::prepare(
@@ -1395,7 +1407,19 @@ fn execute_init(
     } else {
         None
     };
-    let access = if file_creation.is_some() {
+    #[cfg(not(windows))]
+    if !args.trust_extensions.is_empty() {
+        return Err(render_pre_dispatch_error(
+            presenter,
+            CommandName::Init,
+            AppError::capability(
+                "--trust-extension requires staged file infobase creation on Windows",
+            ),
+        ));
+    }
+    let access = if args.source_set.is_some() {
+        BaseAccess::CreatesNewFile
+    } else if file_creation.is_some() {
         BaseAccess::Creates
     } else {
         BaseAccess::Writes
@@ -1405,6 +1429,11 @@ fn execute_init(
         from: args.from.clone(),
         recreate: args.recreate,
         file_creation,
+        source_set: args.source_set.clone(),
+        #[cfg(windows)]
+        trust_extensions: args.trust_extensions.clone(),
+        #[cfg(windows)]
+        logical_target: bound.as_ref().map(|bound| bound.logical.clone()),
     };
     with_cli_workspace_lock(
         config,

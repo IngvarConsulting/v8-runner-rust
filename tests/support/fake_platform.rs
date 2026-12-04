@@ -47,8 +47,14 @@ fn main() {
 
     if let Some(fixture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_JUNIT") {
         if let Some(config) = arguments.iter().find_map(|argument| {
-            argument.to_str()?.trim_matches('"').strip_prefix("RunUnitTests=")
+            argument
+                .to_str()?
+                .trim_matches('"')
+                .strip_prefix("RunUnitTests=")
         }) {
+            if let Some(capture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_YAXUNIT_CONFIG") {
+                fs::copy(config, capture).expect("capture YaXUnit configuration");
+            }
             let run_dir = Path::new(config).parent().expect("YaXUnit run directory");
             fs::copy(fixture, run_dir.join("report.xml")).expect("write YaXUnit fixture");
             return;
@@ -106,6 +112,82 @@ fn main() {
     if restoring {
         if let Some(platform_log) = platform_log {
             write_artifact(Path::new(platform_log), b"platform log");
+        }
+        return;
+    }
+
+    if arguments.iter().any(|arg| arg == "create") {
+        if let Some(target) = arguments
+            .windows(2)
+            .find(|pair| pair[0] == "--db-path")
+            .map(|pair| &pair[1])
+        {
+            write_artifact(&Path::new(target).join("1Cv8.1CD"), b"staged database");
+            return;
+        }
+    }
+    if std::env::var_os("V8_RUNNER_FAKE_COLD").is_some() {
+        let option = |key: &str| {
+            arguments
+                .windows(2)
+                .find(|pair| pair[0] == key)
+                .and_then(|pair| pair[1].to_str())
+        };
+        if let Some(db) = option("--db-path") {
+            let trusted = |name| Path::new(db).join(format!("fake-trusted-{name}"));
+            if arguments
+                .windows(2)
+                .any(|pair| pair[0] == "extension" && pair[1] == "update")
+            {
+                let name = option("--name").expect("explicitly trusted extension");
+                assert!(["YAXUNIT", "Tests", "Plain"].contains(&name));
+                assert_eq!(option("--safe-mode"), Some("no"));
+                assert_eq!(option("--unsafe-action-protection"), None);
+                fs::write(trusted(name), "fixture trusts the extension")
+                    .expect("record trust on staged ib");
+                return;
+            }
+            let inventory = arguments
+                .windows(2)
+                .any(|pair| pair[0] == "extension" && pair[1] == "list");
+            let info = arguments
+                .windows(2)
+                .any(|pair| pair[0] == "extension" && pair[1] == "info");
+            if inventory || info {
+                for name in ["Tests", "YAXUNIT", "Plain"] {
+                    if info && option("--name") != Some(name) {
+                        continue;
+                    }
+                    let safe = if trusted(name).is_file() { "no" } else { "yes" };
+                    print!("name: {name}\nversion: \nactive: yes\npurpose: add-on\nsafe-mode: {safe}\nsecurity-profile-name: \nunsafe-action-protection: yes\nused-in-distributed-infobase: no\nscope: infobase\nhash-sum: ERERERERERERERERERERERERERE=\n\n");
+                }
+                return;
+            }
+        }
+    }
+    if let Some(save) = ibcmd_config_args(&arguments, "save") {
+        let path = save.last().expect("ibcmd save destination");
+        write_artifact(Path::new(path), b"payload");
+        return;
+    }
+    if ibcmd_config_args(&arguments, "import").is_some() {
+        return;
+    }
+    if let Some(apply) = ibcmd_config_args(&arguments, "apply") {
+        if apply
+            .windows(2)
+            .any(|pair| pair[0] == "--extension" && pair[1] == "Tests")
+        {
+            if let Some(address) = std::env::var_os("V8_RUNNER_FAKE_COLD_COLLISION_GATE") {
+                let mut gate =
+                    std::net::TcpStream::connect(address.to_str().expect("collision gate address"))
+                        .expect("notify collision writer");
+                gate.write_all(&[1]).expect("stage applied");
+                let mut release = [0];
+                gate.read_exact(&mut release)
+                    .expect("collision writer released");
+                assert_eq!(release, [1]);
+            }
         }
         return;
     }

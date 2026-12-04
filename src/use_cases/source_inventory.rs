@@ -122,6 +122,16 @@ impl<'a> SourceSetInventory<'a> {
             )));
         }
         let ordered = self.exchange_source_sets(Some(selected))?;
+        if ordered
+            .iter()
+            .filter(|set| set.purpose == SourceSetPurpose::Configuration)
+            .count()
+            != 1
+        {
+            return Err(AppError::Validation(format!(
+                "test source-set '{selected}' must depend on exactly one configuration"
+            )));
+        }
         let yaxunit = extension_name_key("YaXUnit");
         let names_yaxunit = |set: &SourceSetConfig| {
             set.purpose == SourceSetPurpose::Extension
@@ -362,15 +372,22 @@ impl<'a> SourceSetInventory<'a> {
         let platform_name = platform_name.ok_or_else(|| {
             AppError::Validation(format!("test source-set '{name}' must be an EXTENSION"))
         })?;
-        let root = set.root_in(&self.config.base_path);
-        let native = source_extension_name(self.config.format, &root)?.ok_or_else(|| {
+        self.extension_name_at(platform_name, &set.root_in(&self.config.base_path))
+    }
+
+    pub(crate) fn extension_name_at(
+        &self,
+        name: &str,
+        root: &std::path::Path,
+    ) -> Result<String, AppError> {
+        let native = source_extension_name(self.config.format, root)?.ok_or_else(|| {
             AppError::Validation(format!(
-                "test source-set '{name}' has no native extension name in its source descriptor"
+                "source-set '{name}' has no native extension name in its source descriptor"
             ))
         })?;
-        if extension_name_key(&native) != extension_name_key(platform_name) {
+        if extension_name_key(&native) != extension_name_key(name) {
             return Err(AppError::Validation(format!(
-                "test source-set '{name}' addresses '{platform_name}' but its descriptor names '{native}'"
+                "source-set '{name}' addresses '{name}' but its descriptor names '{native}'"
             )));
         }
         Ok(native)

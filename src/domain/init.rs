@@ -27,7 +27,28 @@ pub struct InitResult {
     /// список — удалять было нечего; без `--recreate` поля нет.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<Vec<RemovedEntry>>,
+    /// Present for scoped first-time test preparation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<InitialSourcePreparation>,
     pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct InitialSourcePreparation {
+    pub source_set: String,
+    pub publication: InitialPublication,
+    /// Extensions whose safe mode was explicitly disabled before confirmed publication.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialPublication {
+    Planned,
+    NotPublished,
+    Published,
+    Unconfirmed,
 }
 
 /// Машинная причина уже установленного сбоя платформы.
