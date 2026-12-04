@@ -1,8 +1,9 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 7
+version: 8
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - tests/cli_infobase_cross_platform.rs::yaxunit_reports_owned_tags_and_reruns_the_exact_case_context
   - tests/cli_infobase_cross_platform.rs::yaxunit_retains_the_native_junit_only_when_requested_on_success
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_test.rs::test_all_full_json_runs_build_first_and_returns_report
@@ -50,9 +51,9 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 `error_kind: no_tests_selected` при нормальном завершении клиента. Отсутствующий,
 пустой и битый отчёты сохраняют отдельные коды `junit_not_produced`, `junit_empty`
 и `junit_malformed`. Для повтора YaXUnit используйте `cases[].class_name` как
-нативное `Модуль.Метод` и допишите `suites[].context` через точку, если указан.
-`name` может содержать пользовательский заголовок или параметры. Нативный
-фильтр повторяет метод в выбранном контексте со всеми его строками параметров.
+нативное `Модуль.Метод`. `name` может содержать пользовательский заголовок
+или параметры. Нативный фильтр повторяет метод в выбранном контексте со
+всеми его строками параметров.
 
 **Что изменила версия 7.** `test yaxunit --retain-junit` сохраняет каталог
 успешного прогона для всех областей запуска. `data.retained_paths.run_dir` и
@@ -62,6 +63,12 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 называют обычные места артефактов и не гарантируют наличие каждого файла.
 Обычный успешный прогон по-прежнему удаляет свой каталог. Неуспешные прогоны
 сохраняют прежнее поведение.
+
+**Что изменила версия 8.** `report.suites[].tags` и `report.suites[].cases[].tags`
+сохраняют свои значения `property name="tag"` из JUnit в порядке отчёта.
+Пустые списки опускаются. `cases[].context` сохраняет атрибут `testcase/@context`.
+Для повтора допишите контекст теста через точку к `class_name`. Если контекста
+теста нет, используйте контекст набора, когда он указан.
 
 ## Пример
 

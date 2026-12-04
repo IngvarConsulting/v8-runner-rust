@@ -21,6 +21,7 @@ enum Element {
     Suites,
     Suite(TestSuite),
     Case(TestCase),
+    Properties,
     Other,
 }
 
@@ -60,8 +61,22 @@ pub fn parse<R: BufRead>(reader: R) -> Result<TestReport, JunitError> {
                         _ => {}
                     }
                 }
-                let attributes = read_attributes(&event, xml.decoder())?;
+                let mut attributes = read_attributes(&event, xml.decoder())?;
+                if event.name().as_ref() == b"property" && attributes.name.as_deref() == Some("tag")
+                {
+                    let tags = match elements.as_mut_slice() {
+                        [.., Element::Suite(suite), Element::Properties] => Some(&mut suite.tags),
+                        [.., Element::Case(case), Element::Properties] => Some(&mut case.tags),
+                        _ => None,
+                    };
+                    if let Some((tags, value)) = tags.zip(attributes.value.take()) {
+                        tags.push(value);
+                    }
+                }
                 let element = match (event.name().as_ref(), elements.last()) {
+                    (b"properties", Some(Element::Suite(_) | Element::Case(_))) => {
+                        Element::Properties
+                    }
                     (b"testsuites", None) => Element::Suites,
                     (b"testsuite", None | Some(Element::Suites | Element::Suite(_))) => {
                         Element::Suite(TestSuite {
@@ -69,6 +84,7 @@ pub fn parse<R: BufRead>(reader: R) -> Result<TestReport, JunitError> {
                             package: attributes.package,
                             class_name: attributes.class_name,
                             context: attributes.context,
+                            tags: Vec::new(),
                             duration_ms: seconds_attr_to_ms(attributes.time.as_deref()),
                             cases: Vec::new(),
                             problems: Vec::new(),
@@ -77,6 +93,8 @@ pub fn parse<R: BufRead>(reader: R) -> Result<TestReport, JunitError> {
                     (b"testcase", Some(Element::Suite(_))) => Element::Case(TestCase {
                         name: attributes.name.unwrap_or_default(),
                         class_name: attributes.class_name,
+                        context: attributes.context,
+                        tags: Vec::new(),
                         status: TestStatus::Passed,
                         duration_ms: seconds_attr_to_ms(attributes.time.as_deref()),
                         failure_message: None,
@@ -179,6 +197,7 @@ struct Attributes {
     time: Option<String>,
     message: Option<String>,
     kind: Option<String>,
+    value: Option<String>,
 }
 
 fn read_attributes(event: &BytesStart<'_>, decoder: Decoder) -> Result<Attributes, JunitError> {
@@ -199,6 +218,7 @@ fn read_attributes(event: &BytesStart<'_>, decoder: Decoder) -> Result<Attribute
             b"time" => &mut fields.time,
             b"message" => &mut fields.message,
             b"type" => &mut fields.kind,
+            b"value" => &mut fields.value,
             _ => continue,
         };
         *destination = Some(value.into_owned());

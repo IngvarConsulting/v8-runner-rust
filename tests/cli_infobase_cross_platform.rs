@@ -340,6 +340,193 @@ fn cold_yaxunit_creation_will_not_publish_over_a_late_target() {
 }
 
 #[test]
+fn yaxunit_reports_owned_tags_and_reruns_the_exact_case_context() {
+    let root = tempdir().expect("test root");
+    let project = root.path();
+    let platform = compile_fake_designer(&project.join("platform"));
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("1cv8c{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .expect("thin client fixture");
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("ibcmd{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .expect("ibcmd fixture");
+    let ib = project.join("ib");
+    fs::create_dir(&ib).expect("infobase");
+    fs::write(ib.join("1Cv8.1CD"), "database").expect("infobase file");
+    for name in ["Main", "YaXUnit", "Tests"] {
+        let sources = project.join(name);
+        fs::create_dir(&sources).expect("source set");
+        fs::write(
+            sources.join("Configuration.xml"),
+            format!("<MetaDataObject><Configuration><Properties><Name>{name}</Name></Properties></Configuration></MetaDataObject>"),
+        )
+        .expect("native source descriptor");
+    }
+    let config = project.join("v8project.yaml");
+    fs::write(
+        &config,
+        format!(
+            "workPath: work\nformat: DESIGNER\nproviders:\n  push: ibcmd\nsource-set:\n  - {{ name: Main, type: CONFIGURATION, path: Main }}\n  - {{ name: YaXUnit, type: EXTENSION, path: YaXUnit, dependsOn: [Main] }}\n  - {{ name: tests, type: EXTENSION, path: Tests, dependsOn: [YaXUnit] }}\ntools:\n  platform:\n    path: '{}'\n",
+            platform.parent().expect("platform directory").display(),
+        ),
+    )
+    .expect("project config");
+    fs::write(
+        project.join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    connection: File=./ib\n",
+    )
+    .expect("named infobase");
+    use support::memory::{Base, Set};
+    support::memory::remember_base(
+        project,
+        "origin",
+        Base::File(&ib),
+        &[
+            Set::configuration("Main", &project.join("Main")),
+            Set::extension("YaXUnit", &project.join("YaXUnit")),
+            Set::extension("tests", &project.join("Tests")),
+        ],
+    );
+
+    let ledger = project.join(".local/infobases/origin/generation.json");
+    let mut generations: Value =
+        serde_json::from_slice(&fs::read(&ledger).expect("generation ledger")).expect("JSON");
+    for record in generations
+        .as_object_mut()
+        .expect("generation records")
+        .values_mut()
+    {
+        record["tool"] = Value::from("ibcmd");
+    }
+    fs::write(
+        &ledger,
+        serde_json::to_vec(&generations).expect("generation JSON"),
+    )
+    .expect("writer evidence");
+
+    let fixture = project.join("fixture.xml");
+    let captured = project.join("test-config.json");
+    let run = |args: &[&str]| {
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args([
+                "--infobase",
+                "origin",
+                "--json-message",
+                "test",
+                "yaxunit",
+                "--source-set",
+                "tests",
+            ])
+            .args(args)
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &fixture)
+            .env("V8_RUNNER_FAKE_PLATFORM_YAXUNIT_CONFIG", &captured)
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", "0".repeat(40))
+            .output()
+            .expect("run YaXUnit");
+        let receipt: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)));
+        (output.status.success(), receipt)
+    };
+
+    const CLIENT_CASE: &str = r#"<testcase name="display name" classname="Spec.Check" context="ТолстыйКлиент">
+        <properties>
+            <property name="tag" value="client&amp;smoke"/>
+            <property name="tag" value="case-only"/>
+            <property name="tag" value="Pwd=fixture-secret"/>
+            <property name="tag" value=""/>
+            <property name="tag"/>
+        </properties>
+        <failure message="assertion"/>
+    </testcase>"#;
+    fs::write(
+        &fixture,
+        format!(
+            r#"<testsuites>
+            <properties><property name="tag" value="root-only"/></properties>
+            <testsuite name="Spec" context="Сервер">
+                <properties>
+                    <property name="tag" value="suite&amp;smoke"/>
+                    <property name="tag" value="suite-only"/>
+                    <property name="category" value="not-a-tag"/>
+                    <wrapper><property name="tag" value="nested-only"/></wrapper>
+                </properties>
+                {CLIENT_CASE}
+                <testcase name="same method" classname="Spec.Check" context="Сервер"/>
+                <testcase name="legacy entry" classname="Spec.Legacy"/>
+            </testsuite>
+        </testsuites>"#
+        ),
+    )
+    .expect("mixed native JUnit");
+    let (success, first) = run(&["all"]);
+    let data = &first["data"];
+    assert!(!success && data["error_kind"] == "test_failures", "{first}");
+    let suite = &data["report"]["suites"][0];
+    assert_eq!(
+        suite["tags"],
+        serde_json::json!(["suite&smoke", "suite-only"])
+    );
+    assert_eq!(suite["context"], "Сервер");
+    let case = &suite["cases"][0];
+    assert_eq!(
+        case["tags"],
+        serde_json::json!(["client&smoke", "case-only", "Pwd=***"])
+    );
+    assert_eq!(case["context"], "ТолстыйКлиент");
+    assert_eq!(case["status"], "FAILED");
+    assert_eq!(suite["cases"][1]["class_name"], case["class_name"]);
+    assert_eq!(suite["cases"][1]["context"], "Сервер");
+    assert!(suite["cases"][1].get("tags").is_none());
+    assert!(suite["cases"][2].get("context").is_none());
+    assert_eq!(data["execution"]["payload"], data["report"]);
+    assert!(Path::new(
+        data["retained_paths"]["junit_xml"]
+            .as_str()
+            .expect("red JUnit")
+    )
+    .is_file());
+
+    let identifier = format!(
+        "{}.{}",
+        case["class_name"].as_str().expect("native test name"),
+        case["context"]
+            .as_str()
+            .or_else(|| suite["context"].as_str())
+            .expect("native context"),
+    );
+    fs::write(
+        &fixture,
+        r#"<testsuite name="Spec" context="Сервер"><testcase name="display name" classname="Spec.Check" context="ТолстыйКлиент"/></testsuite>"#,
+    )
+    .expect("successful rerun JUnit");
+    let (success, repeated) = run(&["rerun", "--test", &identifier]);
+    assert!(success, "{repeated}");
+    let capture: Value = serde_json::from_slice(&fs::read(captured).expect("generated filter"))
+        .expect("YaXUnit configuration");
+    assert_eq!(
+        capture["filter"],
+        serde_json::json!({"extensions": ["Tests"], "tests": ["Spec.Check.ТолстыйКлиент"]}),
+    );
+    let repeated_data = &repeated["data"];
+    assert_eq!(repeated_data["report"]["summary"]["total"], 1);
+    assert_eq!(repeated_data["report"]["summary"]["passed"], 1);
+    assert!(repeated_data["report"]["suites"][0].get("tags").is_none());
+    assert!(repeated_data["retained_paths"].is_null());
+    assert_eq!(
+        fs::read_dir(project.join("work/temp/yaxunit/runs"))
+            .expect("runs")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn yaxunit_retains_the_native_junit_only_when_requested_on_success() {
     const GREEN: &str = r#"<testsuites><testsuite name="Spec"><testcase name="pass" classname="Spec.Pass"/></testsuite></testsuites>"#;
     const MIXED: &str = r#"<testsuites><testsuite name="Spec"><testcase name="pass"/><testcase name="fail"><failure message="assertion"/></testcase><testcase name="error"><error message="exception"/></testcase></testsuite></testsuites>"#;

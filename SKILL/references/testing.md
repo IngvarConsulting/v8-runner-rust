@@ -41,7 +41,7 @@ is applied and the infobase is published. If the caller trusts YaXUnit, pass
 Repeat `--trust-extension <NAME>` for other trusted extensions in the selected closure.
 Then use the regular scoped test command.
 
-Scoped tests prepare the selected dependency chain and require generation and application proof before launching. Supply the current DBGS URL from the caller's debug session when debugging. Run the same command with `all` or `module <MODULE>` to change scope. For a rerun, take the method from the reported case's `class_name` and append the suite's `context` when present. Repeated `--test` values select multiple methods. The full report is available on test failures and errors.
+Scoped tests prepare the selected dependency chain and require generation and application proof before launching. Supply the current DBGS URL from the caller's debug session when debugging. Run the same command with `all` or `module <MODULE>` to change scope. For a rerun, take the method from the reported case's `class_name` and append the case's `context` when present, falling back to the suite's `context`. Suite and case `tags` preserve their respective JUnit tags. Repeated `--test` values select multiple methods. The full report is available on test failures and errors.
 
 ## Vanessa Automation
 

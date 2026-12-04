@@ -349,6 +349,12 @@
             "null"
           ]
         },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "duration_ms": {
           "format": "uint64",
           "minimum": 0,
@@ -377,6 +383,12 @@
         },
         "status": {
           "$ref": "#/$defs/TestStatus"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -525,6 +537,12 @@
         "problems": {
           "items": {
             "$ref": "#/$defs/TestProblem"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
           },
           "type": "array"
         }

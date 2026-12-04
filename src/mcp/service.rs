@@ -3021,11 +3021,14 @@ mod tests {
                 package: None,
                 class_name: None,
                 context: None,
+                tags: Vec::new(),
                 problems: Vec::new(),
                 cases: vec![
                     TestCase {
                         name: "ok".to_owned(),
                         class_name: None,
+                        context: None,
+                        tags: Vec::new(),
                         status: TestStatus::Passed,
                         duration_ms: 10,
                         failure_message: None,
@@ -3035,6 +3038,8 @@ mod tests {
                     TestCase {
                         name: "fail".to_owned(),
                         class_name: Some("Smoke".to_owned()),
+                        context: None,
+                        tags: Vec::new(),
                         status: TestStatus::Failed,
                         duration_ms: 11,
                         failure_message: Some("assert".to_owned()),

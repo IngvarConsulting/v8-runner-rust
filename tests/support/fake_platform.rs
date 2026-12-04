@@ -52,6 +52,9 @@ fn main() {
                 .trim_matches('"')
                 .strip_prefix("RunUnitTests=")
         }) {
+            if let Some(capture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_YAXUNIT_CONFIG") {
+                fs::copy(config, capture).expect("capture YaXUnit configuration");
+            }
             let run_dir = Path::new(config).parent().expect("YaXUnit run directory");
             fs::copy(fixture, run_dir.join("report.xml")).expect("write YaXUnit fixture");
             return;
@@ -279,6 +282,16 @@ fn main() {
         if let Some(log) = platform_log {
             write_artifact(Path::new(log), b"platform log");
         }
+        return;
+    }
+    if let Some(save) = ibcmd_config_args(&arguments, "save") {
+        let path = save.last().expect("ibcmd save destination");
+        write_artifact(Path::new(path), b"payload");
+        return;
+    }
+    if ibcmd_config_args(&arguments, "import").is_some()
+        || ibcmd_config_args(&arguments, "apply").is_some()
+    {
         return;
     }
     let Some(output) = output else {
