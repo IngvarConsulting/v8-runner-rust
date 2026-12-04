@@ -4814,6 +4814,7 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
             validate_yaxunit_options(yaxunit, args.no_build)?;
             let scope = map_yaxunit_scope(&yaxunit.scope)?;
             let mut execution = build_yaxunit_execution(config, &args.launch, client_mode)?;
+            execution.policy.retain_artifacts_on_success = yaxunit.retain_junit;
             execution.launch.debugger_url = yaxunit
                 .debug
                 .as_deref()
@@ -6229,6 +6230,9 @@ fn append_retained_test_artifacts(details: &mut Vec<String>, result: &TestRunRes
         details,
         format!("[artifact] report -> {}", paths.junit_xml.display()),
     );
+    if result.execution.is_ok() {
+        return;
+    }
     push_unique_detail(
         details,
         format!("[artifact] runner_log -> {}", paths.yaxunit_log.display()),
@@ -6892,8 +6896,8 @@ fn render_test_text(result: &TestRunResult, presenter: &Presenter) {
         for warning in &result.warnings {
             push_unique_detail(&mut details, bracketed_detail("warning", warning));
         }
-        append_retained_test_artifacts(&mut details, result);
     }
+    append_retained_test_artifacts(&mut details, result);
 
     single_timeline_outcome(presenter, timeline_status(succeeded), "Tests", details);
 }
@@ -7053,6 +7057,7 @@ mod tests {
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
                     source_set: None,
                     debug: None,
+                    retain_junit: false,
                     scope: TestScope::Module {
                         name: "ModuleA".to_owned(),
                     },
@@ -7085,6 +7090,7 @@ mod tests {
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
                     source_set: None,
                     debug: None,
+                    retain_junit: false,
                     scope: TestScope::All,
                 }),
             },
@@ -7108,6 +7114,7 @@ mod tests {
             runner: TestRunner::Yaxunit(TestYaxunitArgs {
                 source_set: Some("NamedTests".into()),
                 debug: Some("http://127.0.0.1:12961".into()),
+                retain_junit: false,
                 scope: TestScope::Procedure {
                     module: "Проверка".into(),
                     name: "Успех".into(),
@@ -7162,6 +7169,7 @@ mod tests {
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
                     source_set: None,
                     debug: None,
+                    retain_junit: false,
                     scope: TestScope::Module {
                         name: "   ".to_owned(),
                     },
@@ -7908,6 +7916,7 @@ mod tests {
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
                     source_set: None,
                     debug: None,
+                    retain_junit: false,
                     scope: TestScope::All,
                 }),
             }),
@@ -8045,6 +8054,7 @@ mod tests {
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
                     source_set: None,
                     debug: None,
+                    retain_junit: false,
                     scope: TestScope::Module {
                         name: "   ".to_owned(),
                     },

@@ -45,6 +45,16 @@ fn main() {
         writeln!(calls, "{arguments:?}").expect("record fake platform call");
     }
 
+    if let Some(fixture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_JUNIT") {
+        if let Some(config) = arguments.iter().find_map(|argument| {
+            argument.to_str()?.trim_matches('"').strip_prefix("RunUnitTests=")
+        }) {
+            let run_dir = Path::new(config).parent().expect("YaXUnit run directory");
+            fs::copy(fixture, run_dir.join("report.xml")).expect("write YaXUnit fixture");
+            return;
+        }
+    }
+
     let checking = arguments.iter().any(|arg| arg == "/CheckConfig");
     let restoring = arguments.iter().any(|arg| arg == "/RestoreIB");
     if std::env::var_os("V8_RUNNER_FAKE_PLATFORM_FAIL_WITH_PASSWORD").is_some()

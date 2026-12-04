@@ -932,6 +932,10 @@ pub struct TestYaxunitArgs {
     #[arg(long, global = true, value_name = "URL")]
     pub debug: Option<String>,
 
+    /// Keep the native JUnit XML in its run directory after success
+    #[arg(long, global = true)]
+    pub retain_junit: bool,
+
     #[command(subcommand)]
     pub scope: TestScope,
 }
@@ -1796,6 +1800,7 @@ mod tests {
             "--debug",
             "http://127.0.0.1:12961",
             "rerun",
+            "--retain-junit",
             "--test",
             "Проверка.Ошибка.Сервер",
             "--test",
@@ -1811,6 +1816,7 @@ mod tests {
         };
         assert_eq!(cli.infobase.as_deref(), Some("origin"));
         assert_eq!(args.source_set.as_deref(), Some("Tests"));
+        assert!(args.retain_junit);
         assert_eq!(args.debug.as_deref(), Some("http://127.0.0.1:12961"));
         assert!(matches!(
             args.scope,

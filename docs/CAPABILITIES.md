@@ -1600,6 +1600,11 @@ v8-runner test [--no-push] va --feature login --filter-tag @smoke
   configuration могут отсутствовать. Валидация ИБ, платформы и настроек test engine сохраняется.
 - `--no-push` является CLI-only контрактом; MCP `run_all_tests` сохраняет build-first поведение.
 - `test yaxunit module <NAME>` требует непустое имя модуля.
+- `test yaxunit --retain-junit` оставляет исходный XML и каталог успешного прогона.
+  Ключ работает с `all`, `module`, `procedure` и `rerun`. При таком запуске каталог
+  прогонов должен находиться внутри проекта. После итогового ответа читайте
+  `data.retained_paths.junit_xml`. Когда чтение закончено, можно удалить
+  `data.retained_paths.run_dir`. Без ключа раннер убирает каталог успешного прогона сам.
 - Для запуска из Designer сначала запросите план защиты и подготовки
   `v8-runner --infobase <имя> --json-message push --source-set <набор-тестов> --dry-run`.
   Затем выполните `v8-runner --infobase <имя> --json-message test --full yaxunit

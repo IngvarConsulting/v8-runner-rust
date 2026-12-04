@@ -128,7 +128,7 @@ pub struct ScenarioExecutionRequest {
     /// of the budget is reserved for future runner integrations.
     #[serde(default)]
     pub timeouts: ExecutionTimeouts,
-    /// Contract-level retention policy for future runner/package flows.
+    /// Controls retention of artifacts after the runner completes.
     /// The current test flow still decides retention in use-case code.
     #[serde(default)]
     pub policy: ExecutionPolicy,
