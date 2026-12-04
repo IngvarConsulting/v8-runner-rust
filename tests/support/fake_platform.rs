@@ -284,16 +284,6 @@ fn main() {
         }
         return;
     }
-    if let Some(save) = ibcmd_config_args(&arguments, "save") {
-        let path = save.last().expect("ibcmd save destination");
-        write_artifact(Path::new(path), b"payload");
-        return;
-    }
-    if ibcmd_config_args(&arguments, "import").is_some()
-        || ibcmd_config_args(&arguments, "apply").is_some()
-    {
-        return;
-    }
     let Some(output) = output else {
         eprintln!("fake platform did not receive a supported export target");
         std::process::exit(2);
