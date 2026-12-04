@@ -3072,6 +3072,210 @@
     "text": "Нет сборки ERROR: environment unavailable: the PostgreSQL build was not found, and the runner does not download it: declare tools.postgres.path, the directory of the build or its bin; the free build \"PostgreSQL for 1C\" by Postgres Professional is the current Setup.exe in https://repo.postgrespro.ru/1c/1c-17/win/, under the PostgreSQL License (license.txt in the build); its installer needs administrator rights and may register its own service, which the runner does not use; the runner needs only the bin directory with pg_ctl"
   },
   {
+    "url": "cli-agent.html",
+    "page": "agent",
+    "section": "agent",
+    "text": "agent Команды agent управляют живым агентом Конфигуратора. Агент остаётся запущенным между командами одной рабочей копии. Его можно удержать, отключить от базы, остановить или проверить его состояние. Вывод CLI JSON"
+  },
+  {
+    "url": "cli-agent.html#op-agent-hold",
+    "page": "agent",
+    "section": "agent hold --holder-pid",
+    "text": "agent hold --holder-pid v8-runner agent hold --holder-pid 4242 Ставит держателя на живого агента цели проекта ( --config , --infobase ) и поднимает агента, если его нет. Пока процесс-держатель работает, агент не закрывается по простою. Когда завершается последний процесс-держатель и других держателей нет, агент останавливается сразу. --holder-started-at <RFC3339> называет время старта процесса: раннер сверяет его с точностью до секунды, и номер, который ОС уже отдала другому процессу, не держит агента. Повторный hold того же держателя второй отметки не ставит. Результаты: агент удержан , живой агент выключен , предел живых агентов , раннер в Job , держатель не подходит , сторож не поднялся , агент не управляемый ."
+  },
+  {
+    "url": "cli-agent.html#agent-hold-ttl",
+    "page": "agent",
+    "section": "agent hold --ttl",
+    "text": "agent hold --ttl v8-runner agent hold --ttl 3600 Держатель — срок в секундах. Агент закрывается сразу, если истёк срок последнего держателя. Повторный hold --ttl срок не укорачивает: остаётся поздний из двух. Для длинной серии команд повторяйте его до истечения срока. --holder-pid и --ttl вместе не задаются. Результаты: агент удержан и те же отказы, что у --holder-pid ."
+  },
+  {
+    "url": "cli-agent.html#op-agent-release",
+    "page": "agent",
+    "section": "agent release --holder-pid / --ttl",
+    "text": "agent release --holder-pid / --ttl v8-runner agent release --holder-pid 4242 Снимает отметку держателя: процесса ( --holder-pid , при --holder-started-at — только его отметку) или срока hold --ttl ( --ttl без значения). Затем отключает живого агента от базы, если он не занят командой. После явного снятия последнего держателя агент закрывается через 15 минут простоя. Результаты: отметка снята , снимать нечего ."
+  },
+  {
+    "url": "cli-agent.html#agent-release-disconnect",
+    "page": "agent",
+    "section": "agent release",
+    "text": "agent release v8-runner agent release Без ключей только отключает живого агента от базы; держателей не трогает. Вызывайте перед тем, как открыть базу своим Конфигуратором или отдать её чужой монопольной операции: подключённый агент держит базу как сеанс Конфигуратора. Следующая команда раннера подключит агента снова. Результаты: агент отключён от базы , снимать нечего ."
+  },
+  {
+    "url": "cli-agent.html#op-agent-stop",
+    "page": "agent",
+    "section": "agent stop",
+    "text": "agent stop v8-runner agent stop Снимает живого агента цели проекта и освобождает сеанс лицензии. Нужен проект и его платформа: по ним считается ключ агента. Живого агента нет — успех с пустым stopped и выходом 0, поэтому вызов безопасно делать без проверки. Результаты: агент снят , агент уйдёт после команды , снимать нечего , агент не снят , агент не управляемый ."
+  },
+  {
+    "url": "cli-agent.html#agent-stop-all",
+    "page": "agent",
+    "section": "agent stop --all",
+    "text": "agent stop --all v8-runner agent stop --all Снимает всех живых агентов учётной записи ОС, в том числе других рабочих копий и проектов. Проект и платформа не нужны. На стороже, который не ответил, обход не останавливается: такой агент назван в refused , а ответ остаётся успешным. Результаты: агенты сняты , снимать нечего , часть агентов не снята ."
+  },
+  {
+    "url": "cli-agent.html#op-agent-status",
+    "page": "agent",
+    "section": "agent status",
+    "text": "agent status v8-runner agent status Называет живого агента цели проекта: базу без учётных данных, держателей, подключён ли он к базе, занят ли командой или сколько простаивает. Ничего не поднимает. Нужна платформа проекта: по ней считается ключ агента. Результаты: агент назван , живого агента нет , агент не управляемый ."
+  },
+  {
+    "url": "cli-agent.html#agent-status-all",
+    "page": "agent",
+    "section": "agent status --all",
+    "text": "agent status --all v8-runner agent status --all Все живые агенты учётной записи ОС. Проект и платформа не нужны; this_project у всех false . Результаты: агенты учётной записи , живых агентов нет ."
+  },
+  {
+    "url": "cli-agent.html#live-agent",
+    "page": "agent",
+    "section": "Живой агент",
+    "text": "Живой агент Управляемый агент Конфигуратора по умолчанию живой ( tools.designer_agent.live ). Его процесс и сессию SSH держит сторож — процесс раннера, запущенный из копии исполняемого файла. Следующая команда той же базы, платформы, пользователя, workPath , версии и сборки раннера берёт этого агента и не тратит секунды на подъём. Между командами агент остаётся подключённым к базе: следующая команда не делает connect-ib . Пока он подключён, он держит базу как сеанс Конфигуратора (у файловой базы — 1Cv8.cgr ) и сеанс лицензии. Без держателя агент закрывается после 15 минут простоя; удерживаемый агент не закрывается по простою. Команды раннера, которым база нужна без агента (другой исполнитель, test , launch , infobase restore , пересоздание, остановка кластера или его СУБД), отключают его сами. Чужому Конфигуратору или чужой монопольной операции базу отпускает agent release . Отказы infobase_sessions и infobase_designer_busy называют подключённых живых агентов базы и этот выход. Предел числа живых агентов для учётной записи ОС задаёт tools.designer_agent.live-max (по умолчанию 2). Сверх предела раннер сначала снимает свой простаивающий агент без держателей. live: false выключает живого агента: команда снимает своего агента после работы. Подключённого агента ( tools.designer_agent.attach ) и шлюз автономного сервера раннер живыми не держит."
+  },
+  {
+    "url": "cli-agent.html#agent-one-shot",
+    "page": "agent",
+    "section": "Обычная команда не отказывает из-за живого агента",
+    "text": "Обычная команда не отказывает из-за живого агента Предел, live: false , Job без права выхода, занятый другой командой агент или сторож, который не поднялся, — отказы только для agent hold . Обычная команда в этих случаях работает с разовым агентом и называет это в квитанции provider.endpoint.live : kept: false и reason — live_agent_off , limit , job , busy или keeper_failed . interrupted — команду прервали посреди запроса агенту, removed — сторож снял агента после команды. Фрагмент квитанции: \"endpoint\": { \"mode\": \"managed\", \"address\": \"127.0.0.1:1600\", \"live\": { \"reused\": false, \"holders\": [], \"kept\": false, \"reason\": \"limit\" } }"
+  },
+  {
+    "url": "cli-agent.html#agent-home",
+    "page": "agent",
+    "section": "Где живёт агент",
+    "text": "Где живёт агент Всё живого агента лежит в рабочей копии, в workPath/agent/live : workPath/agent/live/<ключ16>/ — дом агента: запись сторожа, AgentBaseDir , текущий каталог агента и ключ хоста. <ключ16> — первые 16 знаков ключа key из ответа. workPath/agent/live/<ключ16>.log — вывод сторожа. Он лежит вне дома и переживает уборку: его называет отказ сторож не поднялся . workPath/agent/live/bin/ — копия раннера, из которой запущен сторож. Соль ключа живого агента лежит в localPath/agent . Сторож, уходя, убирает дом агента; если дом убрали при живом стороже, сторож уходит сам, а следующая команда поднимает нового агента."
+  },
+  {
+    "url": "cli-agent.html#agent-cleanup",
+    "page": "agent",
+    "section": "Уборка рабочей копии",
+    "text": "Уборка рабочей копии Сторож держит workPath/agent/live своим текущим каталогом. На Windows рабочую копию, пока агент жив, не удалить. Уборка рабочей копии — git worktree remove , git clean , удаление каталога — на любой ОС начинается с agent stop : v8-runner agent stop git worktree remove ../feature-x Ненулевой выход agent stop не глушите: либо агент был и не снят ( агент не снят ), либо раннер не смог найти агента проекта. В обоих случаях каталог может остаться занятым."
+  },
+  {
+    "url": "cli-agent.html#agent-execution",
+    "page": "agent",
+    "section": "Исполнение",
+    "text": "Исполнение agent hold и agent release работают под замком workPath . agent stop и agent status замок workPath не берут; с --all они не читают проект. Ни один отказ hold платформу не запускает. На пределе live-max hold ждёт агентов, которые освободятся сами: выполняют команду без держателей, свежих или закрывающихся. Ожидание называет их команду и рабочую копию, верхнего срока у него нет, Ctrl-C его прерывает. Отказ agent_limit приходит, только когда все агенты на пределе удерживаются или не отвечают. agent stop бросает некритическую команду агента, а критическую доводит до исхода. Если не дождался её, агент назван в stopped с closing: true и уйдёт после команды. agent status и agent release без живого агента ничего не создают и не поднимают."
+  },
+  {
+    "url": "cli-agent.html#response-classes",
+    "page": "agent",
+    "section": "Успешные результаты",
+    "text": "Успешные результаты Примеры ответов; ключи, номера процессов, пути и длительность зависят от запуска."
+  },
+  {
+    "url": "cli-agent.html#agent-hold-started",
+    "page": "agent",
+    "section": "Агент удержан",
+    "text": "Агент удержан Для agent hold --holder-pid и agent hold --ttl . reused: false — hold поднял агента сам, true — взял уже живого. holders — все держатели после вызова, этот среди них. Первый пример — держатель-процесс, второй — срок. started and holding the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 (keeper pid 5120), holders: process 4242 holding the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 (keeper pid 5120), holders: until 2026-11-16T10:30:00Z"
+  },
+  {
+    "url": "cli-agent.html#agent-release-done",
+    "page": "agent",
+    "section": "Отметка снята",
+    "text": "Отметка снята Для agent release --holder-pid / --ttl . released: true — отметка была и снята; holders — держатели, которые остались. disconnected: true — агент отключён от базы; false — он не был подключён или занят командой. released; holders left: none"
+  },
+  {
+    "url": "cli-agent.html#agent-release-disconnected",
+    "page": "agent",
+    "section": "Агент отключён от базы",
+    "text": "Агент отключён от базы Для agent release без ключей. Держатели остались ( released: false ), а агент отпустил базу: disconnected: true . Текст CLI называет только отметки, поэтому факт отключения читайте в JSON. nothing to release"
+  },
+  {
+    "url": "cli-agent.html#agent-release-nothing",
+    "page": "agent",
+    "section": "Снимать нечего",
+    "text": "Снимать нечего Для agent release --holder-pid / --ttl и agent release : живого агента нет. Успех с key: null , released: false и disconnected: false . nothing to release"
+  },
+  {
+    "url": "cli-agent.html#agent-stop-done",
+    "page": "agent",
+    "section": "Агент снят",
+    "text": "Агент снят Для agent stop и agent stop --all . stopped называет снятых агентов в том состоянии, в каком их застал вызов. Сеанс лицензии и база освобождены, дом агента сторож убирает, уходя. stopped the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5"
+  },
+  {
+    "url": "cli-agent.html#agent-stop-closing",
+    "page": "agent",
+    "section": "Агент уйдёт после команды",
+    "text": "Агент уйдёт после команды Для agent stop : агент выполнял критическую команду, и stop не дождался её конца. Агент назван в stopped с closing: true : сторож снимет его, как только команда кончится. Перед удалением рабочей копии повторите agent stop или проверьте agent status . the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 stops after its command"
+  },
+  {
+    "url": "cli-agent.html#agent-stop-nothing",
+    "page": "agent",
+    "section": "Снимать нечего",
+    "text": "Снимать нечего Для agent stop и agent stop --all : живого агента нет. Успех с пустыми stopped и refused , выход 0. nothing to stop"
+  },
+  {
+    "url": "cli-agent.html#agent-stop-refused",
+    "page": "agent",
+    "section": "Часть агентов не снята",
+    "text": "Часть агентов не снята Для agent stop --all : сторож одного из агентов отказал или не ответил. Обход дошёл до конца, ответ успешный и выход 0, а агент назван в refused с причиной. Проверяйте refused , а не только выход. stopped the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 the live agent 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c was not stopped: the live agent keeper failed: the keeper refused an unconditional stop"
+  },
+  {
+    "url": "cli-agent.html#agent-status-project",
+    "page": "agent",
+    "section": "Агент назван",
+    "text": "Агент назван Для agent status . attached — подключён ли агент к базе, connected — идёт ли сессия команды, busy — команда агента, idle_ms — простой, closing — сторож уже решил его снять. infobase — база в каноническом виде: file:… или server:… ; строка подключения иной формы — только отпечатком connection:<sha256> . 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 (this project) on server:srv\\demo: idle 412 s, connected to the infobase, holders: process 4242"
+  },
+  {
+    "url": "cli-agent.html#agent-status-none",
+    "page": "agent",
+    "section": "Живого агента нет",
+    "text": "Живого агента нет Для agent status и agent status --all : пустой список agents . no live agents"
+  },
+  {
+    "url": "cli-agent.html#agent-status-all-list",
+    "page": "agent",
+    "section": "Агенты учётной записи",
+    "text": "Агенты учётной записи Для agent status --all : все живые агенты учётной записи ОС, в том числе других рабочих копий. 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\\demo: idle 412 s, connected to the infobase, holders: none 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\\erp: busy with 'pull', holders: until 2026-11-16T10:30:00Z"
+  },
+  {
+    "url": "cli-agent.html#agent-errors",
+    "page": "agent",
+    "section": "Ошибки и отказы",
+    "text": "Ошибки и отказы"
+  },
+  {
+    "url": "cli-agent.html#agent-hold-off",
+    "page": "agent",
+    "section": "Живой агент выключен",
+    "text": "Живой агент выключен Для agent hold --holder-pid и agent hold --ttl при tools.designer_agent.live: false . Код live_agent_off , выход 2. Платформа не запускается. Уберите ключ, чтобы держать агента. ERROR: live agent off: tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one"
+  },
+  {
+    "url": "cli-agent.html#agent-hold-limit",
+    "page": "agent",
+    "section": "Предел живых агентов",
+    "text": "Предел живых агентов Для agent hold --holder-pid и agent hold --ttl : живых агентов уже live-max , и все они удерживаются или не отвечают. Сообщение называет агентов, их базы, рабочие копии, держателей и сроки. Код agent_limit , выход 2. Отпустите агента ( agent release в его проекте), снимите его ( agent stop ) или поднимите live-max . ERROR: live agent limit: the OS account already keeps 2 live agents (tools.designer_agent.live-max), and every one of them is held or not answering: 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\\demo (working copy C:\\work\\demo\\.build\\v8-runner) held by until 2026-11-16T10:30:00Z; 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\\erp (working copy C:\\work\\erp\\.build\\v8-runner) held by process 7310; release one of them, stop it with `agent stop`, or raise live-max"
+  },
+  {
+    "url": "cli-agent.html#agent-hold-job",
+    "page": "agent",
+    "section": "Раннер в Job",
+    "text": "Раннер в Job Для agent hold --holder-pid и agent hold --ttl : раннер запущен в Job, который завершает свои процессы при закрытии и не даёт из него выйти; живой агент умер бы вместе с ним. Код live_agent_job , выход 2. Запускайте hold вне такого Job. ERROR: live agent impossible in this job: the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing"
+  },
+  {
+    "url": "cli-agent.html#agent-hold-holder",
+    "page": "agent",
+    "section": "Держатель не подходит",
+    "text": "Держатель не подходит Для agent hold --holder-pid : процесс не запущен, работает под другой учётной записью ОС или стартовал не в --holder-started-at — номер уже у другого процесса. Код invalid_argument , выход 2. Назовите свой работающий процесс. ERROR: validation error: process 4242 is not running: it cannot hold the live agent"
+  },
+  {
+    "url": "cli-agent.html#agent-hold-keeper",
+    "page": "agent",
+    "section": "Сторож не поднялся",
+    "text": "Сторож не поднялся Для agent hold --holder-pid и agent hold --ttl : сторож вышел, не ответив, или не ответил вовремя. Сообщение называет его вывод workPath/agent/live/<ключ16>.log . Код environment_unavailable с layer: agent_start , выход 2. Прочитайте вывод сторожа. ERROR: environment unavailable: the keeper of the live agent exited before answering; see C:\\work\\demo\\.build\\v8-runner\\agent\\live\\3f9a1c0e7b2d4a65.log"
+  },
+  {
+    "url": "cli-agent.html#agent-not-managed",
+    "page": "agent",
+    "section": "Агент не управляемый",
+    "text": "Агент не управляемый Для agent hold , agent release , agent stop и agent status в проекте, где агента раннер не поднимает: tools.designer_agent.attach или автономный сервер со своим шлюзом. Живого агента у такого проекта не бывает. Код capability_unavailable , выход 2. ERROR: capability unavailable: tools.designer_agent.attach names an agent the runner did not start: the runner keeps no live agent for it"
+  },
+  {
+    "url": "cli-agent.html#agent-stop-failed",
+    "page": "agent",
+    "section": "Агент не снят",
+    "text": "Агент не снят Для agent stop : живой агент есть, а его сторож отказал или не ответил. Код environment_unavailable , выход 2. Агент, его сеанс лицензии и занятый каталог остаются. Не продолжайте уборку рабочей копии: посмотрите agent status и повторите agent stop . ERROR: environment unavailable: the live agent 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 was not stopped: the live agent keeper failed: the keeper refused an unconditional stop Неизвестный ключ, --holder-pid вместе с --ttl , hold без держателя или --ttl 0 отклоняются парсером с диагностикой и Usage, выход CLI 2; JSON-конверт при этом не обещается. У agent нет варианта --dry-run . Причины отказов и уровни ошибок — в словаре ответов ."
+  },
+  {
     "url": "cli-debug-server.html",
     "page": "debug-server",
     "section": "debug-server",
