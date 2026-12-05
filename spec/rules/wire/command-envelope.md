@@ -4,6 +4,7 @@ version: 12
 artifact: docs/schemas/command-envelope.schema.json
 check:
   - tests/contract_envelope.rs::a_successful_command_answers_in_the_pinned_envelope_form
+  - src/cli/external_pull.rs::generated_publication_schema_is_current
   - src/command_envelope.rs::every_error_kind_and_code_is_named_by_the_schema_and_by_a_table
   - src/command_envelope.rs::every_warning_code_is_named_by_the_schema_and_by_a_producer
   - tests/cli_infobase_owner.rs::a_preview_on_a_base_of_another_copy_gives_the_warning_code_and_writes_nothing
@@ -64,6 +65,9 @@ check:
 Схема порождается из типов: `UPDATE_ENVELOPE_SCHEMA=1 cargo test
 generated_envelope_schema_is_current`. Руками её не правят — иначе закрытый набор
 держится на внимательности.
+
+Конверт входит и в терминальный кадр внешней публикации. После изменения его типов
+перегенерируйте также `UPDATE_PUBLICATION_SCHEMA=1 cargo test generated_publication_schema_is_current`.
 
 **Отказы обмена с базой.** Род и код `untracked_base` — `push` в базу, о которой у рабочей копии нет
 памяти; `non_fast_forward` — `push` в базу, ушедшую вперёд записанного поколения, и только у
