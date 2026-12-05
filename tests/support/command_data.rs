@@ -16,6 +16,27 @@ pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Сверяет весь конверт ответа с опубликованной схемой.
+pub fn assert_matches_envelope(payload: &Value, context: &str) {
+    static CONTRACT: OnceLock<jsonschema::Validator> = OnceLock::new();
+    let validator = CONTRACT.get_or_init(|| {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../docs/schemas/command-envelope.schema.json"
+        ))
+        .expect("envelope schema is valid json");
+        jsonschema::validator_for(&schema).expect("envelope schema compiles")
+    });
+    let errors: Vec<String> = validator
+        .iter_errors(payload)
+        .map(|error| format!("{} at {}", error, error.instance_path))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{context} does not match the pinned envelope form:\n{}",
+        errors.join("\n")
+    );
+}
+
 pub fn form_index() -> Value {
     let path = repo_root().join("docs/schemas/command-data/index.json");
     let text = fs::read_to_string(&path).expect("index artefact is present");

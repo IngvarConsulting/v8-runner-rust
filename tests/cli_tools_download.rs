@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use support::command_data::assert_data_matches_its_command_form;
+use support::command_data::{assert_data_matches_its_command_form, assert_matches_envelope};
 use support::{temp_workspace, v8_runner_command};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
@@ -1117,10 +1117,7 @@ fn assert_pinned_download_failure(output: &std::process::Output, reason: Option<
     assert_eq!(envelope["error"]["code"], "runtime_failure");
     let actual = envelope["error"].get("download_reason");
     assert_eq!(actual, reason.map(Value::from).as_ref());
-    let schema: Value =
-        serde_json::from_str(include_str!("../docs/schemas/command-envelope.schema.json"))
-            .expect("command envelope schema");
-    assert!(jsonschema::is_valid(&schema, &envelope), "{envelope}");
+    assert_matches_envelope(&envelope, "pinned download failure");
 }
 
 #[test]

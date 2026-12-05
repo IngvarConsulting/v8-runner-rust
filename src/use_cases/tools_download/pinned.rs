@@ -290,12 +290,8 @@ fn classify_download_error(error: DownloadError, stage: DownloadStage) -> AppErr
         | DownloadError::Status { .. }
         | DownloadError::Read { .. }
         | DownloadError::TimedOut { .. } => DownloadReason::DownloadUnavailable,
-        DownloadError::Cancelled
-        | DownloadError::ResponseTooLarge { .. }
-        | DownloadError::InvalidUtf8(_)
-        | DownloadError::InsecureScheme { .. }
-        | DownloadError::UnusableUrl { .. }
-        | DownloadError::Runtime(_) => return error.into(),
+        // The existing conversion owns all other outcomes, including interruption.
+        other => return other.into(),
     };
     download_failure(reason, error.to_string())
 }
