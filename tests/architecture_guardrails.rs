@@ -3822,7 +3822,8 @@ fn change_detection_has_no_background_watcher() {
     const BACKGROUND_WORK: &[&str] = &["spawn", "thread::"];
     const SCOPED_WORK: &[&str] = &[
         "std::thread::scope(",
-        "scope.spawn(",
+        "std::thread::Scope<",
+        "std::thread::Builder::new().spawn_scoped(",
         "std::thread::available_parallelism(",
         "std::thread::panicking(",
     ];

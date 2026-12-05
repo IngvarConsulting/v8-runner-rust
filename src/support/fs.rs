@@ -27,6 +27,7 @@ thread_local! {
     /// Runs after moving the old directory and before publishing the stage.
     pub(crate) static AFTER_DIR_BACKUP_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static FAIL_NEXT_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_LOCK_WRITE_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         std::cell::RefCell::new(None);
     /// Runs between opening the system lock file and locking it.
@@ -781,6 +782,11 @@ pub fn parent_dir(path: &Path) -> Option<&Path> {
 }
 
 pub fn best_effort_fsync_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_DIR_SYNC.with(|fail| fail.replace(false)) {
+        return Err(std::io::Error::other("injected directory sync failure"));
+    }
+
     #[cfg(unix)]
     {
         // Родитель голого относительного пути (`Deploy`) — пустой путь, то есть текущий
@@ -1428,9 +1434,18 @@ pub fn swap_dir_with_recheck<E>(
 
     if !target_dir.exists() {
         rename_directory_checked(staging_dir, target_dir, forward_deadline, None)?;
-        let fsync_result = best_effort_fsync_dir(parent);
+        if let Err(error) = best_effort_fsync_dir(parent) {
+            let rollback_deadline = Instant::now() + wait;
+            let rollback_result = rename_directory(target_dir, staging_dir, rollback_deadline)
+                .and_then(|()| best_effort_fsync_dir(parent));
+            return Err(with_rollback_context(
+                error,
+                rollback_result.err(),
+                "failed to fsync parent after creating target directory",
+            )
+            .into());
+        }
         let _ = remove_path_if_exists(&stage_metadata_path);
-        fsync_result?;
         return Ok(SwappedDir {
             backup: None,
             cleanup_warning: None,
@@ -2737,6 +2752,34 @@ mod tests {
             "old module"
         );
         assert!(!dir.path().join(".backup-run").exists());
+    }
+
+    #[test]
+    fn a_failed_first_directory_sync_restores_the_stage() {
+        let dir = tempdir().expect("tempdir");
+        let stage = dir.path().join(".stage-run");
+        let target = dir.path().join("target");
+        fs::create_dir(&stage).expect("stage");
+        fs::write(stage.join("payload.txt"), "new contents").expect("staged payload");
+        let marker = super::metadata_sidecar_path(&stage);
+        fs::write(&marker, "staging metadata").expect("stage marker");
+
+        super::FAIL_NEXT_DIR_SYNC.with(|fail| fail.set(true));
+        let error = super::swap_dir_atomically(&stage, &target, "run", "identity", ".backup")
+            .expect_err("injected directory sync failure");
+
+        assert!(error
+            .to_string()
+            .contains("injected directory sync failure"));
+        assert!(!target.exists(), "the first publish was rolled back");
+        assert_eq!(
+            fs::read_to_string(stage.join("payload.txt")).expect("restored staged payload"),
+            "new contents"
+        );
+        assert_eq!(
+            fs::read_to_string(marker).expect("preserved staging metadata"),
+            "staging metadata"
+        );
     }
 
     /// Подмена оставляет прежнее дерево помеченным `superseded` рядом с целью, а фоновое

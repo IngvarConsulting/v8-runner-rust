@@ -479,16 +479,31 @@ pub(super) fn run_tests(
         }
     };
 
-    if matches!(prepared_run, PreparedRun::Vanessa { .. }) {
-        resolve_vanessa_junit_path(&mut artifacts);
+    let report_path = if matches!(prepared_run, PreparedRun::Vanessa { .. }) {
         if let Err(warning) = materialize_vanessa_runner_log(&artifacts) {
             warnings.push(warning);
         }
-    }
+        resolve_vanessa_junit_path(&mut artifacts)
+    } else {
+        Ok(())
+    };
 
-    debug!(path = %artifacts.junit_xml.display(), "parsing JUnit report");
+    let parse_target = if report_path.is_ok() {
+        &artifacts.junit_xml
+    } else {
+        &artifacts.run_dir
+    };
+    debug!(path = %parse_target.display(), "parsing JUnit report");
     let parse_junit_started = Instant::now();
-    let mut junit_parse = parse_junit_report(&artifacts);
+    let mut junit_parse = match report_path {
+        Ok(()) => parse_junit_report(&artifacts),
+        Err(error) => {
+            crate::parsers::NormalizedParse::default().with_errors(vec![test_execution_error(
+                TestErrorKind::JunitMalformed,
+                error.to_string(),
+            )])
+        }
+    };
     if !yaxunit
         && junit_parse.payload.as_ref().is_some_and(|report| {
             report.summary.total == 0 && report.suites.iter().all(|suite| suite.problems.is_empty())
@@ -509,7 +524,7 @@ pub(super) fn run_tests(
                     parse_junit_started.elapsed().as_millis() as u64,
                     format!("parsed {} test cases", report.summary.total),
                 )
-                .with_target(artifacts.junit_xml.display().to_string()),
+                .with_target(parse_target.display().to_string()),
             );
             report
         }
@@ -534,7 +549,7 @@ pub(super) fn run_tests(
                     parse_junit_started.elapsed().as_millis() as u64,
                     message.clone(),
                 )
-                .with_target(artifacts.junit_xml.display().to_string())
+                .with_target(parse_target.display().to_string())
                 .with_errors(vec![error.clone()]),
             );
             let retained_paths = Some(retain_run_artifacts(&artifacts));

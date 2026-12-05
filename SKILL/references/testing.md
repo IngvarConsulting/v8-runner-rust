@@ -66,6 +66,7 @@ When driving tests through the MCP `run_all_tests` tool, pass `runner: "vanessa"
 When setting `tests.va.profiles.<name>.filter_tags` or `ignore_tags`, or passing `--filter-tag` / `--ignore-tag`, a leading `@` is accepted for user convenience but the generated `СписокТеговОтбор` and `СписокТеговИсключение` in runtime `VAParams` must be written without that leading `@`.
 
 `test va` overwrites both `КаталогВыгрузкиJUnit` and `ОтчетJUnit.КаталогВыгрузкиJUnit` in runtime `VAParams` with the run's `junit` directory; look for the JUnit report in the run artifacts, not in the template's directory.
+If the run has no `report.xml`, keep a single XML report under `junit`. Multiple candidates produce `junit_malformed` and the run artifacts are retained.
 
 ## VA Debugging And Scenario Authoring
 

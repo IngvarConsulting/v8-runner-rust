@@ -294,34 +294,45 @@ fn parse_runner_log(
     }
 }
 
-fn resolve_vanessa_junit_path(artifacts: &mut RunArtifacts) {
-    if artifacts.junit_xml.exists() {
-        return;
+fn resolve_vanessa_junit_path(artifacts: &mut RunArtifacts) -> std::io::Result<()> {
+    if artifacts.junit_xml.try_exists()? {
+        return Ok(());
     }
-    if let Some(path) = discover_junit_report(&artifacts.junit_dir) {
+
+    let mut report = None;
+    for entry in walkdir::WalkDir::new(&artifacts.junit_dir).follow_links(true) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error)
+                if error.depth() == 0
+                    && error
+                        .io_error()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let is_xml = entry
+            .path()
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"));
+        if !entry.file_type().is_file() || !is_xml {
+            continue;
+        }
+        if report.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "multiple JUnit XML reports were produced by Vanessa Automation",
+            ));
+        }
+        report = Some(entry.into_path());
+    }
+    if let Some(path) = report {
         artifacts.junit_xml = path;
     }
-}
-
-fn discover_junit_report(root: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(root).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file()
-            && path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
-        {
-            return Some(path);
-        }
-        if path.is_dir() {
-            if let Some(found) = discover_junit_report(&path) {
-                return Some(found);
-            }
-        }
-    }
-    None
+    Ok(())
 }
 
 fn parse_junit_report(artifacts: &RunArtifacts) -> crate::parsers::NormalizedParse<TestReport> {
@@ -573,8 +584,8 @@ fn set_file_permissions(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::{
         build_yaxunit_config, compact_report, create_run_artifacts, materialize_vanessa_runner_log,
-        parse_junit_report, retain_run_artifacts, run_tests, sanitize_text, sanitize_text_full,
-        truncate_stack_trace, RunArtifacts,
+        parse_junit_report, resolve_vanessa_junit_path, retain_run_artifacts, run_tests,
+        sanitize_text, sanitize_text_full, truncate_stack_trace, RunArtifacts,
     };
     use crate::config::model::{
         AppConfig, PlatformToolConfig, SourceFormat, SourceSetConfig, SourceSetPurpose,
@@ -864,6 +875,60 @@ mod tests {
 
         let warning = materialize_vanessa_runner_log(&artifacts).expect_err("warning");
         assert!(warning.contains("failed to materialize Vanessa runner log"));
+    }
+
+    #[test]
+    fn vanessa_refuses_an_ambiguous_junit_fallback() {
+        let dir = tempdir().expect("tempdir");
+        let mut artifacts = create_artifacts(dir.path());
+        let nested = artifacts.junit_dir.join("nested");
+        std::fs::create_dir_all(&nested).expect("JUnit directory");
+        std::fs::write(
+            artifacts.junit_dir.join("passed.xml"),
+            r#"<testsuite name="passed"><testcase name="pass"/></testsuite>"#,
+        )
+        .expect("passing report");
+        std::fs::write(
+            nested.join("failed.XML"),
+            r#"<testsuite name="failed"><testcase name="fail"><failure/></testcase></testsuite>"#,
+        )
+        .expect("failing report");
+
+        let expected_path = artifacts.junit_xml.clone();
+        let error = resolve_vanessa_junit_path(&mut artifacts).expect_err("ambiguous report");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(artifacts.junit_xml, expected_path);
+
+        #[cfg(unix)]
+        {
+            let nested_report = nested.join("failed.XML");
+            let original = artifacts.run_dir.join("failed-original.xml");
+            std::fs::rename(&nested_report, &original).expect("move the failing report");
+            std::os::unix::fs::symlink(original, nested_report).expect("link the failing report");
+            assert_eq!(
+                resolve_vanessa_junit_path(&mut artifacts)
+                    .expect_err("a linked report also makes the selection ambiguous")
+                    .kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+
+        let retained = retain_run_artifacts(&artifacts);
+        let retained_paths = crate::domain::test::RetainedPaths::from_artifact_set(&retained)
+            .expect("retained paths");
+        assert!(retained_paths.run_dir.join("junit/passed.xml").is_file());
+        assert!(retained_paths
+            .run_dir
+            .join("junit/nested/failed.XML")
+            .is_file());
+
+        std::fs::write(
+            &expected_path,
+            r#"<testsuite name="canonical"><testcase name="pass"/></testsuite>"#,
+        )
+        .expect("canonical report");
+        resolve_vanessa_junit_path(&mut artifacts).expect("prefer canonical report");
+        assert_eq!(artifacts.junit_xml, expected_path);
     }
 
     #[test]
