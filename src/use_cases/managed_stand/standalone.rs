@@ -1484,6 +1484,8 @@ mod tests {
         debugger_exits: Cell<bool>,
         /// `dbgs` не кончается вместе с `ibsrv`.
         debugger_outlives: Cell<bool>,
+        /// Не даёт записать PID после запуска и освобождает запись после первого hard stop.
+        blocked_debugger_record: RefCell<Option<PathBuf>>,
         /// `dbgs` работает, но по `rdbg` не отвечает.
         debugger_silent: Cell<bool>,
         /// Отмена команды, наступающая, как только поднят `dbgs`.
@@ -1560,6 +1562,11 @@ mod tests {
                     .and_then(|port| port.parse().ok())
                     .expect("the debug port");
                 self.listeners.borrow_mut().insert(port, DBGS_PID);
+                if let Some(record) = self.blocked_debugger_record.borrow().as_ref() {
+                    std::fs::rename(record, record.with_extension("saved"))
+                        .expect("preserve the initial debugger record");
+                    std::fs::create_dir(record).expect("block the debugger record");
+                }
                 return Ok(DBGS_PID);
             }
             self.spawned.set(self.spawned.get() + 1);
@@ -1617,6 +1624,9 @@ mod tests {
             _context: &ExecutionContext,
         ) {
             self.soft_stops.borrow_mut().insert(pid);
+            if pid == DBGS_PID && self.blocked_debugger_record.borrow().is_some() {
+                return;
+            }
             if pid == PID && self.lose_identity_on_stop.get() {
                 self.identity_hidden.set(true);
             }
@@ -1635,6 +1645,14 @@ mod tests {
             _context: &ExecutionContext,
         ) {
             self.hard_stops.borrow_mut().insert(pid);
+            if pid == DBGS_PID {
+                if let Some(record) = self.blocked_debugger_record.take() {
+                    std::fs::remove_dir(&record).expect("unblock the debugger record");
+                    std::fs::rename(record.with_extension("saved"), record)
+                        .expect("restore the initial debugger record");
+                    return;
+                }
+            }
             if pid == PID && self.immortal.get() {
                 return;
             }
@@ -1877,6 +1895,28 @@ mod tests {
         assert!(host.facts(PID).is_none());
         assert!(host.facts(DBGS_PID).is_none());
         assert!(read_json::<StandalonePins>(&setup.paths().pins()).is_none());
+    }
+
+    #[test]
+    fn a_debugger_is_stopped_after_its_pid_record_initially_failed() {
+        let setup = setup();
+        let host = Host::default();
+        host.debugger_outlives.set(true);
+        let paths = debugger_paths(&setup);
+        host.blocked_debugger_record.replace(Some(paths.record()));
+
+        let error = setup
+            .command(debug_start(DebugChoice::On), &host)
+            .expect_err("starting with a failed debugger record must fail");
+
+        assert!(error.to_string().contains("did not stop"), "{error}");
+        assert!(host.hard_stops.borrow().contains(&DBGS_PID));
+        assert!(host.facts(PID).is_none(), "standalone rollback stops ibsrv");
+        assert!(
+            host.facts(DBGS_PID).is_none(),
+            "standalone rollback identifies and stops the surviving dbgs"
+        );
+        assert!(!paths.record().exists());
     }
 
     /// Чужой процесс на порту отладки при включённой отладке переносит блок целиком; без

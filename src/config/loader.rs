@@ -407,12 +407,17 @@ fn load_config_with_mode(
     build_config(
         &path,
         root,
-        || {
-            if local_path.exists() {
-                Ok(Some(read_yaml_file(&local_path)?))
-            } else {
+        || match read_yaml_file(&local_path) {
+            Ok(overlay) => Ok(Some(overlay)),
+            Err(ConfigLoadError::ReadError(error))
+                if error.kind() == std::io::ErrorKind::NotFound =>
+            {
                 Ok(None)
             }
+            Err(ConfigLoadError::ReadError(error)) => Err(ConfigLoadError::ReadError(
+                std::io::Error::new(error.kind(), format!("{}: {error}", local_path.display())),
+            )),
+            Err(error) => Err(error),
         },
         workdir_override,
         selector,
@@ -2235,6 +2240,44 @@ mod tests {
             vec!["/LOCAL".to_owned()]
         );
         assert_eq!(config.mcp.http.path, "/local-mcp");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_config_reports_local_overlay_lookup_errors() {
+        let dir = tempdir().expect("tempdir");
+        let config_path = write_minimal_project_config(
+            dir.path(),
+            "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+        );
+        std::os::unix::fs::symlink(
+            LOCAL_CONFIG_FILE_NAME,
+            dir.path().join(LOCAL_CONFIG_FILE_NAME),
+        )
+        .expect("create self-referential local overlay");
+
+        let result = load_config(config_path.to_str(), None, &InfobaseSelector::Default);
+        assert!(matches!(result, Err(ConfigLoadError::ReadError(_))));
+    }
+
+    #[test]
+    fn load_config_names_an_unreadable_local_overlay() {
+        let dir = tempdir().expect("tempdir");
+        let config_path = write_minimal_project_config(
+            dir.path(),
+            "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+        );
+        std::fs::create_dir(dir.path().join(LOCAL_CONFIG_FILE_NAME)).expect("create directory");
+
+        let Err(error @ ConfigLoadError::ReadError(_)) =
+            load_config(config_path.to_str(), None, &InfobaseSelector::Default)
+        else {
+            panic!("reading a directory as the local overlay must fail");
+        };
+        assert!(
+            error.to_string().contains(LOCAL_CONFIG_FILE_NAME),
+            "{error}"
+        );
     }
 
     #[test]

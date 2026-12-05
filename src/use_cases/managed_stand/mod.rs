@@ -534,9 +534,9 @@ enum DebuggerJournal<'a> {
     Forget,
 }
 
-/// Единственный запуск своего `dbgs` с записью — для сеанса `debug-server` и для автономного
-/// сервера: запись `starting` до запуска, pid и время старта сразу после. Не запустился или
-/// запись не легла — процесс гасится, запись снимается. Готовность проверяет вызывающий.
+/// Запускает свой `dbgs` для автономного сервера. Если первая запись PID не удалась и
+/// остановка не подтверждена, сохраняет данные процесса для последующей проверки владельца.
+/// Готовность проверяет вызывающий.
 fn spawn_debugger(
     host: &dyn ServiceHost,
     runner: &dyn ProcessRunner,
@@ -544,13 +544,20 @@ fn spawn_debugger(
     launch: DebuggerLaunch<'_>,
 ) -> DebuggerSpawn {
     let paths = launch.paths;
-    spawn_recorded_debugger(host, runner, context, launch, |record| {
-        match record {
-            DebuggerJournal::Save(record) => return write_record(paths, record),
-            DebuggerJournal::Recover(_) => {}
-            DebuggerJournal::Forget => forget_record(paths),
+    spawn_recorded_debugger(host, runner, context, launch, |entry| match entry {
+        DebuggerJournal::Save(record) => write_record(paths, record),
+        DebuggerJournal::Recover(record) => {
+            // Попытка запуска закончилась. Её вызывающий может опознать процесс при откате.
+            let recovery = ServiceRecord {
+                starter: None,
+                ..record.clone()
+            };
+            write_record(paths, &recovery)
         }
-        Ok(())
+        DebuggerJournal::Forget => {
+            forget_record(paths);
+            Ok(())
+        }
     })
 }
 

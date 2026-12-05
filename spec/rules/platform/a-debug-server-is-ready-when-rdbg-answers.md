@@ -8,6 +8,7 @@ check:
   - src/use_cases/managed_stand/debug_server.rs::prepare_cancellation_stops_only_the_unpublished_owned_attempt
   - src/use_cases/managed_stand/cluster.rs::external_prepare_borrows_only_the_exact_live_managed_cluster_registration
   - src/use_cases/managed_stand/standalone.rs::a_debug_server_that_does_not_start_stops_the_server
+  - src/use_cases/managed_stand/standalone.rs::a_debugger_is_stopped_after_its_pid_record_initially_failed
   - src/use_cases/managed_stand/standalone.rs::a_silent_debug_server_is_stopped_with_the_server
 ---
 

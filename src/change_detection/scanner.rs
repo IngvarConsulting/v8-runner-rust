@@ -14,6 +14,12 @@ use crate::change_detection::partial_load::CONFIGURATION_XML;
 use crate::domain::source_set::SourceSetContext;
 use crate::support::path::filesystem_object_identity;
 
+#[cfg(test)]
+thread_local! {
+    static WORKER_START_LIMIT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
 #[derive(Debug, Error)]
 pub enum ScanError {
     #[error("source scan interrupted")]
@@ -460,6 +466,7 @@ impl TreeWalk<'_> {
         let found: Mutex<DirListing> = Mutex::new(DirListing::default());
         let failure: Mutex<Option<ScanError>> = Mutex::new(None);
         let mut cancelled = false;
+        let mut started = false;
 
         std::thread::scope(|scope| {
             let (done, finished) = mpsc::channel::<()>();
@@ -467,7 +474,7 @@ impl TreeWalk<'_> {
                 let done = done.clone();
                 let (queue, ready, stop, found, failure) =
                     (&queue, &ready, &stop, &found, &failure);
-                scope.spawn(move || {
+                let worker = move || {
                     let _guard = StopOnPanic(stop);
                     let mut own = DirListing::default();
                     loop {
@@ -523,7 +530,11 @@ impl TreeWalk<'_> {
                     all.files.append(&mut own.files);
                     all.has_links |= own.has_links;
                     drop(done);
-                });
+                };
+                if !start_worker(scope, worker) {
+                    break;
+                }
+                started = true;
             }
             drop(done);
             // Every sender is dropped when its worker ends; the loop ends with the last of them.
@@ -538,6 +549,10 @@ impl TreeWalk<'_> {
             }
         });
 
+        if !started {
+            let remaining = queue.into_inner().unwrap_or_else(|e| e.into_inner()).dirs;
+            return self.read_below(remaining, 1, interrupted);
+        }
         if cancelled {
             return Err(ScanError::Interrupted);
         }
@@ -634,6 +649,31 @@ fn hash_workers() -> usize {
         .min(MAX_HASH_WORKERS)
 }
 
+/// Extra workers are optional. Once a start is refused, the caller lets the
+/// active workers finish the queue or runs it sequentially if none started.
+fn start_worker<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    worker: impl FnOnce() + Send + 'scope,
+) -> bool {
+    #[cfg(test)]
+    if WORKER_START_LIMIT.with(|limit| match limit.get() {
+        Some(0) => {
+            limit.set(None);
+            true
+        }
+        Some(remaining) => {
+            limit.set(Some(remaining - 1));
+            false
+        }
+        None => false,
+    }) {
+        return false;
+    }
+    std::thread::Builder::new()
+        .spawn_scoped(scope, worker)
+        .is_ok()
+}
+
 /// Stops every worker when one of them panics, so the others do not read the rest of the set
 /// before the panic reaches the caller.
 struct StopOnPanic<'a>(&'a AtomicBool);
@@ -677,6 +717,7 @@ where
     let digests: Vec<OnceLock<T>> = candidates.iter().map(|_| OnceLock::new()).collect();
     let failure: Mutex<Option<(usize, ScanError)>> = Mutex::new(None);
     let mut cancelled = false;
+    let mut started = false;
 
     std::thread::scope(|scope| {
         let (done, finished) = mpsc::channel::<()>();
@@ -684,7 +725,7 @@ where
             let done = done.clone();
             let (next, cancel, first_failure, digests, failure) =
                 (&next, &cancel, &first_failure, &digests, &failure);
-            scope.spawn(move || {
+            let worker = move || {
                 let _guard = StopOnPanic(cancel);
                 let stopped = |index: usize| {
                     cancel.load(Ordering::Relaxed) || first_failure.load(Ordering::Relaxed) < index
@@ -715,7 +756,11 @@ where
                     }
                 }
                 drop(done);
-            });
+            };
+            if !start_worker(scope, worker) {
+                break;
+            }
+            started = true;
         }
         drop(done);
         // Every sender is dropped when its worker ends; the loop ends with the last of them.
@@ -727,6 +772,9 @@ where
         }
     });
 
+    if !started {
+        return hash_candidates(candidates, 1, interrupted, hash);
+    }
     if cancelled {
         return Err(ScanError::Interrupted);
     }
@@ -1410,6 +1458,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn listing_stays_complete_when_worker_start_fails() {
+        let dir = tempdir().expect("tempdir");
+        let excluded = vec![walked_tree(dir.path())];
+        let walk = super::TreeWalk {
+            root: dir.path(),
+            excluded: &excluded,
+            scope: ScanScope::Push,
+            service_aliases: super::RootServiceAliases::for_scope(dir.path(), ScanScope::Push),
+        };
+        let expected = sequential_selection(dir.path(), &excluded, ScanScope::Push);
+        for successful_starts in [0, 1] {
+            let mut top = super::DirListing::default();
+            walk.read_dir(dir.path(), &mut top, &mut || false)
+                .expect("root");
+            super::WORKER_START_LIMIT.with(|limit| limit.set(Some(successful_starts)));
+            let below = walk.read_below(top.dirs, 3, &mut || false);
+            assert!(
+                super::WORKER_START_LIMIT.with(|limit| limit.replace(None).is_none()),
+                "worker start refusal must be reached"
+            );
+            let mut listed: Vec<_> = top
+                .files
+                .into_iter()
+                .chain(below.expect("below").files)
+                .map(|file| (file.rel_path, file.mtime_ns))
+                .collect();
+            listed.sort();
+            assert_eq!(listed, expected, "{successful_starts} successful starts");
+        }
+    }
+
     /// Замер перечня на большом дереве: `V8R_LIST_ROOT=<каталог> cargo test --release -- --ignored
     /// the_listing_of_a_large_tree_is_timed --nocapture`.
     #[test]
@@ -1525,6 +1605,29 @@ mod tests {
                 mtime_ns: 0,
             })
             .collect()
+    }
+
+    #[test]
+    fn hashing_stays_complete_when_worker_start_fails() {
+        let candidates = fake_candidates(super::PARALLEL_HASH_FROM);
+        let hash = |path: &Path, _: &mut dyn FnMut() -> bool| Ok(path.display().to_string());
+        let expected: Vec<_> = candidates
+            .iter()
+            .map(|file| file.rel_path.clone())
+            .collect();
+        for successful_starts in [0, 1] {
+            super::WORKER_START_LIMIT.with(|limit| limit.set(Some(successful_starts)));
+            let hashes = super::hash_candidates(&candidates, 3, &mut || false, &hash);
+            assert!(
+                super::WORKER_START_LIMIT.with(|limit| limit.replace(None).is_none()),
+                "worker start refusal must be reached"
+            );
+            assert_eq!(
+                hashes.expect("digests"),
+                expected,
+                "{successful_starts} successful starts"
+            );
+        }
     }
 
     /// Reads until the shared stop flag is raised, or gives up so a broken flag fails the test.
