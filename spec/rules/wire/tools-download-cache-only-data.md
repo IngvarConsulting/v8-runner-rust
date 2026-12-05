@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.TOOLS-DOWNLOAD-CACHE-ONLY-DATA
-version: 1
+version: 2
 artifact: docs/schemas/command-data/tools-download-cache-only.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
@@ -8,6 +8,7 @@ check:
   - tests/cli_tools_download.rs::tools_download_cache_only_verifies_vanessa_zip_before_extracting_and_reuses_its_epf
   - tests/cli_tools_download.rs::tools_download_cache_only_rejects_missing_or_invalid_pin_before_creating_cache
   - tests/cli_tools_download.rs::tools_download_cache_only_refuses_a_dangling_native_lock_symlink_before_network
+  - tests/cli_tools_download.rs::tools_download_cache_only_reports_proven_failure_reasons
 ---
 
 # `data` команды `tools download --cache-only`
@@ -18,6 +19,22 @@ check:
 исходное `name` и проверенный `sha256` опубликованного файла. `artifact` содержит абсолютный
 `path` и `sha256` готового файла. Для Vanessa первый хеш относится к ZIP, второй к EPF.
 `reused` означает, что существующая запись повторно проверена и взята из кэша.
+
+## Отказы
+
+У распознанного отказа сохраняются `error.code: runtime_failure`, `error.kind: runtime`
+и код выхода 3. `error.download_reason` может принимать одно из четырёх значений.
+
+| Причина | Подтверждение |
+| --- | --- |
+| `release_not_found` | Ответ HTTP 404 на запрос точного тега от настроенного API релизов без смены URL. По умолчанию используется официальный GitHub API. |
+| `asset_not_found` | В опубликованном релизе запрошенного тега нет ни одного ассета с точным ожидаемым именем. |
+| `download_unavailable` | Сбой HTTP-запроса или чтения, тайм-аут либо HTTP-отказ. Сюда входят 404 после смены URL релиза и 404 при скачивании уже выбранного ассета. |
+| `checksum_mismatch` | SHA-256 байтов скачанного либо повторно проверенного ассета расходится с закреплённым SHA-256. |
+
+При некорректных метаданных, чужом теге, черновике, повторяющемся имени ассета,
+ошибке кэша или отмене поле опускается. Причину определяют по ответу HTTP,
+проверенным метаданным или сравнению хешей. Текст ошибки в решении не участвует.
 
 ## Пример
 

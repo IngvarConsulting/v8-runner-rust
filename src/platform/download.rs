@@ -43,7 +43,11 @@ pub enum DownloadError {
     Request { url: String, source: reqwest::Error },
 
     #[error("HTTP GET {url} returned status {status}")]
-    Status { url: String, status: StatusCode },
+    Status {
+        url: String,
+        status: StatusCode,
+        redirected: bool,
+    },
 
     #[error("HTTP response read failed for {url}: {source}")]
     Read { url: String, source: reqwest::Error },
@@ -206,6 +210,7 @@ async fn download_once(
         return Err(DownloadError::Status {
             url: url_text,
             status: response.status(),
+            redirected: response.url() != url,
         });
     }
 

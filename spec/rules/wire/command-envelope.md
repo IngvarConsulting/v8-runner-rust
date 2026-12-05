@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.COMMAND-ENVELOPE
-version: 11
+version: 12
 artifact: docs/schemas/command-envelope.schema.json
 check:
   - tests/contract_envelope.rs::a_successful_command_answers_in_the_pinned_envelope_form
@@ -14,6 +14,7 @@ check:
   - tests/cli_apply_sessions.rs::a_file_base_held_by_a_session_is_refused_with_the_session_list
   - src/command_envelope.rs::the_environment_layer_set_is_closed_and_named_by_the_schema
   - tests/cli_dump_agent.rs::a_rejected_password_is_an_environment_refusal_even_though_the_port_answers
+  - tests/cli_tools_download.rs::tools_download_cache_only_reports_proven_failure_reasons
 ---
 
 # Конверт ответа команды
@@ -24,6 +25,11 @@ check:
 нужде `next` — следующий шаг структурой, — два поля поколений у отказа
 `non_fast_forward`, поле `platform_release` у отказа `platform_release_missing`, поле `sessions` у отказов `infobase_sessions` и `infobase_designer_busy` и поле `layer` у отказа `environment_unavailable`, когда слой, который отказал, определён. Список полей конверта, шага и отказа закрыт: новое поле у любого из
 них валит проверку.
+
+**Что изменила версия 12.** Для отказа скачивания по пину код `runtime_failure` и
+род `runtime` сохраняются. При доказанной причине появляется необязательное
+поле `download_reason`. Его значения и условия описаны в
+[контракте скачивания по пину](tools-download-cache-only-data.md).
 
 Рода и коды — закрытые перечисления, а не строки. Рода: `capability`, `environment`,
 `workspace`, `invalid_output`, `interruption`, `validation`, `runtime`, `platform`,

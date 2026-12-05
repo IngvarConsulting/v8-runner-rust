@@ -1109,6 +1109,110 @@ fn receipt_artifact_path(receipt: &Value, cache: &Path) -> PathBuf {
     path
 }
 
+fn assert_pinned_download_failure(output: &std::process::Output, reason: Option<&str>) {
+    assert_eq!(output.status.code(), Some(3));
+    let envelope: Value = serde_json::from_slice(&output.stdout).expect("JSON failure envelope");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["command"], "tools download");
+    assert_eq!(envelope["error"]["code"], "runtime_failure");
+    let actual = envelope["error"].get("download_reason");
+    assert_eq!(actual, reason.map(Value::from).as_ref());
+    let schema: Value =
+        serde_json::from_str(include_str!("../docs/schemas/command-envelope.schema.json"))
+            .expect("command envelope schema");
+    assert!(jsonschema::is_valid(&schema, &envelope), "{envelope}");
+}
+
+#[test]
+fn tools_download_cache_only_reports_proven_failure_reasons() {
+    let dir = temp_workspace();
+    let server_root = dir.path().join("server");
+    let cache = dir.path().join("cache");
+    let tag = "25.04";
+    let name = "YAxUnit-25.04.cfe";
+    let contents = b"pinned older YAxUnit CFE";
+    let digest = pinned_sha256(contents);
+    let (server, port) = FixtureServer::start(&server_root);
+    let command = || pinned_download_command(dir.path(), &cache, port, "yaxunit", tag, &digest);
+    let run = || command().output().expect("pinned download outcome");
+
+    assert_pinned_download_failure(&run(), Some("release_not_found"));
+    let redirected = command()
+        .env(
+            "V8TR_GITHUB_API_BASE_URL",
+            format!("http://127.0.0.1:{port}/redirect"),
+        )
+        .output()
+        .expect("redirected release lookup");
+    assert_pinned_download_failure(&redirected, Some("download_unavailable"));
+
+    write_pinned_release(
+        &server_root,
+        port,
+        "bia-technologies/yaxunit",
+        tag,
+        "Smoke-25.04.cfe",
+        1,
+        &digest,
+    );
+    assert_pinned_download_failure(&run(), Some("asset_not_found"));
+    write_pinned_release(
+        &server_root,
+        port,
+        "bia-technologies/yaxunit",
+        tag,
+        name,
+        2,
+        &digest,
+    );
+    assert_pinned_download_failure(&run(), Some("download_unavailable"));
+
+    let release_path = server_root
+        .join("repos/bia-technologies/yaxunit/releases/tags")
+        .join(tag);
+    let mut release: Value = serde_json::from_slice(&fs::read(&release_path).unwrap()).unwrap();
+    let mut asset = release["assets"][0].clone();
+    asset.as_object_mut().unwrap().remove("digest");
+    release["assets"] = json!([asset.clone(), asset.clone()]);
+    fs::write(&release_path, release.to_string()).unwrap();
+    assert_pinned_download_failure(&run(), None);
+    release["draft"] = json!(true);
+    release["assets"] = json!([asset]);
+    fs::write(&release_path, release.to_string()).unwrap();
+    assert_pinned_download_failure(&run(), None);
+    release["draft"] = json!(false);
+    fs::write(&release_path, release.to_string()).unwrap();
+
+    let asset_dir = server_root.join("assets");
+    fs::create_dir(&asset_dir).unwrap();
+    fs::write(asset_dir.join(name), b"wrong CFE").unwrap();
+    assert_pinned_download_failure(&run(), Some("checksum_mismatch"));
+    fs::write(asset_dir.join(name), contents).unwrap();
+    let downloaded = pinned_download_receipt(&run());
+    assert_eq!(downloaded["reused"], false);
+    drop(server);
+    let offline = pinned_download_command(
+        dir.path(),
+        &dir.path().join("offline"),
+        port,
+        "yaxunit",
+        tag,
+        &digest,
+    )
+    .output()
+    .expect("pinned download with no server");
+    assert_pinned_download_failure(&offline, Some("download_unavailable"));
+    let reused = pinned_download_receipt(&run());
+    assert_eq!(reused["reused"], true);
+    assert_eq!(reused["artifact"], downloaded["artifact"]);
+
+    let cached = receipt_artifact_path(&reused, &cache);
+    fs::write(&cached, b"corrupted cached CFE").unwrap();
+    assert_pinned_download_failure(&run(), Some("checksum_mismatch"));
+    fs::remove_file(cached).unwrap();
+    assert_pinned_download_failure(&run(), None);
+}
+
 #[test]
 fn tools_download_cache_only_verifies_and_reuses_pinned_yaxunit_without_project() {
     let dir = temp_workspace();
