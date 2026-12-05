@@ -5,6 +5,7 @@ use crate::domain::execution::ExecutionStatus;
 use crate::domain::next_step::NextStep;
 use crate::domain::platforms::PlatformReleaseRefusal;
 use crate::domain::sessions::InfobaseSessions;
+use crate::domain::tools_download::DownloadReason;
 use crate::platform::process::{ProcessError, WorkGiven};
 use crate::support::error::{AppError, CancelledAt, CapabilityReason, EnvironmentLayer};
 use crate::use_cases::interruption::CANCELLED_ERROR_CODE;
@@ -273,6 +274,7 @@ enum RefusalDetail {
     Sessions(InfobaseSessions),
     /// Слой, который отказал, у отказа `environment_unavailable`, когда он определён.
     EnvironmentLayer(EnvironmentLayer),
+    Download(DownloadReason),
 }
 
 /// Оба поколения отказа «база ушла вперёд».
@@ -301,7 +303,8 @@ impl UseCaseError {
             RefusalDetail::Sessions(sessions) => Some(sessions),
             RefusalDetail::Generations(_)
             | RefusalDetail::PlatformRelease(_)
-            | RefusalDetail::EnvironmentLayer(_) => None,
+            | RefusalDetail::EnvironmentLayer(_)
+            | RefusalDetail::Download(_) => None,
         }
     }
 
@@ -315,7 +318,8 @@ impl UseCaseError {
             RefusalDetail::EnvironmentLayer(layer) => Some(*layer),
             RefusalDetail::Generations(_)
             | RefusalDetail::PlatformRelease(_)
-            | RefusalDetail::Sessions(_) => None,
+            | RefusalDetail::Sessions(_)
+            | RefusalDetail::Download(_) => None,
         }
     }
 
@@ -332,7 +336,8 @@ impl UseCaseError {
             RefusalDetail::PlatformRelease(refusal) => Some(refusal),
             RefusalDetail::Generations(_)
             | RefusalDetail::Sessions(_)
-            | RefusalDetail::EnvironmentLayer(_) => None,
+            | RefusalDetail::EnvironmentLayer(_)
+            | RefusalDetail::Download(_) => None,
         }
     }
 
@@ -341,6 +346,27 @@ impl UseCaseError {
         match self.detail.as_deref()? {
             RefusalDetail::Generations(generations) => Some(generations),
             RefusalDetail::PlatformRelease(_)
+            | RefusalDetail::Sessions(_)
+            | RefusalDetail::EnvironmentLayer(_)
+            | RefusalDetail::Download(_) => None,
+        }
+    }
+
+    pub fn download_failure(reason: DownloadReason, message: impl Into<String>) -> Self {
+        Self {
+            detail: Some(Box::new(RefusalDetail::Download(reason))),
+            ..Self::new(UseCaseErrorKind::Runtime, message)
+        }
+    }
+
+    pub fn download_reason(&self) -> Option<DownloadReason> {
+        if self.kind != UseCaseErrorKind::Runtime {
+            return None;
+        }
+        match self.detail.as_deref()? {
+            RefusalDetail::Download(reason) => Some(*reason),
+            RefusalDetail::Generations(_)
+            | RefusalDetail::PlatformRelease(_)
             | RefusalDetail::Sessions(_)
             | RefusalDetail::EnvironmentLayer(_) => None,
         }

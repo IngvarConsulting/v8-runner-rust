@@ -7,6 +7,7 @@ use crate::domain::sessions::InfobaseSessions;
 use crate::domain::test::{
     RetainedPaths, TestErrorKind, TestOutputMode, TestReport, TestRunResult, TestTarget,
 };
+use crate::domain::tools_download::DownloadReason;
 use crate::domain::warning::{CodedWarning, Warning};
 use crate::support::error::EnvironmentLayer;
 
@@ -218,6 +219,9 @@ pub struct EnvelopeError {
     /// слой определён. Без поля слой не определён.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<EnvironmentLayer>,
+    /// Confirmed reason for a pinned tool download failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_reason: Option<DownloadReason>,
 }
 
 impl EnvelopeError {
@@ -232,6 +236,7 @@ impl EnvelopeError {
             platform_release: None,
             sessions: None,
             layer: None,
+            download_reason: None,
         }
     }
 

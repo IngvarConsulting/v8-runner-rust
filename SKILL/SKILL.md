@@ -149,6 +149,7 @@ v8-runner infobase create
   For an exact release in a standalone cache, use
   `v8-runner --workdir <absolute-cache-root> --json-message tools download <vanessa|yaxunit> --cache-only --tag <tag> --sha256 <asset-sha256>`.
   Use the verified file at `data.artifact.path` and its checksum at `data.artifact.sha256`.
+  For `runtime_failure`, use `error.download_reason` when present. Keep the failure generic when it is absent.
 - Vanessa Automation debugging or scenario authoring: use `v8-runner launch mcp va --wait-ready ...` to start the client MCP server with VA loaded and verify the VA MCP tools before driving `.feature` workflows.
 - Extension security properties: use `extensions --name <SOURCE_SET>` or
   `extensions --installed-name <PLATFORM_NAME>` for a separately loaded CFE such as YAXUNIT.

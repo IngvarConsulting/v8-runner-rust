@@ -14,31 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use support::command_data::assert_matches_envelope;
 use support::{temp_workspace, v8_runner_command, write_shell_script};
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn envelope_schema() -> Value {
-    let path = repo_root().join("docs/schemas/command-envelope.schema.json");
-    let text = fs::read_to_string(&path).expect("envelope schema artefact is present");
-    serde_json::from_str(&text).expect("envelope schema is valid json")
-}
-
-fn assert_matches_envelope(payload: &Value, context: &str) {
-    let schema = envelope_schema();
-    let validator = jsonschema::validator_for(&schema).expect("envelope schema compiles");
-    let errors: Vec<String> = validator
-        .iter_errors(payload)
-        .map(|error| format!("{} at {}", error, error.instance_path))
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "{context} does not match the pinned envelope form:\n{}",
-        errors.join("\n")
-    );
-}
 
 fn write_project(dir: &Path) -> PathBuf {
     let base_path = dir.join("project");

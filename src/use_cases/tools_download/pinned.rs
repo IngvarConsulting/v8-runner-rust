@@ -4,6 +4,7 @@ use std::io::{self, Cursor, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use reqwest::StatusCode;
 use url::Url;
 use zip::ZipArchive;
 
@@ -12,9 +13,10 @@ use super::{
     TRANSFER_IS_BOUNDED_BY_SILENCE, VANESSA_REPO, YAXUNIT_REPO,
 };
 use crate::domain::tools_download::{
-    PinnedDownloadMode, PinnedTool, PinnedToolArtifact, PinnedToolAsset, PinnedToolsDownloadResult,
+    DownloadReason, PinnedDownloadMode, PinnedTool, PinnedToolArtifact, PinnedToolAsset,
+    PinnedToolsDownloadResult,
 };
-use crate::platform::download;
+use crate::platform::download::{self, DownloadError};
 use crate::support::error::AppError;
 use crate::support::fs::{
     is_plain_filesystem_entry, open_regular_file_without_following_leaf, publish_new_dir,
@@ -23,6 +25,7 @@ use crate::support::fs::{
 use crate::support::path::normalize_windows_verbatim_path;
 use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::interruption::{SafePoint, SafePointCancel};
+use crate::use_cases::result::UseCaseError;
 
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
@@ -188,7 +191,7 @@ fn fetch_and_publish(
         TRANSFER_IS_BOUNDED_BY_SILENCE,
         &context.cancellation(),
     )
-    .map_err(AppError::from)?;
+    .map_err(|error| classify_download_error(error, DownloadStage::Asset))?;
     verify_pin(asset_name, digest, &bytes)?;
     check_cancellation(context, SafePoint::Before("tool extraction"))?;
 
@@ -243,7 +246,7 @@ fn fetch_exact_release(
         TRANSFER_IS_BOUNDED_BY_SILENCE,
         &context.cancellation(),
     )
-    .map_err(AppError::from)?;
+    .map_err(|error| classify_download_error(error, DownloadStage::ReleaseLookup))?;
     let release = serde_json::from_str::<GitHubRelease>(&text).map_err(|error| {
         AppError::Runtime(format!("invalid GitHub release for {repository}: {error}"))
     })?;
@@ -259,11 +262,42 @@ fn select_asset<'a>(release: &'a GitHubRelease, name: &str) -> Result<&'a GitHub
     let mut matches = release.assets.iter().filter(|asset| asset.name == name);
     match (matches.next(), matches.next()) {
         (Some(asset), None) => Ok(asset),
-        _ => Err(AppError::Runtime(format!(
+        (None, _) => Err(download_failure(
+            DownloadReason::AssetNotFound,
+            format!("release '{}' has no asset named '{name}'", release.tag_name),
+        )),
+        (Some(_), Some(_)) => Err(AppError::Runtime(format!(
             "release '{}' does not contain exactly one asset named '{name}'",
             release.tag_name
         ))),
     }
+}
+
+enum DownloadStage {
+    ReleaseLookup,
+    Asset,
+}
+
+fn classify_download_error(error: DownloadError, stage: DownloadStage) -> AppError {
+    let reason = match error {
+        DownloadError::Status {
+            status: StatusCode::NOT_FOUND,
+            redirected: false,
+            ..
+        } if matches!(stage, DownloadStage::ReleaseLookup) => DownloadReason::ReleaseNotFound,
+        DownloadError::Client(_)
+        | DownloadError::Request { .. }
+        | DownloadError::Status { .. }
+        | DownloadError::Read { .. }
+        | DownloadError::TimedOut { .. } => DownloadReason::DownloadUnavailable,
+        // The existing conversion owns all other outcomes, including interruption.
+        other => return other.into(),
+    };
+    download_failure(reason, error.to_string())
+}
+
+fn download_failure(reason: DownloadReason, message: impl Into<String>) -> AppError {
+    AppError::Refused(Box::new(UseCaseError::download_failure(reason, message)))
 }
 
 fn verified_cache_hit(
@@ -341,8 +375,16 @@ fn extract_vanessa_epf(context: &ExecutionContext, bytes: &[u8]) -> Result<Vec<u
 }
 
 fn verify_pin(name: &str, digest: &str, bytes: &[u8]) -> Result<(), AppError> {
+    // validate() has accepted 64 hex digits and we supply the algorithm, so
+    // digest verification can fail here only when the bytes differ.
     verify_asset_digest(name, Some(&format!("sha256:{digest}")), bytes)
         .map(|_| ())
+        .map_err(|error| match error {
+            AppError::Runtime(message) => {
+                download_failure(DownloadReason::ChecksumMismatch, message)
+            }
+            other => other,
+        })
         .map_err(|error| error.with_context("SHA-256 verification against the requested pin"))
 }
 
