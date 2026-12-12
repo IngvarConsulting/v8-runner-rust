@@ -1696,6 +1696,19 @@ v8-runner check --project <PROJECT>... [--dry-run]
 
 ### `pull`
 
+**Открытые расхождения с согласованным поведением.** Сейчас даже правка
+соседнего файла может остановить обычную выгрузку. Правка во время работы
+платформы может быть перезаписана ([#170](https://github.com/IngvarConsulting/v8-runner-rust/issues/170)).
+До запуска зафиксируйте правки в Git или сохраните их копию отдельно.
+Во время выгрузки не редактируйте затронутые файлы. Учёт по фактическим
+путям вместо перечней дерева ещё предстоит
+([#694](https://github.com/IngvarConsulting/v8-runner-rust/issues/694)).
+Полная выгрузка пока обновляет индекс Git в том же вызове
+([#692](https://github.com/IngvarConsulting/v8-runner-rust/issues/692)).
+Счёт потерь остаётся точным до перехода к ограниченной выборке
+([план #233](https://github.com/IngvarConsulting/v8-runner-rust/issues/233),
+[критерии](../specs/003-sync-cost/spec.md)). Ниже описана текущая версия.
+
 ```bash
 v8-runner pull [<SET>] [--extension <EXTENSION>] [--object <TYPE:NAME>...] [--dry-run] [--force]
 v8-runner pull --all [--dry-run] [--force]
