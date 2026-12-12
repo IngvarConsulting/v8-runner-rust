@@ -81,6 +81,30 @@ fn fingerprint(path: &Path, interrupted: &dyn Fn() -> bool) -> Result<String, Ap
     hash_file(path, &mut || interrupted()).map_err(failure)
 }
 
+/// На NTFS выгрузка может менять только регистр имени. Git и память
+/// должны видеть то же написание, что и обход каталога после переноса.
+#[cfg(windows)]
+fn destination_spelling(root: &Path, canonical: &Path, rel: &Path) -> Result<PathBuf, AppError> {
+    let path = destination(root, rel)?;
+    let exists = regular(&path)?;
+    let resolved = crate::support::path::nearest_existing_canonical_path(&path).map_err(failure)?;
+    let actual = resolved
+        .strip_prefix(canonical)
+        .map_err(|_| conflict(&path))?;
+    if actual != rel {
+        let target = destination(root, actual)?;
+        if actual.to_string_lossy().to_lowercase() != rel.to_string_lossy().to_lowercase()
+            || regular(&target)? != exists
+            || (exists
+                && filesystem_object_identity(&path).map_err(failure)?
+                    != filesystem_object_identity(&target).map_err(failure)?)
+        {
+            return Err(conflict(&path));
+        }
+    }
+    Ok(actual.to_owned())
+}
+
 impl<'a> Overlay<'a> {
     fn check_work(
         &self,
@@ -163,11 +187,7 @@ impl<'a> Overlay<'a> {
             }
         }
         let mut names = HashSet::new();
-        let has_files = !files.is_empty();
-
-        let mut originals = Vec::new();
-        let mut transfers = DumpTransfers::default();
-        for (rel, file) in &mut files {
+        for rel in files.keys() {
             let name = rel.to_str().ok_or_else(|| conflict(rel))?;
             if (cfg!(unix) && name.contains('\\'))
                 || !names.insert(name.to_lowercase())
@@ -179,6 +199,25 @@ impl<'a> Overlay<'a> {
             {
                 return Err(conflict(rel));
             }
+        }
+        #[cfg(windows)]
+        let mut files = {
+            let mut resolved = BTreeMap::new();
+            for (rel, file) in files {
+                if interrupted() {
+                    return Err(failure("interrupted"));
+                }
+                let actual = destination_spelling(root, &canonical, &rel)?;
+                if resolved.insert(actual, file).is_some() {
+                    return Err(conflict(&rel));
+                }
+            }
+            resolved
+        };
+        let has_files = !files.is_empty();
+        let mut originals = Vec::new();
+        let mut transfers = DumpTransfers::default();
+        for (rel, file) in &mut files {
             transfers
                 .record(rel, file.staged.as_deref(), interrupted)
                 .map_err(failure)?;
@@ -684,5 +723,65 @@ mod tests {
         assert_eq!(fs::read(backup.join("B")).unwrap(), b"original late");
         assert_eq!(fs::read(root.join("B")).unwrap(), b"recreated");
         assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlay_keeps_the_tracked_spelling_on_a_case_insensitive_volume() {
+        use crate::change_detection::analyzer::{
+            analyze_context, mark_dump_start, rescan_and_commit_full, AnalysisOutcome,
+        };
+        use crate::domain::source_set::SourceSetContext;
+
+        let (dir, root, stage) = fixture();
+        let original = root.join("Каталог/Модуль.bsl");
+        fs::create_dir(root.join("Каталог")).unwrap();
+        fs::write(&original, "original").unwrap();
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-qm", "tracked"]);
+        if !root.join("каталог/модуль.bsl").exists() {
+            return; // The volume distinguishes these names.
+        }
+        let work = dir.path().join("work");
+        let set = SourceSetContext::new("main", root.clone(), "designer-main")
+            .with_infobase_memory(&dir.path().join(".local"), "origin", "base".to_owned());
+        rescan_and_commit_full(&set, &work).unwrap();
+        let start = mark_dump_start(&root).unwrap();
+        fs::create_dir(stage.join("каталог")).unwrap();
+        fs::write(stage.join("каталог/модуль.bsl"), "platform").unwrap();
+        fs::write(stage.join("каталог/Новый.bsl"), "added").unwrap();
+        let (transfer, recovery) = prepare(&root, &stage, &[])
+            .unwrap()
+            .publish(&local(&root), &|| false)
+            .unwrap();
+        assert!(recovery.is_none());
+        assert_eq!(fs::read(&original).unwrap(), b"platform");
+        assert!(fs::read_dir(root.join("Каталог"))
+            .unwrap()
+            .any(|e| e.unwrap().file_name() == "Модуль.bsl"));
+        transfer
+            .observe(&set, &work, start)
+            .unwrap()
+            .commit(&set, &work)
+            .unwrap();
+        assert!(matches!(
+            analyze_context(&set, &work, &mut || false).outcome.unwrap(),
+            AnalysisOutcome::NoChanges
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlay_rejects_local_changes_and_collisions_under_another_case() {
+        let (_dir, root, stage) = fixture();
+        fs::write(stage.join("a"), "platform").unwrap();
+        assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
+        fs::write(root.join("A"), "local").unwrap();
+        assert!(prepare(&root, &stage, &[]).is_err());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"local");
+        fs::remove_file(root.join("A")).unwrap();
+        assert!(prepare(&root, &stage, &[]).is_err());
+        assert!(!root.join("A").exists());
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
     }
 }

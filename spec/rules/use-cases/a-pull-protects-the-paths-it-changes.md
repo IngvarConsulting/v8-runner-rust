@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.A-PULL-PROTECTS-THE-PATHS-IT-CHANGES
 check:
+  - src/use_cases/dump_config/overlay.rs::overlay_keeps_the_tracked_spelling_on_a_case_insensitive_volume
+  - src/use_cases/dump_config/overlay.rs::overlay_rejects_local_changes_and_collisions_under_another_case
   - src/use_cases/dump_config/overlay.rs::overlay_refuses_a_replacement_while_git_checks_the_original
   - src/use_cases/dump_config/overlay.rs::overlay_does_not_replace_a_locally_deleted_link_or_guess_with_a_broken_index
   - tests/cli_pull_all.rs::an_unrelated_file_does_not_stop_pull_all

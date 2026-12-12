@@ -354,6 +354,8 @@ impl DumpHashing {
         };
         let mut names = Vec::new();
         let mut expected = Vec::new();
+        #[cfg(windows)]
+        let mut additions = std::collections::HashSet::new();
         for (path, present) in relative {
             let name = join(root, &slashed(path));
             match (known.get(name.as_str()), present) {
@@ -363,9 +365,22 @@ impl DumpHashing {
                     expected.push(*entry);
                     names.push(name);
                 }
-                (None, false) => (),
+                (None, false) => {
+                    #[cfg(windows)]
+                    additions.insert(name.to_lowercase());
+                }
                 // Не воссоздавать файл, который пользователь удалил поверх индекса.
                 _ => return Err(conflict(&name)),
+            }
+        }
+        // Удалённого локально файла уже нет на диске. Смена регистра в
+        // стадии не должна превращать такое удаление в безопасное добавление.
+        #[cfg(windows)]
+        if !additions.is_empty() {
+            for entry in index {
+                if additions.contains(&entry.path.to_lowercase()) {
+                    return Err(conflict(&entry.path));
+                }
             }
         }
         let actual =
