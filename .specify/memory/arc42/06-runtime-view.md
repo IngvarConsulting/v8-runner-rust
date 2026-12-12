@@ -1,12 +1,12 @@
 ## 6. Время выполнения
 
 Потоки, которые проходят несколько модулей: кто за кем идёт и где принимается решение.
-Что видит пользователь, описывает [`docs/DEEP_DIVE.md`](../../docs/DEEP_DIVE.md); команда,
+Что видит пользователь, описывает [`docs/DEEP_DIVE.md`](../../../docs/DEEP_DIVE.md); команда,
 которая живёт в одном файле сценария, здесь не разобрана — её файл назван в [5.3](05-building-block-view.md).
 
 ### 6.1 Граница команды
 
-Командная строка — [`app.rs`](../../src/app.rs), затем [`cli/execute.rs`](../../src/cli/execute.rs):
+Командная строка — [`app.rs`](../../../src/app.rs), затем [`cli/execute.rs`](../../../src/cli/execute.rs):
 
 1. Разбор аргументов; прежние имена команд приводятся к новым; несовместимые глобальные
    ключи, например `--dry-run` у команды без превью, отказывают сразу.
@@ -25,11 +25,11 @@
    печатает текст или конверт — [8.6](08-cross-cutting-concepts.md).
 
 `version` и `init` исполняет сам `app`, без замка. `clone` тоже исполняет `app`: план
-проекта ([`bootstrap_project.rs`](../../src/use_cases/bootstrap_project.rs)) ничего не пишет,
+проекта ([`bootstrap_project.rs`](../../../src/use_cases/bootstrap_project.rs)) ничего не пишет,
 замок `workPath` нового проекта берётся по нему до первого файла проекта, под замком — запись
 проекта и выгрузка базы. Ctrl+C и SIGTERM у `clone` — отмена, как у остальных команд.
 
-MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
+MCP — [`mcp/server.rs`](../../../src/mcp/server.rs):
 
 1. По HTTP — сверка заголовка `Host` и учёт сессии. Сверка `Host` защищает от подмены имени
    через браузер, но не аутентифицирует: инструменты доступны всякому, кто достаёт до адреса
@@ -37,26 +37,26 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
    только кадры протокола: отказы запуска уходят в stderr, предупреждения — в журнал.
 2. Допуск: один семафор на сервер. Отмена или истечение ожидания в очереди — ошибка
    протокола, инструмент не запускался.
-3. [`service.rs`](../../src/mcp/service.rs) переводит вход в запрос сценария;
-   [`port.rs`](../../src/mcp/port.rs) берёт те же замки `workPath` и базы; сценарий идёт
+3. [`service.rs`](../../../src/mcp/service.rs) переводит вход в запрос сценария;
+   [`port.rs`](../../../src/mcp/port.rs) берёт те же замки `workPath` и базы; сценарий идёт
    в отдельном потоке.
 4. Ответ — тот же конверт в `structured_content`; отказ сценария помечен `isError`.
 
-Правила: [замок берёт адаптер](../rules/cli/lock-boundary-is-the-adapter.md),
-[превью без замка](../rules/cli/preview-takes-no-lock.md),
-[замок базы после замка `workPath`](../rules/cli/the-base-lock-follows-the-workpath-lock.md),
-[базу держит одна рабочая копия](../rules/use-cases/a-development-base-is-held-by-one-working-copy.md),
-[сначала владелец, затем память и поколение](../rules/use-cases/ownership-is-checked-before-memory-and-generation.md),
-[допуск общий для обоих транспортов](../rules/mcp/admission-is-shared-by-both-transports.md),
-[недопущенный вызов — ошибка протокола](../rules/mcp/an-unadmitted-call-is-a-protocol-error.md),
-[перегрузка и запрос без сессии](../rules/mcp/overload-answers-503-and-stateless-post-400.md),
-[ёмкость сессий не превышается](../rules/mcp/session-capacity-is-never-exceeded.md),
-[stdout по stdio — только кадры протокола](../rules/mcp/stdio-stdout-carries-only-protocol-frames.md).
+Правила: [замок берёт адаптер](../../../spec/rules/cli/lock-boundary-is-the-adapter.md),
+[превью без замка](../../../spec/rules/cli/preview-takes-no-lock.md),
+[замок базы после замка `workPath`](../../../spec/rules/cli/the-base-lock-follows-the-workpath-lock.md),
+[базу держит одна рабочая копия](../../../spec/rules/use-cases/a-development-base-is-held-by-one-working-copy.md),
+[сначала владелец, затем память и поколение](../../../spec/rules/use-cases/ownership-is-checked-before-memory-and-generation.md),
+[допуск общий для обоих транспортов](../../../spec/rules/mcp/admission-is-shared-by-both-transports.md),
+[недопущенный вызов — ошибка протокола](../../../spec/rules/mcp/an-unadmitted-call-is-a-protocol-error.md),
+[перегрузка и запрос без сессии](../../../spec/rules/mcp/overload-answers-503-and-stateless-post-400.md),
+[ёмкость сессий не превышается](../../../spec/rules/mcp/session-capacity-is-never-exceeded.md),
+[stdout по stdio — только кадры протокола](../../../spec/rules/mcp/stdio-stdout-carries-only-protocol-frames.md).
 
 ### 6.2 Выбор исполнителя и превью
 
-[`provider_selection.rs`](../../src/use_cases/provider_selection.rs) по матрице
-[`capability.rs`](../../src/domain/capability.rs):
+[`provider_selection.rs`](../../../src/use_cases/provider_selection.rs) по матрице
+[`capability.rs`](../../../src/domain/capability.rs):
 
 1. План. Ключ `providers.<операция>` назначает одного исполнителя без отката к умолчанию;
    без ключа — цепочка умолчаний строки матрицы для вида цели. Форма проекта сужает её
@@ -81,23 +81,23 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
 6. Превью `--dry-run` не берёт замка, не создаёт `workPath`, не пишет журнала; находит
    утилиты, выбирает исполнителя и возвращает план с `provider_dispatched: false`.
 
-Правила: [умолчания живут в коде](../rules/use-cases/provider-defaults-live-in-code.md),
-[агент стоит первым](../rules/use-cases/the-agent-leads-a-default-chain.md),
-[форма проекта сужает цепочку](../rules/use-cases/a-project-shape-narrows-a-default-chain.md),
-[`restore --create` идёт мимо агента](../rules/use-cases/restore-create-goes-past-the-agent.md),
-[неподнявшийся агент — отказ без отката](../rules/use-cases/a-managed-agent-that-did-not-start-is-not-replaced.md),
-[значения реализованности называет домен](../rules/use-cases/capability-values-are-named-in-the-domain.md),
-[исполнителя не выбирают флагом](../rules/cli/provider-is-not-a-flag.md),
-[превью не запускает исполнителя](../rules/cli/preview-dispatches-nothing.md),
-[превью не оставляет следов](../rules/cli/preview-leaves-no-trace.md).
+Правила: [умолчания живут в коде](../../../spec/rules/use-cases/provider-defaults-live-in-code.md),
+[агент стоит первым](../../../spec/rules/use-cases/the-agent-leads-a-default-chain.md),
+[форма проекта сужает цепочку](../../../spec/rules/use-cases/a-project-shape-narrows-a-default-chain.md),
+[`restore --create` идёт мимо агента](../../../spec/rules/use-cases/restore-create-goes-past-the-agent.md),
+[неподнявшийся агент — отказ без отката](../../../spec/rules/use-cases/a-managed-agent-that-did-not-start-is-not-replaced.md),
+[значения реализованности называет домен](../../../spec/rules/use-cases/capability-values-are-named-in-the-domain.md),
+[исполнителя не выбирают флагом](../../../spec/rules/cli/provider-is-not-a-flag.md),
+[превью не запускает исполнителя](../../../spec/rules/cli/preview-dispatches-nothing.md),
+[превью не оставляет следов](../../../spec/rules/cli/preview-leaves-no-trace.md).
 
 ### 6.3 `push`
 
-[`build_project.rs`](../../src/use_cases/build_project.rs) и
-[`build_project/`](../../src/use_cases/build_project/):
+[`build_project.rs`](../../../src/use_cases/build_project.rs) и
+[`build_project/`](../../../src/use_cases/build_project/):
 
 1. Выбор исполнителя — 6.2. Затем память о базе у каждого набора, который пойдёт в неё
-   ([`exchange_guard.rs`](../../src/use_cases/exchange_guard.rs)): нет — отказ `untracked_base` до
+   ([`exchange_guard.rs`](../../../src/use_cases/exchange_guard.rs)): нет — отказ `untracked_base` до
    анализа и платформы, и у `--full`, и у превью; у `--force` проверки нет, он грузит наборы
    целиком. Когда в базу пойдут несколько наборов, поколение каждого сверяется сразу, до
    первой загрузки; у EDT в эту сверку входит и набор с пропущенным этапом EDT, чья копия
@@ -111,13 +111,13 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
    или агентом подменённый файл версий в каталоге набора уступает копии раннера, брошенные
    временные файлы его замены убираются у любого исполнителя; версия формата файла версий
    (или копии) сверяется с той, что пишет платформа по таблице замеров
-   ([`dump_format.rs`](../../src/platform/dump_format.rs)): формат новее — отказ до запуска;
+   ([`dump_format.rs`](../../../src/platform/dump_format.rs)): формат новее — отказ до запуска;
    перед загрузкой поколение базы спрашивает инструмент загрузки, если в журнале есть запись
    инструмента, чей токен с его сравним (у основной конфигурации файловой базы — любого из
    агента, Конфигуратора и `ibcmd`, иначе того же; запись другого инструмента при несравнимых
    токенах спрашивается самим инструментом записи): другое — отказ `non_fast_forward`;
    загрузка и применение к базе — критической фазой у любого
-   исполнителя, применение — владельцем акта ([`apply/act.rs`](../../src/use_cases/apply/act.rs));
+   исполнителя, применение — владельцем акта ([`apply/act.rs`](../../../src/use_cases/apply/act.rs));
    `--no-apply` применения не делает; запись состояния `designer-` сразу после удачной
    загрузки, и тогда, когда применение отказало; поколение спрашивается снова
    и записывается с инструментом (без ответа запись набора стирается, и ответ это называет;
@@ -136,18 +136,18 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
    применение.
 6. После наборов — расширение-инструмент клиентского MCP, если объявлено.
 
-`apply` ([`apply.rs`](../../src/use_cases/apply.rs)) — вторая половина: исполнитель по
+`apply` ([`apply.rs`](../../../src/use_cases/apply.rs)) — вторая половина: исполнитель по
 строке `push`, наборы в том же порядке (без набора — установленные в базе расширения и
 расширение-инструмент), применение тем же владельцем акта. Поколение до и после читает
 инструмент записи набора: совпало — запись переносится на ответ после применения; разошлось —
 запись остаётся, а после неудачной загрузки — отказ `non_fast_forward`; нет ответа — запись
 стирается.
 
-`reset` ([`reset.rs`](../../src/use_cases/reset.rs)) — обратный ход `apply`: цель одна —
+`reset` ([`reset.rs`](../../../src/use_cases/reset.rs)) — обратный ход `apply`: цель одна —
 основная конфигурация без набора или расширение набора (для него — сверка с составом базы);
 признак непринятого исполнителем `reset` (нет — конец без отката; не получен — отказ);
 поколение до отката инструментом записи набора; своя хеш-память набора заменяется пустой;
-откат владельцем акта ([`reset/act.rs`](../../src/use_cases/reset/act.rs)) критической фазой;
+откат владельцем акта ([`reset/act.rs`](../../../src/use_cases/reset/act.rs)) критической фазой;
 поколение после него читает тот же инструмент: совпало до отката — запись переписывается с
 прежней операцией и без `applied: false`; разошлось или запись перед неудачной загрузкой —
 запись остаётся; нет ответа — стирается.
@@ -159,25 +159,25 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
 аргументами в одном вызове. Отказ ОС запустить слишком длинную команду завершает шаг
 до импорта.
 
-Правила: [без памяти о базе отправка отказывает](../rules/use-cases/a-push-without-memory-of-the-base-is-refused.md),
-[ушедшая вперёд база отклоняет отправку](../rules/use-cases/a-push-into-a-base-that-moved-ahead-is-refused.md),
-[`push --force` перезаписывает базу](../rules/cli/push-force-overwrites-the-base.md),
-[применение — отдельный шаг](../rules/cli/apply-is-a-separate-step.md),
-[загрузка без применения помнится непринятой](../rules/use-cases/a-load-without-apply-is-remembered-as-unapplied.md),
-[`reset` отбрасывает непринятое](../rules/cli/reset-discards-the-unapplied.md),
-[свежий файл версий — после полной или крупной загрузки](../rules/use-cases/a-push-refreshes-the-version-file-only-when-it-pays.md),
-[изменения ищет та команда, которой нужен ответ](../rules/use-cases/changes-are-detected-on-demand.md),
-[у EDT две ступени состояния](../rules/use-cases/edt-keeps-two-change-contexts.md),
-[изменение вне корня набора делает загрузку полной](../rules/use-cases/a-change-outside-the-source-root-turns-the-load-full.md),
-[загрузка частичная, если есть с чем сравнить](../rules/use-cases/a-load-is-partial-unless-nothing-to-compare.md),
-[переход к полному режиму назван](../rules/use-cases/degradation-is-visible.md),
-[файл версий живёт только в памяти раннера](../rules/use-cases/the-version-file-lives-only-in-the-runner-memory.md),
-[копия перенимает файл платформы после удачи](../rules/use-cases/the-runner-copy-takes-the-platform-file-after-success.md),
-[формат новее платформы — отказ до запуска](../rules/use-cases/a-load-from-a-newer-format-is-refused-before-the-platform-starts.md).
+Правила: [без памяти о базе отправка отказывает](../../../spec/rules/use-cases/a-push-without-memory-of-the-base-is-refused.md),
+[ушедшая вперёд база отклоняет отправку](../../../spec/rules/use-cases/a-push-into-a-base-that-moved-ahead-is-refused.md),
+[`push --force` перезаписывает базу](../../../spec/rules/cli/push-force-overwrites-the-base.md),
+[применение — отдельный шаг](../../../spec/rules/cli/apply-is-a-separate-step.md),
+[загрузка без применения помнится непринятой](../../../spec/rules/use-cases/a-load-without-apply-is-remembered-as-unapplied.md),
+[`reset` отбрасывает непринятое](../../../spec/rules/cli/reset-discards-the-unapplied.md),
+[свежий файл версий — после полной или крупной загрузки](../../../spec/rules/use-cases/a-push-refreshes-the-version-file-only-when-it-pays.md),
+[изменения ищет та команда, которой нужен ответ](../../../spec/rules/use-cases/changes-are-detected-on-demand.md),
+[у EDT две ступени состояния](../../../spec/rules/use-cases/edt-keeps-two-change-contexts.md),
+[изменение вне корня набора делает загрузку полной](../../../spec/rules/use-cases/a-change-outside-the-source-root-turns-the-load-full.md),
+[загрузка частичная, если есть с чем сравнить](../../../spec/rules/use-cases/a-load-is-partial-unless-nothing-to-compare.md),
+[переход к полному режиму назван](../../../spec/rules/use-cases/degradation-is-visible.md),
+[файл версий живёт только в памяти раннера](../../../spec/rules/use-cases/the-version-file-lives-only-in-the-runner-memory.md),
+[копия перенимает файл платформы после удачи](../../../spec/rules/use-cases/the-runner-copy-takes-the-platform-file-after-success.md),
+[формат новее платформы — отказ до запуска](../../../spec/rules/use-cases/a-load-from-a-newer-format-is-refused-before-the-platform-starts.md).
 
 ### 6.4 Сессия агента Конфигуратора
 
-[`agent_session.rs`](../../src/use_cases/agent_session.rs), [`platform/agent.rs`](../../src/platform/agent.rs):
+[`agent_session.rs`](../../../src/use_cases/agent_session.rs), [`platform/agent.rs`](../../../src/platform/agent.rs):
 
 1. На том конце: у автономной цели — SSH-шлюз `infobase.standalone.gate`; с ключом
    `tools.designer_agent.attach` — чужой агент; иначе раннер запускает агента сам и ждёт
@@ -215,24 +215,24 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
    Полная выгрузка в формате Designer готовит хеши staging и после публикации записывает
    их в память именованной базы через общий `dump_config::publish_full_dump`. После отмены поколение не спрашивается и не
    записывается.
-7. Закрытие: свой агент [отпускают `common disconnect-ib` и снимают, не дожидаясь выхода](../rules/platform/a-managed-agent-is-released-and-removed.md);
+7. Закрытие: свой агент [отпускают `common disconnect-ib` и снимают, не дожидаясь выхода](../../../spec/rules/platform/a-managed-agent-is-released-and-removed.md);
    от чужого и от шлюза раннер отключается.
 
-Правила: [готовность — аутентификация](../rules/platform/agent-readiness-is-authentication.md),
-[свой агент закреплён на отданном ключе](../rules/platform/a-managed-agent-is-pinned-to-a-one-time-key.md),
-[порт своего агента — свободный](../rules/platform/a-managed-agent-takes-a-free-port.md),
-[одноразовый ключ и свободный порт на живой платформе](../rules/platform/a-managed-agent-takes-a-one-time-key-and-a-free-port.md),
-[сессия открывается в JSON](../rules/platform/agent-session-opens-in-json-mode.md),
-[ответ читается только как JSON](../rules/platform/an-agent-reply-is-read-only-as-json.md),
-[выгрузка сравнена с Конфигуратором](../rules/platform/an-agent-dump-is-compared-with-the-designer-dump.md),
-[сессия не живёт дольше замка](../rules/platform/agent-session-lives-with-the-lock.md),
-[файлы удалённой цели — объявленным каналом](../rules/platform/remote-files-travel-by-a-declared-channel.md),
-[неизменившееся поколение не выгружается](../rules/use-cases/an-unchanged-generation-is-not-dumped.md),
-[токен сравнивается внутри своего инструмента](../rules/use-cases/a-generation-token-is-compared-within-its-own-tool.md).
+Правила: [готовность — аутентификация](../../../spec/rules/platform/agent-readiness-is-authentication.md),
+[свой агент закреплён на отданном ключе](../../../spec/rules/platform/a-managed-agent-is-pinned-to-a-one-time-key.md),
+[порт своего агента — свободный](../../../spec/rules/platform/a-managed-agent-takes-a-free-port.md),
+[одноразовый ключ и свободный порт на живой платформе](../../../spec/rules/platform/a-managed-agent-takes-a-one-time-key-and-a-free-port.md),
+[сессия открывается в JSON](../../../spec/rules/platform/agent-session-opens-in-json-mode.md),
+[ответ читается только как JSON](../../../spec/rules/platform/an-agent-reply-is-read-only-as-json.md),
+[выгрузка сравнена с Конфигуратором](../../../spec/rules/platform/an-agent-dump-is-compared-with-the-designer-dump.md),
+[сессия не живёт дольше замка](../../../spec/rules/platform/agent-session-lives-with-the-lock.md),
+[файлы удалённой цели — объявленным каналом](../../../spec/rules/platform/remote-files-travel-by-a-declared-channel.md),
+[неизменившееся поколение не выгружается](../../../spec/rules/use-cases/an-unchanged-generation-is-not-dumped.md),
+[токен сравнивается внутри своего инструмента](../../../spec/rules/use-cases/a-generation-token-is-compared-within-its-own-tool.md).
 
 ### 6.5 `test`
 
-[`run_tests.rs`](../../src/use_cases/run_tests.rs), [`run_tests/`](../../src/use_cases/run_tests/):
+[`run_tests.rs`](../../../src/use_cases/run_tests.rs), [`run_tests/`](../../../src/use_cases/run_tests/):
 
 1. Сборка — вложенный `push` тем же сценарием под замком внешней команды; сбой — тесты не
    идут. С `--no-push` сборки нет, база проверяется на готовность. По MCP сборка всегда.
@@ -241,11 +241,11 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
 4. JUnit и журнал раннера разбираются в `ExecutionOutcome<TestReport>`.
 5. Успешный прогон удаляет свой каталог, неуспешный оставляет для разбора.
 
-Правило: [вложенные шаги не берут замок повторно](../rules/cli/nested-orchestration-does-not-relock.md).
+Правило: [вложенные шаги не берут замок повторно](../../../spec/rules/cli/nested-orchestration-does-not-relock.md).
 
 ### 6.6 `pull` и публикация с заменой
 
-[`dump_config.rs`](../../src/use_cases/dump_config.rs), [`staged_publication.rs`](../../src/use_cases/staged_publication.rs):
+[`dump_config.rs`](../../../src/use_cases/dump_config.rs), [`staged_publication.rs`](../../../src/use_cases/staged_publication.rs):
 
 1. Проверка запроса, цель, исполнитель; превью называет режим по тому же плану, что в
    шаге 2 (по файлу версий, который оставит сверка с копией раннера), и потери, о которых
@@ -277,13 +277,13 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
 5. Критической фазой: цель — в резервный каталог, промежуточный — на её место; сбой —
    откат и отказ с состоянием отката. Резервный каталог помечается `superseded`, и его
    удаляет отделённый процесс раннера `remove-backup`
-   ([`platform/backup_removal.rs`](../../src/platform/backup_removal.rs)) уже после ответа;
+   ([`platform/backup_removal.rs`](../../../src/platform/backup_removal.rs)) уже после ответа;
    не запустился — удаление на месте, неудачное — предупреждение. Оставшееся убирает уборка
    следующего `pull`.
 6. После удачной полной выгрузки, выгрузки по изменившемуся или выборки `ibcmd` файл версий
    из каталога становится копией раннера; сбой её не меняет.
 
-`pull --all` ([`dump_config/all.rs`](../../src/use_cases/dump_config/all.rs)) — обход поверх
+`pull --all` ([`dump_config/all.rs`](../../../src/use_cases/dump_config/all.rs)) — обход поверх
 этого сценария: тот же выбор исполнителя; превью базу не спрашивает и выгрузку показывает
 только у основной конфигурации, наборы расширений проекта называет условными, а новые —
 шаблоном `src/ext/<Name>`. Иначе исполнитель отдаёт список расширений базы, проект с
@@ -296,10 +296,10 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
 каталог без записи: следующий прогон снова планирует его, а сторож с советом
 `ForceWayOut::Undeclared` не заменяет в нём незафиксированное.
 
-`make` ([`artifacts.rs`](../../src/use_cases/artifacts.rs)) базу проекта не открывает: ни
+`make` ([`artifacts.rs`](../../../src/use_cases/artifacts.rs)) базу проекта не открывает: ни
 замка базы, ни метки владельца, только замок цели `--output`. Пакет он собирает из исходников
 в постоянной базе сборки `workPath/temp/build-infobase`
-([`build_infobase.rs`](../../src/use_cases/build_infobase.rs)):
+([`build_infobase.rs`](../../../src/use_cases/build_infobase.rs)):
 
 1. Выбор исполнителя по строке `make` — Конфигуратор, затем `ibcmd`. Внешние обработки собирает
    только Конфигуратор, поверх основной конфигурации в той же базе. Безопасная точка перед сборкой.
@@ -316,16 +316,16 @@ MCP — [`mcp/server.rs`](../../src/mcp/server.rs):
 6. Публикация тем же способом — файл пакета или каталог внешних обработок — и без вопроса к
    git; цель сверяется при разрешении и заново перед публикацией.
 
-`convert` с пакетом ([`convert_sources/package.rs`](../../src/use_cases/convert_sources/package.rs))
+`convert` с пакетом ([`convert_sources/package.rs`](../../../src/use_cases/convert_sources/package.rs))
 исполнителя выбирает по строке `convert` матрицы и базу проекта не выбирает вовсе; направление
 решает `convert_sources::resolve_direction` из `--to`, формата и вида входа до замка. Набор
 собирается в той же базе сборки, что у `make`. Файл пакета разбирается `config export --file` во
-временной базе прогона ([`throwaway_infobase.rs`](../../src/use_cases/throwaway_infobase.rs)),
+временной базе прогона ([`throwaway_infobase.rs`](../../../src/use_cases/throwaway_infobase.rs)),
 которая затем убирается, в промежуточный каталог рядом с целью. Пакет публикуется заменой файла,
 XML — заменой каталога со сторожем незафиксированной работы; цель перепроверяется после работы
 исполнителя.
 
-Для файла EPF/ERF [сценарий выгрузки](../../src/use_cases/convert_sources/external.rs) передаёт
+Для файла EPF/ERF [сценарий выгрузки](../../../src/use_cases/convert_sources/external.rs) передаёт
 Конфигуратору копию входа в пустой временной ИБ. Перед публикацией проверяет дескриптор,
 формы и макеты, фиксирует опись и перемещает каталог на свободное место. Квитанция содержит
 предупреждение о возможной замене прикладных ссылочных типов.
@@ -334,39 +334,39 @@ XML — заменой каталога со сторожем незафикси
 вместо файла (`SourceSetInventory::packages_directory`, путь пакета —
 `source_inventory::package_in_directory`). До работы цели пакетов сверяются с каталогами
 наборов, `workPath` и друг с другом (`SourceSetInventory::check_package_targets`); накопление
-ответов и остановку ведёт [`set_walk.rs`](../../src/use_cases/set_walk.rs), как у `pull --all`. `make` ([`artifacts/all.rs`](../../src/use_cases/artifacts/all.rs))
+ответов и остановку ведёт [`set_walk.rs`](../../../src/use_cases/set_walk.rs), как у `pull --all`. `make` ([`artifacts/all.rs`](../../../src/use_cases/artifacts/all.rs))
 идёт по `SourceSetInventory::ordered_source_sets` сценарием `make <SET>` в одной базе сборки
 (`artifacts::MakeSession`). `download`
-([`infobase_export/all.rs`](../../src/use_cases/infobase_export/all.rs)) выбирает исполнителя
+([`infobase_export/all.rs`](../../../src/use_cases/infobase_export/all.rs)) выбирает исполнителя
 один раз, спрашивает им состав базы читателем `pull --all`
-([`installed_extensions.rs`](../../src/use_cases/installed_extensions.rs)) и выгружает пакеты,
+([`installed_extensions.rs`](../../../src/use_cases/installed_extensions.rs)) и выгружает пакеты,
 которые `SourceSetInventory::installed_packages` нашёл в базе, сценарием `download <SET>`;
 превью базу не спрашивает и наборы расширений называет условными. Отказ набора останавливает
 оба обхода.
 
-Правила: [промежуточный каталог выгрузки — в `workPath` на томе набора](../rules/use-cases/the-dump-stage-lies-in-the-work-path-on-the-set-volume.md),
-[цель перепроверяется перед публикацией](../rules/use-cases/a-target-is-rechecked-before-publication.md),
-[неудачный откат называет себя](../rules/use-cases/a-failed-rollback-is-named.md),
-[замена каталога человека спрашивает заранее](../rules/use-cases/replacing-a-user-directory-asks-first.md),
-[файл версий живёт только в памяти раннера](../rules/use-cases/the-version-file-lives-only-in-the-runner-memory.md),
-[копия перенимает файл платформы после удачи](../rules/use-cases/the-runner-copy-takes-the-platform-file-after-success.md),
-[отсутствие файла версий известно до запуска](../rules/use-cases/a-missing-version-file-is-known-before-the-platform-starts.md),
-[замена файла версий не оставляет следов](../rules/use-cases/a-version-file-replacement-leaves-no-trace.md),
-[базу, изменённую во время выгрузки, не запоминают](../rules/use-cases/a-base-changed-during-a-dump-is-named-and-not-remembered.md),
-[`--force` называет уничтоженное](../rules/use-cases/force-names-what-it-destroyed.md),
-[каталог вне системы контроля версий не заменяют](../rules/use-cases/an-untracked-directory-is-refused-not-replaced.md),
-[выгрузка ложится поверх каталога](../rules/cli/pull-lays-the-dump-over-the-directory.md),
-[`pull --all` объявляет набор каждому расширению базы](../rules/cli/pull-all-declares-a-set-for-each-installed-extension.md),
-[`make` и `download` без набора пишут в каталог](../rules/cli/make-and-download-without-a-set-write-into-a-directory.md),
-[`make` собирает пакет из исходников в базе сборки](../rules/use-cases/make-builds-packages-from-sources-in-the-build-infobase.md),
-[временная база служит одному прогону](../rules/use-cases/a-throwaway-base-serves-one-run-and-is-removed.md),
-[направление `convert` задаёт `--to`](../rules/cli/convert-direction-is-set-by-to.md),
-[направление с пакетом исполняет цепочка](../rules/cli/a-package-direction-of-convert-has-an-executor-chain.md).
+Правила: [промежуточный каталог выгрузки — в `workPath` на томе набора](../../../spec/rules/use-cases/the-dump-stage-lies-in-the-work-path-on-the-set-volume.md),
+[цель перепроверяется перед публикацией](../../../spec/rules/use-cases/a-target-is-rechecked-before-publication.md),
+[неудачный откат называет себя](../../../spec/rules/use-cases/a-failed-rollback-is-named.md),
+[замена каталога человека спрашивает заранее](../../../spec/rules/use-cases/replacing-a-user-directory-asks-first.md),
+[файл версий живёт только в памяти раннера](../../../spec/rules/use-cases/the-version-file-lives-only-in-the-runner-memory.md),
+[копия перенимает файл платформы после удачи](../../../spec/rules/use-cases/the-runner-copy-takes-the-platform-file-after-success.md),
+[отсутствие файла версий известно до запуска](../../../spec/rules/use-cases/a-missing-version-file-is-known-before-the-platform-starts.md),
+[замена файла версий не оставляет следов](../../../spec/rules/use-cases/a-version-file-replacement-leaves-no-trace.md),
+[базу, изменённую во время выгрузки, не запоминают](../../../spec/rules/use-cases/a-base-changed-during-a-dump-is-named-and-not-remembered.md),
+[`--force` называет уничтоженное](../../../spec/rules/use-cases/force-names-what-it-destroyed.md),
+[каталог вне системы контроля версий не заменяют](../../../spec/rules/use-cases/an-untracked-directory-is-refused-not-replaced.md),
+[выгрузка ложится поверх каталога](../../../spec/rules/cli/pull-lays-the-dump-over-the-directory.md),
+[`pull --all` объявляет набор каждому расширению базы](../../../spec/rules/cli/pull-all-declares-a-set-for-each-installed-extension.md),
+[`make` и `download` без набора пишут в каталог](../../../spec/rules/cli/make-and-download-without-a-set-write-into-a-directory.md),
+[`make` собирает пакет из исходников в базе сборки](../../../spec/rules/use-cases/make-builds-packages-from-sources-in-the-build-infobase.md),
+[временная база служит одному прогону](../../../spec/rules/use-cases/a-throwaway-base-serves-one-run-and-is-removed.md),
+[направление `convert` задаёт `--to`](../../../spec/rules/cli/convert-direction-is-set-by-to.md),
+[направление с пакетом исполняет цепочка](../../../spec/rules/cli/a-package-direction-of-convert-has-an-executor-chain.md).
 
 ### 6.7 EDT-проверка по MCP
 
-Сценарий [`check_syntax.rs`](../../src/use_cases/check_syntax.rs) — тот же исполнитель, что у
-`check` командной строки, — над [`edt_session.rs`](../../src/platform/edt_session.rs):
+Сценарий [`check_syntax.rs`](../../../src/use_cases/check_syntax.rs) — тот же исполнитель, что у
+`check` командной строки, — над [`edt_session.rs`](../../../src/platform/edt_session.rs):
 
 - При `tools.edt_cli.interactive-mode` проверка идёт в общую сессию EDT сервера — [8.9](08-cross-cutting-concepts.md);
   иначе обычным путём через порт. Сервер выбирает только сессию: сценарий идёт в потоке
@@ -379,7 +379,7 @@ XML — заменой каталога со сторожем незафикси
   ошибка протокола, как у недопущенного вызова; после неё — отказ формой `check`, потому что
   работа уже была.
 - Путь идёт мимо порта, но замок `workPath` берёт так же, через
-  [`transport.rs`](../../src/use_cases/transport.rs): после допуска, до конечного состояния
+  [`transport.rs`](../../../src/use_cases/transport.rs): после допуска, до конечного состояния
   проверки, и отпускает раньше слота. При двух слотах вторая проверка на том же каталоге
   отказывает сразу, а не ждёт в очереди сессии.
 - Замок упорядочивает команды, но рабочую область EDT исключительной не делает: общая

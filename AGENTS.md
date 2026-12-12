@@ -3,13 +3,13 @@
 ## Where to Look First
 
 Before changing code in an unfamiliar area, read the two sections of
-[`spec/arc42/`](spec/arc42/architecture.md) that answer questions
+[arc42](.specify/memory/arc42/architecture.md) that answer questions
 `rg` cannot:
 
-- [Building blocks](spec/arc42/05-building-block-view.md) — what each module
+- [Building blocks](.specify/memory/arc42/05-building-block-view.md) — what each module
   under `src/` owns and which way the dependencies point. Every block links to its code,
   so this is also the route from a responsibility to the code.
-- [Runtime view](spec/arc42/06-runtime-view.md) — what actually happens, step by step,
+- [Runtime view](.specify/memory/arc42/06-runtime-view.md) — what actually happens, step by step,
   when a command crosses several modules, and at the command boundary with admission and
   cancellation.
 
@@ -33,8 +33,8 @@ Read next when the task reaches it:
 | The site under `docs/site/` changes | [`docs/site/README.md`](docs/site/README.md) |
 | You need why something was chosen | Git history — it explains and does not bind. The removed decisions are at `4639a92~1:spec/arch/decisions/`; `DEC.<date>.<NAME>` is the file `<date>-<name>.md` in lower case |
 | The fork's migration history or a `quarantine/*` branch | [`docs/provenance/upstream-migration/README.md`](docs/provenance/upstream-migration/README.md) — those branches are a locked record; never delete them |
-| A skill this file requires is not available | Its source in [`AI_DEV.md`](AI_DEV.md), section 4 |
-| These routes themselves change | [`AI_DEV.md`](AI_DEV.md) — update it in the same change |
+| A skill this file requires is not available | Its source in the [development guide](.specify/memory/development.md#4-скиллы), section 4 |
+| These routes themselves change | Update the [development guide](.specify/memory/development.md) in the same change and keep the [entry point](AI_DEV.md) current |
 
 A document written for agents that no route reaches is useless: link it from a route or
 remove it. Knowledge every agent needs goes into a routed file, not into personal memory.
@@ -42,7 +42,7 @@ remove it. Knowledge every agent needs goes into a routed file, not into persona
 ## Spec Kit for Codex
 
 For new non-trivial tasks in Codex, follow the [project constitution](.specify/memory/constitution.md)
-and the [Spec Kit steps](AI_DEV.md#spec-kit). Simple cosmetic edits and existing work
+and the [Spec Kit steps](.specify/memory/development.md#spec-kit). Simple cosmetic edits and existing work
 need no migration. Other agents keep their current workflow.
 
 After reading the sources above and following the issue branch rule when applicable,

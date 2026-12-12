@@ -768,7 +768,15 @@ fn old_adr_numbers_address_nothing() {
     let number = regex::Regex::new(r"ADR-\d{4}").expect("regex");
     let mut offenders = Vec::new();
     let mut pending: Vec<PathBuf> = [
-        "src", "tests", "docs", "spec", "scripts", "SKILL", "examples", ".github",
+        "src",
+        "tests",
+        "docs",
+        "spec",
+        ".specify/memory",
+        "scripts",
+        "SKILL",
+        "examples",
+        ".github",
     ]
     .iter()
     .map(|dir| root.join(dir))
@@ -814,12 +822,13 @@ fn old_adr_numbers_address_nothing() {
 /// Гейт читает один корень. Прежде реестр жил в `spec/arch/rules/`, и ветка, начатая до
 /// переезда, или агент со старой памятью заведёт запись по прежнему адресу. Её не увидит
 /// ни одна проверка этого файла: обязательство будет числиться, не будучи проверенным.
-/// Поэтому весь `spec/` вне реестра обходится в поисках блока полей с именем правила.
+/// Ищем блок полей с именем правила в `spec/` вне реестра и в памяти Spec Kit.
 #[test]
 fn every_rule_lives_in_the_registry() {
     let registry = rules_root();
     let mut strays = Vec::new();
-    let mut pending = vec![repo_root().join("spec")];
+    let root = repo_root();
+    let mut pending = vec![root.join("spec"), root.join(".specify/memory")];
     while let Some(dir) = pending.pop() {
         let entries =
             std::fs::read_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
@@ -838,7 +847,7 @@ fn every_rule_lives_in_the_registry() {
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             if let Some(id) = rule_id_in(&text) {
-                let shown = path.strip_prefix(repo_root()).unwrap_or(&path);
+                let shown = path.strip_prefix(&root).unwrap_or(&path);
                 strays.push(format!("{}: {id}", shown.display()));
             }
         }
@@ -1081,6 +1090,8 @@ const NAME_MENTIONS: &[&str] = &[
     "SKILL",
     "AGENTS.md",
     "AI_DEV.md",
+    ".specify/memory/development.md",
+    ".specify/memory/constitution.md",
     "README.md",
 ];
 

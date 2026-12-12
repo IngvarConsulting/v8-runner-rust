@@ -37,7 +37,7 @@ flowchart TB
 - MCP по HTTP слушает `mcp.http.bind_address` и клиента не аутентифицирует — [8.11](08-cross-cutting-concepts.md).
 - Своей СУБД и службы у раннера нет.
 
-Правила: [`workPath` всегда локален](../rules/config/workpath-is-always-local.md),
-[пути цели разрешаются на её стороне](../rules/platform/target-side-paths-resolve-on-the-target.md),
-[свой агент — только на локальной точке входа](../rules/platform/managed-mode-requires-a-local-endpoint.md),
-[агенту файловой и кластерной цели нужна локальная платформа](../rules/platform/an-agent-for-a-file-or-cluster-target-needs-the-local-platform.md).
+Правила: [`workPath` всегда локален](../../../spec/rules/config/workpath-is-always-local.md),
+[пути цели разрешаются на её стороне](../../../spec/rules/platform/target-side-paths-resolve-on-the-target.md),
+[свой агент — только на локальной точке входа](../../../spec/rules/platform/managed-mode-requires-a-local-endpoint.md),
+[агенту файловой и кластерной цели нужна локальная платформа](../../../spec/rules/platform/an-agent-for-a-file-or-cluster-target-needs-the-local-platform.md).

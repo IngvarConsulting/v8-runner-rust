@@ -1,28 +1,28 @@
 ## 8. Сквозные концепции
 
 Механизмы, которыми пользуется больше одного сценария. Как это выглядит для пользователя —
-[`docs/CONFIGURATION.md`](../../docs/CONFIGURATION.md) и
-[`docs/CAPABILITIES.md`](../../docs/CAPABILITIES.md).
+[`docs/CONFIGURATION.md`](../../../docs/CONFIGURATION.md) и
+[`docs/CAPABILITIES.md`](../../../docs/CAPABILITIES.md).
 
 ### 8.1 Конфигурация
 
 - `v8project.yaml` лежит в репозитории проекта; местный слой `v8project.local.yaml` — нет,
   в нём машинные настройки, учётные данные и перечень баз `infobases`.
 - Модель одна: местный слой, `--infobase` и `--workdir` вливаются в один `AppConfig` до
-  проверки — [`config/loader.rs`](../../src/config/loader.rs).
+  проверки — [`config/loader.rs`](../../../src/config/loader.rs).
 - База по умолчанию — `infobases.origin`; вид цели — автономная, файловая или кластерная —
   выводится из конфигурации. Проверка зависит от команды: полная создаёт `workPath`,
-  превью ничего не создаёт — [`config/validate.rs`](../../src/config/validate.rs).
+  превью ничего не создаёт — [`config/validate.rs`](../../../src/config/validate.rs).
 - Прежние имена команд и флагов — синонимы, скрытые из справки; `artifacts` у `make` в ней
-  пока виден — [правило с пробелом](../rules/cli/a-hidden-synonym-is-absent-from-help.md).
+  пока виден — [правило с пробелом](../../../spec/rules/cli/a-hidden-synonym-is-absent-from-help.md).
   Прежние секции конфигурации `build:` и `infobase:` сворачиваются в новые один цикл с
   предупреждением: в ответе командной строки, у MCP — в журнале.
 - `infobase.dbms` нужна для создания серверной базы и для `ibcmd` на серверной базе —
-  [правило](../rules/config/dbms-is-access-to-the-dbms.md). Подключение `ibcmd` строится
+  [правило](../../../spec/rules/config/dbms-is-access-to-the-dbms.md). Подключение `ibcmd` строится
   только для `ibcmd` — исполнителем или пробой —
-  [правило](../rules/use-cases/an-ibcmd-connection-is-built-only-for-ibcmd.md).
+  [правило](../../../spec/rules/use-cases/an-ibcmd-connection-is-built-only-for-ibcmd.md).
 
-Правила — [`config/`](../rules/config/); форма файлов — [схемы](../rules/config/v8project-schema.md).
+Правила — [`config/`](../../../spec/rules/config/); форма файлов — [схемы](../../../spec/rules/config/v8project-schema.md).
 
 ### 8.2 Набор исходников и `workPath`
 
@@ -51,13 +51,13 @@
 `new-owner.json`, `copied-from.json`; `<база>` — имя или `@<хеш>` адреса базы, названной
 строкой соединения — 8.5. Её нельзя пересчитать без базы, поэтому удаление `workPath` её не
 задевает. И `workPath`, и `localPath` раннер заводит со своим `.gitignore` (`*`) —
-[`support/local_dir.rs`](../../src/support/local_dir.rs).
+[`support/local_dir.rs`](../../../src/support/local_dir.rs).
 
 Что из этого видно пользователю — CAPABILITIES, «workPath и артефакты выполнения».
 Промежуточный каталог выгрузки `pull` лежит в `workPath/stage` на томе каталога набора
-([правило](../rules/use-cases/the-dump-stage-lies-in-the-work-path-on-the-set-volume.md)); промежуточные копии других публикаций, резервные копии, их
+([правило](../../../spec/rules/use-cases/the-dump-stage-lies-in-the-work-path-on-the-set-volume.md)); промежуточные копии других публикаций, резервные копии, их
 метаданные и замки целей — рядом с целью. Состояние по базам не разделено —
-[правило с пробелом](../rules/use-cases/memory-lives-under-the-base-it-describes.md).
+[правило с пробелом](../../../spec/rules/use-cases/memory-lives-under-the-base-it-describes.md).
 
 ### 8.3 Замки
 
@@ -102,7 +102,7 @@
   общая для запусков с разными `workPath` (`--workdir`, проекция), и занятая — отказ
   `workspace_busy`. Команда чтения его не берёт.
 - Под замком базы граница проверяет метку владельца — `.<имя каталога базы>.v8-runner.owners.json`
-  рядом с каталогом ([`infobase_owner.rs`](../../src/use_cases/infobase_owner.rs)). В ней для
+  рядом с каталогом ([`infobase_owner.rs`](../../../src/use_cases/infobase_owner.rs)). В ней для
   каждой копии-владельца — идентификатор машины, имя хоста и канонический каталог проекта, и
   версия формы (версию 1 раннер тоже читает). Копия этой машины
   живая, пока её каталог есть и его местный слой объявляет базу (путь — от каталога владельца)
@@ -119,25 +119,25 @@
   который объявляет проект (не `infobase create`).
 - Допуск MCP и ёмкость сессий HTTP ограничивают нагрузку, каталог они не охраняют.
 
-Правила: [два процесса на одном каталоге](../rules/cli/concurrent-processes-are-serialized.md),
-[замок выгрузки не оставляет файлов](../rules/use-cases/a-dump-lock-leaves-no-files-in-the-source-tree.md),
-[файлы замка убитой команды не мешают](../rules/use-cases/a-killed-command-leaves-no-lock-in-the-way.md),
-[файлы замка убирает только держатель](../rules/use-cases/a-lock-file-is-removed-only-by-its-holder.md),
-[запись работающего или удалённого владельца остаётся](../rules/use-cases/a-record-of-a-running-or-remote-owner-is-kept.md),
-[сбой метаданных не снимает замок](../rules/cli/sidecar-failure-does-not-release-the-lock.md),
-[вложенные шаги не берут замок повторно](../rules/cli/nested-orchestration-does-not-relock.md),
-[файловая база занята на всё время команды](../rules/cli/a-file-base-is-locked-for-the-whole-command.md),
-[замок базы живёт, пока жива команда](../rules/cli/a-base-lock-lives-with-its-command.md),
-[без замка базы команда записи отказывает](../rules/cli/without-its-lock-a-write-is-refused.md),
-[метку пишут только под замком базы](../rules/use-cases/the-marker-is-written-only-under-the-base-lock.md),
-[форма метки владельца](../rules/use-cases/infobase-owner-marker.md),
-[запись в базу другой копии идёт с предупреждением](../rules/use-cases/a-write-on-a-base-of-another-copy-runs-with-a-warning.md),
-[занятый каталог отвечает `workspace_busy`](../rules/wire/a-busy-workspace-answers-workspace-busy.md).
+Правила: [два процесса на одном каталоге](../../../spec/rules/cli/concurrent-processes-are-serialized.md),
+[замок выгрузки не оставляет файлов](../../../spec/rules/use-cases/a-dump-lock-leaves-no-files-in-the-source-tree.md),
+[файлы замка убитой команды не мешают](../../../spec/rules/use-cases/a-killed-command-leaves-no-lock-in-the-way.md),
+[файлы замка убирает только держатель](../../../spec/rules/use-cases/a-lock-file-is-removed-only-by-its-holder.md),
+[запись работающего или удалённого владельца остаётся](../../../spec/rules/use-cases/a-record-of-a-running-or-remote-owner-is-kept.md),
+[сбой метаданных не снимает замок](../../../spec/rules/cli/sidecar-failure-does-not-release-the-lock.md),
+[вложенные шаги не берут замок повторно](../../../spec/rules/cli/nested-orchestration-does-not-relock.md),
+[файловая база занята на всё время команды](../../../spec/rules/cli/a-file-base-is-locked-for-the-whole-command.md),
+[замок базы живёт, пока жива команда](../../../spec/rules/cli/a-base-lock-lives-with-its-command.md),
+[без замка базы команда записи отказывает](../../../spec/rules/cli/without-its-lock-a-write-is-refused.md),
+[метку пишут только под замком базы](../../../spec/rules/use-cases/the-marker-is-written-only-under-the-base-lock.md),
+[форма метки владельца](../../../spec/rules/use-cases/infobase-owner-marker.md),
+[запись в базу другой копии идёт с предупреждением](../../../spec/rules/use-cases/a-write-on-a-base-of-another-copy-runs-with-a-warning.md),
+[занятый каталог отвечает `workspace_busy`](../../../spec/rules/wire/a-busy-workspace-answers-workspace-busy.md).
 
 ### 8.4 Исполнители
 
 Кто исполняет операцию, решает пара «операция и вид цели». Матрица — данные в
-[`domain/capability.rs`](../../src/domain/capability.rs): строка — цепочка в порядке
+[`domain/capability.rs`](../../../src/domain/capability.rs): строка — цепочка в порядке
 умолчания, у записи — реализован исполнитель или экспериментален и чем подтверждено.
 Исполнители: `designer` — пакетный Конфигуратор, у автономного сервера по его прямому
 шлюзу; `ibcmd`; `agent` — агент Конфигуратора или SSH-шлюз; `webinst`;
@@ -146,15 +146,15 @@
 агент, `ibcmd` у кластера в строках нет; форма проекта (`ProjectShape`: исходники EDT,
 расширение-инструмент) убирает из цепочки исполнителя без адаптера для неё. Выбор и
 квитанция — [6.2](06-runtime-view.md). Таблица
-для пользователя в [`docs/CAPABILITIES.md`](../../docs/CAPABILITIES.md) написана руками.
+для пользователя в [`docs/CAPABILITIES.md`](../../../docs/CAPABILITIES.md) написана руками.
 
-Правила: [умолчания живут в коде](../rules/use-cases/provider-defaults-live-in-code.md),
-[у кластерной цели исполнитель есть у каждой операции](../rules/use-cases/a-cluster-target-is-served-by-every-operation.md),
-[автономный сервер: Конфигуратор первым](../rules/use-cases/a-standalone-target-goes-to-the-designer-first.md),
-[исполнителю автономной цели нужен объявленный путь](../rules/config/a-standalone-executor-needs-its-declared-way.md),
-[агент стоит первым](../rules/use-cases/the-agent-leads-a-default-chain.md),
-[в строках кластера нет `ibcmd`](../rules/use-cases/a-cluster-row-does-not-name-ibcmd.md),
-[форма проекта сужает цепочку](../rules/use-cases/a-project-shape-narrows-a-default-chain.md).
+Правила: [умолчания живут в коде](../../../spec/rules/use-cases/provider-defaults-live-in-code.md),
+[у кластерной цели исполнитель есть у каждой операции](../../../spec/rules/use-cases/a-cluster-target-is-served-by-every-operation.md),
+[автономный сервер: Конфигуратор первым](../../../spec/rules/use-cases/a-standalone-target-goes-to-the-designer-first.md),
+[исполнителю автономной цели нужен объявленный путь](../../../spec/rules/config/a-standalone-executor-needs-its-declared-way.md),
+[агент стоит первым](../../../spec/rules/use-cases/the-agent-leads-a-default-chain.md),
+[в строках кластера нет `ibcmd`](../../../spec/rules/use-cases/a-cluster-row-does-not-name-ibcmd.md),
+[форма проекта сужает цепочку](../../../spec/rules/use-cases/a-project-shape-narrows-a-default-chain.md).
 
 ### 8.5 Анализ изменений
 
@@ -173,38 +173,38 @@
 - Восстановимый сбой хранилища или обхода ведёт к полной загрузке и назван в ответе;
   невосстановимый — сбой шага.
 
-Решение о частичной загрузке — [`partial_load.rs`](../../src/change_detection/partial_load.rs), [6.3](06-runtime-view.md).
+Решение о частичной загрузке — [`partial_load.rs`](../../../src/change_detection/partial_load.rs), [6.3](06-runtime-view.md).
 
 Защита от возврата общей памяти: прежний Designer-ключ позволял другой базе взять
 снимок первой. Путь и привязку определяет
-[`SourceSetContext`](../../src/domain/source_set.rs), все чтения и записи используют его.
+[`SourceSetContext`](../../../src/domain/source_set.rs), все чтения и записи используют его.
 Проверки `base_snapshots_remain_separate_and_reject_a_retargeted_base` и
 `an_ad_hoc_base_is_remembered_by_its_address_and_empty_sources_skip` в
-[`source_sets.rs`](../../src/change_detection/source_sets.rs), а также
-[`cli_pull_memory.rs`](../../tests/cli_pull_memory.rs) чередуют базы и повторяют ad hoc
+[`source_sets.rs`](../../../src/change_detection/source_sets.rs), а также
+[`cli_pull_memory.rs`](../../../tests/cli_pull_memory.rs) чередуют базы и повторяют ad hoc
 вызовы: у базы, названной строкой, свой каталог памяти, а переименование общего
 хранилища не скрывает возврат ошибки. Каталог памяти выбранной базы называет одно место —
-`SourceSetsService` ([`source_sets.rs`](../../src/change_detection/source_sets.rs)), и
+`SourceSetsService` ([`source_sets.rs`](../../../src/change_detection/source_sets.rs)), и
 наборы, и расширения-инструменты берут контекст у него. При ревью изменений
 памяти сверяют этот путь чтения и записи и сохраняют по одному владельцу утверждений:
-[состав привязки](../rules/use-cases/hash-memory-is-scoped-to-its-base-and-source.md),
-[раскладка памяти](../rules/use-cases/memory-lives-under-the-base-it-describes.md),
-[чужая память](../rules/use-cases/foreign-memory-is-not-used.md),
-[подключение строкой](../rules/use-cases/a-base-named-by-a-connection-string-is-remembered-by-the-string.md).
+[состав привязки](../../../spec/rules/use-cases/hash-memory-is-scoped-to-its-base-and-source.md),
+[раскладка памяти](../../../spec/rules/use-cases/memory-lives-under-the-base-it-describes.md),
+[чужая память](../../../spec/rules/use-cases/foreign-memory-is-not-used.md),
+[подключение строкой](../../../spec/rules/use-cases/a-base-named-by-a-connection-string-is-remembered-by-the-string.md).
 
 ### 8.6 Ответ
 
 Сценарий возвращает результат или `UseCaseFailure<T>` —
-[`use_cases/result.rs`](../../src/use_cases/result.rs). Адаптер кладёт его в конверт
-[`command_envelope.rs`](../../src/command_envelope.rs) и выводит род и код отказа: CLI —
-[`cli/output.rs`](../../src/cli/output.rs), MCP — [`mcp/error.rs`](../../src/mcp/error.rs),
+[`use_cases/result.rs`](../../../src/use_cases/result.rs). Адаптер кладёт его в конверт
+[`command_envelope.rs`](../../../src/command_envelope.rs) и выводит род и код отказа: CLI —
+[`cli/output.rs`](../../../src/cli/output.rs), MCP — [`mcp/error.rs`](../../../src/mcp/error.rs),
 где словарь уже. `test`, `upload`, `make`, `download`, `infobase dump` и `restore` отдают
 итог `ExecutionOutcome<T>`, остальные команды — свою форму.
 Рода, коды и коды выхода — в CAPABILITIES, «Рода и коды отказа».
 
-Правила: [конверт](../rules/wire/command-envelope.md), формы `data` — [`wire/`](../rules/wire/),
-[код выхода отражает род](../rules/cli/exit-code-reflects-the-failure-kind.md),
-[пропуск и деградация — в шагах](../rules/use-cases/steps-record-skips-and-degradation.md).
+Правила: [конверт](../../../spec/rules/wire/command-envelope.md), формы `data` — [`wire/`](../../../spec/rules/wire/),
+[код выхода отражает род](../../../spec/rules/cli/exit-code-reflects-the-failure-kind.md),
+[пропуск и деградация — в шагах](../../../spec/rules/use-cases/steps-record-skips-and-degradation.md).
 
 ### 8.7 Прерывание и пределы
 
@@ -215,46 +215,46 @@
   запуск своего агента, загрузка по HTTP, ожидание слота MCP. Одноразовый EDT в `push`,
   `make`, `infobase create` и при подготовке расширения-инструмента предела не имеет.
 - Отмену проверяют между шагами. Процесс ведёт себя по классу
-  ([`context.rs`](../../src/use_cases/context.rs)): снимается сразу; мягко — SIGTERM группе,
+  ([`context.rs`](../../../src/use_cases/context.rs)): снимается сразу; мягко — SIGTERM группе,
   затем SIGKILL; критический — дорабатывает, итог успешен с отложенным прерыванием. У
   `upload`, `infobase restore`, `push`, `extensions` и `infobase create` ответ называет
   отложенное и тогда, когда команда потом не удалась или остановилась на следующей безопасной
   точке; у `push`, `extensions` и `infobase create` его учёт ведёт
-  [`interruption.rs`](../../src/use_cases/interruption.rs).
+  [`interruption.rs`](../../../src/use_cases/interruption.rs).
 - Запись в базу — критическая фаза, у `/RestoreIB` тоже. `Cancelled` и `TimedOut` ставятся,
   только когда процесс действительно остановлен; MCP в работе ждёт конечного состояния.
 - После отправки некритической команды подключённому агенту или SSH-шлюзу
-  [сессия](../../src/platform/agent.rs) запоминает прерывание и читает ответ до итога.
+  [сессия](../../../src/platform/agent.rs) запоминает прерывание и читает ответ до итога.
   Отказ агента и потеря канала до итога сохраняют собственную ошибку. Второй сигнал —
   `ExecutionContext::abandonment`: у командной строки его ставит второй `Ctrl+C`
-  ([`signal.rs`](../../src/cli/signal.rs)), у MCP — повторная отмена запроса, которую считает
-  [сервер](../../src/mcp/server.rs); по нему сессия бросает ожидание (`agent_command_abandoned`).
+  ([`signal.rs`](../../../src/cli/signal.rs)), у MCP — повторная отмена запроса, которую считает
+  [сервер](../../../src/mcp/server.rs); по нему сессия бросает ожидание (`agent_command_abandoned`).
 - Отмену узнаёт сама ошибка: платформа кладёт в неё, получил ли исполнитель работу, а
-  `AppError::cancellation()` ([`error.rs`](../../src/support/error.rs)) находит её в любой
+  `AppError::cancellation()` ([`error.rs`](../../../src/support/error.rs)) находит её в любой
   обёртке. Безопасная точка — `command_boundary`, оборванная работа исполнителя — фаза шага.
-  Безопасные точки сценарии отмечают через [`interruption.rs`](../../src/use_cases/interruption.rs).
+  Безопасные точки сценарии отмечают через [`interruption.rs`](../../../src/use_cases/interruption.rs).
 
-Правила: [шаг ограничен своим пределом](../rules/use-cases/a-step-is-bounded-only-by-its-own-cap.md),
-[класс прерывания объявлен](../rules/use-cases/operations-declare-an-interruption-class.md),
-[запись в базу — критическая фаза](../rules/use-cases/a-database-write-is-a-critical-phase.md),
-[отмена и истечение предела означают состоявшийся исход](../rules/use-cases/an-interruption-status-means-a-terminal-outcome.md),
-[отмена отвечает отменой](../rules/wire/a-cancellation-answers-as-a-cancellation.md),
-[прерывание на безопасной точке записано](../rules/use-cases/an-interruption-at-a-safe-point-is-recorded.md),
-[отложенная отмена переживает следующий отказ](../rules/use-cases/a-deferred-cancellation-outlives-a-later-failure.md).
+Правила: [шаг ограничен своим пределом](../../../spec/rules/use-cases/a-step-is-bounded-only-by-its-own-cap.md),
+[класс прерывания объявлен](../../../spec/rules/use-cases/operations-declare-an-interruption-class.md),
+[запись в базу — критическая фаза](../../../spec/rules/use-cases/a-database-write-is-a-critical-phase.md),
+[отмена и истечение предела означают состоявшийся исход](../../../spec/rules/use-cases/an-interruption-status-means-a-terminal-outcome.md),
+[отмена отвечает отменой](../../../spec/rules/wire/a-cancellation-answers-as-a-cancellation.md),
+[прерывание на безопасной точке записано](../../../spec/rules/use-cases/an-interruption-at-a-safe-point-is-recorded.md),
+[отложенная отмена переживает следующий отказ](../../../spec/rules/use-cases/a-deferred-cancellation-outlives-a-later-failure.md).
 
 ### 8.8 Публикация с заменой
 
 `pull`, `make`, `download` и `infobase dump` публикуют через
-[`staged_publication.rs`](../../src/use_cases/staged_publication.rs), `convert` и `tools
-download` — той же заменой из [`support/fs.rs`](../../src/support/fs.rs):
+[`staged_publication.rs`](../../../src/use_cases/staged_publication.rs), `convert` и `tools
+download` — той же заменой из [`support/fs.rs`](../../../src/support/fs.rs):
 
 - промежуточная копия — на томе цели, чтобы перенос не пересекал файловую систему: у выгрузки
   `pull` — в `workPath/stage`, а каталог набора на другом томе — отказ
-  `work_path_on_another_volume` до выгрузки ([правило](../rules/use-cases/the-dump-stage-lies-in-the-work-path-on-the-set-volume.md)); у остальных — рядом
+  `work_path_on_another_volume` до выгрузки ([правило](../../../spec/rules/use-cases/the-dump-stage-lies-in-the-work-path-on-the-set-volume.md)); у остальных — рядом
   с целью;
 - замена: цель — в резервную копию, промежуточная — на её место, при сбое — откат;
 - после успешной замены у `pull` прежний каталог удаляет отделённый процесс раннера
-  ([`platform/backup_removal.rs`](../../src/platform/backup_removal.rs)), остальные удаляют его
+  ([`platform/backup_removal.rs`](../../../src/platform/backup_removal.rs)), остальные удаляют его
   до ответа; не удалённую копию, помеченную `superseded`, убирает следующий `pull`;
 - у `staged_publication.rs` замена — критическая фаза, а метаданные рядом называют
   раннер, прогон и цель, и уборка следов прошлых запусков трогает только свои;
@@ -263,48 +263,48 @@ download` — той же заменой из [`support/fs.rs`](../../src/suppor
   нет (#300, #301).
 
 Каталог человека — выгрузка `pull`, выход `convert --output` — перед заменой проверяется
-через git ([`destruction_guard.rs`](../../src/use_cases/destruction_guard.rs)): правка поверх
+через git ([`destruction_guard.rs`](../../../src/use_cases/destruction_guard.rs)): правка поверх
 индекса, файл вне учёта или в игноре, незавершённое слияние — отказ без `--force`. Так же
 спрашивает до платформы любая выгрузка поверх каталога набора: она каталог не заменяет, но
 переписывает файлы в нём, и отказ называет её «overwrite». Где git не отвечает, потерей
 считается каждый файл каталога и отказ тот же; пустой каталог терять нечего. С `--force`
 сторож отдаёт уничтоженное, и ответ его называет; превью спрашивает его же и ничего не пишет.
 
-Правила: [уборка трогает только свои следы](../rules/use-cases/cleanup-touches-only-its-own-artefacts.md),
-[прежний каталог полной выгрузки удаляется в фоне](../rules/use-cases/a-replaced-tree-is-removed-in-the-background.md),
-[цель перепроверяется перед публикацией](../rules/use-cases/a-target-is-rechecked-before-publication.md),
-[замена каталога человека спрашивает заранее](../rules/use-cases/replacing-a-user-directory-asks-first.md),
-[каталог вне системы контроля версий не заменяют](../rules/use-cases/an-untracked-directory-is-refused-not-replaced.md),
-[`--force` называет уничтоженное](../rules/use-cases/force-names-what-it-destroyed.md).
+Правила: [уборка трогает только свои следы](../../../spec/rules/use-cases/cleanup-touches-only-its-own-artefacts.md),
+[прежний каталог полной выгрузки удаляется в фоне](../../../spec/rules/use-cases/a-replaced-tree-is-removed-in-the-background.md),
+[цель перепроверяется перед публикацией](../../../spec/rules/use-cases/a-target-is-rechecked-before-publication.md),
+[замена каталога человека спрашивает заранее](../../../spec/rules/use-cases/replacing-a-user-directory-asks-first.md),
+[каталог вне системы контроля версий не заменяют](../../../spec/rules/use-cases/an-untracked-directory-is-refused-not-replaced.md),
+[`--force` называет уничтоженное](../../../spec/rules/use-cases/force-names-what-it-destroyed.md).
 
 ### 8.9 Общая сессия EDT
 
 EDT работает одноразовым `1cedtcli` или одной интерактивной сессией
 (`tools.edt_cli.interactive-mode`). Сессия — актор
-[`edt_session.rs`](../../src/platform/edt_session.rs) над долгим процессом
-[`interactive.rs`](../../src/platform/interactive.rs): очередь, проверка рабочей области
+[`edt_session.rs`](../../../src/platform/edt_session.rs) над долгим процессом
+[`interactive.rs`](../../../src/platform/interactive.rs): очередь, проверка рабочей области
 перед каждой командой, перезапуск после сбоя. MCP-сервер держит одну сессию всё время
 работы; командная строка и сценарии заводят свою на команду. Класс прерывания шага сессия
 соблюдает, как одноразовый EDT: отмену и истёкший срок критического запроса, который уже
 работает, она откладывает до его исхода и называет в ответе.
 
-Правила: [у EDT два режима](../rules/platform/edt-has-two-execution-modes.md),
-[прогревает только долгоживущий хост](../rules/platform/only-a-long-lived-host-prewarms-edt.md).
+Правила: [у EDT два режима](../../../spec/rules/platform/edt-has-two-execution-modes.md),
+[прогревает только долгоживущий хост](../../../spec/rules/platform/only-a-long-lived-host-prewarms-edt.md).
 
 ### 8.10 Наблюдаемость
 
 Журналы утилит — `workPath/logs`, файл на операцию. Журнал действий пишется при выводе
 JSON и когда задан `V8TR_ACTION_LOG_FILE`. В текстовом выводе — живая лента. MCP шлёт события `tracing` —
-[`mcp/telemetry.rs`](../../src/mcp/telemetry.rs); хранилища метрик нет. Правило:
-[предупреждение называет путь к диагностике](../rules/cli/diagnostic-path-is-visible.md).
+[`mcp/telemetry.rs`](../../../src/mcp/telemetry.rs); хранилища метрик нет. Правило:
+[предупреждение называет путь к диагностике](../../../spec/rules/cli/diagnostic-path-is-visible.md).
 
 ### 8.11 Секреты
 
 Пароли лежат в местном слое, `init` и `clone` держат его вне git. В утилиту пароль уходит
 аргументом, агенту и шлюзу — аутентификацией SSH. Маскирование — только при показе
-([`secrets.rs`](../../src/platform/secrets.rs)). HTTP-сервер MCP клиента не
-аутентифицирует. Правила: [пароль не появляется в выводе](../rules/cli/secrets-never-reach-the-output.md),
-[учётные данные — в местном слое](../rules/config/credentials-stay-in-the-overlay.md).
+([`secrets.rs`](../../../src/platform/secrets.rs)). HTTP-сервер MCP клиента не
+аутентифицирует. Правила: [пароль не появляется в выводе](../../../spec/rules/cli/secrets-never-reach-the-output.md),
+[учётные данные — в местном слое](../../../spec/rules/config/credentials-stay-in-the-overlay.md).
 
 ### 8.12 Порождаемые формы
 

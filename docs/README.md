@@ -14,14 +14,14 @@ to guess which Markdown file is authoritative.
   "When a Rule and the Code Disagree" in `AGENTS.md` describes — never a silent doc edit.
 - **What a release publishes and how to verify it**: [`RELEASES.md`](RELEASES.md) — archives,
   manifest, attestations and the history of release file names.
-- **How it is built**: `spec/arc42/`; its section 5 is the only module map. It describes
+- **How it is built**: [arc42](../.specify/memory/arc42/architecture.md). Section 5 is the only module map. It describes
   and promises nothing; when it disagrees with the code, it is updated.
 - **Raw external 1C references and measurements taken on a live platform**:
   `references/1c/*`.
 
 When the code and a rule disagree, the code is not automatically right: see "When a Rule and
 the Code Disagree" in [`AGENTS.md`](../AGENTS.md). How an agent reaches each source is mapped
-in [`AI_DEV.md`](../AI_DEV.md).
+in the [development guide](../.specify/memory/development.md).
 
 ## Search Hygiene
 
