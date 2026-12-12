@@ -1103,15 +1103,27 @@ fn a_pull_lays_the_dump_over_the_directory_and_force_brings_it_to_the_base() {
     );
 }
 
-/// Пообъектная перезапись спрашивает сторожа так же, как замена: незафиксированное в
-/// каталоге останавливает `pull` до выгрузки и называется поимённо. По годной копии описи
-/// до сторожа платформу спрашивают только о поколении (#683).
+/// По описи платформа сначала пишет в стадию. Конфликт назначения
+/// останавливает публикацию и сохраняет правку пользователя.
 #[test]
 fn an_incremental_pull_refuses_over_work_version_control_cannot_give_back() {
-    let (_dir, config_path, _binary, _work, base_path, calls_log) =
+    let (_dir, config_path, binary, _work, base_path, calls_log) =
         setup_project_with_a_version_file_in_a_repository();
+    write_script(
+        &binary,
+        &format!(
+            r#"printf '%s\n' "$*" >> "{}"
+case " $* " in
+  *" generation-id "*|*" export status "*) exit 0 ;;
+  *" config export "*) for target in "$@"; do :; done
+    mkdir -p "$target"
+    printf '<Configuration/>\n' > "$target/Configuration.xml" ;;
+esac"#,
+            calls_log.display()
+        ),
+    );
     fs::write(
-        base_path.join("main").join("hand-written.xml"),
+        base_path.join("main").join("Configuration.xml"),
         "written by hand\n",
     )
     .expect("hand-written");
@@ -1121,23 +1133,25 @@ fn an_incremental_pull_refuses_over_work_version_control_cannot_give_back() {
     assert_eq!(output.status.code(), Some(2), "{rendered}");
     let message = envelope["error"]["message"].as_str().expect("message");
     assert!(message.contains("refusing to overwrite"), "{message}");
-    assert!(message.contains("main/hand-written.xml"), "{message}");
+    assert!(message.contains("main/Configuration.xml"), "{message}");
     assert!(
         !message.contains("ran full"),
         "the version file is usable, so the dump is incremental: {message}"
     );
-    // По годной копии описи поколение сверяется раньше сторожа (#683): платформу спрашивают
-    // только о нём, выгрузки нет.
+    // Только после выгрузки в стадию известен состав записи.
     let calls = fs::read_to_string(&calls_log).unwrap_or_default();
     assert!(
         calls.contains("generation-id"),
         "the generation is asked: {calls}"
     );
     assert!(
-        calls.lines().all(|line| line.contains("generation-id")),
-        "only the generation reaches the platform: {calls}"
+        calls.contains("config export"),
+        "the platform prepares the stage: {calls}"
     );
-    assert!(base_path.join("main").join("hand-written.xml").is_file());
+    assert_eq!(
+        fs::read_to_string(base_path.join("main/Configuration.xml")).unwrap(),
+        "written by hand\n"
+    );
 }
 
 /// Выборка объектов тоже перезаписывает каталог на месте: незафиксированная правка

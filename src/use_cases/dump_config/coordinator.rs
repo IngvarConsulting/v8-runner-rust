@@ -358,7 +358,9 @@ fn run_dump_selected(
             &resolved.consent,
             &losses,
             how,
-            if super::by_version_file(context, &plan, partial_objects.as_deref()) {
+            if records_transfer(config, &resolved, &plan) {
+                GuardStop::BeforeOverlay
+            } else if super::by_version_file(context, &plan, partial_objects.as_deref()) {
                 GuardStop::AfterTheGeneration
             } else {
                 GuardStop::BeforeThePlatform
@@ -578,13 +580,16 @@ fn run_dump_selected(
             let inventory = SourceSetInventory::new(config);
             let mark = mark_start(context, &resolved, &plan, partial_objects);
             let fact_mark = mark.as_ref().filter(|_| provider == Provider::Designer);
-            let watch = generation_before.as_ref().and_then(|_| {
-                dump_watch(
-                    config,
-                    inventory.designer_context(&resolved.source_set_name),
-                    marked_start(mark.as_ref()),
-                )
-            });
+            let watch = generation_before
+                .as_ref()
+                .filter(|_| !records_transfer(config, &resolved, &plan))
+                .and_then(|_| {
+                    dump_watch(
+                        config,
+                        inventory.designer_context(&resolved.source_set_name),
+                        marked_start(mark.as_ref()),
+                    )
+                });
             let result = match (config.format, &plan, provider, partial_objects, edt_binary) {
                 (_, _, other, _, _) if location.is_none() && other != Provider::Agent => Err(
                     crate::use_cases::unimplemented_provider(Operation::Dump, other),
@@ -778,7 +783,7 @@ fn run_dump_selected(
                 let asks_after = set.is_some_and(|set| {
                     crate::use_cases::exchange_guard::generation_after_dump_decides(
                         set,
-                        watch.is_some(),
+                        watch.is_some() || notes.transfer.is_some(),
                     )
                 });
                 let (generation_after, observed) = observe_dump_writes_while(
@@ -818,7 +823,14 @@ fn run_dump_selected(
                         remember_dump_writes(
                             set,
                             &config.work_path,
-                            observed.writes,
+                            observed.writes.or_else(|| {
+                                notes.transferred_writes(
+                                    set,
+                                    &config.work_path,
+                                    mark.as_ref(),
+                                    context,
+                                )
+                            }),
                             generation_before.as_deref(),
                             generation_after.as_deref(),
                         ),
@@ -966,6 +978,18 @@ pub(super) fn generation_then_guard(
         return Err(interrupted);
     }
     let started = std::time::Instant::now();
+    // Только у выгрузки по описи в рабочей копии известны все назначения
+    // и есть возможность сверить их с индексом после подготовки стадии.
+    if records_transfer(config, resolved, plan)
+        && matches!(
+            crate::platform::git::placement_of(&resolved.platform_target_path, &mut || {
+                crate::use_cases::interruption::interruption_pending(context)
+            }),
+            Ok(crate::platform::git::Placement::Inside { .. })
+        )
+    {
+        return Ok(GenerationDecision::Dump);
+    }
     let guarded = ask_the_guard(context, config, resolved, plan);
     debug!(
         source_set = %resolved.source_set_name,

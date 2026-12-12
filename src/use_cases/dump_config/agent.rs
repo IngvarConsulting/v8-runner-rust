@@ -173,7 +173,8 @@ fn dump_through(
     let (asked, before) = list_before_dump_while(
         set,
         &config.work_path,
-        watches_the_dump(context, config, plan, objects),
+        watches_the_dump(context, config, plan, objects)
+            && !records_transfer(config, resolved, plan),
         &|| crate::use_cases::interruption::interruption_pending(context),
         || {
             let generation = generation_id(handle, extension, wait)?;
@@ -219,7 +220,7 @@ fn dump_through(
     };
     // Индекс git для хешера записанного читается, пока идёт выгрузка в каталог (#574).
     let mut hashing = None;
-    let (transcript, cleanup) = match plan {
+    let (transcript, mut cleanup) = match plan {
         DumpPlan::Full => {
             let out_relative = format!("dump/{run}");
             make_output_dir(handle, &exchange, &out_relative)?;
@@ -380,7 +381,7 @@ fn dump_through(
             )?;
             let (transcript, prepared) = dumped;
             hashing = prepared;
-            (transcript, DumpNotes::message(landed))
+            (transcript, landed)
         }
         DumpPlan::Partial => {
             let objects = objects.ok_or_else(|| {
@@ -474,7 +475,7 @@ fn dump_through(
             // Ответ, который ничего не решает, не спрашивается (#637).
             let asks_after = crate::use_cases::exchange_guard::generation_after_dump_decides(
                 set,
-                watch.is_some(),
+                watch.is_some() || cleanup.transfer.is_some(),
             );
             let (after, observed) = observe_dump_writes_while(
                 Some(set),
@@ -509,7 +510,9 @@ fn dump_through(
                 remember_dump_writes(
                     set,
                     &config.work_path,
-                    observed.writes,
+                    observed.writes.or_else(|| {
+                        cleanup.transferred_writes(set, &config.work_path, mark.as_ref(), context)
+                    }),
                     Some(&generation),
                     after.as_deref(),
                 ),

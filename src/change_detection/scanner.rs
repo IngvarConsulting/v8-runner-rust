@@ -2,6 +2,7 @@ use sha1::{Digest, Sha1};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -16,6 +17,7 @@ use crate::support::path::filesystem_object_identity;
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static METADATA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORKER_START_LIMIT: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
@@ -301,12 +303,7 @@ pub(super) fn list_in_scope(
             path: root.to_path_buf(),
             source,
         })?;
-    let walk = TreeWalk {
-        root,
-        excluded,
-        scope,
-        service_aliases: RootServiceAliases::for_scope(root, scope),
-    };
+    let walk = TreeWalk::new(root, excluded, scope);
     // The root is read on the calling thread, an entry at a time with the caller's predicate,
     // as a sequential walk reads it; only the directories below it go to the workers.
     check_interruption(interrupted)?;
@@ -371,7 +368,47 @@ struct WalkQueue {
     reading: usize,
 }
 
-impl TreeWalk<'_> {
+/// Use the same directory reader as a full listing, without scheduling workers or sorting
+/// candidates. A single old file settles the question. An empty scope never counts as full.
+pub(super) fn all_files_since(
+    root: &Path,
+    excluded: &[PathBuf],
+    interrupted: &mut dyn FnMut() -> bool,
+    scope: ScanScope,
+    start_ns: u64,
+) -> Result<bool, ScanError> {
+    check_interruption(interrupted)?;
+    let walk = TreeWalk::new(root, excluded, scope);
+    let mut dirs = vec![root.to_path_buf()];
+    let mut has_links = false;
+    let mut any = false;
+    while let Some(dir) = dirs.pop() {
+        check_interruption(interrupted)?;
+        let result = walk.visit_dir(&dir, &mut dirs, &mut has_links, interrupted, |file| {
+            any = true;
+            if file.mtime_ns < start_ns {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        if result.is_break() {
+            return Ok(false);
+        }
+    }
+    Ok(any)
+}
+
+impl<'w> TreeWalk<'w> {
+    fn new(root: &'w Path, excluded: &'w [PathBuf], scope: ScanScope) -> Self {
+        Self {
+            root,
+            excluded,
+            scope,
+            service_aliases: RootServiceAliases::for_scope(root, scope),
+        }
+    }
+
     /// Reads one directory: its selected files with their metadata, its directories to read
     /// next. The predicate is asked before every entry the walk keeps.
     fn read_dir(
@@ -380,6 +417,27 @@ impl TreeWalk<'_> {
         into: &mut DirListing,
         interrupted: &mut dyn FnMut() -> bool,
     ) -> Result<(), ScanError> {
+        self.visit_dir(
+            dir,
+            &mut into.dirs,
+            &mut into.has_links,
+            interrupted,
+            |file| {
+                into.files.push(file);
+                ControlFlow::Continue(())
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn visit_dir(
+        &self,
+        dir: &Path,
+        dirs: &mut Vec<PathBuf>,
+        has_links: &mut bool,
+        interrupted: &mut dyn FnMut() -> bool,
+        mut visit: impl FnMut(Candidate) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, ScanError> {
         let walk_error = |source| ScanError::Walk {
             path: dir.to_path_buf(),
             source,
@@ -404,13 +462,13 @@ impl TreeWalk<'_> {
             }
             check_interruption(interrupted)?;
             if file_type.is_dir() {
-                into.dirs.push(path);
+                dirs.push(path);
                 continue;
             }
             if matches!(self.scope, ScanScope::Build) && file_type.is_symlink() {
                 // The platform may consume a link's contents. An untracked link prevents reuse
                 // but still permits the same fresh full load that the platform handled before.
-                into.has_links = true;
+                *has_links = true;
             }
             if !file_type.is_file() || !selects_file_name(&path, &name, self.root, self.scope) {
                 continue;
@@ -418,6 +476,8 @@ impl TreeWalk<'_> {
             // A selected entry is a regular file, never a link, so the listing's own metadata
             // is the file's. On Windows it comes with the directory read and opens no file; a
             // separate `fs::metadata` opened every file of the tree once more (#571).
+            #[cfg(test)]
+            METADATA_READS.set(METADATA_READS.get() + 1);
             let meta = entry.metadata().map_err(|source| ScanError::Meta {
                 path: path.clone(),
                 source,
@@ -430,13 +490,16 @@ impl TreeWalk<'_> {
                 path: path.clone(),
                 source,
             })?;
-            into.files.push(Candidate {
+            let file = Candidate {
                 rel_path: rel_path(self.root, &path)?,
                 path,
                 mtime_ns,
-            });
+            };
+            if visit(file).is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
         }
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     }
 
     /// Reads every directory below `dirs` on `workers` threads. The caller's predicate stays on

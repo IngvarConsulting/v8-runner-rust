@@ -1285,6 +1285,28 @@ pub enum DumpFact {
     Unlisted,
 }
 
+/// Decide the mode alone. A partial walk cannot be used to update a set's memory.
+pub(crate) fn dump_fact_without_memory(
+    context: &SourceSetContext,
+    work_path: &Path,
+    start: DumpStart,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<DumpFact, ChangeDetectionError> {
+    let full = scanner::all_files_since(
+        context.path(),
+        &runner_dirs(context, work_path),
+        &mut || interrupted(),
+        dump_listing_scope(context),
+        start.started_ns,
+    )
+    .map_err(|error| map_scan_error(context, error))?;
+    Ok(if full {
+        DumpFact::RewroteAll
+    } else {
+        DumpFact::Partly
+    })
+}
+
 /// Lists the set's tree after a dump: the set's walk scope, `workPath` and service directories
 /// excluded, links never followed. `ConfigDumpInfo.xml` is out of the scope.
 pub fn list_after_dump(
@@ -1363,6 +1385,135 @@ pub fn files_of_dropped_elements(
         })
         .map(|file| file.path)
         .collect())
+}
+
+/// Содержимое стадии до публикации. Время файла не служит доказательством,
+/// что именно его записала платформа. Удаление и запись одного пути дают запись.
+#[derive(Debug, Default)]
+pub(crate) struct DumpTransfers {
+    written: HashMap<String, StoredFileState>,
+    git: Option<HashMap<String, String>>,
+    removed: Vec<String>,
+}
+
+impl DumpTransfers {
+    pub(crate) fn record(
+        &mut self,
+        relative: &Path,
+        staged: Option<&Path>,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), ScanError> {
+        let key = relative.to_string_lossy().replace('\\', "/");
+        if let Some(path) = staged {
+            let time = std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .map_err(|source| ScanError::Meta {
+                    path: path.to_owned(),
+                    source,
+                })?;
+            let mtime_ns = mtime_nanos(time, path).map_err(|source| ScanError::Mtime {
+                path: path.to_owned(),
+                source,
+            })?;
+            let hash = scanner::hash_file(path, &mut || interrupted())?;
+            self.written.insert(key, StoredFileState { mtime_ns, hash });
+        } else {
+            self.removed.push(key);
+        }
+        Ok(())
+    }
+
+    /// Сверяем результат до подтверждения описи, пока ещё есть резерв. После
+    /// этого ни удаление, ни возврат старых байтов не меняют снимка выгрузки.
+    pub(crate) fn seal(
+        &mut self,
+        directory: &Path,
+        blobs: Option<(&str, &mut BlobHasher<'_>)>,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        if let Some((root, hash)) = blobs.filter(|_| !self.written.is_empty()) {
+            let keys: Vec<_> = self.written.keys().cloned().collect();
+            let names: Vec<_> = keys
+                .iter()
+                .map(|key| {
+                    if root.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{root}/{key}")
+                    }
+                })
+                .collect();
+            let ids = hash(&names, &mut || interrupted()).map_err(|err| match err {
+                BlobHashError::Interrupted => "interrupted".to_owned(),
+                BlobHashError::Failed(reason) => reason,
+            })?;
+            if ids.len() != keys.len() {
+                return Err("incomplete Git response".to_owned());
+            }
+            self.git = Some(keys.into_iter().zip(ids).collect());
+        }
+        for (key, staged) in &self.written {
+            let path = directory.join(key);
+            let actual =
+                scanner::hash_file(&path, &mut || interrupted()).map_err(|e| e.to_string())?;
+            if actual != staged.hash {
+                return Err(format!("'{}' changed during publication", path.display()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe(
+        mut self,
+        context: &SourceSetContext,
+        work_path: &Path,
+        start: DumpStart,
+    ) -> Result<DumpWrites, ChangeDetectionError> {
+        let writes = |rows| DumpWrites {
+            rows,
+            started_ns: start.started_ns,
+        };
+        let Some(path) = context.storage_path(work_path) else {
+            return Ok(writes(None));
+        };
+        let Some(summary) = load_bound_summary(context, &HashStorage::new(path))? else {
+            return Ok(writes(None));
+        };
+        let scope = ScanScope::for_context(context);
+        let aliases = scanner::RootServiceAliases::for_scope(context.path(), scope);
+        let excluded = runner_dirs_below(context, work_path);
+        let selected = |key: &str| {
+            scanner::is_push_source_rel_path(key, scope, aliases)
+                && !in_runner_dir(key, &excluded, cfg!(windows))
+        };
+        self.written.retain(|key, _| selected(key));
+        self.removed.retain(|key| selected(key));
+        if self.written.is_empty() && self.removed.is_empty() {
+            return Ok(writes(None));
+        }
+        let hash_kind = summary.hash_kind;
+        if hash_kind == HashKind::GitBlob && !self.written.is_empty() {
+            let Some(mut git) = self.git else {
+                return Ok(writes(None));
+            };
+            for (key, file) in &mut self.written {
+                let Some(id) = git.remove(key) else {
+                    return Ok(writes(None));
+                };
+                file.hash = id;
+                file.mtime_ns = 0;
+            }
+        }
+        let upserts = self.written;
+        Ok(writes(Some((
+            summary,
+            StorageDelta {
+                upserts,
+                removals: self.removed,
+                hash_kind,
+            },
+        ))))
+    }
 }
 
 /// What an incremental dump wrote into the tree, found and hashed but not yet remembered.

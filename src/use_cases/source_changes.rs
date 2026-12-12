@@ -279,25 +279,82 @@ pub(crate) fn prepare_source_snapshot(
 /// нужно: место набора в рабочей копии git и записи индекса под ним, или ничего вне git.
 /// Выгрузка индекс не трогает, поэтому его читают, пока она идёт (#574); правку индекса за эти
 /// секунды хешер не увидит — как не видел и правку после чтения.
+#[derive(Debug)]
 pub(crate) struct DumpHashing {
     placed: Option<(PathBuf, String, Vec<GitIndexEntry>)>,
 }
 
 impl DumpHashing {
+    pub(crate) fn relative_to_set<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let (_, root, _) = self.placed.as_ref()?;
+        path.strip_prefix(root).ok()
+    }
+
     pub(crate) fn of(set: &SourceSetContext) -> Self {
-        let placed = toplevel_of(set.path()).and_then(|toplevel| {
-            let root = relative_root(set.path(), &toplevel)?;
+        Self::for_directory(set.path())
+    }
+
+    pub(crate) fn for_directory(directory: &Path) -> Self {
+        let placed = toplevel_of(directory).and_then(|toplevel| {
+            let root = relative_root(directory, &toplevel)?;
             let index =
                 git::index_entries_under(&toplevel, std::slice::from_ref(&root), &mut || false)
                     .ok()?;
             Some((toplevel, root, index))
         });
         tracing::debug!(
-            source_set = %set.name(),
+            source_set = %directory.display(),
             entries = placed.as_ref().map_or(0, |(_, _, index)| index.len()),
             "the git index was read for the dump hasher"
         );
         Self { placed }
+    }
+
+    /// Содержимое файлов, которые предстоит убрать, должно восстанавливаться из индекса.
+    /// HEAD не подходит: пользователь мог подготовить другую версию к коммиту.
+    pub(crate) fn verify_indexed(
+        &self,
+        relative: &[&Path],
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<(), AppError> {
+        if relative.is_empty() {
+            return Ok(());
+        }
+        let Some((toplevel, root, index)) = &self.placed else {
+            return Err(AppError::Validation(
+                "refusing to overwrite files without a verified Git index".into(),
+            ));
+        };
+        let names: Vec<_> = relative.iter().map(|p| join(root, &slashed(p))).collect();
+        let known: HashMap<_, _> = index
+            .iter()
+            .filter(|e| e.stage == 0 && matches!(e.mode, 0o100644 | 0o100755))
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect();
+        let conflict = |name: &str| {
+            AppError::Validation(format!(
+                "refusing to overwrite '{name}': save the local change and retry the pull"
+            ))
+        };
+        let expected = names
+            .iter()
+            .map(|name| {
+                known
+                    .get(name.as_str())
+                    .copied()
+                    .ok_or_else(|| conflict(name))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let actual =
+            git::blob_ids_as_added(toplevel, &names, &expected, interrupted).map_err(|e| {
+                AppError::Runtime(format!("could not verify the dump destinations: {e}"))
+            })?;
+        for (file, oid) in expected.iter().zip(actual) {
+            if oid != file.oid {
+                return Err(conflict(&file.path));
+            }
+        }
+        Ok(())
     }
 
     /// `f` получает корень набора от корня рабочей копии и хешер, или `None` вне git.
@@ -1330,6 +1387,52 @@ mod tests {
             .remove(0);
         assert_eq!(analysis.detection, Some(ChangeDetection::git(false)));
         assert_eq!(changes(&analysis), BTreeMap::new());
+    }
+
+    /// После публикации также может исчезнуть только что выгруженный новый файл.
+    #[test]
+    fn reverting_a_transferred_file_to_the_previous_bytes_stays_a_change() {
+        use crate::change_detection::analyzer::{mark_dump_start, DumpTransfers};
+        let project = Project::new(&[("Module.bsl", "previous")]);
+        let set = project.set().with_infobase_memory(
+            &project.local(),
+            "ib",
+            "file:/ib; source=src/cf".to_owned(),
+        );
+        let work = project.work();
+        rescan_and_commit_full(&set, &work).unwrap();
+        let start = mark_dump_start(&project.root()).unwrap();
+        project.write("Module.bsl", "platform");
+        let mut transfer = DumpTransfers::default();
+        transfer
+            .record(
+                Path::new("Module.bsl"),
+                Some(&project.root().join("Module.bsl")),
+                &|| false,
+            )
+            .unwrap();
+        project.write("Added.bsl", "added");
+        let added = project.root().join("Added.bsl");
+        transfer
+            .record(Path::new("Added.bsl"), Some(&added), &|| false)
+            .unwrap();
+        super::DumpHashing::of(&set)
+            .with(|blobs| transfer.seal(&project.root(), blobs, &|| false))
+            .unwrap();
+        project.write("Module.bsl", "previous");
+        fs::remove_file(added).unwrap();
+        transfer
+            .observe(&set, &work, start)
+            .unwrap()
+            .commit(&set, &work)
+            .unwrap();
+        let execution = ExecutionContext::cli(CommandName::Status);
+        let analysis = analyze(&execution, &[set], &work, false, true)
+            .unwrap()
+            .remove(0);
+        let changes = changes(&analysis);
+        assert!(changes.contains_key("Module.bsl"));
+        assert!(changes.contains_key("Added.bsl"));
     }
 
     /// Выгрузка по изменившемуся под git запоминает записанное хешами git: при `core.autocrlf`

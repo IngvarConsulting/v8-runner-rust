@@ -16,14 +16,14 @@
 ## Phase 3 — User Story 1 (Priority: P1)
 
 - [ ] T006 [US1] В `tests/cli_pull_memory.rs` воспроизвести SC-001 с паузами во время выгрузки, после сверки перед заменой и отдельно перед удалением. Проверить изменение А, запись Б и удаление А.
-- [ ] T007 [US1] В `src/use_cases/dump_config/landing.rs` до первого удаления получить общий состав назначений. В `src/use_cases/destruction_guard.rs` и `src/platform/git.rs` проверить конфликты, игнорируемые файлы, регистр, ссылки и предков.
-- [ ] T008 [US1] В `src/use_cases/dump_config/coordinator.rs` и `src/use_cases/dump_config/agent.rs` применить новую границу только к обычному переносу. Сохранить позднюю правку при удалении в `src/use_cases/dump_config/landing.rs` и замене в `src/use_cases/staged_publication.rs`. Обеспечить восстановление при частичном сбое.
+- [x] T007 [US1] В `src/use_cases/dump_config/landing.rs` до первого удаления получить общий состав назначений. В `src/use_cases/destruction_guard.rs` и `src/use_cases/source_changes.rs` проверить конфликты, игнорируемые файлы, регистр, ссылки и предков.
+- [x] T008 [US1] В `src/use_cases/dump_config/coordinator.rs` и `src/use_cases/dump_config/agent.rs` применить новую границу только к обычному переносу. Сохранить позднюю правку при удалении в `src/use_cases/dump_config/landing.rs` и замене в `src/use_cases/dump_config/overlay.rs`. Обеспечить восстановление при частичном сбое.
 - [ ] T009 [US1] Повторить SC-001 для трёх исполнителей. В `tests/cli_dump.rs`, `tests/cli_live_agent.rs` и `tests/cli_push_generation.rs` разделить проверки старого раннего отказа и сохранности данных. Сохранить отдельные проверки прямой записи и полной замены.
 
 ## Phase 4 — User Story 2 (Priority: P1)
 
 - [ ] T010 [US2] Добавить в `tests/cli_pull_memory.rs` проверку числа перечней при изменении модуля, при удалении и полном результате. Проверить одинаковое время записи у правки человека и файла платформы.
-- [ ] T011 [US2] Передать из `src/use_cases/dump_config/landing.rs` в `src/change_detection/analyzer.rs` только успешно перенесённые и удалённые пути. В `src/use_cases/dump_config.rs` прекратить поиск режима на старом файле.
+- [x] T011 [US2] Передать из `src/use_cases/dump_config/landing.rs` в `src/change_detection/analyzer.rs` только успешно перенесённые и удалённые пути. В `src/use_cases/dump_config.rs` прекратить поиск режима на старом файле.
 - [ ] T012 [US2] В `src/use_cases/exchange_guard.rs` исключить ложный пропуск при неизвестных удалениях. В `tests/cli_push_generation.rs` проверить повтор после повреждения описи, смену поколения и отмену.
 - [ ] T013 [US2] Выполнить SC-002 в `tests/cli_dump_agent.rs` и `tests/cli_pull_memory.rs`, включая `a_push_after_a_pull_by_changes_loads_nothing` и `a_file_removed_by_a_pull_by_changes_is_forgotten`.
 
@@ -35,9 +35,9 @@
 
 ## Phase 6 — User Story 4 (Priority: P2)
 
-- [ ] T017 [US4] Согласовать совместимую форму отчёта из `specs/003-sync-cost/contracts/interfaces.md` до изменения `src/domain/dump.rs` и правил `spec/rules/wire/pull-data.md` и `pull-all-data.md`.
+- [x] T017 [US4] По решению владельца сохранить точный `losses.count` и совместимость CLI и MCP. Раннюю остановку и изменение формы ответа отложить.
 - [ ] T018 [US4] В `tests/cli_dump.rs` и `tests/cli_pull_all.rs` зафиксировать границы SC-004, счётчик просмотренных путей и отсутствие записи при отказе.
-- [ ] T019 [US4] Ограничить сбор примеров в `src/use_cases/destruction_guard.rs`. Проверить `tests/cli_convert.rs` и `tests/cli_dump.rs::a_pull_answer_does_not_grow_with_the_losses`, обновить генерируемые схемы и примеры согласно решению T017.
+- [ ] T019 [US4] Сбор примеров без Git ограничен в `src/use_cases/destruction_guard.rs`. Осталось проверить `tests/cli_convert.rs` и `tests/cli_dump.rs::a_pull_answer_does_not_grow_with_the_losses` на Unix. Схема потерь сохраняется.
 
 ## Phase 7 — User Story 5 (Priority: P1)
 

@@ -52,6 +52,7 @@ mod all;
 mod coordinator;
 pub(crate) mod helpers;
 mod landing;
+mod overlay;
 
 pub use self::all::execute_all;
 
@@ -363,39 +364,53 @@ fn observe_dump(
     hashing: Option<DumpHashing>,
     interrupted: &(dyn Fn() -> bool + Sync),
 ) -> DumpObservation {
+    use crate::change_detection::analyzer::dump_fact_without_memory;
+
+    // Отмена во время перечня оставляет режим плана. Ошибка чтения даёт UNKNOWN.
+    let mode = |result: Result<DumpFact, &ChangeDetectionError>| match result {
+        Ok(fact) => Some(fact),
+        Err(ChangeDetectionError::Interrupted) => None,
+        Err(_) if interrupted() => None,
+        Err(_) => Some(DumpFact::Unlisted),
+    };
+    let Some(watch) = watch else {
+        let fact = fact_mark.and_then(|mark| match mark {
+            Ok(start) => {
+                let result = dump_fact_without_memory(set, work_path, *start, interrupted);
+                mode(result.as_ref().copied())
+            }
+            Err(_) => Some(DumpFact::Unlisted),
+        });
+        return DumpObservation { fact, writes: None };
+    };
+
     // Конец выгрузки по часам файловой системы набора, тем же, что отметили её начало: файл,
     // изменённый позже, правили уже после платформы (#170). Не отмечен — граница не ставится.
-    let ended = watch.and_then(|_| {
-        mark_dump_start(set.path())
-            .map_err(|error| {
-                tracing::debug!(
-                    source_set = %set.name(),
-                    %error,
-                    "the dump end was not marked; edits after it are not told from its writes"
-                );
-            })
-            .ok()
-    });
+    let ended = mark_dump_start(set.path())
+        .map_err(|error| {
+            tracing::debug!(
+                source_set = %set.name(),
+                %error,
+                "the dump end was not marked; edits after it are not told from its writes"
+            );
+        })
+        .ok();
     let list = || list_after_dump(set, work_path, interrupted);
-    let (listed, hashing) = match (watch, hashing) {
-        (Some(_), None) => {
+    let (listed, hashing) = match hashing {
+        None => {
             let (hashing, listed) = beside("dump-lister", list, || DumpHashing::of(set));
-            (listed, Some(hashing))
+            (listed, hashing)
         }
-        (_, hashing) => (list(), hashing),
+        Some(hashing) => (list(), hashing),
     };
-    let fact = fact_mark.and_then(|mark| match (mark, &listed) {
-        (Ok(start), Ok(listing)) => Some(listing.fact(*start)),
-        // Отмена во время перечня оставляет режим плана.
-        (Ok(_), Err(_)) if interrupted() => None,
-        (Err(_), _) | (Ok(_), Err(_)) => Some(DumpFact::Unlisted),
+    let fact = fact_mark.and_then(|mark| match mark {
+        Ok(start) => mode(listed.as_ref().map(|listing| listing.fact(*start))),
+        Err(_) => Some(DumpFact::Unlisted),
     });
     let started = std::time::Instant::now();
-    let writes = watch.zip(hashing).map(|(watch, hashing)| {
-        listed.and_then(|listing| {
-            hashing.with(|blobs| {
-                observe_dump_writes(set, work_path, watch, ended, listing, blobs, interrupted)
-            })
+    let writes = listed.and_then(|listing| {
+        hashing.with(|blobs| {
+            observe_dump_writes(set, work_path, watch, ended, listing, blobs, interrupted)
         })
     });
     debug!(
@@ -403,7 +418,10 @@ fn observe_dump(
         elapsed_ms = started.elapsed().as_millis() as u64,
         "the dump writes were observed"
     );
-    DumpObservation { fact, writes }
+    DumpObservation {
+        fact,
+        writes: Some(writes),
+    }
 }
 
 /// Выгрузка по изменившемуся над базой, которую во время неё не правили, записывает в память
@@ -440,6 +458,7 @@ fn remember_dump_writes(
 /// Что выгрузка сообщает сверх ответа платформы.
 #[derive(Debug, Default)]
 struct DumpNotes {
+    transfer: Option<crate::change_detection::analyzer::DumpTransfers>,
     /// Предупреждения и оговорки для ответа.
     message: Option<String>,
     /// Что публикация уничтожила по согласию.
@@ -460,7 +479,38 @@ pub(super) enum ModeEvidence {
     WithoutCopy,
 }
 
+fn protected_overlay(
+    config: &AppConfig,
+    resolved: &ResolvedDumpTarget,
+    how: &OverDirectory,
+) -> bool {
+    config.format == SourceFormat::Designer
+        && matches!(how, OverDirectory::ByVersionFile)
+        && matches!(resolved.consent, DestructionConsent::AskFirst(_))
+}
+
+fn records_transfer(config: &AppConfig, resolved: &ResolvedDumpTarget, plan: &DumpPlan) -> bool {
+    matches!(plan, DumpPlan::OverDirectory(how) if protected_overlay(config, resolved, how))
+}
+
 impl DumpNotes {
+    fn transferred_writes(
+        &mut self,
+        set: &SourceSetContext,
+        work_path: &Path,
+        mark: Option<&StartMark>,
+        context: &ExecutionContext,
+    ) -> Option<Result<DumpWrites, ChangeDetectionError>> {
+        if interruption::interruption_pending(context) {
+            return None;
+        }
+        Some(
+            self.transfer
+                .take()?
+                .observe(set, work_path, marked_start(mark)?),
+        )
+    }
+
     fn message(message: Option<String>) -> Self {
         Self {
             message,
@@ -756,6 +806,7 @@ fn publish_full_dump(
             ),
             dump_publication_warning(context.command(), published.deferred_interruption),
         ),
+        transfer: None,
         discarded: published.discarded,
         evidence: None,
     })
@@ -1038,7 +1089,7 @@ fn run_dump_over_directory_designer(
             ensure_platform_success("dump", resolved, &dump_result)?;
             Ok(dump_result)
         })?;
-    Ok((dump_result, DumpNotes::message(message)))
+    Ok((dump_result, message))
 }
 
 /// Прогноз `ibcmd` перед выгрузкой по изменившемуся: `config export status` по копии описи
@@ -1214,7 +1265,7 @@ fn run_dump_over_directory_ibcmd(
         dump_result,
         DumpNotes {
             evidence,
-            ..DumpNotes::message(message)
+            ..message
         },
     ))
 }
@@ -1674,6 +1725,7 @@ fn finalize_edt_dump(
                 publish_phase.cleanup_warning,
                 dump_publication_warning(context.command(), publish_phase.deferred_interruption),
             ),
+            transfer: None,
             discarded: publish_phase.discarded,
             evidence: None,
         }
@@ -5435,6 +5487,71 @@ exit 0"#,
         assert!(observed.writes.is_none());
         super::DumpPlan::OverDirectory(super::OverDirectory::ByVersionFile)
             .reported(observed.fact.map(super::ModeEvidence::Fact))
+    }
+
+    #[test]
+    fn a_transfer_records_only_the_staged_bytes_and_confirmed_deletions() {
+        use crate::change_detection::analyzer::{
+            mark_dump_start, rescan_and_commit_full, DumpTransfers,
+        };
+        use crate::change_detection::hash_storage::HashStorage;
+        use crate::change_detection::scanner::{hash_file, METADATA_READS};
+        let dir = tempdir().expect("tempdir");
+        let (set, root, work) = remembered_set(dir.path());
+        let deleted = root.join("Gone.xml");
+        fs::write(&deleted, "old").unwrap();
+        rescan_and_commit_full(&set, &work).unwrap();
+        let storage = HashStorage::new(set.storage_path(&work).unwrap());
+        let before = storage.load_snapshot().unwrap();
+        let start = mark_dump_start(&root).unwrap();
+        let target = root.join("Module.bsl");
+        fs::write(&target, "platform").unwrap();
+        let hash = hash_file(&target, &mut || false).unwrap();
+        let mut transfer = DumpTransfers::default();
+        transfer
+            .record(Path::new("Module.bsl"), Some(&target), &|| false)
+            .unwrap();
+        transfer
+            .record(Path::new("Gone.xml"), None, &|| false)
+            .unwrap();
+        fs::remove_file(&deleted).unwrap();
+        fs::write(root.join("Kept.bsl"), "unrelated").unwrap();
+        fs::write(&target, "late edit").unwrap();
+        METADATA_READS.set(0);
+        let writes = transfer.observe(&set, &work, start).unwrap();
+        writes.commit(&set, &work).unwrap();
+        assert_eq!(METADATA_READS.get(), 0);
+        let after = storage.load_snapshot().unwrap();
+        assert_eq!(after.entries["Module.bsl"].hash, hash);
+        assert_eq!(
+            after.entries["Kept.bsl"].hash,
+            before.entries["Kept.bsl"].hash
+        );
+        assert!(!after.entries.contains_key("Gone.xml"));
+    }
+
+    /// Все файлы в корне старше выгрузки, поэтому порядок выдачи каталога не важен.
+    /// Вызов на текущем потоке позволяет посчитать чтения метаданных корня.
+    #[test]
+    fn only_a_dump_without_a_memory_watch_stops_at_the_first_old_file() {
+        use crate::change_detection::analyzer::{mark_dump_start, watch_before_dump};
+        use crate::change_detection::scanner::METADATA_READS;
+
+        let dir = tempdir().expect("tempdir");
+        let (set, root, work) = remembered_set(dir.path());
+        let names = ["Kept.bsl", "A.bsl", "B.bsl", "C.bsl"];
+        a_tree_before_the_dump(&root, &names);
+        let start = mark_dump_start(&root).expect("start");
+        let watch = watch_before_dump(&set, &work, start).expect("watch");
+        for (watch, expected) in [(None, 1), (Some(&watch), names.len())] {
+            let hashing = watch.map(|_| super::DumpHashing::of(&set));
+            METADATA_READS.set(0);
+            let observed =
+                super::observe_dump(&set, &work, Some(&Ok(start)), watch, hashing, &|| false);
+            assert_eq!(METADATA_READS.get(), expected);
+            assert_eq!(observed.fact, Some(super::DumpFact::Partly));
+            assert_eq!(observed.writes.is_some(), watch.is_some());
+        }
     }
 
     /// Выгрузка, переписавшая часть файлов, — по изменившемуся.

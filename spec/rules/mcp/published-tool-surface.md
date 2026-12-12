@@ -55,7 +55,7 @@ generated_envelope_schema_is_current` и руками не правится.
       "properties": {
         "mode": {
           "default": null,
-          "description": "Dump mode. INCREMENTAL (default) dumps changed objects over the source directory; PARTIAL dumps only the listed objects; FULL dumps the whole configuration and replaces the source directory. Every mode refuses before the dump while uncommitted work in the source directory would be lost, and when the directory is outside git and holds files: commit or stash it and call again, or run the CLI `pull <SET> --force` for the same source set, which discards it; the refusal names the exact command and every file at risk. An INCREMENTAL dump whose configuration generation is unchanged answers up_to_date and touches nothing. In an EDT-format project every mode replaces the project directory.",
+          "description": "Dump mode. INCREMENTAL (default) dumps changed objects over the source directory; PARTIAL dumps only the listed objects; FULL dumps the whole configuration and replaces the source directory. In a Git working tree a Designer INCREMENTAL dump with a usable description stages changes and checks conflicting destinations before transfer. Other modes check the directory before the dump. If local changes would be lost, save your work, commit or stash it and call again, or run the CLI `pull <SET> --force` for the same source set, which discards it. An unchanged generation answers up_to_date unless there are unresolved removals. In an EDT-format project every mode replaces the project directory.",
           "type": ["string", "null"]
         }
       }

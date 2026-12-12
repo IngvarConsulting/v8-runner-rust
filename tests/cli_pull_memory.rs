@@ -1242,10 +1242,41 @@ fn push_loads(project: &Project) -> bool {
     loaded
 }
 
-/// Выгрузка поверх каталога: сторож пускает её только в закоммиченное дерево.
+/// Контрольная выгрузка поверх чистой рабочей копии.
 fn pull_by_changes(project: &Project) -> Output {
     commit_project(project);
     run(project, &["pull", "--source-set", "main"])
+}
+
+#[test]
+fn a_pull_keeps_an_unrelated_edit_and_the_next_push_sees_it() {
+    for provider in ["designer", "ibcmd", "agent"] {
+        let project = remembering_project(provider);
+        pull(&project);
+        let other = project.sources.join("Kept.bsl");
+        fs::write(&other, "before").expect("unrelated module");
+        commit_project(&project);
+        assert!(push_loads(&project), "establish baseline for {provider}");
+        assert!(!push_loads(&project), "baseline for {provider}");
+        edit_base(&project, 1);
+        fs::write(&other, "local edit").expect("user edit");
+        succeeded(run(&project, &["pull", "--source-set", "main"]));
+        if provider == "agent" {
+            assert_eq!(read(&project.sources.join("updated.txt")), "updated");
+        } else {
+            assert_eq!(
+                read(&project.sources.join("Module.bsl")),
+                "Procedure Edited1()\nEndProcedure\n",
+                "{provider}"
+            );
+        }
+        assert_eq!(read(&other), "local edit", "{provider}");
+        // Единственная разница между двумя push — содержимое Kept.bsl.
+        fs::write(&other, "before").expect("revert edit");
+        assert!(!push_loads(&project), "unexpected change for {provider}");
+        fs::write(&other, "local edit").expect("restore user edit");
+        assert!(push_loads(&project), "unrelated edit lost for {provider}");
+    }
 }
 
 /// После выгрузки по изменившемуся память знает, что легло в каталог: `push` без правок

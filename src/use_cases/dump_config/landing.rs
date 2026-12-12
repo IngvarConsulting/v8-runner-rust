@@ -37,7 +37,7 @@ pub(super) fn dump_over_directory<T>(
     how: &OverDirectory,
     version: Option<&RunnerVersionFile>,
     dump: impl FnOnce(DumpInto<'_>) -> Result<T, AppError>,
-) -> Result<(T, Option<String>), AppError> {
+) -> Result<(T, DumpNotes), AppError> {
     let description = match how {
         OverDirectory::ByVersionFile => Some(
             version
@@ -64,6 +64,18 @@ pub(super) fn dump_over_directory<T>(
         "the dump overlay stage was prepared"
     );
     let output = stage.staging_path().join(OUTPUT_DIR);
+    let original = if protected_overlay(config, resolved, how) {
+        Some(
+            crate::support::path::filesystem_object_identity(&resolved.platform_target_path)
+                .map_err(|e| {
+                    stage.cleanup_failure(AppError::Runtime(format!(
+                        "cannot identify the dump destination: {e}"
+                    )))
+                })?,
+        )
+    } else {
+        None
+    };
     let (dumped, before) = beside(
         "dump-description",
         || description.and_then(|path| description_elements(path, "before")),
@@ -76,7 +88,7 @@ pub(super) fn dump_over_directory<T>(
     );
     let dumped = dumped.map_err(|error| stage.cleanup_failure(error))?;
     let message = land(
-        context, config, resolved, &stage, &output, how, before, version,
+        context, config, resolved, &stage, &output, how, before, version, original,
     )?;
     Ok((dumped, message))
 }
@@ -103,23 +115,23 @@ fn land(
     how: &OverDirectory,
     before: Option<HashSet<String>>,
     version: Option<&RunnerVersionFile>,
-) -> Result<Option<String>, AppError> {
+    original: Option<crate::support::path::FilesystemObjectIdentity>,
+) -> Result<DumpNotes, AppError> {
     if let Some(error) = interruption_before_publish(context, "dump landing") {
         return Err(stage.cleanup_failure(error));
     }
     let description = output.join(VERSION_FILE_NAME);
     let started = Instant::now();
-    let removals = match (how, before) {
-        (OverDirectory::Whole(_), _) => Removals::Known,
-        (OverDirectory::ByVersionFile, None) => Removals::Unknown,
-        (OverDirectory::ByVersionFile, Some(before)) => {
-            let inventory = SourceSetInventory::new(config);
-            match inventory.designer_context(&resolved.source_set_name) {
-                Some(set) => remove_dropped_elements(context, config, set, &description, &before)
-                    .map_err(|error| stage.cleanup_failure(error))?,
-                None => Removals::Known,
-            }
+    let inventory = SourceSetInventory::new(config);
+    let set = inventory.designer_context(&resolved.source_set_name);
+    let mut dropped = Vec::new();
+    let removals = match (how, before, set) {
+        (OverDirectory::ByVersionFile, None, _) => Removals::Unknown,
+        (OverDirectory::ByVersionFile, Some(before), Some(set)) => {
+            dropped_elements(context, config, set, &description, &before, &mut dropped)
+                .map_err(|error| stage.cleanup_failure(error))?
         }
+        _ => Removals::Known,
     };
     debug!(
         source_set = %resolved.source_set_name,
@@ -127,12 +139,48 @@ fn land(
         "the dump checked and carried over removals"
     );
     let started = Instant::now();
-    stage.lay_over_dir(
-        context,
-        "failed to lay the staged dump over the directory",
-        output,
-        VERSION_FILE_NAME,
-    )?;
+    let mut transfer = None;
+    let mut recovery = None;
+    if let Some(original) = original {
+        if nearest_existing_canonical_path(&resolved.platform_target_path)
+            .ok()
+            .as_ref()
+            != Some(&resolved.canonical_platform_target_path)
+        {
+            return Err(stage.cleanup_failure(AppError::Validation(
+                "refusing to overwrite a redirected dump destination".into(),
+            )));
+        }
+        let interrupted = || crate::use_cases::interruption::interruption_pending(context);
+        let (published, saved) = super::overlay::Overlay::prepare(
+            &resolved.platform_target_path,
+            output,
+            &dropped,
+            context,
+            &resolved.consent,
+            &original,
+        )
+        .and_then(|plan| plan.publish(&interrupted))
+        .map_err(|error| {
+            let refused =
+                crate::use_cases::interruption::pending_interruption_error(context, "dump overlay")
+                    .map(|cancel| cancel.with_context(error.to_string()))
+                    .unwrap_or(error);
+            stage.cleanup_failure(refused)
+        })?;
+        transfer = Some(published);
+        recovery = saved;
+    } else {
+        if let Some(set) = set {
+            remove_files(set, &dropped).map_err(|error| stage.cleanup_failure(error))?;
+        }
+        stage.lay_over_dir(
+            context,
+            "failed to lay the staged dump over the directory",
+            output,
+            VERSION_FILE_NAME,
+        )?;
+    }
     debug!(
         target = %resolved.platform_target_path.display(),
         elapsed_ms = started.elapsed().as_millis() as u64,
@@ -158,13 +206,16 @@ fn land(
         )),
         None => None,
     };
-    let cleanup_warning = stage.discard();
+    let cleanup_warning = merge_optional_messages(recovery, stage.discard());
     debug!(
         source_set = %resolved.source_set_name,
         elapsed_ms = started.elapsed().as_millis() as u64,
         "the dump description was recorded and the stage removed"
     );
-    Ok(merge_optional_messages(copy_warning, cleanup_warning))
+    Ok(DumpNotes {
+        transfer,
+        ..DumpNotes::message(merge_optional_messages(copy_warning, cleanup_warning))
+    })
 }
 
 /// Элементы описи `path` — прежней (`side` = `before`) или новой; `None`, если её нет или она
@@ -197,12 +248,13 @@ fn description_elements(path: &Path, side: &str) -> Option<HashSet<String>> {
 /// не удаляется ничего: такая опись не описывает базу. Пропавших элементов нет — каталог не
 /// перечисляется. Неудачное удаление — отказ с перечнем оставшегося: каталог тогда не равен
 /// базе, и молчать об этом нельзя.
-fn remove_dropped_elements(
+fn dropped_elements(
     context: &ExecutionContext,
     config: &AppConfig,
     set: &SourceSetContext,
     description: &Path,
     before: &HashSet<String>,
+    dropped: &mut Vec<PathBuf>,
 ) -> Result<Removals, AppError> {
     let Some(after) = description_elements(description, "after") else {
         return Ok(Removals::Unknown);
@@ -214,6 +266,9 @@ fn remove_dropped_elements(
         );
         return Ok(Removals::Unknown);
     }
+    if before.is_subset(&after) {
+        return Ok(Removals::Known);
+    }
     let caseless_after: HashSet<String> = after.iter().map(|name| name.to_lowercase()).collect();
     if before
         .iter()
@@ -221,7 +276,7 @@ fn remove_dropped_elements(
     {
         return Ok(Removals::Known);
     }
-    let dropped = crate::change_detection::analyzer::files_of_dropped_elements(
+    *dropped = crate::change_detection::analyzer::files_of_dropped_elements(
         set,
         &config.work_path,
         None,
@@ -235,7 +290,7 @@ fn remove_dropped_elements(
             set.name()
         ))
     })?;
-    remove_files(set, &dropped).map(|()| Removals::Known)
+    Ok(Removals::Known)
 }
 
 /// Удаляет файлы `files` из каталога набора `set` и каталоги, опустевшие от этого; непустой

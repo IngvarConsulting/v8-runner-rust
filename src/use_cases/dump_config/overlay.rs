@@ -1,0 +1,542 @@
+//! Публикация выгрузки по описи в каталоге пользователя. Проверяем весь состав
+//! до первого изменения, а перенесённые в резерв файлы — ещё раз до его удаления.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use crate::change_detection::analyzer::DumpTransfers;
+use crate::change_detection::scanner::hash_file;
+use crate::support::error::AppError;
+use crate::support::path::{filesystem_object_identity, FilesystemObjectIdentity};
+use crate::use_cases::source_changes::DumpHashing;
+
+struct Destination {
+    staged: Option<PathBuf>,
+    original: Option<String>,
+}
+
+pub(super) struct Overlay<'a> {
+    root: &'a Path,
+    canonical: PathBuf,
+    identity: FilesystemObjectIdentity,
+    stage: &'a Path,
+    files: BTreeMap<PathBuf, Destination>,
+    transfers: DumpTransfers,
+    hashing: Option<DumpHashing>,
+}
+
+fn failure(error: impl std::fmt::Display) -> AppError {
+    AppError::Runtime(format!("could not publish the staged dump: {error}"))
+}
+
+fn conflict(path: &Path) -> AppError {
+    AppError::Validation(format!("refusing to overwrite '{}': the destination changed or is unsafe; save local work and retry the pull", path.display()))
+}
+
+fn regular(path: &Path) -> Result<bool, AppError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !is_redirect(&meta) => Ok(true),
+        Ok(_) => Err(conflict(path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(failure(e)),
+    }
+}
+
+/// Нельзя пройти через подменённый каталог ни при записи, ни при восстановлении.
+fn destination(root: &Path, relative: &Path) -> Result<PathBuf, AppError> {
+    let path = root.join(relative);
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(conflict(relative));
+    }
+    for parent in path.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() && !is_redirect(&meta) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && parent != root => (),
+            _ => return Err(conflict(parent)),
+        }
+    }
+    Ok(path)
+}
+
+fn is_redirect(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+fn fingerprint(path: &Path, interrupted: &dyn Fn() -> bool) -> Result<String, AppError> {
+    hash_file(path, &mut || interrupted()).map_err(failure)
+}
+
+impl<'a> Overlay<'a> {
+    fn check_work(
+        &self,
+        context: &super::ExecutionContext,
+        consent: &crate::use_cases::destruction_guard::DestructionConsent,
+    ) -> Result<(), AppError> {
+        let Some(index) = &self.hashing else {
+            return Ok(());
+        };
+        crate::use_cases::destruction_guard::guard_overlay(context, self.root, consent, |path| {
+            let Some(rel) = index.relative_to_set(path) else {
+                return true;
+            };
+            self.files.contains_key(rel)
+                || self
+                    .files
+                    .range(rel.to_path_buf()..)
+                    .next()
+                    .is_some_and(|(file, _)| file.starts_with(rel))
+        })
+    }
+
+    fn checked_destination(&self, rel: &Path) -> Result<PathBuf, AppError> {
+        if fs::canonicalize(self.root).map_err(failure)? != self.canonical
+            || filesystem_object_identity(self.root).map_err(failure)? != self.identity
+        {
+            return Err(conflict(self.root));
+        }
+        destination(self.root, rel)
+    }
+
+    pub(super) fn prepare(
+        root: &'a Path,
+        stage: &'a Path,
+        dropped: &[PathBuf],
+        context: &super::ExecutionContext,
+        consent: &crate::use_cases::destruction_guard::DestructionConsent,
+        original: &FilesystemObjectIdentity,
+    ) -> Result<Self, AppError> {
+        let interrupted = &|| crate::use_cases::interruption::interruption_pending(context);
+        let canonical = fs::canonicalize(root).map_err(failure)?;
+        let identity = filesystem_object_identity(root).map_err(failure)?;
+        if *original != identity {
+            return Err(conflict(root));
+        }
+        let mut files = BTreeMap::new();
+        for path in dropped {
+            let rel = path.strip_prefix(root).map_err(failure)?.to_path_buf();
+            files.insert(
+                rel,
+                Destination {
+                    staged: None,
+                    original: None,
+                },
+            );
+        }
+        if stage.try_exists().map_err(failure)? {
+            for item in walkdir::WalkDir::new(stage).follow_root_links(false) {
+                let entry = item.map_err(failure)?;
+                if interrupted() {
+                    return Err(failure("interrupted"));
+                }
+                if entry.file_type().is_dir() {
+                    continue;
+                }
+                let rel = entry.path().strip_prefix(stage).map_err(failure)?;
+                if rel == Path::new(super::VERSION_FILE_NAME) {
+                    continue;
+                }
+                if !entry.file_type().is_file() {
+                    return Err(conflict(entry.path()));
+                }
+                files.insert(
+                    rel.to_path_buf(),
+                    Destination {
+                        staged: Some(entry.into_path()),
+                        original: None,
+                    },
+                );
+            }
+        }
+        let mut names = HashSet::new();
+        let has_files = !files.is_empty();
+
+        let mut transfers = DumpTransfers::default();
+        for (rel, file) in &mut files {
+            let name = rel.to_str().ok_or_else(|| conflict(rel))?;
+            if !names.insert(name.to_lowercase())
+                || rel.components().any(|c| {
+                    c.as_os_str()
+                        .to_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
+                })
+            {
+                return Err(conflict(rel));
+            }
+            transfers
+                .record(rel, file.staged.as_deref(), interrupted)
+                .map_err(failure)?;
+            let path = destination(root, rel)?;
+            if regular(&path)? {
+                file.original = Some(fingerprint(&path, interrupted)?);
+            } else if file.staged.is_none() {
+                return Err(conflict(&path));
+            }
+        }
+        let plan = Self {
+            root,
+            canonical,
+            identity,
+            stage,
+            files,
+            transfers,
+            hashing: has_files.then(|| DumpHashing::for_directory(root)),
+        };
+        plan.check_work(context, consent)?;
+        if let Some(index) = &plan.hashing {
+            let present: Vec<_> = plan
+                .files
+                .iter()
+                .filter(|(_, file)| file.original.is_some())
+                .map(|(path, _)| path.as_path())
+                .collect();
+            index.verify_indexed(&present, &mut || interrupted())?;
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn publish(
+        mut self,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(DumpTransfers, Option<String>), AppError> {
+        if self.files.is_empty() {
+            return Ok((self.transfers, None));
+        }
+        // Резерв не принадлежит стадии: её очистка не должна удалить файлы пользователя.
+        let parent = self
+            .stage
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| conflict(self.stage))?;
+        let backup = tempfile::Builder::new()
+            .prefix("pull-recovery-")
+            .tempdir_in(parent)
+            .map_err(failure)?;
+        // Если том не поддерживает публикацию без замены, исходники ещё на месте.
+        let probe = backup.path().join("probe");
+        let link = backup.path().join("link");
+        fs::write(&probe, [])
+            .and_then(|_| fs::hard_link(&probe, &link))
+            .and_then(|_| fs::remove_file(link))
+            .and_then(|_| fs::remove_file(probe))
+            .map_err(|e| failure(format!("hard links required on the source volume: {e}")))?;
+        let backup = backup.keep();
+        let mut transfers = std::mem::take(&mut self.transfers);
+        let mut moved = Vec::new();
+        let mut published = Vec::new();
+        // Не допустить записи через старый дескриптор после последней сверки.
+        #[cfg(windows)]
+        let mut held = Vec::new();
+        let result = (|| {
+            for (rel, file) in &self.files {
+                if interrupted() {
+                    return Err(failure("interrupted"));
+                }
+                let path = self.checked_destination(rel)?;
+                if let Some(expected) = &file.original {
+                    let saved = backup.join(rel);
+                    if let Some(dir) = saved.parent() {
+                        fs::create_dir_all(dir).map_err(failure)?;
+                    }
+                    if !regular(&path)? {
+                        return Err(conflict(&path));
+                    }
+                    fs::rename(&path, &saved).map_err(failure)?;
+                    moved.push(rel);
+                    if !regular(&saved)? || fingerprint(&saved, interrupted)? != *expected {
+                        return Err(conflict(&path));
+                    }
+                } else if regular(&path)? {
+                    return Err(conflict(&path));
+                }
+            }
+            for (rel, file) in &self.files {
+                if interrupted() {
+                    return Err(failure("interrupted"));
+                }
+                let path = self.checked_destination(rel)?;
+                if let Some(source) = &file.staged {
+                    if let Some(dir) = path.parent() {
+                        fs::create_dir_all(dir).map_err(failure)?;
+                    }
+                    self.checked_destination(rel)?;
+                    // Создание ссылки не заменяет файл, который редактор успел создать.
+                    fs::hard_link(source, &path)
+                        .map_err(|e| failure(format!("'{}': {e}", path.display())))?;
+                    published.push(rel);
+                } else if regular(&path)? {
+                    return Err(conflict(&path));
+                }
+            }
+            if let Some(hashing) = &self.hashing {
+                hashing
+                    .with(|blobs| transfers.seal(self.root, blobs, interrupted))
+                    .map_err(failure)?;
+            }
+            // Редактор мог писать по уже открытому дескриптору даже после переименования.
+            for rel in &moved {
+                let saved = backup.join(rel);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    // FILE_SHARE_READ | FILE_SHARE_DELETE. Отказ открыть означает,
+                    // что редактор ещё может писать в этот файл.
+                    held.push(
+                        fs::OpenOptions::new()
+                            .read(true)
+                            .share_mode(0x5)
+                            .open(&saved)
+                            .map_err(|_| conflict(&saved))?,
+                    );
+                }
+                if self.files[*rel].original.as_ref() != Some(&fingerprint(&saved, interrupted)?) {
+                    return Err(conflict(&saved));
+                }
+            }
+            for (rel, file) in &self.files {
+                let path = self.checked_destination(rel)?;
+                if regular(&path)? != file.staged.is_some() {
+                    return Err(conflict(&path));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            #[cfg(windows)]
+            drop(held);
+            let error = if published.is_empty() {
+                error
+            } else {
+                let paths: Vec<_> = published
+                    .iter()
+                    .take(20)
+                    .map(|p| p.display().to_string())
+                    .collect();
+                error.with_context(format!(
+                    "{} file(s) already published: {}. Save or move the published files, restore any saved originals, then retry the pull",
+                    published.len(), paths.join(", ")
+                ))
+            };
+            let mut retained = false;
+            for rel in moved {
+                let saved = backup.join(rel);
+                let restored = self.checked_destination(rel).is_ok_and(|path| {
+                    fs::hard_link(&saved, path).is_ok() && fs::remove_file(&saved).is_ok()
+                });
+                retained |= !restored;
+            }
+            if retained {
+                return Err(error.with_context(format!(
+                    "a destination is occupied or could not be restored; recover the saved files from '{}'", backup.display()
+                )));
+            }
+            let _ = fs::remove_dir_all(&backup);
+            return Err(error);
+        }
+        // В Unix открытый ранее дескриптор может писать и после сверки.
+        // Сохраняем только непустой резерв вне очищаемой стадии.
+        let recovery = if cfg!(unix) && !moved.is_empty() {
+            Some(format!("original files kept in '{}'; close editors, compare the files and remove the recovery directory manually", backup.display()))
+        } else {
+            fs::remove_dir_all(&backup).err().map(|e| {
+                format!(
+                    "could not remove the recovery directory '{}': {e}",
+                    backup.display()
+                )
+            })
+        };
+        for (rel, file) in &self.files {
+            if file.staged.is_none() {
+                // Необязательная уборка уже после подтверждения. При сомнении
+                // оставляем каталоги на месте, сохраняя результат и путь резерва.
+                let Ok(path) = self.checked_destination(rel) else {
+                    continue;
+                };
+                for dir in path.ancestors().skip(1).take_while(|dir| *dir != self.root) {
+                    if fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok((transfers, recovery))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::test_git::{init_git_repo, run_git};
+    use std::io::Write;
+
+    fn prepare<'a>(
+        root: &'a Path,
+        stage: &'a Path,
+        dropped: &[PathBuf],
+    ) -> Result<Overlay<'a>, AppError> {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        use crate::use_cases::destruction_guard::{DestructionConsent, WaysOut};
+        Overlay::prepare(
+            root,
+            stage,
+            dropped,
+            &ExecutionContext::cli(CommandName::Dump),
+            &DestructionConsent::AskFirst(WaysOut::SaveWork),
+            &filesystem_object_identity(root).unwrap(),
+        )
+    }
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("set");
+        let stage = dir.path().join("stage/out");
+        fs::create_dir(&root).expect("root");
+        fs::create_dir_all(&stage).expect("stage");
+        init_git_repo(&root);
+        for name in ["A", "B"] {
+            fs::write(root.join(name), "original").expect("source");
+        }
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-qm", "initial"]);
+        fs::write(stage.join("B"), "platform").expect("new");
+        (dir, root, stage)
+    }
+
+    #[test]
+    fn overlay_names_a_partial_publication_without_discarding_new_files() {
+        let (_dir, root, stage) = fixture();
+        fs::remove_file(stage.join("B")).unwrap();
+        fs::write(stage.join("C"), "one").unwrap();
+        fs::write(stage.join("D"), "two").unwrap();
+        let plan = prepare(&root, &stage, &[]).unwrap();
+        let err = plan.publish(&|| root.join("C").exists()).unwrap_err();
+        assert!(err.to_string().contains("already published: C"), "{err}");
+        assert_eq!(fs::read(root.join("C")).unwrap(), b"one");
+        assert!(!root.join("D").exists());
+    }
+
+    #[test]
+    fn overlay_rejects_a_root_replaced_during_the_platform_call() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        use crate::use_cases::destruction_guard::{DestructionConsent, WaysOut};
+        let (dir, root, stage) = fixture();
+        let original = filesystem_object_identity(&root).unwrap();
+        fs::rename(&root, dir.path().join("old")).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert!(Overlay::prepare(
+            &root,
+            &stage,
+            &[],
+            &ExecutionContext::cli(CommandName::Dump),
+            &DestructionConsent::AskFirst(WaysOut::SaveWork),
+            &original
+        )
+        .is_err());
+        assert!(!root.join("B").exists());
+    }
+
+    #[test]
+    fn overlay_refuses_a_replaced_root_and_leaves_both_trees_alone() {
+        let (dir, root, stage) = fixture();
+        let plan = prepare(&root, &stage, &[]).unwrap();
+        let old = dir.path().join("old");
+        fs::rename(&root, &old).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("B"), "other").unwrap();
+        assert!(plan.publish(&|| false).is_err());
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"other");
+        assert_eq!(fs::read(old.join("B")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn overlay_checks_only_destinations_and_uses_the_index() {
+        let (_dir, root, stage) = fixture();
+        fs::write(root.join("A"), "edited").expect("unrelated");
+        fs::write(root.join("B"), "indexed").expect("edit");
+        run_git(&root, &["add", "B"]);
+        let plan = prepare(&root, &stage, &[]).expect("clean B");
+        let (_, recovery) = plan.publish(&|| false).expect("publish");
+        #[cfg(unix)]
+        {
+            let saved = fs::read_dir(root.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("pull-recovery-")
+                })
+                .unwrap();
+            assert!(recovery.unwrap().contains(&saved.display().to_string()));
+            assert_eq!(fs::read(saved.join("B")).unwrap(), b"indexed");
+        }
+        #[cfg(windows)]
+        assert!(recovery.is_none());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"edited");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"platform");
+    }
+
+    #[test]
+    fn overlay_refuses_a_known_conflict_before_removals() {
+        let (_dir, root, stage) = fixture();
+        fs::write(root.join("B"), "edited").unwrap();
+        assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn overlay_restores_a_late_edit_before_replacing_or_deleting() {
+        for name in ["A", "B"] {
+            let (_dir, root, stage) = fixture();
+            let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
+            fs::write(root.join(name), "late edit").unwrap();
+            assert!(plan.publish(&|| false).is_err());
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"late edit");
+            assert!(root.join("A").exists());
+            assert_ne!(fs::read(root.join("B")).unwrap(), b"platform");
+        }
+    }
+
+    #[test]
+    fn overlay_preserves_both_versions_when_the_destination_reappears() {
+        let (dir, root, stage) = fixture();
+        let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
+        let editor = fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("B"))
+            .unwrap();
+        let result = plan.publish(&|| {
+            if !root.join("B").exists() {
+                fs::write(root.join("B"), "recreated").unwrap();
+                (&editor).write_all(b" late").unwrap();
+            }
+            false
+        });
+        drop(editor);
+        let error = result.expect_err("conflict").to_string();
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.join("B").is_file() && p != &root && p != &stage)
+            .expect("recoverable backup");
+        assert!(error.contains(&backup.display().to_string()), "{error}");
+        assert_eq!(fs::read(backup.join("B")).unwrap(), b"original late");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"recreated");
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+    }
+}

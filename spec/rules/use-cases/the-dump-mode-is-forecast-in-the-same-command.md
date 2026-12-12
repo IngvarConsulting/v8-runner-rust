@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.THE-DUMP-MODE-IS-FORECAST-IN-THE-SAME-COMMAND
 check:
+  - src/use_cases/dump_config.rs::only_a_dump_without_a_memory_watch_stops_at_the_first_old_file
   - src/use_cases/dump_config.rs::the_designer_asks_no_forecast
   - tests/cli_dump_agent.rs::the_agent_asks_no_forecast
   - src/use_cases/dump_config.rs::a_dump_that_rewrote_every_file_is_full_by_fact
@@ -47,11 +48,10 @@ check:
 `Configuration.xml` ([замер](../../../references/1c/confirmed-runtime-measurements.md)).
 Посторонний файл в каталоге набора, который платформа не трогает, оставляет режим
 `INCREMENTAL`. На файловой системе с грубой отметкой времени (FAT, 2 с) правка, сделанная перед
-самой выгрузкой, может сойти за переписанную — ошибка в сторону `FULL`. После перехода на [учёт переноса](an-incremental-pull-accounts-for-transfers.md)
-для `INCREMENTAL` можно остановиться при обнаружении старого файла.
-Текущий перечень, который раннер делает, чтобы запомнить записанное
-(`INV.USE-CASES.A-PULL-BY-CHANGES-RECORDS-WHAT-IT-WROTE`), отвечает и о режиме; второго
-обхода нет. Перечень или отметка начала, которые не удались, дают режим `UNKNOWN` с причиной `unknown`; отмена во
+самой выгрузкой, может сойти за переписанную — ошибка в сторону `FULL`.
+Если для памяти не нужен полный перечень, режим `INCREMENTAL` устанавливается при первом
+старом файле. При необходимости полного перечня он же отвечает о режиме.
+Ошибка до определения режима или неудачная отметка начала дают `UNKNOWN` с причиной `unknown`. Отмена во
 время перечня, как и неудачная выгрузка, — режим плана. Выборка объектов и полная выгрузка
 поверх каталога (`OverDirectory::Whole`) перечня не делают.
 

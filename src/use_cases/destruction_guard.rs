@@ -96,13 +96,19 @@ impl Destruction {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Losses {
     paths: Vec<PathBuf>,
+    /// Без ответа Git сохраняем только первые имена, остальные учитываем в счёте.
+    unnamed: usize,
     /// Почему система контроля версий не ответила. Тогда потеря — каждый файл каталога.
     unanswered: Option<NoAnswer>,
 }
 
 impl Losses {
+    fn count(&self) -> usize {
+        self.paths.len() + self.unnamed
+    }
+
     pub(super) fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.count() == 0
     }
 
     #[cfg(test)]
@@ -113,7 +119,7 @@ impl Losses {
     /// Поле ответа: счёт и первые имена; `None`, если терять нечего.
     pub(super) fn report(&self) -> Option<DumpLosses> {
         (!self.is_empty()).then(|| DumpLosses {
-            count: self.paths.len(),
+            count: self.count(),
             named: self.paths.iter().take(NAMED_LOSS_LIMIT).cloned().collect(),
         })
     }
@@ -126,7 +132,7 @@ impl Losses {
             .take(NAMED_LOSS_LIMIT)
             .map(|path| path.display().to_string())
             .collect();
-        let rest = self.paths.len().saturating_sub(named.len());
+        let rest = self.count() - named.len();
         let tail = if rest > 0 {
             format!(", and {rest} more")
         } else {
@@ -137,7 +143,7 @@ impl Losses {
 
     /// Что потеряется в каталоге, названном рядом, — одной фразой.
     fn describe(&self, tense: Tense) -> String {
-        let count = self.paths.len();
+        let count = self.count();
         let (exist, gives) = match tense {
             Tense::Present => ("exist", "gives"),
             Tense::Past => ("existed", "gave"),
@@ -182,6 +188,33 @@ pub(super) fn losses_in(target: &Path, regenerated: &[&str]) -> Losses {
         .expect("an unbounded loss check cannot be interrupted")
 }
 
+/// Статус нужен и при совпадении хешей: например, незавершённое слияние
+/// и намерение добавить файл нельзя считать сохранённой работой.
+pub(super) fn guard_overlay(
+    context: &ExecutionContext,
+    target: &Path,
+    consent: &DestructionConsent,
+    affected: impl Fn(&Path) -> bool,
+) -> Result<(), AppError> {
+    let DestructionConsent::AskFirst(ways) = consent else {
+        return Ok(());
+    };
+    let mut losses = losses_in(target, &[crate::use_cases::version_file::VERSION_FILE_NAME]);
+    if losses.unanswered.is_none() {
+        losses.paths.retain(|path| affected(path));
+    }
+    if !losses.is_empty() {
+        return Err(AppError::Validation(refusal(
+            target,
+            &losses,
+            ways,
+            context,
+            Destruction::Overwrite,
+        )));
+    }
+    Ok(())
+}
+
 fn checked_losses(
     target: &Path,
     regenerated: &[&str],
@@ -197,15 +230,13 @@ fn checked_losses(
         UncommittedWork::Nothing => Losses::default(),
         UncommittedWork::AtRisk(paths) => Losses {
             paths,
-            unanswered: None,
+            ..Losses::default()
         },
         // Ответа нет — потерять можно всё, что лежит в каталоге.
         UncommittedWork::Unknown(no_answer) => {
-            let paths = every_file_in(target, regenerated, &mut stopped);
-            Losses {
-                unanswered: (!paths.is_empty()).then_some(no_answer),
-                paths,
-            }
+            let mut losses = every_file_in(target, regenerated, &mut stopped)?;
+            losses.unanswered = (!losses.is_empty()).then_some(no_answer);
+            losses
         }
     };
     (!stopped()).then_some(losses)
@@ -218,27 +249,35 @@ fn every_file_in(
     target: &Path,
     regenerated: &[&str],
     interrupted: &mut dyn FnMut() -> bool,
-) -> Vec<PathBuf> {
-    WalkDir::new(target)
+) -> Option<Losses> {
+    let mut losses = Losses::default();
+    for entry in WalkDir::new(target)
         .min_depth(1)
         .follow_links(false)
         .sort_by_file_name()
-        .into_iter()
-        .take_while(|_| !interrupted())
-        .filter_map(|entry| match entry {
-            Ok(entry) if entry.file_type().is_dir() => None,
+    {
+        if interrupted() {
+            return None;
+        }
+        match entry {
+            Ok(entry) if entry.file_type().is_dir() => continue,
             Ok(entry)
                 if entry.depth() == 1
                     && regenerated
                         .iter()
                         .any(|name| entry.file_name() == std::ffi::OsStr::new(name)) =>
             {
-                None
+                continue;
             }
-            Ok(entry) => Some(entry.into_path()),
-            Err(error) => Some(error.path().unwrap_or(target).to_path_buf()),
-        })
-        .collect()
+            _ if losses.paths.len() == NAMED_LOSS_LIMIT => losses.unnamed += 1,
+            Ok(entry) => losses.paths.push(entry.into_path()),
+            Err(error) => {
+                let path = error.path().unwrap_or(target);
+                losses.paths.push(path.to_path_buf());
+            }
+        }
+    }
+    Some(losses)
 }
 
 /// Отказывает до того, как что-либо стёрто, либо пропускает работу дальше и отдаёт, что
@@ -297,6 +336,8 @@ pub(super) fn discard_note(target: &Path, losses: &Losses) -> Option<String> {
 /// Когда работа без согласия остановится на стороже.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GuardStop {
+    /// Точный состав переноса станет известен только после выгрузки в стадию.
+    BeforeOverlay,
     /// До запуска платформы.
     BeforeThePlatform,
     /// После вопроса о поколении и до выгрузки: неизменившееся поколение отвечает
@@ -321,6 +362,8 @@ pub(super) fn preview_note(
         DestructionConsent::AskFirst(ways_out) => Some(format!(
             "{}: {}",
             match stop {
+                GuardStop::BeforeOverlay =>
+                    "potential losses in the directory; a staged Git pull refuses only if a destination conflicts",
                 GuardStop::BeforeThePlatform => "it would stop before the platform starts",
                 GuardStop::AfterTheGeneration =>
                     "unless the configuration generation is unchanged, it would stop before the dump",
@@ -438,7 +481,7 @@ mod tests {
     fn answered(paths: &[PathBuf]) -> Losses {
         Losses {
             paths: paths.to_vec(),
-            unanswered: None,
+            ..Losses::default()
         }
     }
 
@@ -828,6 +871,45 @@ mod tests {
             &[PathBuf::from("a.xml"), PathBuf::from("b.xml")],
         );
         assert_eq!(message.lines().count(), 1, "{message}");
+    }
+
+    #[test]
+    fn without_git_only_the_first_names_are_kept_but_every_loss_is_counted() {
+        let dir = tempdir().expect("tempdir");
+        let target = dir.path();
+        fs::write(target.join(VERSION_FILE_NAME), "regenerated").expect("version file");
+        let nested = target.join("Catalogs");
+        fs::create_dir(&nested).expect("nested");
+        fs::write(nested.join(VERSION_FILE_NAME), "mine").expect("nested version file");
+        let mut expected = vec![nested.join(VERSION_FILE_NAME)];
+        for i in (0..22).rev() {
+            fs::write(target.join(format!("Module{i:02}.bsl")), "mine").expect("module");
+        }
+        expected.extend((0..19).map(|i| target.join(format!("Module{i:02}.bsl"))));
+
+        let losses = losses_in(target, &[VERSION_FILE_NAME]);
+        let report = losses.report().expect("losses");
+        assert_eq!(report.count, 23);
+        assert_eq!(report.named, expected);
+        let note = discard_note(target, &losses).expect("discard note");
+        assert!(note.contains("all 23 files"), "{note}");
+        assert!(note.contains("and 3 more"), "{note}");
+        assert_eq!(losses.into_paths(), expected);
+    }
+
+    #[test]
+    fn cancellation_after_the_last_named_loss_discards_the_partial_count() {
+        let dir = tempdir().expect("tempdir");
+        for i in 0..=NAMED_LOSS_LIMIT {
+            fs::write(dir.path().join(format!("{i}.xml")), "mine").expect("write");
+        }
+        let mut seen = 0;
+        let losses = every_file_in(dir.path(), &[], &mut || {
+            seen += 1;
+            seen > NAMED_LOSS_LIMIT
+        });
+        assert!(losses.is_none());
+        assert_eq!(seen, NAMED_LOSS_LIMIT + 1);
     }
 
     #[test]

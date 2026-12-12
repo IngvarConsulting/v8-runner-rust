@@ -1,12 +1,16 @@
 ---
 id: INV.USE-CASES.AN-INCREMENTAL-PULL-ACCOUNTS-FOR-TRANSFERS
-check: []
-gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/694
+check:
+  - src/use_cases/dump_config.rs::a_transfer_records_only_the_staged_bytes_and_confirmed_deletions
+  - src/use_cases/source_changes.rs::reverting_a_transferred_file_to_the_previous_bytes_stays_a_change
+  - src/use_cases/dump_config.rs::only_a_dump_without_a_memory_watch_stops_at_the_first_old_file
+  - tests/cli_pull_memory.rs::a_push_after_a_pull_by_changes_loads_nothing
+  - tests/cli_pull_memory.rs::a_file_removed_by_a_pull_by_changes_is_forgotten
 ---
 
 # Инкрементальная выгрузка учитывает фактический перенос
 
-При выгрузке по описи через промежуточный каталог раннер определяет записанное
+При защищённой выгрузке DESIGNER по описи в каталог пользователя через стадию раннер определяет записанное
 по успешно перенесённым и удалённым путям. Полные перечни рабочего дерева до и после
 ради [записи памяти](a-pull-by-changes-records-what-it-wrote.md) не требуются.
 Сохранённый хеш соответствует перенесённому содержимому. Чужая правка с той же
@@ -15,6 +19,7 @@ gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/694
 Для агента и Конфигуратора достаточно обнаружить в области проверки файл старше
 начала выгрузки, чтобы установить `INCREMENTAL`. Для подтверждения `FULL` допустима
 полная проверка. Сохраняются [прогноз ibcmd и поиск удалений по описям](the-dump-mode-is-forecast-in-the-same-command.md).
-Сейчас раннер восстанавливает состав записи по перечням и времени файлов.
+Защищённый перенос в пользовательский каталог передаёт точный состав. Отдельный
+полный обход для поиска файлов удалённых элементов допустим при расхождении описей.
 
 [Приёмка и границы](../../../specs/003-sync-cost/spec.md).
