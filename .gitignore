@@ -32,6 +32,13 @@ claude-set-api.sh
 kotlin-example/
 *.pyc
 .agents
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/speckit-*/
+/.agents/skills/speckit-*/*
+!/.agents/skills/speckit-*/SKILL.md
 1cv8/
 ai-artefacts/
 # Корпус 1С отслеживается целиком: правило пряталось за тем, что уже добавленные файлы

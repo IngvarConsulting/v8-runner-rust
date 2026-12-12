@@ -39,6 +39,23 @@ Read next when the task reaches it:
 A document written for agents that no route reaches is useless: link it from a route or
 remove it. Knowledge every agent needs goes into a routed file, not into personal memory.
 
+## Spec Kit for Codex
+
+For new non-trivial tasks in Codex, follow the [project constitution](.specify/memory/constitution.md)
+and the [Spec Kit steps](AI_DEV.md#spec-kit). Simple cosmetic edits and existing work
+need no migration. Other agents keep their current workflow.
+
+After reading the sources above and following the issue branch rule when applicable,
+use one directory under `specs/` per task. Write the outcome, acceptance criteria and
+explicitly required checks in `spec.md`. Use `plan.md` for the approach and applicable
+rules. Get the owner's direct approval in this chat for any architectural decision
+before implementing it. Include the required tests and review passes for the task
+class in `tasks.md` and mark them complete only after verification.
+
+GitHub Issues remains the backlog. When working from an issue, link it and preserve
+its agreed criteria. Spec Kit templates do not override the review gate, authorize publication
+or expand the scope of changes. Keep local diagnostics out of tracked documents.
+
 ## When a Rule and the Code Disagree
 
 Code and tests show what happens; a rule states what must keep holding. When they disagree,
