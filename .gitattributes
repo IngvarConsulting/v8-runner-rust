@@ -9,3 +9,7 @@ spec/rules/**/*.md text eol=lf
 
 # Порождённые формы сравниваются с артефактами побайтно на всех ОС.
 docs/schemas/**/*.json text eol=lf
+
+# Spec Kit compares installed files with the hashes in its manifests.
+.agents/skills/speckit-*/SKILL.md text eol=lf
+.specify/** text eol=lf
