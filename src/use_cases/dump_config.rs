@@ -458,6 +458,8 @@ fn remember_dump_writes(
 /// Что выгрузка сообщает сверх ответа платформы.
 #[derive(Debug, Default)]
 struct DumpNotes {
+    /// Без отметки неизвестных удалений новое поколение разрешило бы ложный пропуск.
+    removal_marker_failed: bool,
     transfer: Option<crate::change_detection::analyzer::DumpTransfers>,
     /// Предупреждения и оговорки для ответа.
     message: Option<String>,
@@ -494,6 +496,22 @@ fn records_transfer(config: &AppConfig, resolved: &ResolvedDumpTarget, plan: &Du
 }
 
 impl DumpNotes {
+    /// При разных поколениях нужно назвать правку базы и записать прежнее
+    /// поколение для защиты следующего push даже при сбое отметки удалений.
+    fn remember_generation(
+        &self,
+        config: &AppConfig,
+        set: &SourceSetContext,
+        provider: crate::domain::capability::Provider,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Option<String> {
+        if self.removal_marker_failed && before == after {
+            return None;
+        }
+        crate::use_cases::exchange_guard::record_after_dump(config, set, provider, before, after)
+    }
+
     fn transferred_writes(
         &mut self,
         set: &SourceSetContext,
@@ -807,6 +825,7 @@ fn publish_full_dump(
             dump_publication_warning(context.command(), published.deferred_interruption),
         ),
         transfer: None,
+        removal_marker_failed: false,
         discarded: published.discarded,
         evidence: None,
     })
@@ -1726,6 +1745,7 @@ fn finalize_edt_dump(
                 dump_publication_warning(context.command(), publish_phase.deferred_interruption),
             ),
             transfer: None,
+            removal_marker_failed: false,
             discarded: publish_phase.discarded,
             evidence: None,
         }

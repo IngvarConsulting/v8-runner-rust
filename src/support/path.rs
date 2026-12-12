@@ -68,6 +68,15 @@ pub fn open_file_identity(file: &std::fs::File) -> std::io::Result<FilesystemObj
     }
 }
 
+/// Compare two reads by name across a Git command. Read both attributes
+/// from the same open file even if an editor replaces the directory entry.
+pub(crate) fn file_stamp(
+    path: &Path,
+) -> std::io::Result<(FilesystemObjectIdentity, FileChangeTime)> {
+    let file = std::fs::File::open(path)?;
+    Ok((open_file_identity(&file)?, open_file_change_time(&file)?))
+}
+
 /// Native metadata-change time of an open object. Unlike the writable modification
 /// time, this also detects a rewrite whose original bytes and mtime were restored.
 #[derive(Debug, PartialEq, Eq)]

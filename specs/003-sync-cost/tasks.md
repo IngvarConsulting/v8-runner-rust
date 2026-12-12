@@ -15,17 +15,17 @@
 
 ## Phase 3 — User Story 1 (Priority: P1)
 
-- [ ] T006 [US1] В `tests/cli_pull_memory.rs` воспроизвести SC-001 с паузами во время выгрузки, после сверки перед заменой и отдельно перед удалением. Проверить изменение А, запись Б и удаление А.
+- [x] T006 [US1] В `tests/cli_pull_memory.rs` воспроизвести SC-001 во время выгрузки. В `src/use_cases/dump_config/overlay.rs` внести правку между подготовкой и публикацией отдельно перед заменой и удалением. Проверить изменение А, запись Б и удаление А.
 - [x] T007 [US1] В `src/use_cases/dump_config/landing.rs` до первого удаления получить общий состав назначений. В `src/use_cases/destruction_guard.rs` и `src/use_cases/source_changes.rs` проверить конфликты, игнорируемые файлы, регистр, ссылки и предков.
 - [x] T008 [US1] В `src/use_cases/dump_config/coordinator.rs` и `src/use_cases/dump_config/agent.rs` применить новую границу только к обычному переносу. Сохранить позднюю правку при удалении в `src/use_cases/dump_config/landing.rs` и замене в `src/use_cases/dump_config/overlay.rs`. Обеспечить восстановление при частичном сбое.
 - [ ] T009 [US1] Повторить SC-001 для трёх исполнителей. В `tests/cli_dump.rs`, `tests/cli_live_agent.rs` и `tests/cli_push_generation.rs` разделить проверки старого раннего отказа и сохранности данных. Сохранить отдельные проверки прямой записи и полной замены.
 
 ## Phase 4 — User Story 2 (Priority: P1)
 
-- [ ] T010 [US2] Добавить в `tests/cli_pull_memory.rs` проверку числа перечней при изменении модуля, при удалении и полном результате. Проверить одинаковое время записи у правки человека и файла платформы.
+- [x] T010 [US2] Добавить в `tests/cli_pull_memory.rs` проверку числа перечней при изменении модуля, при удалении и полном результате. Проверить одинаковое время записи у правки человека и файла платформы.
 - [x] T011 [US2] Передать из `src/use_cases/dump_config/landing.rs` в `src/change_detection/analyzer.rs` только успешно перенесённые и удалённые пути. В `src/use_cases/dump_config.rs` прекратить поиск режима на старом файле.
 - [ ] T012 [US2] В `src/use_cases/exchange_guard.rs` исключить ложный пропуск при неизвестных удалениях. В `tests/cli_push_generation.rs` проверить повтор после повреждения описи, смену поколения и отмену.
-- [ ] T013 [US2] Выполнить SC-002 в `tests/cli_dump_agent.rs` и `tests/cli_pull_memory.rs`, включая `a_push_after_a_pull_by_changes_loads_nothing` и `a_file_removed_by_a_pull_by_changes_is_forgotten`.
+- [x] T013 [US2] Выполнить SC-002 в `tests/cli_dump_agent.rs` и `tests/cli_pull_memory.rs`, включая `a_push_after_a_pull_by_changes_loads_nothing` и `a_file_removed_by_a_pull_by_changes_is_forgotten`.
 
 ## Phase 5 — User Story 3 (Priority: P2)
 
@@ -37,7 +37,7 @@
 
 - [x] T017 [US4] По решению владельца сохранить точный `losses.count` и совместимость CLI и MCP. Раннюю остановку и изменение формы ответа отложить.
 - [ ] T018 [US4] В `tests/cli_dump.rs` и `tests/cli_pull_all.rs` зафиксировать границы SC-004, счётчик просмотренных путей и отсутствие записи при отказе.
-- [ ] T019 [US4] Сбор примеров без Git ограничен в `src/use_cases/destruction_guard.rs`. Осталось проверить `tests/cli_convert.rs` и `tests/cli_dump.rs::a_pull_answer_does_not_grow_with_the_losses` на Unix. Схема потерь сохраняется.
+- [x] T019 [US4] Сбор примеров без Git ограничен в `src/use_cases/destruction_guard.rs`. Проверить `tests/cli_convert.rs` и `tests/cli_dump.rs::a_pull_answer_does_not_grow_with_the_losses` на Unix. Схема потерь сохраняется.
 
 ## Phase 7 — User Story 5 (Priority: P1)
 
@@ -50,12 +50,28 @@
 ## Final Phase — Polish & Cross-Cutting Concerns
 
 - [ ] T025 Выполнить SC-006 по `specs/003-sync-cost/quickstart.md`. Записать результаты и превышения в `references/1c/confirmed-runtime-measurements.md`.
-- [ ] T026 Для каждой поставляемой истории заменить её `gap` в `spec/rules/` именами реальных тестов, обновить справку, `SKILL/SKILL.md` и затронутые разделы `.specify/memory/arc42/`. Прогнать `cargo test --locked --test arch_rules` и проверки изменённых контрактов.
-- [ ] T027 Провести независимое тестирование, свежее ревью, отдельное Rust-ревью и проверку codebase-design по `AGENTS.md`. Сверить фактический diff с `spec.md`, `plan.md` и каждым критерием, устранить замечания.
+- [x] T026 Для каждой поставляемой истории заменить её `gap` в `spec/rules/` именами реальных тестов, обновить справку, `SKILL/SKILL.md` и затронутые разделы `.specify/memory/arc42/`. Прогнать `cargo test --locked --test arch_rules` и проверки изменённых контрактов.
+- [x] T027 Провести независимое тестирование, свежее ревью, отдельное Rust-ревью и проверку codebase-design по `AGENTS.md`. Сверить фактический diff с `spec.md`, `plan.md` и каждым критерием, устранить замечания.
+
+## Приёмка первого этапа
+
+Отметки T026 и T027 относятся к первому этапу. Для T009 сценарий с посторонней правкой и следующим `push` проверен на трёх
+имитаторах. Конфликт во время выгрузки воспроизведён на имитаторе Конфигуратора,
+гонки при публикации проверены в общем коде переноса. Для T012 повтор при
+повреждении описи проверен в `tests/cli_pull_memory.rs` с доступной и недоступной
+записью отметки. Для T018 границы и сохранность исходников проверены в CLI,
+отмена подсчёта — в `src/use_cases/destruction_guard.rs`.
+
+- [x] T028 Проверить сохранность резерва `localPath` после очистки `workPath`, условие одного тома, локальное удаление и конфликт по пути из стадии в `overlay.rs`.
+- [x] T029 Проверить смену файла при вычислении Git ID в `analyzer.rs` и сверку с индексом подмодуля в `source_changes.rs`.
+- [x] T030 Проверить в `cli_pull_memory.rs` запись во время выгрузки, равенство времени, отказ без изменения памяти и повтор при недоступности отметки удалений.
+- [x] T031 Сверить остановку `pull --all` на конфликте назначения, успешный обход при посторонней правке, контракт CLI и MCP, полный прогон и ревью первого этапа.
 
 ## Dependencies & Execution Order
 
-T004–T005 предшествуют реализации. US2 использует список переноса US1.
+T004–T005 предшествуют реализации. Для первого этапа контрольные замеры T004
+на стендах ещё не получены. Счётчики перечней на имитаторе не закрывают T004
+и T025. US2 использует список переноса US1.
 US5 можно начать с T020 и T021 независимо от US1. T022 не ждёт поставки Unica.
 Интеграционная приёмка T024 требует поддержки поставщика. US3 и US4 независимы
 по результату, но изменения общих файлов координируются. T025–T027 повторяются для

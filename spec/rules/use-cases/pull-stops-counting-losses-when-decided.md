@@ -1,6 +1,9 @@
 ---
 id: INV.USE-CASES.PULL-STOPS-COUNTING-LOSSES-WHEN-DECIDED
 check:
+  - tests/cli_dump.rs::a_pull_counts_every_loss_across_the_sample_boundary_without_git
+  - tests/cli_pull_all.rs::pull_all_reports_exact_losses_for_the_main_set
+  - src/use_cases/destruction_guard.rs::cancelled_pull_loss_check_returns_no_report
   - src/use_cases/destruction_guard.rs::without_git_only_the_first_names_are_kept_but_every_loss_is_counted
   - src/use_cases/destruction_guard.rs::cancellation_after_the_last_named_loss_discards_the_partial_count
   - tests/cli_dump.rs::a_pull_answer_does_not_grow_with_the_losses

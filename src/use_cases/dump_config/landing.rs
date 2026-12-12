@@ -160,7 +160,7 @@ fn land(
             &resolved.consent,
             &original,
         )
-        .and_then(|plan| plan.publish(&interrupted))
+        .and_then(|plan| plan.publish(&config.local_dir(), &interrupted))
         .map_err(|error| {
             let refused =
                 crate::use_cases::interruption::pending_interruption_error(context, "dump overlay")
@@ -187,6 +187,7 @@ fn land(
         "the staged dump was laid over the directory"
     );
     let started = Instant::now();
+    let mut removal_marker_failed = false;
     let copy_warning = match version {
         // Какие элементы пропали, не узнать: новая опись копией не становится, иначе следующая
         // выгрузка уже не увидела бы их удаления. Прежняя копия старше дерева и безопасна.
@@ -197,7 +198,11 @@ fn land(
                 resolved.source_set_name,
                 context.advised_pull_force(&resolved.source_set_name)
             )),
-            version.mark_removals_unknown(),
+            {
+                let warning = version.mark_removals_unknown();
+                removal_marker_failed = warning.is_some();
+                warning
+            },
         ),
         Some(version) if description.is_file() => version.record_from(&description),
         Some(_) => Some(format!(
@@ -213,6 +218,7 @@ fn land(
         "the dump description was recorded and the stage removed"
     );
     Ok(DumpNotes {
+        removal_marker_failed,
         transfer,
         ..DumpNotes::message(merge_optional_messages(copy_warning, cleanup_warning))
     })

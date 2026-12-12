@@ -1242,6 +1242,38 @@ fn a_pull_preview_names_the_losses_and_touches_nothing() {
     assert!(!calls_log.exists(), "a preview must not start the platform");
 }
 
+#[test]
+fn a_pull_counts_every_loss_across_the_sample_boundary_without_git() {
+    for count in [0, 1, 20, 21] {
+        let (_dir, config, _, _, base, calls) = setup_project();
+        let dir = base.join("main");
+        fs::remove_file(dir.join("old.txt")).unwrap();
+        for i in 0..count {
+            fs::write(dir.join(format!("Hand{i:04}.xml")), "mine").unwrap();
+        }
+        for args in [&["--dry-run"][..], &["--force", "--dry-run"], &["--force"]] {
+            let (output, envelope, rendered) = pull_json(&config, args);
+            assert!(output.status.success(), "{rendered}");
+            if count == 0 {
+                assert!(envelope["data"].get("losses").is_none(), "{rendered}");
+            } else {
+                assert_eq!(envelope["data"]["losses"]["count"], count);
+                assert_eq!(losses_of(&envelope).len(), count.min(20));
+            }
+            if args.contains(&"--dry-run") {
+                assert!(!calls.exists());
+                for i in 0..count {
+                    assert_eq!(
+                        fs::read(dir.join(format!("Hand{i:04}.xml"))).unwrap(),
+                        b"mine"
+                    );
+                }
+            }
+        }
+        assert!(!dir.join("Hand0000.xml").exists());
+    }
+}
+
 /// Размер ответа не растёт с числом потерь: ответ называет счёт и первые двадцать имён —
 /// и у превью, и у замены, в том числе в каталоге вне системы контроля версий, где
 /// потеря — каждый файл.

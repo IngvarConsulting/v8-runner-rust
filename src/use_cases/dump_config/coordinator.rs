@@ -5,7 +5,7 @@ use crate::domain::progress::ProgressPhase;
 use crate::platform::locator::{UtilityLocation, UtilityVersion};
 use crate::use_cases::agent_session::EarlyAgent;
 use crate::use_cases::destruction_guard::{
-    discard_note, guard_replacement, losses_in, preview_note, Destruction, DestructionConsent,
+    discard_note, guard_replacement, preview_note, pull_losses, Destruction, DestructionConsent,
     GuardStop, Losses, WaysOut,
 };
 use crate::use_cases::version_file::RunnerVersionFile;
@@ -345,7 +345,7 @@ fn run_dump_selected(
         let losses = match (how, &resolved.consent) {
             (_, DestructionConsent::AskFirst(_))
             | (Destruction::Replace, DestructionConsent::Granted) => {
-                losses_in(&resolved.target_path, regenerated)
+                pull_losses(context, &resolved.target_path, regenerated).map_err(refused)?
             }
             // Перезапись с согласием уничтоженным ничего не называет — как и сама
             // выгрузка ниже; каталог раннера спрашивать не о чем.
@@ -813,7 +813,7 @@ fn run_dump_selected(
                 );
                 let note = set.and_then(|set| {
                     merge_optional_messages(
-                        crate::use_cases::exchange_guard::record_after_dump(
+                        notes.remember_generation(
                             config,
                             set,
                             provider,
@@ -985,11 +985,13 @@ pub(super) fn generation_then_guard(
             crate::platform::git::placement_of(&resolved.platform_target_path, &mut || {
                 crate::use_cases::interruption::interruption_pending(context)
             }),
-            Ok(crate::platform::git::Placement::Inside { .. })
+            Ok(crate::platform::git::Placement::Inside { .. }
+                | crate::platform::git::Placement::Submodule { .. })
         )
     {
         return Ok(GenerationDecision::Dump);
     }
+    ensure_interruption_clear(context, "while locating the Git working tree")?;
     let guarded = ask_the_guard(context, config, resolved, plan);
     debug!(
         source_set = %resolved.source_set_name,

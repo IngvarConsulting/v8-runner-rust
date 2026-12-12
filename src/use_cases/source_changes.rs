@@ -291,44 +291,60 @@ impl DumpHashing {
     }
 
     pub(crate) fn of(set: &SourceSetContext) -> Self {
-        Self::for_directory(set.path())
+        // При наблюдении уже состоявшейся выгрузки недоступный Git оставляет
+        // хеш-память Git прежней. До переноса такая ошибка должна остановить запись.
+        Self::for_directory(set.path(), &mut || false).unwrap_or(Self { placed: None })
     }
 
-    pub(crate) fn for_directory(directory: &Path) -> Self {
-        let placed = toplevel_of(directory).and_then(|toplevel| {
-            let root = relative_root(directory, &toplevel)?;
-            let index =
-                git::index_entries_under(&toplevel, std::slice::from_ref(&root), &mut || false)
-                    .ok()?;
-            Some((toplevel, root, index))
-        });
+    pub(crate) fn for_directory(
+        directory: &Path,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<Self, AppError> {
+        let failed = |reason: String| {
+            AppError::Validation(format!(
+                "refusing to overwrite files in '{}': could not verify the Git index: {reason}",
+                directory.display()
+            ))
+        };
+        let toplevel =
+            match git::placement_of(directory, interrupted).map_err(|e| failed(e.to_string()))? {
+                // Для защиты у подмодуля собственный индекс. Анализ push читает файлы.
+                Placement::Inside { toplevel, .. } | Placement::Submodule { toplevel } => toplevel,
+                Placement::Outside(_) => return Ok(Self { placed: None }),
+                Placement::Failed(reason) => return Err(failed(reason)),
+            };
+        let root = relative_root(directory, &toplevel)
+            .ok_or_else(|| failed("source directory is outside the working tree".into()))?;
+        let index = git::index_entries_under(&toplevel, std::slice::from_ref(&root), interrupted)
+            .map_err(|e| failed(e.to_string()))?;
         tracing::debug!(
             source_set = %directory.display(),
-            entries = placed.as_ref().map_or(0, |(_, _, index)| index.len()),
+            entries = index.len(),
             "the git index was read for the dump hasher"
         );
-        Self { placed }
+        Ok(Self {
+            placed: Some((toplevel, root, index)),
+        })
     }
 
     /// Содержимое файлов, которые предстоит убрать, должно восстанавливаться из индекса.
     /// HEAD не подходит: пользователь мог подготовить другую версию к коммиту.
-    pub(crate) fn verify_indexed(
+    pub(crate) fn verify_indexed<'a>(
         &self,
-        relative: &[&Path],
+        mut relative: impl Iterator<Item = (&'a Path, bool)>,
         interrupted: &mut dyn FnMut() -> bool,
     ) -> Result<(), AppError> {
-        if relative.is_empty() {
-            return Ok(());
-        }
         let Some((toplevel, root, index)) = &self.placed else {
-            return Err(AppError::Validation(
-                "refusing to overwrite files without a verified Git index".into(),
-            ));
+            return if relative.any(|(_, present)| present) {
+                Err(AppError::Validation(
+                    "refusing to overwrite files without a verified Git index".into(),
+                ))
+            } else {
+                Ok(())
+            };
         };
-        let names: Vec<_> = relative.iter().map(|p| join(root, &slashed(p))).collect();
         let known: HashMap<_, _> = index
             .iter()
-            .filter(|e| e.stage == 0 && matches!(e.mode, 0o100644 | 0o100755))
             .map(|entry| (entry.path.as_str(), entry))
             .collect();
         let conflict = |name: &str| {
@@ -336,15 +352,22 @@ impl DumpHashing {
                 "refusing to overwrite '{name}': save the local change and retry the pull"
             ))
         };
-        let expected = names
-            .iter()
-            .map(|name| {
-                known
-                    .get(name.as_str())
-                    .copied()
-                    .ok_or_else(|| conflict(name))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut names = Vec::new();
+        let mut expected = Vec::new();
+        for (path, present) in relative {
+            let name = join(root, &slashed(path));
+            match (known.get(name.as_str()), present) {
+                (Some(entry), true)
+                    if entry.stage == 0 && matches!(entry.mode, 0o100644 | 0o100755) =>
+                {
+                    expected.push(*entry);
+                    names.push(name);
+                }
+                (None, false) => (),
+                // Не воссоздавать файл, который пользователь удалил поверх индекса.
+                _ => return Err(conflict(&name)),
+            }
+        }
         let actual =
             git::blob_ids_as_added(toplevel, &names, &expected, interrupted).map_err(|e| {
                 AppError::Runtime(format!("could not verify the dump destinations: {e}"))
@@ -366,15 +389,6 @@ impl DumpHashing {
             }
             None => f(None),
         }
-    }
-}
-
-/// Корень рабочей копии git, в которой лежит `path`, если набор не в подмодуле и в репозитории
-/// хешей SHA-1.
-fn toplevel_of(path: &Path) -> Option<PathBuf> {
-    match git::placement_of(path, &mut || false) {
-        Ok(Placement::Inside { toplevel, .. }) => Some(toplevel),
-        _ => None,
     }
 }
 
@@ -455,7 +469,7 @@ fn lookup(
                 choices.push(Choice::Scan(ScanReason::NoRepository));
                 continue;
             }
-            Placement::Submodule => {
+            Placement::Submodule { .. } => {
                 choices.push(Choice::Scan(ScanReason::Submodule));
                 continue;
             }
@@ -846,6 +860,12 @@ mod tests {
             ],
         );
         let root = outer.path().join("sub").join("src").join("cf");
+        let hashing = super::DumpHashing::for_directory(&root, &mut || false).unwrap();
+        let verify =
+            || hashing.verify_indexed([(Path::new("Module.bsl"), true)].into_iter(), &mut || false);
+        verify().expect("the submodule index protects a clean destination");
+        fs::write(root.join("Module.bsl"), "edited").unwrap();
+        assert!(verify().is_err());
         let set = SourceSetContext::new("main", root, "designer-main");
         let work = outer.path().join("work");
 

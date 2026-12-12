@@ -1431,35 +1431,59 @@ impl DumpTransfers {
         blobs: Option<(&str, &mut BlobHasher<'_>)>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        if let Some((root, hash)) = blobs.filter(|_| !self.written.is_empty()) {
-            let keys: Vec<_> = self.written.keys().cloned().collect();
-            let names: Vec<_> = keys
-                .iter()
-                .map(|key| {
-                    if root.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{root}/{key}")
-                    }
-                })
-                .collect();
-            let ids = hash(&names, &mut || interrupted()).map_err(|err| match err {
-                BlobHashError::Interrupted => "interrupted".to_owned(),
-                BlobHashError::Failed(reason) => reason,
-            })?;
-            if ids.len() != keys.len() {
-                return Err("incomplete Git response".to_owned());
+        let verify_bytes = || {
+            for (key, staged) in &self.written {
+                let path = directory.join(key);
+                let actual =
+                    scanner::hash_file(&path, &mut || interrupted()).map_err(|e| e.to_string())?;
+                if actual != staged.hash {
+                    return Err(format!("'{}' changed during publication", path.display()));
+                }
             }
-            self.git = Some(keys.into_iter().zip(ids).collect());
-        }
-        for (key, staged) in &self.written {
+            Ok(())
+        };
+        let Some((root, hash)) = blobs.filter(|_| !self.written.is_empty()) else {
+            return verify_bytes();
+        };
+        let keys: Vec<_> = self.written.keys().cloned().collect();
+        let names: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                if root.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{root}/{key}")
+                }
+            })
+            .collect();
+        // Git читает файлы по имени. Если во время чтения файл заменили
+        // или переписали и вернули исходные байты, сырого хеша недостаточно.
+        let stamp = |key: &str| {
             let path = directory.join(key);
-            let actual =
-                scanner::hash_file(&path, &mut || interrupted()).map_err(|e| e.to_string())?;
-            if actual != staged.hash {
-                return Err(format!("'{}' changed during publication", path.display()));
+            crate::support::path::file_stamp(&path)
+                .map_err(|error| format!("'{}': {error}", path.display()))
+        };
+        let before = keys
+            .iter()
+            .map(|key| stamp(key))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ids = hash(&names, &mut || interrupted()).map_err(|err| match err {
+            BlobHashError::Interrupted => "interrupted".to_owned(),
+            BlobHashError::Failed(reason) => reason,
+        })?;
+        if ids.len() != keys.len() {
+            return Err("incomplete Git response".to_owned());
+        }
+        verify_bytes()?;
+        for (key, original) in keys.iter().zip(before) {
+            if stamp(key)? != original {
+                return Err(format!(
+                    "'{}' changed while Git was reading it",
+                    directory.join(key).display()
+                ));
             }
         }
+        self.git = Some(keys.into_iter().zip(ids).collect());
         Ok(())
     }
 
@@ -2158,6 +2182,61 @@ mod tests {
             Ok(AnalysisOutcome::NoChanges)
         ));
     }
+
+    #[test]
+    fn a_git_id_from_a_transient_replacement_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Module.bsl");
+        std::fs::write(&path, "platform").unwrap();
+        let mut transfer = super::DumpTransfers::default();
+        transfer
+            .record(std::path::Path::new("Module.bsl"), Some(&path), &|| false)
+            .unwrap();
+        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| {
+            std::fs::rename(&path, dir.path().join("old")).unwrap();
+            std::fs::write(&path, "temporary").unwrap();
+            let id = crate::change_detection::scanner::hash_file(&path, &mut || false).unwrap();
+            std::fs::write(&path, "platform").unwrap();
+            Ok(vec![id])
+        };
+        let err = transfer
+            .seal(dir.path(), Some(("", &mut hash)), &|| false)
+            .unwrap_err();
+        assert!(err.contains("Module.bsl"), "{err}");
+        assert_eq!(std::fs::read(path).unwrap(), b"platform");
+    }
+
+    #[test]
+    fn restoring_the_staged_bytes_after_git_read_an_edit_rejects_the_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Module.bsl");
+        let staged = dir.path().join("saved");
+        std::fs::write(&staged, "platform").unwrap();
+        let mut transfer = super::DumpTransfers::default();
+        transfer
+            .record(std::path::Path::new("Module.bsl"), Some(&staged), &|| false)
+            .unwrap();
+        std::fs::write(&path, "edit").unwrap();
+        let hashed = std::cell::Cell::new(false);
+        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| {
+            let id = crate::change_detection::scanner::hash_file(&path, &mut || false).unwrap();
+            hashed.set(true);
+            Ok(vec![id])
+        };
+        let restore = || {
+            if hashed.replace(false) {
+                std::fs::rename(&staged, &path).unwrap();
+            }
+            false
+        };
+        let err = transfer
+            .seal(dir.path(), Some(("", &mut hash)), &restore)
+            .unwrap_err();
+        assert!(err.contains("Module.bsl"), "{err}");
+        assert_eq!(std::fs::read(path).unwrap(), b"platform");
+        assert!(transfer.git.is_none());
+    }
+
     /// An edit saved after the dump ended stays a change, not a write of the platform (#170).
     #[test]
     fn an_edit_after_the_dump_ended_stays_a_change() {

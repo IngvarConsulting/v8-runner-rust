@@ -500,7 +500,7 @@ fn dump_through(
             );
             evidence = observed.fact.map(ModeEvidence::Fact);
             merge_optional_messages(
-                crate::use_cases::exchange_guard::record_after_dump(
+                cleanup.remember_generation(
                     config,
                     set,
                     Provider::Agent,

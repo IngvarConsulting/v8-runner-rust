@@ -188,6 +188,30 @@ pub(super) fn losses_in(target: &Path, regenerated: &[&str]) -> Losses {
         .expect("an unbounded loss check cannot be interrupted")
 }
 
+/// Превью и перенос проверяют отмену и в Git, и при обходе без него.
+/// Сохраняем саму причину остановки, не выдавая частичный счёт.
+pub(super) fn pull_losses(
+    context: &ExecutionContext,
+    target: &Path,
+    regenerated: &[&str],
+) -> Result<Losses, AppError> {
+    let mut cancelled = None;
+    let losses = checked_losses(
+        target,
+        regenerated,
+        Some(&mut || {
+            cancelled = crate::use_cases::interruption::pending_interruption_error(
+                context,
+                "while checking pull destinations",
+            );
+            cancelled.is_some()
+        }),
+    );
+    losses.ok_or_else(|| {
+        cancelled.unwrap_or_else(|| AppError::Runtime("pull loss check stopped".into()))
+    })
+}
+
 /// Статус нужен и при совпадении хешей: например, незавершённое слияние
 /// и намерение добавить файл нельзя считать сохранённой работой.
 pub(super) fn guard_overlay(
@@ -199,7 +223,11 @@ pub(super) fn guard_overlay(
     let DestructionConsent::AskFirst(ways) = consent else {
         return Ok(());
     };
-    let mut losses = losses_in(target, &[crate::use_cases::version_file::VERSION_FILE_NAME]);
+    let mut losses = pull_losses(
+        context,
+        target,
+        &[crate::use_cases::version_file::VERSION_FILE_NAME],
+    )?;
     if losses.unanswered.is_none() {
         losses.paths.retain(|path| affected(path));
     }
@@ -362,10 +390,10 @@ pub(super) fn preview_note(
         DestructionConsent::AskFirst(ways_out) => Some(format!(
             "{}: {}",
             match stop {
-                GuardStop::BeforeOverlay =>
+                GuardStop::BeforeOverlay if losses.unanswered.is_none() =>
                     "potential losses in the directory; a staged Git pull refuses only if a destination conflicts",
                 GuardStop::BeforeThePlatform => "it would stop before the platform starts",
-                GuardStop::AfterTheGeneration =>
+                GuardStop::BeforeOverlay | GuardStop::AfterTheGeneration =>
                     "unless the configuration generation is unchanged, it would stop before the dump",
             },
             refusal(target, losses, ways_out, context, how)
@@ -895,6 +923,18 @@ mod tests {
         assert!(note.contains("all 23 files"), "{note}");
         assert!(note.contains("and 3 more"), "{note}");
         assert_eq!(losses.into_paths(), expected);
+    }
+
+    #[test]
+    fn cancelled_pull_loss_check_returns_no_report() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("mine.xml"), "mine").unwrap();
+        let context = ExecutionContext::cli(CommandName::Dump);
+        context.cancellation().cancel();
+        assert!(pull_losses(&context, dir.path(), &[])
+            .unwrap_err()
+            .cancellation()
+            .is_some());
     }
 
     #[test]

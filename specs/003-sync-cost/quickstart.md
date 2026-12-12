@@ -6,7 +6,27 @@
 Выполнить `.specify/scripts/powershell/check-prerequisites.ps1 -RequireSpec -RequireTasks -IncludeTasks -Json`,
 `cargo test --locked --test arch_rules` и `git diff --check`. Эти проверки не доказывают ускорение.
 
-## Сценарии приёмки будущих изменений
+## Первый этап на macOS
+
+В отдельной рабочей копии выполнить команды с версией Rust из `rust-toolchain.toml`.
+Переменная `NO_COLOR` должна отсутствовать для проверок принудительной подсветки.
+
+```sh
+cargo test --locked --bin v8-runner dump_config::overlay:: -- --test-threads=1
+cargo test --locked --test cli_pull_memory --test cli_dump --test cli_push_generation --test cli_dump_agent --test cli_pull_all --test cli_convert --no-fail-fast -- --test-threads=1
+cargo test --locked
+```
+
+Сопоставить каждый сбой с тем же тестом на базе PR при одинаковом окружении.
+В `counting_transfers_needs_no_complete_source_listing` проверяются полные перечни
+сканера исходников. Отдельно проверяется остановка определения режима на старом
+файле. Работа Git, чтение XML и обход стадии сюда не входят. Для SC-001 проверить
+запись в открытые ранее файлы и сохранность резерва в `localPath` после очистки
+`workPath`. Разные тома проверяются подстановкой идентификатора тома.
+Для SC-004 у MCP `dump_config` проверить объявленную схему, успех и отказ.
+`--all`, `--dry-run` и `--force` относятся к CLI.
+
+## Сценарии приёмки
 
 | Критерий | Контроль и варианты | Наблюдаемый результат |
 |---|---|---|

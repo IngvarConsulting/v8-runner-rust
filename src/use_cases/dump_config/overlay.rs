@@ -9,7 +9,10 @@ use std::path::{Component, Path, PathBuf};
 use crate::change_detection::analyzer::DumpTransfers;
 use crate::change_detection::scanner::hash_file;
 use crate::support::error::AppError;
-use crate::support::path::{filesystem_object_identity, FilesystemObjectIdentity};
+use crate::support::local_dir::LocalDir;
+use crate::support::path::{
+    file_stamp, filesystem_object_identity, volume_of, FilesystemObjectIdentity, VolumeId,
+};
 use crate::use_cases::source_changes::DumpHashing;
 
 struct Destination {
@@ -162,10 +165,12 @@ impl<'a> Overlay<'a> {
         let mut names = HashSet::new();
         let has_files = !files.is_empty();
 
+        let mut originals = Vec::new();
         let mut transfers = DumpTransfers::default();
         for (rel, file) in &mut files {
             let name = rel.to_str().ok_or_else(|| conflict(rel))?;
-            if !names.insert(name.to_lowercase())
+            if (cfg!(unix) && name.contains('\\'))
+                || !names.insert(name.to_lowercase())
                 || rel.components().any(|c| {
                     c.as_os_str()
                         .to_str()
@@ -179,7 +184,9 @@ impl<'a> Overlay<'a> {
                 .map_err(failure)?;
             let path = destination(root, rel)?;
             if regular(&path)? {
+                let stamp = file_stamp(&path).map_err(failure)?;
                 file.original = Some(fingerprint(&path, interrupted)?);
+                originals.push((path, stamp));
             } else if file.staged.is_none() {
                 return Err(conflict(&path));
             }
@@ -191,38 +198,66 @@ impl<'a> Overlay<'a> {
             stage,
             files,
             transfers,
-            hashing: has_files.then(|| DumpHashing::for_directory(root)),
+            hashing: has_files
+                .then(|| DumpHashing::for_directory(root, &mut || interrupted()))
+                .transpose()?,
         };
         plan.check_work(context, consent)?;
         if let Some(index) = &plan.hashing {
-            let present: Vec<_> = plan
-                .files
-                .iter()
-                .filter(|(_, file)| file.original.is_some())
-                .map(|(path, _)| path.as_path())
-                .collect();
-            index.verify_indexed(&present, &mut || interrupted())?;
+            index.verify_indexed(
+                plan.files
+                    .iter()
+                    .map(|(path, file)| (path.as_path(), file.original.is_some())),
+                &mut || interrupted(),
+            )?;
+        }
+        // Git должен был прочитать тот же файл, хеш которого мы сверим в резерве.
+        for (path, before) in originals {
+            if interrupted() {
+                return Err(failure("interrupted"));
+            }
+            if file_stamp(&path).map_err(failure)? != before {
+                return Err(conflict(&path));
+            }
         }
         Ok(plan)
     }
 
+    fn recovery_dir(
+        &self,
+        local: &LocalDir,
+        volume: impl Fn(&Path) -> io::Result<VolumeId>,
+    ) -> Result<tempfile::TempDir, AppError> {
+        let needed = self.files.values().any(|file| file.original.is_some());
+        // При одних добавлениях нужна только проба жёсткой ссылки на томе стадии.
+        let parent = if needed {
+            local.prepare().map_err(failure)?;
+            local.path()
+        } else {
+            self.stage.parent().ok_or_else(|| conflict(self.stage))?
+        };
+        let dir = tempfile::Builder::new()
+            .prefix("pull-recovery-")
+            .tempdir_in(parent)
+            .map_err(failure)?;
+        if needed && volume(dir.path()).map_err(failure)? != volume(self.root).map_err(failure)? {
+            return Err(AppError::Validation(format!(
+                "cannot preserve originals: localPath '{}' and the source directory '{}' must be on the same volume",
+                parent.display(), self.root.display()
+            )));
+        }
+        Ok(dir)
+    }
+
     pub(super) fn publish(
         mut self,
+        local: &LocalDir,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(DumpTransfers, Option<String>), AppError> {
         if self.files.is_empty() {
             return Ok((self.transfers, None));
         }
-        // Резерв не принадлежит стадии: её очистка не должна удалить файлы пользователя.
-        let parent = self
-            .stage
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| conflict(self.stage))?;
-        let backup = tempfile::Builder::new()
-            .prefix("pull-recovery-")
-            .tempdir_in(parent)
-            .map_err(failure)?;
+        let backup = self.recovery_dir(local, volume_of)?;
         // Если том не поддерживает публикацию без замены, исходники ещё на месте.
         let probe = backup.path().join("probe");
         let link = backup.path().join("link");
@@ -397,6 +432,11 @@ mod tests {
         )
     }
 
+    fn local(root: &Path) -> LocalDir {
+        let project = root.parent().unwrap();
+        LocalDir::new(&project.join(".local"), project)
+    }
+
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("set");
@@ -413,6 +453,110 @@ mod tests {
         (dir, root, stage)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn overlay_refuses_a_replacement_while_git_checks_the_original() {
+        let (_dir, root, stage) = fixture();
+        fs::write(root.join(".gitattributes"), "B filter=editor\n").unwrap();
+        // Имитируем сохранение редактором в момент чтения файла Git.
+        run_git(
+            &root,
+            &[
+                "config",
+                "filter.editor.clean",
+                "cat; printf original > saved && mv saved B && touch edited",
+            ],
+        );
+        let result = prepare(&root, &stage, &[root.join("A")]);
+        assert!(root.join("edited").exists());
+        assert!(result.is_err());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn overlay_does_not_restore_an_unstaged_deletion() {
+        let (_dir, root, stage) = fixture();
+        fs::remove_file(root.join("B")).unwrap();
+        assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
+        assert!(!root.join("B").exists());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlay_does_not_replace_a_locally_deleted_link_or_guess_with_a_broken_index() {
+        let (_dir, root, stage) = fixture();
+        fs::remove_file(root.join("B")).unwrap();
+        std::os::unix::fs::symlink("A", root.join("B")).unwrap();
+        run_git(&root, &["add", "B"]);
+        fs::remove_file(root.join("B")).unwrap();
+        assert!(prepare(&root, &stage, &[]).is_err());
+        fs::remove_file(root.join("A")).unwrap();
+        fs::write(root.join(".git/index"), "corrupt").unwrap();
+        let err = prepare(&root, &stage, &[]).err().expect("broken index");
+        assert!(err.to_string().contains("Git index"), "{err}");
+        assert!(!root.join("B").exists());
+    }
+
+    #[test]
+    fn overlay_requires_the_local_volume_only_for_originals() {
+        let (_dir, root, stage) = fixture();
+        let local = local(&root);
+        let volume = |path: &Path| Ok(VolumeId::new(u64::from(path.starts_with(local.path()))));
+        let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
+        let err = plan.recovery_dir(&local, volume).unwrap_err();
+        assert!(err.to_string().contains("localPath"), "{err}");
+        for name in ["A", "B"] {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"original");
+        }
+        fs::rename(stage.join("B"), stage.join("New")).unwrap();
+        let additions = prepare(&root, &stage, &[]).unwrap();
+        additions.recovery_dir(&local, volume).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlay_preserves_late_writes_after_work_path_cleanup() {
+        let (_dir, root, stage) = fixture();
+        let local = local(&root);
+        let editors = ["A", "B"].map(|name| {
+            fs::OpenOptions::new()
+                .append(true)
+                .open(root.join(name))
+                .unwrap()
+        });
+        let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
+        let (_, note) = plan.publish(&local, &|| false).unwrap();
+        fs::remove_dir_all(stage.parent().unwrap()).unwrap();
+        let note = note.unwrap();
+        let backup = Path::new(
+            note.split_once("kept in '")
+                .unwrap()
+                .1
+                .split_once("';")
+                .unwrap()
+                .0,
+        );
+        assert!(backup.starts_with(local.path()), "{note}");
+        for (mut editor, name) in editors.into_iter().zip(["A", "B"]) {
+            editor.write_all(b" late").unwrap();
+            assert_eq!(fs::read(backup.join(name)).unwrap(), b"original late");
+        }
+        assert!(!root.join("A").exists());
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"platform");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlay_rejects_an_ambiguous_path_before_publication() {
+        let (_dir, root, stage) = fixture();
+        fs::write(stage.join(r"C\D"), "new").unwrap();
+        assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
+    }
+
     #[test]
     fn overlay_names_a_partial_publication_without_discarding_new_files() {
         let (_dir, root, stage) = fixture();
@@ -420,7 +564,9 @@ mod tests {
         fs::write(stage.join("C"), "one").unwrap();
         fs::write(stage.join("D"), "two").unwrap();
         let plan = prepare(&root, &stage, &[]).unwrap();
-        let err = plan.publish(&|| root.join("C").exists()).unwrap_err();
+        let err = plan
+            .publish(&local(&root), &|| root.join("C").exists())
+            .unwrap_err();
         assert!(err.to_string().contains("already published: C"), "{err}");
         assert_eq!(fs::read(root.join("C")).unwrap(), b"one");
         assert!(!root.join("D").exists());
@@ -454,7 +600,7 @@ mod tests {
         fs::rename(&root, &old).unwrap();
         fs::create_dir(&root).unwrap();
         fs::write(root.join("B"), "other").unwrap();
-        assert!(plan.publish(&|| false).is_err());
+        assert!(plan.publish(&local(&root), &|| false).is_err());
         assert_eq!(fs::read(root.join("B")).unwrap(), b"other");
         assert_eq!(fs::read(old.join("B")).unwrap(), b"original");
     }
@@ -466,10 +612,10 @@ mod tests {
         fs::write(root.join("B"), "indexed").expect("edit");
         run_git(&root, &["add", "B"]);
         let plan = prepare(&root, &stage, &[]).expect("clean B");
-        let (_, recovery) = plan.publish(&|| false).expect("publish");
+        let (_, recovery) = plan.publish(&local(&root), &|| false).expect("publish");
         #[cfg(unix)]
         {
-            let saved = fs::read_dir(root.parent().unwrap())
+            let saved = fs::read_dir(local(&root).path())
                 .unwrap()
                 .flatten()
                 .map(|e| e.path())
@@ -504,7 +650,7 @@ mod tests {
             let (_dir, root, stage) = fixture();
             let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
             fs::write(root.join(name), "late edit").unwrap();
-            assert!(plan.publish(&|| false).is_err());
+            assert!(plan.publish(&local(&root), &|| false).is_err());
             assert_eq!(fs::read(root.join(name)).unwrap(), b"late edit");
             assert!(root.join("A").exists());
             assert_ne!(fs::read(root.join("B")).unwrap(), b"platform");
@@ -513,13 +659,13 @@ mod tests {
 
     #[test]
     fn overlay_preserves_both_versions_when_the_destination_reappears() {
-        let (dir, root, stage) = fixture();
+        let (_dir, root, stage) = fixture();
         let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
         let editor = fs::OpenOptions::new()
             .append(true)
             .open(root.join("B"))
             .unwrap();
-        let result = plan.publish(&|| {
+        let result = plan.publish(&local(&root), &|| {
             if !root.join("B").exists() {
                 fs::write(root.join("B"), "recreated").unwrap();
                 (&editor).write_all(b" late").unwrap();
@@ -528,7 +674,7 @@ mod tests {
         });
         drop(editor);
         let error = result.expect_err("conflict").to_string();
-        let backup = fs::read_dir(dir.path())
+        let backup = fs::read_dir(local(&root).path())
             .unwrap()
             .flatten()
             .map(|e| e.path())

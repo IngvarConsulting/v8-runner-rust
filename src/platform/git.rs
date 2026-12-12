@@ -392,7 +392,7 @@ pub enum Placement {
     /// Вне рабочей копии, или git не нашёлся.
     Outside(String),
     /// В подмодуле другого репозитория.
-    Submodule,
+    Submodule { toplevel: PathBuf },
     /// Git внутри рабочей копии отказал.
     Failed(String),
     /// В рабочей копии с корнем `toplevel`.
@@ -628,7 +628,9 @@ pub fn placement_of(
         )));
     };
     if lines.next().is_some() {
-        return Ok(Placement::Submodule);
+        return Ok(Placement::Submodule {
+            toplevel: PathBuf::from(toplevel),
+        });
     }
     Ok(Placement::Inside {
         toplevel: PathBuf::from(toplevel),
