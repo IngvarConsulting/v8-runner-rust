@@ -46,11 +46,16 @@ and the [Spec Kit steps](.specify/memory/development.md#spec-kit). Simple cosmet
 need no migration. Other agents keep their current workflow.
 
 After reading the sources above and following the issue branch rule when applicable,
-use one directory under `specs/` per task. Write the outcome, acceptance criteria and
+use one local directory under `specs/` per task. Write the outcome, acceptance criteria and
 explicitly required checks in `spec.md`. Use `plan.md` for the approach and applicable
 rules. Get the owner's direct approval in this chat for any architectural decision
 before implementing it. Include the required tests and review passes for the task
 class in `tasks.md` and mark them complete only after verification.
+
+Follow Constitution-only. Keep task files out of Git and available through delivery and
+review. Before removing the working copy, preserve lasting requirements, acceptance
+criteria and rationale in the project sources named in the constitution. Never link
+from tracked documents to local task files.
 
 GitHub Issues remains the backlog. When working from an issue, link it and preserve
 its agreed criteria. Spec Kit templates do not override the review gate, authorize publication
