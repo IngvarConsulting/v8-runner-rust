@@ -17,7 +17,22 @@ use crate::use_cases::source_changes::DumpHashing;
 
 struct Destination {
     staged: Option<PathBuf>,
-    original: Option<String>,
+    original: Option<Original>,
+}
+
+struct Original {
+    hash: String,
+    stamp: (
+        FilesystemObjectIdentity,
+        crate::support::path::FileChangeTime,
+    ),
+    keep: bool,
+}
+
+impl Destination {
+    fn kept(&self) -> bool {
+        self.original.as_ref().is_some_and(|file| file.keep)
+    }
 }
 
 pub(super) struct Overlay<'a> {
@@ -215,7 +230,6 @@ impl<'a> Overlay<'a> {
             resolved
         };
         let has_files = !files.is_empty();
-        let mut originals = Vec::new();
         let mut transfers = DumpTransfers::default();
         for (rel, file) in &mut files {
             transfers
@@ -224,8 +238,9 @@ impl<'a> Overlay<'a> {
             let path = destination(root, rel)?;
             if regular(&path)? {
                 let stamp = file_stamp(&path).map_err(failure)?;
-                file.original = Some(fingerprint(&path, interrupted)?);
-                originals.push((path, stamp));
+                let hash = fingerprint(&path, interrupted)?;
+                let keep = transfers.keep_if_matching(rel, &hash);
+                file.original = Some(Original { hash, stamp, keep });
             } else if file.staged.is_none() {
                 return Err(conflict(&path));
             }
@@ -251,15 +266,44 @@ impl<'a> Overlay<'a> {
             )?;
         }
         // Git должен был прочитать тот же файл, хеш которого мы сверим в резерве.
-        for (path, before) in originals {
-            if interrupted() {
-                return Err(failure("interrupted"));
-            }
-            if file_stamp(&path).map_err(failure)? != before {
-                return Err(conflict(&path));
+        for (rel, file) in &plan.files {
+            if let Some(original) = &file.original {
+                if interrupted() {
+                    return Err(failure("interrupted"));
+                }
+                let path = root.join(rel);
+                if file_stamp(&path).map_err(failure)? != original.stamp {
+                    return Err(conflict(&path));
+                }
             }
         }
         Ok(plan)
+    }
+
+    fn check_kept(
+        &self,
+        before_moves: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), AppError> {
+        for (rel, file) in &self.files {
+            let Some(original) = file.original.as_ref().filter(|o| o.keep) else {
+                continue;
+            };
+            if interrupted() {
+                return Err(failure("interrupted"));
+            }
+            let path = self.checked_destination(rel)?;
+            if !regular(&path)? {
+                return Err(conflict(&path));
+            }
+            // Перенос соседней жёсткой ссылки может сменить ctime того же файла.
+            // После переноса сверяем идентичность, затем байты и штампы вокруг Git.
+            let stamp = file_stamp(&path).map_err(failure)?;
+            if stamp.0 != original.stamp.0 || (before_moves && stamp.1 != original.stamp.1) {
+                return Err(conflict(&path));
+            }
+        }
+        Ok(())
     }
 
     fn recovery_dir(
@@ -267,7 +311,10 @@ impl<'a> Overlay<'a> {
         local: &LocalDir,
         volume: impl Fn(&Path) -> io::Result<VolumeId>,
     ) -> Result<tempfile::TempDir, AppError> {
-        let needed = self.files.values().any(|file| file.original.is_some());
+        let needed = self
+            .files
+            .values()
+            .any(|file| file.original.is_some() && !file.kept());
         // При одних добавлениях нужна только проба жёсткой ссылки на томе стадии.
         let parent = if needed {
             local.prepare().map_err(failure)?;
@@ -288,13 +335,40 @@ impl<'a> Overlay<'a> {
         Ok(dir)
     }
 
+    fn seal(
+        &self,
+        transfers: &mut DumpTransfers,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), AppError> {
+        if let Some(hashing) = &self.hashing {
+            hashing
+                .with(|blobs| transfers.seal(self.root, blobs, interrupted))
+                .map_err(failure)?;
+        }
+        Ok(())
+    }
+
+    fn check_result(&self) -> Result<(), AppError> {
+        for (rel, file) in &self.files {
+            let path = self.checked_destination(rel)?;
+            if regular(&path)? != file.staged.is_some() {
+                return Err(conflict(&path));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         mut self,
         local: &LocalDir,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(DumpTransfers, Option<String>), AppError> {
-        if self.files.is_empty() {
-            return Ok((self.transfers, None));
+        let mut transfers = std::mem::take(&mut self.transfers);
+        self.check_kept(true, interrupted)?;
+        if self.files.values().all(Destination::kept) {
+            self.seal(&mut transfers, interrupted)?;
+            self.check_result()?;
+            return Ok((transfers, None));
         }
         let backup = self.recovery_dir(local, volume_of)?;
         // Если том не поддерживает публикацию без замены, исходники ещё на месте.
@@ -306,7 +380,6 @@ impl<'a> Overlay<'a> {
             .and_then(|_| fs::remove_file(probe))
             .map_err(|e| failure(format!("hard links required on the source volume: {e}")))?;
         let backup = backup.keep();
-        let mut transfers = std::mem::take(&mut self.transfers);
         let mut moved = Vec::new();
         let mut published = Vec::new();
         // Не допустить записи через старый дескриптор после последней сверки.
@@ -316,6 +389,9 @@ impl<'a> Overlay<'a> {
             for (rel, file) in &self.files {
                 if interrupted() {
                     return Err(failure("interrupted"));
+                }
+                if file.kept() {
+                    continue;
                 }
                 let path = self.checked_destination(rel)?;
                 if let Some(expected) = &file.original {
@@ -328,7 +404,7 @@ impl<'a> Overlay<'a> {
                     }
                     fs::rename(&path, &saved).map_err(failure)?;
                     moved.push(rel);
-                    if !regular(&saved)? || fingerprint(&saved, interrupted)? != *expected {
+                    if !regular(&saved)? || fingerprint(&saved, interrupted)? != expected.hash {
                         return Err(conflict(&path));
                     }
                 } else if regular(&path)? {
@@ -338,6 +414,9 @@ impl<'a> Overlay<'a> {
             for (rel, file) in &self.files {
                 if interrupted() {
                     return Err(failure("interrupted"));
+                }
+                if file.kept() {
+                    continue;
                 }
                 let path = self.checked_destination(rel)?;
                 if let Some(source) = &file.staged {
@@ -353,11 +432,8 @@ impl<'a> Overlay<'a> {
                     return Err(conflict(&path));
                 }
             }
-            if let Some(hashing) = &self.hashing {
-                hashing
-                    .with(|blobs| transfers.seal(self.root, blobs, interrupted))
-                    .map_err(failure)?;
-            }
+            self.check_kept(false, interrupted)?;
+            self.seal(&mut transfers, interrupted)?;
             // Редактор мог писать по уже открытому дескриптору даже после переименования.
             for rel in &moved {
                 let saved = backup.join(rel);
@@ -374,17 +450,13 @@ impl<'a> Overlay<'a> {
                             .map_err(|_| conflict(&saved))?,
                     );
                 }
-                if self.files[*rel].original.as_ref() != Some(&fingerprint(&saved, interrupted)?) {
+                if self.files[*rel].original.as_ref().map(|file| &file.hash)
+                    != Some(&fingerprint(&saved, interrupted)?)
+                {
                     return Err(conflict(&saved));
                 }
             }
-            for (rel, file) in &self.files {
-                let path = self.checked_destination(rel)?;
-                if regular(&path)? != file.staged.is_some() {
-                    return Err(conflict(&path));
-                }
-            }
-            Ok(())
+            self.check_result()
         })();
         if let Err(error) = result {
             #[cfg(windows)]
@@ -672,6 +744,195 @@ mod tests {
         assert!(recovery.is_none());
         assert_eq!(fs::read(root.join("A")).unwrap(), b"edited");
         assert_eq!(fs::read(root.join("B")).unwrap(), b"platform");
+    }
+
+    #[test]
+    fn matching_files_keep_their_identity_and_update_the_snapshot() {
+        use crate::change_detection::analyzer::{
+            analyze_context, dump_fact_without_memory, mark_dump_start, rescan_and_commit_full,
+            AnalysisOutcome, DumpFact,
+        };
+        use crate::change_detection::hash_storage::HashStorage;
+        use crate::domain::source_set::SourceSetContext;
+        let (dir, root, stage) = fixture();
+        let set = SourceSetContext::new("main", root.clone(), "designer-main")
+            .with_infobase_memory(&dir.path().join("memory"), "origin", "base".to_owned());
+        let work = dir.path().join("work");
+        rescan_and_commit_full(&set, &work).unwrap();
+        let storage = HashStorage::new(set.storage_path(&work).unwrap());
+        let path = root.join("B");
+        fs::write(&path, "platform").unwrap();
+        run_git(&root, &["add", "B"]);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let before = filesystem_object_identity(&path).unwrap();
+        let start = mark_dump_start(&root).unwrap();
+        fs::write(stage.join("A"), "original").unwrap();
+        fs::write(stage.join("B"), "platform").unwrap();
+        let (transfer, recovery) = prepare(&root, &stage, &[])
+            .unwrap()
+            .publish(&local(&root), &|| false)
+            .unwrap();
+        assert!(recovery.is_none());
+        assert!(!local(&root).path().exists());
+        assert_eq!(filesystem_object_identity(&path).unwrap(), before);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+        let fact =
+            || dump_fact_without_memory(&set, &work, start, Some(&transfer), &|| false).unwrap();
+        assert_eq!(fact(), DumpFact::RewroteAll);
+        let stray = root.join("unrelated.bsl");
+        fs::write(&stray, "editor").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&stray)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(fact(), DumpFact::Partly);
+        fs::remove_file(stray).unwrap();
+        transfer
+            .observe(&set, &work, start)
+            .unwrap()
+            .commit(&set, &work)
+            .unwrap();
+        let after = storage.load_snapshot().unwrap();
+        assert_eq!(
+            after.entries["B"].mtime_ns,
+            crate::change_detection::file_state::mtime_nanos(modified, &path).unwrap()
+        );
+        assert!(matches!(
+            analyze_context(&set, &work, &mut || false).outcome.unwrap(),
+            AnalysisOutcome::NoChanges
+        ));
+        fs::write(&path, "late edit").unwrap();
+        assert!(!matches!(
+            analyze_context(&set, &work, &mut || false).outcome.unwrap(),
+            AnalysisOutcome::NoChanges
+        ));
+    }
+
+    #[test]
+    fn moving_another_link_preserves_a_matching_original() {
+        let (_dir, root, stage) = fixture();
+        fs::remove_file(root.join("B")).unwrap();
+        fs::hard_link(root.join("A"), root.join("B")).unwrap();
+        let identity = filesystem_object_identity(&root.join("A")).unwrap();
+        fs::write(stage.join("A"), "original").unwrap();
+        prepare(&root, &stage, &[])
+            .unwrap()
+            .publish(&local(&root), &|| false)
+            .unwrap();
+        assert_eq!(
+            filesystem_object_identity(&root.join("A")).unwrap(),
+            identity
+        );
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"platform");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_unix_name_cannot_borrow_another_files_stage_time() {
+        use crate::change_detection::analyzer::{
+            dump_fact_without_memory, mark_dump_start, DumpFact,
+        };
+        use crate::domain::source_set::SourceSetContext;
+        let (dir, root, stage) = fixture();
+        let set = SourceSetContext::new("main", root.clone(), "designer-main").without_memory();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::create_dir(root.join("nested")).unwrap();
+        for name in ["nested/file.bsl", r"nested\file.bsl"] {
+            let path = root.join(name);
+            fs::write(&path, "original").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        run_git(&root, &["add", "."]);
+        let start = mark_dump_start(&root).unwrap();
+        fs::create_dir(stage.join("nested")).unwrap();
+        for name in ["A", "B", "nested/file.bsl"] {
+            fs::write(stage.join(name), "original").unwrap();
+        }
+        let (transfer, _) = prepare(&root, &stage, &[])
+            .unwrap()
+            .publish(&local(&root), &|| false)
+            .unwrap();
+        let fact = dump_fact_without_memory(
+            &set,
+            &dir.path().join("work"),
+            start,
+            Some(&transfer),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(fact, DumpFact::Partly);
+    }
+
+    #[test]
+    fn a_matching_file_is_checked_again_after_its_neighbour_is_published() {
+        let (_dir, root, stage) = fixture();
+        fs::write(stage.join("A"), "original").unwrap();
+        let plan = prepare(&root, &stage, &[]).unwrap();
+        let local = local(&root);
+        let result = plan.publish(&local, &|| {
+            if fs::read(root.join("B")).is_ok_and(|data| data == b"platform") {
+                fs::write(root.join("A"), "late edit").unwrap();
+            }
+            false
+        });
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("1 file(s) already published: B"));
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"late edit");
+        let saved = fs::read_dir(local.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.join("B").is_file())
+            .unwrap();
+        assert!(!saved.join("A").exists());
+        assert_eq!(fs::read(saved.join("B")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn identical_git_ids_do_not_hide_different_line_endings() {
+        let (_dir, root, stage) = fixture();
+        fs::write(root.join(".gitattributes"), "B text\n").unwrap();
+        fs::write(root.join("B"), "platform\r\n").unwrap();
+        run_git(&root, &["add", "."]);
+        fs::write(stage.join("B"), "platform\n").unwrap();
+        prepare(&root, &stage, &[])
+            .unwrap()
+            .publish(&local(&root), &|| false)
+            .unwrap();
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"platform\n");
+    }
+
+    #[test]
+    fn matching_files_still_reject_conflicts_before_publish() {
+        let (_dir, root, stage) = fixture();
+        fs::write(stage.join("A"), "original").unwrap();
+        let local = local(&root);
+        let plan = prepare(&root, &stage, &[]).unwrap();
+        let volume = |path: &Path| Ok(VolumeId::new(u64::from(path.starts_with(local.path()))));
+        assert!(plan.recovery_dir(&local, volume).is_err());
+        fs::write(root.join("A"), "late edit").unwrap();
+        assert!(plan.publish(&local, &|| false).is_err());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"late edit");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
+        fs::write(stage.join("A"), "late edit").unwrap();
+        assert!(prepare(&root, &stage, &[]).is_err());
     }
 
     #[test]

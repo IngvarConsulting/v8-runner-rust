@@ -376,6 +376,7 @@ pub(super) fn all_files_since(
     interrupted: &mut dyn FnMut() -> bool,
     scope: ScanScope,
     start_ns: u64,
+    staged_time: impl Fn(&Path) -> Option<u64>,
 ) -> Result<bool, ScanError> {
     check_interruption(interrupted)?;
     let walk = TreeWalk::new(root, excluded, scope);
@@ -386,7 +387,9 @@ pub(super) fn all_files_since(
         check_interruption(interrupted)?;
         let result = walk.visit_dir(&dir, &mut dirs, &mut has_links, interrupted, |file| {
             any = true;
-            if file.mtime_ns < start_ns {
+            // Нормализованный ключ памяти может склеить разные имена Unix.
+            let time = file.path.strip_prefix(root).ok().and_then(&staged_time);
+            if time.unwrap_or(file.mtime_ns) < start_ns {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())

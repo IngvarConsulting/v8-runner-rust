@@ -1290,6 +1290,7 @@ pub(crate) fn dump_fact_without_memory(
     context: &SourceSetContext,
     work_path: &Path,
     start: DumpStart,
+    transfer: Option<&DumpTransfers>,
     interrupted: &(dyn Fn() -> bool + Sync),
 ) -> Result<DumpFact, ChangeDetectionError> {
     let full = scanner::all_files_since(
@@ -1298,6 +1299,7 @@ pub(crate) fn dump_fact_without_memory(
         &mut || interrupted(),
         dump_listing_scope(context),
         start.started_ns,
+        |path| transfer.and_then(|files| files.staged_times.get(path).copied()),
     )
     .map_err(|error| map_scan_error(context, error))?;
     Ok(if full {
@@ -1392,6 +1394,9 @@ pub fn files_of_dropped_elements(
 #[derive(Debug, Default)]
 pub(crate) struct DumpTransfers {
     written: HashMap<String, StoredFileState>,
+    // Только для оставленных на месте файлов. Память хранит фактическое
+    // время оригинала, а режим отвечает о том, что выгрузила платформа.
+    staged_times: HashMap<PathBuf, u64>,
     git: Option<HashMap<String, String>>,
     removed: Vec<String>,
 }
@@ -1423,6 +1428,17 @@ impl DumpTransfers {
         Ok(())
     }
 
+    /// Используем хеши исходных байтов, без фильтров Git. Вызывающий
+    /// сверяет идентичность и время изменения файла до и после проверки.
+    pub(crate) fn keep_if_matching(&mut self, relative: &Path, hash: &str) -> bool {
+        let key = relative.to_string_lossy().replace('\\', "/");
+        let Some(file) = self.written.get(&key).filter(|f| f.hash == hash) else {
+            return false;
+        };
+        self.staged_times.insert(relative.to_owned(), file.mtime_ns);
+        true
+    }
+
     /// Сверяем результат до подтверждения описи, пока ещё есть резерв. После
     /// этого ни удаление, ни возврат старых байтов не меняют снимка выгрузки.
     pub(crate) fn seal(
@@ -1431,19 +1447,25 @@ impl DumpTransfers {
         blobs: Option<(&str, &mut BlobHasher<'_>)>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        let verify_bytes = || {
-            for (key, staged) in &self.written {
+        let verify_bytes = |files: &mut HashMap<String, StoredFileState>| {
+            for (key, staged) in files {
                 let path = directory.join(key);
                 let actual =
                     scanner::hash_file(&path, &mut || interrupted()).map_err(|e| e.to_string())?;
                 if actual != staged.hash {
                     return Err(format!("'{}' changed during publication", path.display()));
                 }
+                if self.staged_times.contains_key(Path::new(key)) {
+                    let modified = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .map_err(|e| format!("'{}': {e}", path.display()))?;
+                    staged.mtime_ns = mtime_nanos(modified, &path).map_err(|e| e.to_string())?;
+                }
             }
             Ok(())
         };
         let Some((root, hash)) = blobs.filter(|_| !self.written.is_empty()) else {
-            return verify_bytes();
+            return verify_bytes(&mut self.written);
         };
         let keys: Vec<_> = self.written.keys().cloned().collect();
         let names: Vec<_> = keys
@@ -1474,7 +1496,7 @@ impl DumpTransfers {
         if ids.len() != keys.len() {
             return Err("incomplete Git response".to_owned());
         }
-        verify_bytes()?;
+        verify_bytes(&mut self.written)?;
         for (key, original) in keys.iter().zip(before) {
             if stamp(key)? != original {
                 return Err(format!(

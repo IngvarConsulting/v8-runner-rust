@@ -789,7 +789,7 @@ fn run_dump_selected(
                 let (generation_after, observed) = observe_dump_writes_while(
                     set,
                     &config.work_path,
-                    fact_mark,
+                    fact_mark.map(|start| (start, notes.transfer.as_ref())),
                     watch.as_ref(),
                     None,
                     &|| crate::use_cases::interruption::interruption_pending(context),

@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.THE-DUMP-MODE-IS-FORECAST-IN-THE-SAME-COMMAND
 check:
+  - src/use_cases/dump_config/overlay.rs::an_old_unix_name_cannot_borrow_another_files_stage_time
+  - src/use_cases/dump_config/overlay.rs::matching_files_keep_their_identity_and_update_the_snapshot
   - src/use_cases/dump_config.rs::only_a_dump_without_a_memory_watch_stops_at_the_first_old_file
   - src/use_cases/dump_config.rs::the_designer_asks_no_forecast
   - tests/cli_dump_agent.rs::the_agent_asks_no_forecast
@@ -41,6 +43,8 @@ check:
 факту. Перед выгрузкой по копии описи он отмечает её начало по часам файловой системы
 каталога, куда выгрузка ляжет (у EDT — зеркала Конфигуратора), а после успешной выгрузки в стадию и
 переноса написанного в каталог перечисляет этот каталог в области обхода набора, не читая файлов.
+Для оставленного на месте файла с подтверждённым совпадением байтов раннер берёт
+время изменения из стадии. Для остальных файлов он берёт время в каталоге набора.
 Если в области есть хоть один файл и каждый переписан (время изменения не раньше начала),
 ответ — `FULL` с причиной `platform_rewrote_all`; иначе — `INCREMENTAL`. `ConfigDumpInfo.xml`
 в область не входит: в каталог набора опись не попадает. Так платформа поступает и при

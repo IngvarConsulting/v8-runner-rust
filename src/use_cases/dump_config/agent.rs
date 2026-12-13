@@ -480,7 +480,8 @@ fn dump_through(
             let (after, observed) = observe_dump_writes_while(
                 Some(set),
                 &config.work_path,
-                mark.as_ref(),
+                mark.as_ref()
+                    .map(|start| (start, cleanup.transfer.as_ref())),
                 watch.as_ref(),
                 hashing,
                 &|| crate::use_cases::interruption::interruption_pending(context),

@@ -325,6 +325,12 @@ struct DumpObservation {
     writes: Option<Result<DumpWrites, ChangeDetectionError>>,
 }
 
+/// Отметка начала и состав защищённого переноса, если он есть.
+type FactMark<'a> = (
+    &'a StartMark,
+    Option<&'a crate::change_detection::analyzer::DumpTransfers>,
+);
+
 /// Режим по факту — у выгрузки с отметкой `fact_mark` — и то, что выгрузка по изменившемуся
 /// записала в каталог, найденное и прохешированное, пока платформа отвечала про поколение
 /// после выгрузки (#571). Каталог перечисляется один раз, обход читает только файлы и память,
@@ -333,7 +339,7 @@ struct DumpObservation {
 fn observe_dump_writes_while<T>(
     set: Option<&SourceSetContext>,
     work_path: &Path,
-    fact_mark: Option<&StartMark>,
+    fact_mark: Option<FactMark<'_>>,
     watch: Option<&DumpWatch>,
     hashing: Option<DumpHashing>,
     interrupted: &(dyn Fn() -> bool + Sync),
@@ -359,7 +365,7 @@ fn observe_dump_writes_while<T>(
 fn observe_dump(
     set: &SourceSetContext,
     work_path: &Path,
-    fact_mark: Option<&StartMark>,
+    fact_mark: Option<FactMark<'_>>,
     watch: Option<&DumpWatch>,
     hashing: Option<DumpHashing>,
     interrupted: &(dyn Fn() -> bool + Sync),
@@ -374,9 +380,10 @@ fn observe_dump(
         Err(_) => Some(DumpFact::Unlisted),
     };
     let Some(watch) = watch else {
-        let fact = fact_mark.and_then(|mark| match mark {
+        let fact = fact_mark.and_then(|(mark, transfer)| match mark {
             Ok(start) => {
-                let result = dump_fact_without_memory(set, work_path, *start, interrupted);
+                let result =
+                    dump_fact_without_memory(set, work_path, *start, transfer, interrupted);
                 mode(result.as_ref().copied())
             }
             Err(_) => Some(DumpFact::Unlisted),
@@ -403,7 +410,7 @@ fn observe_dump(
         }
         Some(hashing) => (list(), hashing),
     };
-    let fact = fact_mark.and_then(|mark| match mark {
+    let fact = fact_mark.and_then(|(mark, _)| match mark {
         Ok(start) => mode(listed.as_ref().map(|listing| listing.fact(*start))),
         Err(_) => Some(DumpFact::Unlisted),
     });
@@ -5498,7 +5505,7 @@ exit 0"#,
         let ((), observed) = super::observe_dump_writes_while(
             Some(&set),
             &dir.path().join("work"),
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             None,
             None,
             &|| false,
@@ -5566,8 +5573,14 @@ exit 0"#,
         for (watch, expected) in [(None, 1), (Some(&watch), names.len())] {
             let hashing = watch.map(|_| super::DumpHashing::of(&set));
             METADATA_READS.set(0);
-            let observed =
-                super::observe_dump(&set, &work, Some(&Ok(start)), watch, hashing, &|| false);
+            let observed = super::observe_dump(
+                &set,
+                &work,
+                Some((&Ok(start), None)),
+                watch,
+                hashing,
+                &|| false,
+            );
             assert_eq!(METADATA_READS.get(), expected);
             assert_eq!(observed.fact, Some(super::DumpFact::Partly));
             assert_eq!(observed.writes.is_some(), watch.is_some());
@@ -5628,7 +5641,7 @@ exit 0"#,
             super::observe_dump_writes_while(
                 Some(&set),
                 &dir.path().join("work"),
-                Some(&mark),
+                Some((&mark, None)),
                 None,
                 None,
                 &|| interrupted,
@@ -5697,7 +5710,7 @@ exit 0"#,
         let (answer, observed) = super::observe_dump_writes_while(
             Some(&set),
             &work,
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             Some(&watch),
             None,
             &|| false,
@@ -5750,7 +5763,7 @@ exit 0"#,
         let (answer, observed) = super::observe_dump_writes_while(
             Some(&set),
             &work,
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             Some(&watch),
             None,
             &|| false,
@@ -7260,7 +7273,7 @@ exit 0"#,
         let (answer, observed) = super::observe_dump_writes_while(
             Some(&set),
             &work,
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             Some(&watch),
             None,
             &|| false,
@@ -7309,7 +7322,7 @@ exit 0"#,
             let (answer, observed) = super::observe_dump_writes_while(
                 Some(&set),
                 &work,
-                Some(&Ok(start)),
+                Some((&Ok(start), None)),
                 Some(&watch),
                 None,
                 &|| false,

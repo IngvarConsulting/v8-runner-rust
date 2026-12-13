@@ -1,6 +1,11 @@
 ---
 id: INV.USE-CASES.A-PULL-PROTECTS-THE-PATHS-IT-CHANGES
 check:
+  - src/use_cases/dump_config/overlay.rs::moving_another_link_preserves_a_matching_original
+  - src/use_cases/dump_config/overlay.rs::a_matching_file_is_checked_again_after_its_neighbour_is_published
+  - src/use_cases/dump_config/overlay.rs::identical_git_ids_do_not_hide_different_line_endings
+  - src/use_cases/dump_config/overlay.rs::matching_files_still_reject_conflicts_before_publish
+  - src/use_cases/dump_config/overlay.rs::matching_files_keep_their_identity_and_update_the_snapshot
   - src/use_cases/dump_config/overlay.rs::overlay_keeps_the_tracked_spelling_on_a_case_insensitive_volume
   - src/use_cases/dump_config/overlay.rs::overlay_rejects_local_changes_and_collisions_under_another_case
   - src/use_cases/dump_config/overlay.rs::overlay_refuses_a_replacement_while_git_checks_the_original
@@ -33,6 +38,10 @@ check:
 
 При полной замене без `--force` под защитой весь каталог. Согласие `--force`,
 прямая запись по `--object` и замена проекта EDT сохраняют свои границы. Вне Git [проверка](replacing-a-user-directory-asks-first.md) охватывает весь каталог до выгрузки.
+
+При совпадении исходных байтов с файлом стадии раннер оставляет файл на месте,
+сохраняет его время и проверяет назначение, индекс Git и итоговые байты на общих
+основаниях. Такому файлу резерв не нужен.
 
 Резерв заменяемых и удаляемых файлов живёт в `localPath/pull-recovery-*` и переживает
 удаление `workPath`. Если нужен резерв, его каталог и набор должны находиться на одном
