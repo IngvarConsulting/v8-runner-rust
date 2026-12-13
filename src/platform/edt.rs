@@ -201,6 +201,13 @@ impl<'a> EdtDsl<'a> {
         let Some(name) = source.file_name().and_then(|name| name.to_str()) else {
             return Ok(None);
         };
+        self.registered_project_location(name)
+    }
+
+    pub(crate) fn registered_project_location(
+        &self,
+        name: &str,
+    ) -> Result<Option<PathBuf>, EdtError> {
         if name.starts_with('-')
             || name
                 .chars()

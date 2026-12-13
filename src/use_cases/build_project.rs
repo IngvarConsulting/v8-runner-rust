@@ -690,7 +690,25 @@ pub(crate) fn execute_edt_export_step<'a>(
         let source = source.into();
         let project_name = match source {
             EdtExportSource::Registered(edt_context) => {
-                resolve_edt_project_name(source_set, edt_context)?
+                let name = resolve_edt_project_name(source_set, edt_context)?;
+                if let Some(registered) = dsl.registered_project_location(&name)? {
+                    use crate::support::path::filesystem_object_identity;
+                    let same_directory = filesystem_object_identity(&registered)
+                        .and_then(|actual| {
+                            filesystem_object_identity(edt_context.path())
+                                .map(|expected| actual == expected)
+                        })
+                        .unwrap_or(false);
+                    if !same_directory {
+                        return Err(AppError::Runtime(format!(
+                            "EDT project '{name}' is registered at a different directory '{}'; source-set '{}' points to '{}'",
+                            registered.display(),
+                            source_set.name,
+                            edt_context.path().display()
+                        )));
+                    }
+                }
+                name
             }
             EdtExportSource::ProjectPath(edt_context) => edt_context.path().display().to_string(),
         };
@@ -3500,6 +3518,45 @@ mod tests {
         assert!(result.ok);
         assert!(edt_calls_text.contains("export --project-name client_mcp"));
         assert!(!edt_calls_text.contains("export --project-name client-mcp"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edt_push_rejects_a_registration_for_a_different_source_directory() {
+        let dir = tempdir().unwrap();
+        let base = dir.path().join("base");
+        let work = dir.path().join("work");
+        let stale = dir.path().join("stale");
+        let platform = dir.path().join("platform");
+        let edt = dir.path().join("1cedtcli");
+        let edt_calls = dir.path().join("edt.log");
+        let designer_calls = dir.path().join("designer.log");
+        create_source_tree(&base);
+        fs::create_dir(&stale).unwrap();
+        write_designer_script(&platform.join("bin/1cv8"), &designer_calls, None);
+        write_edt_script(&edt, &edt_calls, None);
+        let script = fs::read_to_string(&edt).unwrap().replacen(
+            "#!/bin/sh\n",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *'project-info main'*) printf 'Name main\\nLocation %s\\n' '{}'; exit 0;; esac\n",
+                stale.display()
+            ),
+            1,
+        );
+        fs::write(&edt, script).unwrap();
+        let config = build_edt_config(&base, &work, &platform, &edt);
+        prime_edt_snapshots(&config);
+
+        let outcome = run_build(&config, &forced_build_args());
+
+        assert!(
+            format!("{outcome:?}").contains("registered at a different directory"),
+            "{outcome:?}"
+        );
+        assert!(!fs::read_to_string(edt_calls)
+            .unwrap_or_default()
+            .contains("export --project-name"));
+        assert!(!designer_calls.exists());
     }
 
     #[cfg(unix)]
