@@ -184,17 +184,12 @@ esac"#,
 
     #[test]
     fn lock_commands_name_the_missing_credential_level() {
-        let project = project("*) exit 88;;", "    user: ib-admin\n");
-        let (output, error) = run(&project.config, &["sessions", "deny"]);
-        assert!(!output.status.success(), "{error}");
-        assert!(
-            error.to_string().contains("infobase.cluster.user"),
-            "{error}"
-        );
-        let project = self::project("*) exit 88;;", "");
-        let (output, error) = run(&project.config, &["sessions", "allow"]);
-        assert!(!output.status.success(), "{error}");
-        assert!(error.to_string().contains("infobase.user"), "{error}");
+        let project = project("*) exit 88;;", "");
+        for action in ["deny", "allow"] {
+            let (output, error) = run(&project.config, &["sessions", action]);
+            assert!(!output.status.success(), "{error}");
+            assert!(error.to_string().contains("infobase.user"), "{error}");
+        }
     }
 
     #[test]
@@ -218,16 +213,11 @@ esac"#,
     done;;"#;
         let project = project(script, "    user: ib-admin\n    password: ib-secret\n");
         let overlay = project.config.with_file_name("v8project.local.yaml");
-        use std::io::Write as _;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(overlay)
-            .unwrap()
-            .write_all(b"      user: cluster-admin\n      password: cluster-secret\n")
-            .unwrap();
         let bin = project.config.parent().unwrap().join("bin");
         std::fs::write(bin.join("rac.fail-update"), "").unwrap();
         for original_jobs in ["off", "on"] {
+            let calls_before =
+                std::fs::metadata(&project.calls).map_or(0, |file| file.len()) as usize;
             std::fs::write(bin.join("rac.denied"), "off\n").unwrap();
             std::fs::write(bin.join("rac.marker"), "\n").unwrap();
             std::fs::write(bin.join("rac.code"), "\n").unwrap();
@@ -245,6 +235,14 @@ esac"#,
                     "{failed}"
                 );
                 std::fs::remove_file(bin.join("rac.fail-update")).unwrap();
+            } else {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&overlay)
+                    .unwrap()
+                    .write_all(b"      user: cluster-admin\n      password: cluster-secret\n")
+                    .unwrap();
             }
             let (output, denied) = run(
                 &project.config,
@@ -264,6 +262,28 @@ esac"#,
             let (output, repeated) = run(&project.config, &["sessions", "allow"]);
             assert!(output.status.success(), "{repeated}");
             assert_eq!(repeated["data"]["changed"], false);
+            let calls = std::fs::read_to_string(&project.calls).unwrap();
+            for operation in ["infobase info ", "infobase update "] {
+                let mut matching = calls[calls_before..]
+                    .lines()
+                    .filter(|call| call.starts_with(operation))
+                    .peekable();
+                assert!(matching.peek().is_some(), "missing {operation}");
+                for call in matching {
+                    assert!(call.contains("--infobase-user=ib-admin"), "{call}");
+                    assert!(call.contains("--infobase-pwd=ib-secret"), "{call}");
+                    assert_eq!(
+                        call.contains("--cluster-user=cluster-admin"),
+                        original_jobs == "on",
+                        "{call}"
+                    );
+                    assert_eq!(
+                        call.contains("--cluster-pwd=cluster-secret"),
+                        original_jobs == "on",
+                        "{call}"
+                    );
+                }
+            }
         }
         std::fs::write(bin.join("rac.denied"), "on\n").unwrap();
         std::fs::write(bin.join("rac.marker"), "foreign\n").unwrap();

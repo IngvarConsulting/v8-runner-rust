@@ -114,15 +114,8 @@ impl Backend<'_> {
             .user
             .as_deref()
             .filter(|user| !user.trim().is_empty());
-        if cluster_auth.user.is_none() || user.is_none() {
-            let levels: Vec<_> = [
-                cluster_auth.user.is_none().then_some(CLUSTER_CREDENTIALS),
-                user.is_none().then_some(BASE_CREDENTIALS),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            return Err(AppError::environment(levels.join(", ")));
+        if user.is_none() {
+            return Err(AppError::environment(BASE_CREDENTIALS));
         }
         let help = rac_call(
             self.context,
@@ -163,10 +156,14 @@ impl Backend<'_> {
             let result = self.runner.run_with_policy(&command, &policy)?;
             if result.outcome().is_err() {
                 // Properties are allowed to contain an existing permission code.
-                return Err(AppError::Platform(format!(
-                    "rac infobase info exited with code {}",
-                    result.exit_code
-                )));
+                let message = format!("rac infobase info exited with code {}", result.exit_code);
+                return Err(if cluster_auth.user.is_none() {
+                    AppError::environment(format!(
+                        "{message}; if this server requires authentication, {CLUSTER_CREDENTIALS}"
+                    ))
+                } else {
+                    AppError::Platform(message)
+                });
             }
             rac::lock_info(&result.stdout, base).ok_or_else(|| {
                 AppError::InvalidOutput(
@@ -188,7 +185,8 @@ impl Backend<'_> {
                     &result.outcome(),
                     result.interruption,
                 );
-                checked_output(self.config, result, "rac infobase update", None, code)
+                let hint = cluster_auth.user.is_none().then_some(CLUSTER_CREDENTIALS);
+                checked_output(self.config, result, "rac infobase update", hint, code)
             };
             let local = self.config.local_dir();
             let directory = local.path().join("maintenance");
