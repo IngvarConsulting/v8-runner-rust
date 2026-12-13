@@ -5,6 +5,7 @@ check:
   - src/change_detection/analyzer.rs::restoring_the_staged_bytes_after_git_read_an_edit_rejects_the_id
   - tests/cli_pull_memory.rs::counting_transfers_needs_no_complete_source_listing
   - src/change_detection/analyzer.rs::a_git_id_from_a_transient_replacement_is_rejected
+  - src/change_detection/analyzer.rs::a_kept_file_replaced_before_git_cannot_reset_the_checked_stamp
   - src/use_cases/dump_config.rs::a_transfer_records_only_the_staged_bytes_and_confirmed_deletions
   - src/use_cases/source_changes.rs::reverting_a_transferred_file_to_the_previous_bytes_stays_a_change
   - src/use_cases/dump_config.rs::only_a_dump_without_a_memory_watch_stops_at_the_first_old_file

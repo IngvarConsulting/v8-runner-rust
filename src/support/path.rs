@@ -68,11 +68,18 @@ pub fn open_file_identity(file: &std::fs::File) -> std::io::Result<FilesystemObj
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FILE_STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) type FileStamp = (FilesystemObjectIdentity, FileChangeTime);
+
 /// Compare two reads by name across a Git command. Read both attributes
 /// from the same open file even if an editor replaces the directory entry.
-pub(crate) fn file_stamp(
-    path: &Path,
-) -> std::io::Result<(FilesystemObjectIdentity, FileChangeTime)> {
+pub(crate) fn file_stamp(path: &Path) -> std::io::Result<FileStamp> {
+    #[cfg(test)]
+    FILE_STAMP_READS.with(|count| count.set(count.get() + 1));
     let file = std::fs::File::open(path)?;
     Ok((open_file_identity(&file)?, open_file_change_time(&file)?))
 }

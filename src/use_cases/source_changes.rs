@@ -1452,7 +1452,7 @@ mod tests {
             .record(Path::new("Added.bsl"), Some(&added), &|| false)
             .unwrap();
         super::DumpHashing::of(&set)
-            .with(|blobs| transfer.seal(&project.root(), blobs, &|| false))
+            .with(|blobs| transfer.seal(&project.root(), blobs, Default::default(), &|| false))
             .unwrap();
         project.write("Module.bsl", "previous");
         fs::remove_file(added).unwrap();

@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.A-PULL-PROTECTS-THE-PATHS-IT-CHANGES
 check:
+  - src/use_cases/dump_config/overlay.rs::a_kept_file_replaced_with_equal_bytes_after_moves_is_a_conflict
   - src/use_cases/dump_config/overlay.rs::moving_another_link_preserves_a_matching_original
   - src/use_cases/dump_config/overlay.rs::a_matching_file_is_checked_again_after_its_neighbour_is_published
   - src/use_cases/dump_config/overlay.rs::identical_git_ids_do_not_hide_different_line_endings
@@ -41,7 +42,10 @@ check:
 
 При совпадении исходных байтов с файлом стадии раннер оставляет файл на месте,
 сохраняет его время и проверяет назначение, индекс Git и итоговые байты на общих
-основаниях. Такому файлу резерв не нужен.
+основаниях. Такому файлу резерв не нужен. После перемещения соседних файлов
+раннер сверяет идентичность оставленного оригинала. Полученные при этом признаки
+служат началом итоговой проверки Git. После чтения Git и сверки байтов раннер
+снова проверяет идентичность и время изменения записи файла.
 
 Резерв заменяемых и удаляемых файлов живёт в `localPath/pull-recovery-*` и переживает
 удаление `workPath`. Если нужен резерв, его каталог и набор должны находиться на одном

@@ -1441,10 +1441,13 @@ impl DumpTransfers {
 
     /// Сверяем результат до подтверждения описи, пока ещё есть резерв. После
     /// этого ни удаление, ни возврат старых байтов не меняют снимка выгрузки.
+    /// Для оставленных оригиналов первая сверка после перемещений уже открыла
+    /// файл. Используем этот штамп как начало проверки Git до чтения байтов.
     pub(crate) fn seal(
         &mut self,
         directory: &Path,
         blobs: Option<(&str, &mut BlobHasher<'_>)>,
+        checked: HashMap<&Path, crate::support::path::FileStamp>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         let verify_bytes = |files: &mut HashMap<String, StoredFileState>| {
@@ -1480,15 +1483,18 @@ impl DumpTransfers {
             .collect();
         // Git читает файлы по имени. Если во время чтения файл заменили
         // или переписали и вернули исходные байты, сырого хеша недостаточно.
-        let stamp = |key: &str| {
+        let stamp = |key: &Path| {
             let path = directory.join(key);
             crate::support::path::file_stamp(&path)
                 .map_err(|error| format!("'{}': {error}", path.display()))
         };
-        let before = keys
-            .iter()
-            .map(|key| stamp(key))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut before = checked;
+        for key in &keys {
+            let path = Path::new(key);
+            if let std::collections::hash_map::Entry::Vacant(slot) = before.entry(path) {
+                slot.insert(stamp(path)?);
+            }
+        }
         let ids = hash(&names, &mut || interrupted()).map_err(|err| match err {
             BlobHashError::Interrupted => "interrupted".to_owned(),
             BlobHashError::Failed(reason) => reason,
@@ -1497,7 +1503,7 @@ impl DumpTransfers {
             return Err("incomplete Git response".to_owned());
         }
         verify_bytes(&mut self.written)?;
-        for (key, original) in keys.iter().zip(before) {
+        for (key, original) in before {
             if stamp(key)? != original {
                 return Err(format!(
                     "'{}' changed while Git was reading it",
@@ -2206,6 +2212,32 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_file_replaced_before_git_cannot_reset_the_checked_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let relative = std::path::Path::new("nested/Module.bsl");
+        let path = dir.path().join(relative);
+        std::fs::create_dir(dir.path().join("nested")).unwrap();
+        std::fs::write(&path, "platform").unwrap();
+        let mut transfer = super::DumpTransfers::default();
+        transfer.record(relative, Some(&path), &|| false).unwrap();
+        let checked = crate::support::path::file_stamp(&path).unwrap();
+        // Редактор заменил файл после проверки соседа, но до запуска Git.
+        std::fs::rename(&path, dir.path().join("old")).unwrap();
+        std::fs::write(&path, "platform").unwrap();
+        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| Ok(vec!["id".to_owned()]);
+        let err = transfer
+            .seal(
+                dir.path(),
+                Some(("", &mut hash)),
+                [(relative, checked)].into(),
+                &|| false,
+            )
+            .unwrap_err();
+        assert!(err.contains("Module.bsl"), "{err}");
+        assert!(transfer.git.is_none());
+    }
+
+    #[test]
     fn a_git_id_from_a_transient_replacement_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Module.bsl");
@@ -2222,7 +2254,12 @@ mod tests {
             Ok(vec![id])
         };
         let err = transfer
-            .seal(dir.path(), Some(("", &mut hash)), &|| false)
+            .seal(
+                dir.path(),
+                Some(("", &mut hash)),
+                Default::default(),
+                &|| false,
+            )
             .unwrap_err();
         assert!(err.contains("Module.bsl"), "{err}");
         assert_eq!(std::fs::read(path).unwrap(), b"platform");
@@ -2252,7 +2289,12 @@ mod tests {
             false
         };
         let err = transfer
-            .seal(dir.path(), Some(("", &mut hash)), &restore)
+            .seal(
+                dir.path(),
+                Some(("", &mut hash)),
+                Default::default(),
+                &restore,
+            )
             .unwrap_err();
         assert!(err.contains("Module.bsl"), "{err}");
         assert_eq!(std::fs::read(path).unwrap(), b"platform");
