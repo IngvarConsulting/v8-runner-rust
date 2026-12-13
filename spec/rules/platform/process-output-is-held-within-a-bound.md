@@ -5,6 +5,8 @@ check:
   - src/platform/process/capture.rs::one_huge_chunk_is_kept_within_the_bound
   - src/platform/process/capture.rs::output_within_the_bound_is_kept_as_written
   - src/platform/process/capture.rs::a_cut_inside_a_character_keeps_both_parts_readable
+  - src/platform/process.rs::captured_parent_exit_does_not_wait_for_descendant
+  - src/platform/process.rs::captured_prompt_sends_input_only_after_the_matching_line
   - src/platform/dump_forecast.rs::a_cut_export_status_is_never_read_as_complete
   - tests/architecture_guardrails.rs::process_output_has_one_bounded_reader_and_ibcmd_one_guarded_launch
 ---
@@ -30,6 +32,13 @@ stderr, раннер держит в памяти не больше первых
 границе символа UTF-8, если вывод в UTF-8. Начало и конец переводятся из кодовой страницы
 порознь. Журнал потока (`stdout_log_path`, `stderr_log_path`) получает те же байты, что
 держит раннер.
+
+Захват заканчивается после обнаружения выхода основного процесса. Единственный
+читатель каждого канала дочитывает до границы, взятой при первой проверке доступных
+байтов после сигнала о завершении. Потомки могут сохранять каналы открытыми и
+продолжать запись. Захват не ждёт их EOF, а байты после снятой границы не попадают
+в результат. Пока основной процесс работает, stdout читается для распознавания
+приглашения, которое разрешает отправку stdin.
 
 Причина — #742: `ibcmd`, спрашивавший без конца, за 43 минуты набрал раннеру 2,1 ГБ
 памяти.
