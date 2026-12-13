@@ -88,6 +88,7 @@ struct YaXUnitLogging {
 #[derive(Debug)]
 struct RunArtifacts {
     run_dir: PathBuf,
+    canonical_run_dir: PathBuf,
     config_json: PathBuf,
     junit_xml: PathBuf,
     junit_dir: PathBuf,
@@ -165,6 +166,7 @@ fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<
 
     let artifacts = RunArtifacts {
         run_dir: run_dir.clone(),
+        canonical_run_dir: run_dir.canonicalize()?,
         config_json: run_dir.join("config.json"),
         junit_xml: run_dir.join("report.xml"),
         junit_dir: run_dir.join("junit"),
@@ -204,6 +206,7 @@ fn prepare_vanessa_run(
 }
 
 fn materialize_vanessa_runner_log(artifacts: &RunArtifacts) -> Result<(), String> {
+    check_run_dir(artifacts).map_err(|error| error.to_string())?;
     if artifacts
         .runner_log
         .metadata()
@@ -295,7 +298,15 @@ fn parse_runner_log(
 }
 
 fn resolve_vanessa_junit_path(artifacts: &mut RunArtifacts) -> std::io::Result<()> {
-    if artifacts.junit_xml.try_exists()? {
+    let run_dir = &artifacts.canonical_run_dir;
+    if let Some(report) = checked_junit_path(artifacts)? {
+        artifacts.junit_xml = report;
+        if !artifacts.junit_xml.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Vanessa Automation JUnit report is not a file",
+            ));
+        }
         return Ok(());
     }
 
@@ -313,6 +324,7 @@ fn resolve_vanessa_junit_path(artifacts: &mut RunArtifacts) -> std::io::Result<(
             }
             Err(error) => return Err(error.into()),
         };
+        let canonical = require_path_in_run(entry.path(), run_dir)?;
         let is_xml = entry
             .path()
             .extension()
@@ -327,12 +339,43 @@ fn resolve_vanessa_junit_path(artifacts: &mut RunArtifacts) -> std::io::Result<(
                 "multiple JUnit XML reports were produced by Vanessa Automation",
             ));
         }
-        report = Some(entry.into_path());
+        report = Some(canonical);
     }
     if let Some(path) = report {
         artifacts.junit_xml = path;
     }
     Ok(())
+}
+
+fn checked_junit_path(artifacts: &RunArtifacts) -> std::io::Result<Option<PathBuf>> {
+    use std::io::ErrorKind;
+    check_run_dir(artifacts)?;
+    match fs::symlink_metadata(&artifacts.junit_xml) {
+        Ok(_) => require_path_in_run(&artifacts.junit_xml, &artifacts.canonical_run_dir).map(Some),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn check_run_dir(artifacts: &RunArtifacts) -> std::io::Result<()> {
+    if artifacts.run_dir.canonicalize()? != artifacts.canonical_run_dir {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "test run directory has changed",
+        ));
+    }
+    Ok(())
+}
+
+fn require_path_in_run(path: &Path, canonical_run_dir: &Path) -> std::io::Result<PathBuf> {
+    let canonical = path.canonicalize()?;
+    if canonical.starts_with(canonical_run_dir) {
+        return Ok(canonical);
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "JUnit path is outside the current test run",
+    ))
 }
 
 fn parse_junit_report(artifacts: &RunArtifacts) -> crate::parsers::NormalizedParse<TestReport> {
@@ -455,10 +498,21 @@ fn truncate_stack_trace(trace: &str) -> String {
 }
 
 fn retain_run_artifacts(artifacts: &RunArtifacts) -> ArtifactSet {
+    if check_run_dir(artifacts).is_err() {
+        return ArtifactSet::default();
+    }
+    let junit_xml = match checked_junit_path(artifacts) {
+        Ok(Some(path)) if path.is_file() => path
+            .strip_prefix(&artifacts.canonical_run_dir)
+            .ok()
+            .map(|relative| artifacts.run_dir.join(relative)),
+        Ok(None) => Some(artifacts.junit_xml.clone()),
+        _ => None,
+    };
     crate::domain::test::RetainedPaths {
         run_dir: artifacts.run_dir.clone(),
         config_json: artifacts.config_json.clone(),
-        junit_xml: artifacts.junit_xml.clone(),
+        junit_xml,
         yaxunit_log: artifacts.runner_log.clone(),
         platform_log: artifacts.platform_log.clone(),
         sentinel: artifacts.sentinel.clone(),
@@ -467,6 +521,9 @@ fn retain_run_artifacts(artifacts: &RunArtifacts) -> ArtifactSet {
 }
 
 fn cleanup_run_dir(artifacts: &RunArtifacts) {
+    if check_run_dir(artifacts).is_err() {
+        return;
+    }
     let _ = fs::remove_file(&artifacts.sentinel);
     let _ = fs::remove_dir_all(&artifacts.run_dir);
 }
@@ -928,7 +985,79 @@ mod tests {
         )
         .expect("canonical report");
         resolve_vanessa_junit_path(&mut artifacts).expect("prefer canonical report");
-        assert_eq!(artifacts.junit_xml, expected_path);
+        assert_eq!(artifacts.junit_xml, expected_path.canonicalize().unwrap());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn vanessa_refuses_a_junit_directory_outside_its_run() {
+        let dir = tempdir().unwrap();
+        let mut artifacts = create_artifacts(dir.path());
+        let other_run = dir.path().join("other-run");
+        std::fs::create_dir(&other_run).unwrap();
+        std::fs::write(other_run.join("report.xml"), "<testsuite/>").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other_run, &artifacts.junit_dir).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+
+            let status = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c"])
+                .raw_arg(format!(
+                    r#"mklink /J "{}" "{}""#,
+                    artifacts.junit_dir.display(),
+                    other_run.display()
+                ))
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "{status:?}");
+        }
+
+        assert_eq!(
+            resolve_vanessa_junit_path(&mut artifacts)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vanessa_does_not_retain_a_link_to_another_runs_report() {
+        use crate::domain::artifact::ARTIFACT_ROLE_REPORT;
+
+        let dir = tempdir().unwrap();
+        let mut artifacts = create_artifacts(dir.path());
+        let foreign = dir.path().join("foreign.xml");
+        std::fs::write(&foreign, "<testsuite/>").unwrap();
+        std::os::unix::fs::symlink(foreign, &artifacts.junit_xml).unwrap();
+
+        assert!(resolve_vanessa_junit_path(&mut artifacts).is_err());
+        let retained = retain_run_artifacts(&artifacts);
+        assert!(retained.get_by_role(ARTIFACT_ROLE_REPORT).is_none());
+        let paths = crate::domain::test::RetainedPaths::from_artifact_set(&retained).unwrap();
+        let json = serde_json::to_value(paths).unwrap();
+        assert!(json.get("junit_xml").is_none());
+        assert!(json.get("yaxunit_log").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vanessa_rejects_a_replaced_run_directory() {
+        let dir = tempdir().unwrap();
+        let mut artifacts = create_artifacts(dir.path());
+        let other_run = dir.path().join("other-run");
+        std::fs::create_dir(&other_run).unwrap();
+        std::fs::write(other_run.join("report.xml"), "<testsuite/>").unwrap();
+        std::fs::write(other_run.join("platform.log"), "another run").unwrap();
+        std::fs::remove_dir(&artifacts.run_dir).unwrap();
+        std::os::unix::fs::symlink(other_run, &artifacts.run_dir).unwrap();
+
+        assert!(resolve_vanessa_junit_path(&mut artifacts).is_err());
+        assert!(materialize_vanessa_runner_log(&artifacts).is_err());
+        assert!(retain_run_artifacts(&artifacts).items.is_empty());
+        assert!(!other_run.join("yax.log").exists());
     }
 
     #[test]
@@ -1046,8 +1175,11 @@ mod tests {
     }
 
     fn create_artifacts(root: &std::path::Path) -> RunArtifacts {
+        let run_dir = root.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
         RunArtifacts {
-            run_dir: root.join("run"),
+            canonical_run_dir: run_dir.canonicalize().unwrap(),
+            run_dir,
             config_json: root.join("run/config.json"),
             junit_xml: root.join("run/report.xml"),
             junit_dir: root.join("run/junit"),

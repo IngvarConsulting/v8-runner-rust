@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 8
+version: 9
 artifact: docs/schemas/command-data/test.schema.json
 check:
   - tests/cli_infobase_cross_platform.rs::yaxunit_reports_owned_tags_and_reruns_the_exact_case_context
@@ -69,6 +69,11 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 Пустые списки опускаются. `cases[].context` сохраняет атрибут `testcase/@context`.
 Для повтора допишите контекст теста через точку к `class_name`. Если контекста
 теста нет, используйте контекст набора, когда он указан.
+
+**Что изменила версия 9.** Если путь JUnit не принадлежит текущему прогону или
+недоступен для проверки, `retained_paths.junit_xml` опускается. Остальные пути
+для диагностики остаются доступны. Успешный `test yaxunit --retain-junit`
+по-прежнему возвращает путь своего отчёта.
 
 ## Пример
 

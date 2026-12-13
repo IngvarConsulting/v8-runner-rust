@@ -3003,7 +3003,7 @@ mod tests {
         let retained = RetainedPaths {
             run_dir: PathBuf::from("/tmp/run"),
             config_json: PathBuf::from("/tmp/config.json"),
-            junit_xml: PathBuf::from("/tmp/junit.xml"),
+            junit_xml: Some(PathBuf::from("/tmp/junit.xml")),
             yaxunit_log: PathBuf::from("/tmp/yaxunit.log"),
             platform_log: PathBuf::from("/tmp/platform.log"),
             sentinel: PathBuf::from("/tmp/sentinel"),

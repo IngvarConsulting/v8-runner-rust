@@ -479,13 +479,20 @@ pub(super) fn run_tests(
         }
     };
 
-    let report_path = if matches!(prepared_run, PreparedRun::Vanessa { .. }) {
+    if matches!(prepared_run, PreparedRun::Vanessa { .. }) {
         if let Err(warning) = materialize_vanessa_runner_log(&artifacts) {
             warnings.push(warning);
         }
-        resolve_vanessa_junit_path(&mut artifacts)
+    }
+
+    let report_path = if yaxunit {
+        super::checked_junit_path(&artifacts).map(|path| {
+            if let Some(path) = path {
+                artifacts.junit_xml = path;
+            }
+        })
     } else {
-        Ok(())
+        resolve_vanessa_junit_path(&mut artifacts)
     };
 
     let parse_target = if report_path.is_ok() {
