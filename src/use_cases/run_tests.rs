@@ -1052,7 +1052,7 @@ mod tests {
         std::fs::write(other_run.join("report.xml"), "<testsuite/>").unwrap();
         std::fs::write(other_run.join("platform.log"), "another run").unwrap();
         std::fs::remove_dir(&artifacts.run_dir).unwrap();
-        std::os::unix::fs::symlink(other_run, &artifacts.run_dir).unwrap();
+        std::os::unix::fs::symlink(&other_run, &artifacts.run_dir).unwrap();
 
         assert!(resolve_vanessa_junit_path(&mut artifacts).is_err());
         assert!(materialize_vanessa_runner_log(&artifacts).is_err());
