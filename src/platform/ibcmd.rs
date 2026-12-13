@@ -897,7 +897,8 @@ fn invocation_too_long(error: &std::io::Error) -> bool {
 /// Решает код, а не текст: полная выгрузка верна всегда и лишь дороже, поэтому и другой отказ с
 /// тем же кодом уходит в неё, а если она невозможна — откажет сама.
 pub fn asks_for_a_full_export(process: &crate::platform::process::ProcessResult) -> bool {
-    matches!(process.exit_code, -1 | 255)
+    // На Unix −1 в ProcessResult означает отсутствие кода выхода (например, сигнал).
+    process.exit_code == if cfg!(unix) { 255 } else { -1 }
 }
 
 /// `config export` with both `--sync` and `--force`: when the platform falls back to a full
@@ -936,6 +937,22 @@ mod tests {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use tempfile::tempdir;
+
+    #[test]
+    fn only_the_native_full_export_code_requests_a_retry() {
+        let requests_full = |exit_code| {
+            super::asks_for_a_full_export(&crate::platform::process::ProcessResult {
+                exit_code,
+                stdout: String::new(),
+                stderr: String::new(),
+                interruption: None,
+            })
+        };
+        assert_eq!(requests_full(255), cfg!(unix));
+        assert_eq!(requests_full(-1), !cfg!(unix));
+        assert!(!requests_full(17));
+        assert!(!requests_full(0));
+    }
 
     #[cfg(unix)]
     fn make_executable(path: &Path) {

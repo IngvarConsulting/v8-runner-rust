@@ -551,7 +551,15 @@ fn dump_ibcmd_incremental_json_success() {
     assert!(output.status.success());
     let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
     assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["requested_mode"], "INCREMENTAL");
+    assert_eq!(payload["data"]["mode"], "INCREMENTAL");
+    assert!(payload["data"].get("mode_reason").is_none());
     let calls = fs::read_to_string(calls_log).expect("calls");
+    assert_eq!(calls.matches("config export ").count(), 1, "{calls}");
+    assert!(
+        !calls.contains("export status") && !calls.contains("--force"),
+        "{calls}"
+    );
     assert!(
         calls.contains("--base=") && calls.contains("dump-info/main/ConfigDumpInfo.xml"),
         "{calls}"
@@ -594,6 +602,7 @@ fn dump_ibcmd_partial_json_success_uses_degraded_fallback() {
         .contains("IBCMD does not support object-scoped partial dump"));
     let calls = fs::read_to_string(calls_log).expect("calls");
     assert!(calls.contains("--base="), "{calls}");
+    assert!(calls.contains("export status"), "{calls}");
     assert_ibcmd_data_path(&calls, &work_path);
 }
 

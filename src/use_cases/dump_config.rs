@@ -480,8 +480,8 @@ struct DumpNotes {
 /// (`INV.USE-CASES.THE-DUMP-MODE-IS-FORECAST-IN-THE-SAME-COMMAND`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModeEvidence {
-    /// Прогноз `ibcmd` перед выгрузкой.
-    Forecast(DumpForecast),
+    /// Прогноз для выборки объектов либо требование `ibcmd` повторить выгрузку полностью.
+    Ibcmd(DumpForecast),
     /// Что выгрузка Конфигуратора или агента с `-update` сделала с каталогом.
     Fact(DumpFact),
     /// Выборка `ibcmd` без годной копии описи раннера прошла полной выгрузкой.
@@ -955,12 +955,9 @@ impl DumpPlan {
         }
     }
 
-    /// Случившийся режим для ответа и почему он не тот, что просили. Прогноз есть только у
-    /// выгрузки `ibcmd` по изменившемуся (и у её выборки, которая идёт ею): «полная» — полная
-    /// по прогнозу, нераспознанный — «неизвестен», изменившееся — по изменившемуся. Факт есть
-    /// у выгрузки Конфигуратора и агента с `-update`: переписан каждый файл — полная, не
-    /// перечислен каталог — «неизвестен», иначе — по изменившемуся. Ни того ни другого —
-    /// режим плана.
+    /// Обычный `ibcmd` при успешном `--base` сохраняет режим плана. Требование полной
+    /// выгрузки меняет его на FULL. Выборка объектов учитывает также прогноз `ibcmd`.
+    /// Конфигуратор и агент судят о режиме по файлам после `-update`.
     pub(super) fn reported(
         &self,
         evidence: Option<ModeEvidence>,
@@ -976,7 +973,7 @@ impl DumpPlan {
             (_, Some(ModeEvidence::WithoutCopy)) => {
                 (ReportedDumpMode::Full, Some(DumpModeReason::VersionFile))
             }
-            (_, Some(ModeEvidence::Forecast(DumpForecast::Full))) => (
+            (_, Some(ModeEvidence::Ibcmd(DumpForecast::Full))) => (
                 ReportedDumpMode::Full,
                 Some(DumpModeReason::PlatformForecast),
             ),
@@ -987,14 +984,14 @@ impl DumpPlan {
             (
                 _,
                 Some(
-                    ModeEvidence::Forecast(DumpForecast::Unknown)
+                    ModeEvidence::Ibcmd(DumpForecast::Unknown)
                     | ModeEvidence::Fact(DumpFact::Unlisted),
                 ),
             ) => (ReportedDumpMode::Unknown, Some(DumpModeReason::Unknown)),
             (
                 _,
                 Some(
-                    ModeEvidence::Forecast(DumpForecast::Changes)
+                    ModeEvidence::Ibcmd(DumpForecast::Changes)
                     | ModeEvidence::Fact(DumpFact::Partly),
                 ),
             ) => (ReportedDumpMode::Incremental, None),
@@ -1118,7 +1115,7 @@ fn run_dump_over_directory_designer(
     Ok((dump_result, message))
 }
 
-/// Прогноз `ibcmd` перед выгрузкой по изменившемуся: `config export status` по копии описи
+/// Прогноз `ibcmd` для выборки объектов: `config export status` по копии описи
 /// раннера `description`. Отказ и ответ вне словаря — «неизвестен».
 fn forecast_ibcmd(
     context: &ExecutionContext,
@@ -1198,12 +1195,13 @@ fn run_full_dump_designer(
     Ok((dump_result, notes))
 }
 
-/// Выгрузка `ibcmd` поверх каталога набора через стадию ([`landing::dump_over_directory`]):
-/// в непустой каталог `config export` не пишет (замер #403). По копии описи раннера — прогноз
-/// (`config export status --base`), затем только изменённое (`config export --base`); прогноз
-/// «полная» или отказ «Требуется экспортировать конфигурацию полностью» (замер #646) — полная
-/// выгрузка в стадию. Без годной копии — сразу полная
+/// Выгрузка `ibcmd` поверх каталога набора через стадию ([`landing::dump_over_directory`]).
+/// Обычная выгрузка с описью сразу пробует `config export --base`. Только выборка
+/// запрашивает прогноз. Если платформа требует полную выгрузку (#646), повторяем её
+/// в чистой стадии, сохраняя исходную опись для проверки удалений в landing.
+/// Без годной копии описи сразу выгружаем полностью
 /// (`INV.USE-CASES.AN-IBCMD-FULL-DUMP-LANDS-OVER-THE-DIRECTORY-THROUGH-A-STAGE`).
+#[allow(clippy::too_many_arguments)]
 fn run_dump_over_directory_ibcmd(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -1211,6 +1209,7 @@ fn run_dump_over_directory_ibcmd(
     binary: &Path,
     runner: &dyn ProcessRunner,
     how: &OverDirectory,
+    requested: DumpMode,
     version: Option<&super::version_file::RunnerVersionFile>,
 ) -> DumpRun {
     debug!(
@@ -1252,11 +1251,16 @@ fn run_dump_over_directory_ibcmd(
             let Some(description) = into.description else {
                 return full_into(into.output).map(|result| (result, None));
             };
-            let forecast = forecast_ibcmd(context, resolved, &dsl, description)?;
-            let evidence = Some(ModeEvidence::Forecast(forecast));
-            if forecast == DumpForecast::Full {
-                return full_into(into.output).map(|result| (result, evidence));
-            }
+            let evidence = if requested == DumpMode::Partial {
+                let forecast = forecast_ibcmd(context, resolved, &dsl, description)?;
+                let evidence = Some(ModeEvidence::Ibcmd(forecast));
+                if forecast == DumpForecast::Full {
+                    return full_into(into.output).map(|result| (result, evidence));
+                }
+                evidence
+            } else {
+                None
+            };
             log_live_stage(
                 ProgressPhase::Dump,
                 Some(resolved.source_set_name.as_str()),
@@ -1268,7 +1272,7 @@ fn run_dump_over_directory_ibcmd(
                 .map_err(map_ibcmd_error)?;
             if crate::platform::ibcmd::asks_for_a_full_export(&result.process) {
                 ensure_interruption_clear(context, "before the full dump the platform asked for")?;
-                let evidence = Some(ModeEvidence::Forecast(DumpForecast::Full));
+                let evidence = Some(ModeEvidence::Ibcmd(DumpForecast::Full));
                 let refused = result.process.stderr.trim().to_owned();
                 return full_into(into.output)
                     .map(|result| (result, evidence))
@@ -1410,7 +1414,16 @@ fn run_partial_dump_ibcmd(
         Some(Ok(None)) | None => OverDirectory::Whole(WholeReason::Missing),
     };
     let whole = matches!(how, OverDirectory::Whole(_));
-    match run_dump_over_directory_ibcmd(context, config, resolved, binary, runner, &how, version) {
+    match run_dump_over_directory_ibcmd(
+        context,
+        config,
+        resolved,
+        binary,
+        runner,
+        &how,
+        DumpMode::Partial,
+        version,
+    ) {
         Ok((dump_result, notes)) => Ok((
             dump_result,
             DumpNotes {
@@ -1563,6 +1576,7 @@ fn run_incremental_dump_edt_ibcmd(
         binary,
         runner,
         &OverDirectory::ByVersionFile,
+        DumpMode::Incremental,
         version,
     )?;
     let evidence = dump_notes.evidence;
@@ -5816,11 +5830,9 @@ exit 0"#,
             .contains("-getChanges"));
     }
 
-    /// `ibcmd` предсказал полную выгрузку: `--sync` её не сделает (#424), поэтому выгрузка
-    /// идёт через промежуточный каталог, и ответ называет причину.
+    /// Даже если прогноз сообщил бы о полной выгрузке, обычный pull сразу пробует --base.
     #[test]
-    fn an_ibcmd_full_forecast_dumps_through_the_stage_without_sync() {
-        use crate::domain::dump::DumpModeReason;
+    fn an_ibcmd_dump_by_changes_exports_once_without_a_forecast() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
         let script = dir.path().join("ibcmd");
@@ -5841,14 +5853,14 @@ exit 0"#,
 
         let result = run_dump(&config, &incremental_main()).expect("dump");
 
-        assert_eq!(result.mode, ReportedDumpMode::Full);
-        assert_eq!(result.mode_reason, Some(DumpModeReason::PlatformForecast));
+        assert_eq!(result.requested_mode, DumpMode::Incremental);
+        assert_eq!(result.mode, ReportedDumpMode::Incremental);
+        assert_eq!(result.mode_reason, None);
         let calls = fs::read_to_string(calls).expect("calls");
-        let forecast = calls
-            .lines()
-            .find(|call| call.contains(" export status "))
-            .expect("forecast call");
-        assert!(!forecast.contains("--threads"), "{forecast}");
+        assert_eq!(calls.matches(" config export ").count(), 1, "{calls}");
+        assert!(calls.contains("--base="), "{calls}");
+        assert!(!calls.contains(" export status "), "{calls}");
+        assert!(!calls.contains("--force"), "{calls}");
         assert!(!calls.contains("--sync"), "{calls}");
         assert!(
             calls.contains(
@@ -5867,42 +5879,117 @@ exit 0"#,
         );
     }
 
-    /// Выборка `ibcmd` идёт `--sync` и тоже спрашивает прогноз: после удаления объекта она
-    /// уходит в промежуточный каталог, а не падает на `--sync` (#424).
+    /// Выборка объектов сохраняет прогноз и сразу идёт в чистую стадию при «полной».
     #[test]
     fn an_ibcmd_partial_dump_follows_a_full_forecast_too() {
+        use crate::domain::dump::DumpModeReason;
+        for (answer, mode, reason) in [
+            (
+                "modified: all\n",
+                ReportedDumpMode::Full,
+                DumpModeReason::PlatformForecast,
+            ),
+            (
+                "unrecognized\n",
+                ReportedDumpMode::Unknown,
+                DumpModeReason::Unknown,
+            ),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            let base = dir.path().join("base");
+            let script = dir.path().join("ibcmd");
+            let calls = dir.path().join("calls.log");
+            let script = DumpFixture {
+                staged: true,
+                forecast: Some(answer),
+                ..DumpFixture::default()
+            }
+            .install(&script, &calls);
+            let config = build_config_with_builder(
+                &base,
+                &dir.path().join("work"),
+                &script,
+                crate::domain::capability::ibcmd_for_every_choice(),
+            );
+            project_with_a_version_file(&config);
+
+            let result = run_dump(
+                &config,
+                &DumpArgs {
+                    mode: DumpModeRequest::Partial,
+                    objects: vec!["Catalog.Items".to_owned()],
+                    ..incremental_main()
+                },
+            )
+            .expect("dump");
+
+            assert_eq!(result.requested_mode, DumpMode::Partial);
+            assert_eq!(result.mode, mode);
+            assert_eq!(result.mode_reason, Some(reason));
+            let calls = fs::read_to_string(calls).expect("calls");
+            let mut exports = calls
+                .lines()
+                .filter(|call| call.contains(" config export "));
+            let forecast = exports.next().expect("forecast");
+            assert!(
+                forecast.contains(" export status ") && forecast.contains("--base="),
+                "{calls}"
+            );
+            assert!(!forecast.contains("--threads"), "{forecast}");
+            let dump = exports.next().expect("staged export");
+            assert_eq!(
+                dump.contains("--force"),
+                mode == ReportedDumpMode::Full,
+                "{calls}"
+            );
+            assert_eq!(
+                dump.contains("--base="),
+                mode != ReportedDumpMode::Full,
+                "{calls}"
+            );
+            assert!(!dump.contains(" export status "), "{calls}");
+            assert!(exports.next().is_none(), "{calls}");
+            assert!(!calls.contains("--sync"), "{calls}");
+        }
+    }
+
+    #[test]
+    fn an_ibcmd_export_error_does_not_retry_or_publish() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
-        let script = dir.path().join("ibcmd");
         let calls = dir.path().join("calls.log");
         let script = DumpFixture {
             staged: true,
-            forecast: Some("modified: all\n"),
+            refusal: Some((17, "--base=")),
             ..DumpFixture::default()
         }
-        .install(&script, &calls);
+        .install(&dir.path().join("ibcmd"), &calls);
         let config = build_config_with_builder(
             &base,
             &dir.path().join("work"),
             &script,
             crate::domain::capability::ibcmd_for_every_choice(),
         );
-        project_with_a_version_file(&config);
+        create_source_tree(&base);
+        let old = r#"<ConfigDumpInfo version="2.20"/>"#;
+        let copy = seed_runner_copy(&config, "main", old);
+        commit_sources(&base);
 
-        let result = run_dump(
-            &config,
-            &DumpArgs {
-                mode: DumpModeRequest::Partial,
-                objects: vec!["Catalog.Items".to_owned()],
-                ..incremental_main()
-            },
-        )
-        .expect("dump");
-
-        assert_eq!(result.requested_mode, DumpMode::Partial);
-        assert_eq!(result.mode, ReportedDumpMode::Full);
+        let failure = run_dump(&config, &incremental_main()).expect_err("export refused");
+        assert!(
+            failure.error.message().contains("exit code 17"),
+            "{failure:?}"
+        );
         let calls = fs::read_to_string(calls).expect("calls");
-        assert!(!calls.contains("--sync"), "{calls}");
+        assert_eq!(calls.matches(" config export ").count(), 1, "{calls}");
+        assert!(
+            !calls.contains(" export status ") && !calls.contains("--force"),
+            "{calls}"
+        );
+        assert_eq!(fs::read_to_string(copy).expect("old description"), old);
+        assert!(!base.join("main/unfinished.xml").exists());
+        assert!(!base.join("main/Configuration.xml").exists());
+        assert_eq!(stage_leftovers(&base), 0);
     }
 
     /// Выгрузка `ibcmd` по копии описи отказывает кодом `-1` («Требуется экспортировать
@@ -5934,6 +6021,8 @@ exit 0"#,
         assert_eq!(result.mode, ReportedDumpMode::Full);
         assert_eq!(result.mode_reason, Some(DumpModeReason::PlatformForecast));
         let calls = fs::read_to_string(calls).expect("calls");
+        assert!(!calls.contains(" export status "), "{calls}");
+        assert!(!base.join("main/unfinished.xml").exists());
         let staged_exports: Vec<_> = calls
             .lines()
             .filter(|call| call.contains(" config export ") && call.contains(".dump-stage-"))

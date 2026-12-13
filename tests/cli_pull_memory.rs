@@ -1470,7 +1470,7 @@ fn a_push_after_a_pull_by_changes_loads_nothing() {
             edit_base(&project, round);
             let response = succeeded(pull_by_changes(&project));
             // Поддельные Конфигуратор и агент переписывают каждый файл каталога: режим по
-            // факту полный. `ibcmd` называет режим по прогнозу.
+            // факту полный. `ibcmd` успешно выполняет `export --base`.
             let (mode, reason) = if provider == "ibcmd" {
                 ("INCREMENTAL", Value::Null)
             } else {

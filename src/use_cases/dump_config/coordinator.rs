@@ -575,7 +575,7 @@ fn run_dump_selected(
         } else {
             // Начало выгрузки по изменившемуся отмечается в каталоге, куда она ляжет: по нему
             // память узнаёт записанное, а Конфигуратор, который прогноза не спрашивает, — свой
-            // режим по факту; `ibcmd` режим называет прогнозом. Без поколения до выгрузки
+            // режим по факту. Без поколения до выгрузки
             // записанное не запоминается: список дерева до неё не нужен.
             let inventory = SourceSetInventory::new(config);
             let mark = mark_start(context, &resolved, &plan, partial_objects);
@@ -619,6 +619,7 @@ fn run_dump_selected(
                         binary.as_path(),
                         utilities.runner_for(UtilityType::Ibcmd),
                         how,
+                        requested,
                         version_file.as_ref(),
                     )
                 }
