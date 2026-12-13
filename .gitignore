@@ -18,6 +18,9 @@
 .direnv/
 claude-set-api.sh
 
+# Spec Kit task files stay local under Constitution-only.
+/specs/
+
 # IDE and local tooling
 .claude/
 .codex/
