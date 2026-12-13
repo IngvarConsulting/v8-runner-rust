@@ -58,6 +58,15 @@ fn run_all(
         duration_ms: 0,
         message: None,
     };
+    if super::maintenance_code(context).is_some() {
+        return Err(set_walk::fail(
+            AppError::Validation(
+                "maintenance downloads must name a source-set or extension".to_owned(),
+            ),
+            result,
+            started,
+        ));
+    }
     let inventory = SourceSetInventory::new(config);
     let packages = inventory.configuration_packages();
     // Обойти нечего — отказ до выбора исполнителя: пустой обход ответил бы успехом, ничего

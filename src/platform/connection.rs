@@ -1,17 +1,27 @@
 use std::borrow::Cow;
 
 /// Parsed V8 connection and optional authentication parameters.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct V8Connection {
     raw: String,
     connection_args: Vec<String>,
     declared_file_path: Option<String>,
+    maintenance_code: Option<String>,
     /// The server address denotes a standalone server's direct gate.
     pub(crate) direct_gate: bool,
     /// Optional username added as `/N <value>`.
     pub user: Option<String>,
     /// Optional password added as `/P <value>`.
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for V8Connection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("V8Connection")
+            .field("direct_gate", &self.direct_gate)
+            .finish_non_exhaustive()
+    }
 }
 
 impl V8Connection {
@@ -25,6 +35,7 @@ impl V8Connection {
             raw: format!("/F {path}"),
             connection_args: file_args(path),
             declared_file_path: None,
+            maintenance_code: None,
             direct_gate: false,
             user: None,
             password: None,
@@ -79,6 +90,7 @@ impl V8Connection {
             raw: trimmed.to_owned(),
             connection_args,
             declared_file_path,
+            maintenance_code: None,
             direct_gate: false,
             user: None,
             password: None,
@@ -186,8 +198,25 @@ impl V8Connection {
     /// Build CLI arguments for a V8 utility launch.
     pub fn args(&self) -> Vec<String> {
         let mut args = self.connection_args.clone();
+        if let Some(code) = self.maintenance_code() {
+            args.extend(["/UC".to_owned(), code.to_owned()]);
+        }
         args.extend(self.credential_args());
         args
+    }
+
+    pub(crate) fn add_designer_maintenance_code(&mut self, code: String) -> bool {
+        if !matches!(self.connection_args.as_slice(), [flag, _] if flag.eq_ignore_ascii_case("/S"))
+            || self.cluster_hosts().len() != 1
+        {
+            return false;
+        }
+        self.maintenance_code = Some(code);
+        true
+    }
+
+    pub(crate) fn maintenance_code(&self) -> Option<&str> {
+        self.maintenance_code.as_deref()
     }
 
     /// Только реквизиты базы, без адреса: `/N` и `/P`.

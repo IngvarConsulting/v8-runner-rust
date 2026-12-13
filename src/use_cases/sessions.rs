@@ -488,3 +488,4 @@ fn checked_output(
 }
 
 mod maintenance;
+pub(crate) use maintenance::{verify_transfer_code, MaintenanceTransfer};

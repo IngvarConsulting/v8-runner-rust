@@ -764,14 +764,38 @@ pub(crate) fn run_restore_provider(
         Provider::Agent => agent::restore_snapshot(context, config, executable, source_file),
         Provider::Designer => {
             let executable = executable_of(executable).map_err(CommandFailure::without_deferral)?;
-            run_designer_restore(
+            let (connection, window) =
+                if context.command() == crate::use_cases::context::CommandName::InfobaseRestore {
+                    designer_transfer_connection(context, config)
+                        .map_err(CommandFailure::without_deferral)?
+                } else {
+                    (config.v8_connection(), None)
+                };
+            if let Some(window) = &window {
+                window
+                    .start_restore()
+                    .map_err(CommandFailure::without_deferral)?;
+            }
+            let result = run_designer_restore(
                 config,
-                config.v8_connection(),
+                connection,
                 executable,
                 source_file,
                 target_mode,
                 context.process_policy(InterruptionSafetyClass::CriticalNonAbortable, None),
-            )
+            );
+            let confirmed = result
+                .as_ref()
+                .is_ok_and(|result| result.process.outcome().is_ok());
+            if let Some(window) = window.filter(|_| confirmed || !context.work().given()) {
+                if let Err(error) = window.confirm_restore_finished() {
+                    if result.is_ok() {
+                        return Err(CommandFailure::without_deferral(error));
+                    }
+                    tracing::warn!(%error, "could not clear the restore recovery record");
+                }
+            }
+            result
         }
         Provider::Ibcmd => {
             let executable = executable_of(executable).map_err(CommandFailure::without_deferral)?;
@@ -1044,6 +1068,23 @@ fn select_provider(
     // `domain::capability`: второго мнения о ней здесь нет.
     let operation = intent.operation();
     let plan = config.provider_plan(operation);
+    let maintenance = maintenance_code(context).is_some();
+    if maintenance
+        && (config.target_kind() != crate::domain::capability::TargetKind::Cluster
+            || matches!(
+                intent,
+                InfobaseTransferIntent::SnapshotRestore {
+                    expects_absent_target: true
+                }
+            ))
+    {
+        return Err((
+            AppError::Validation(
+                "maintenance transfers require an existing cluster infobase".to_owned(),
+            ),
+            plan.receipt_for_nobody(Vec::new()),
+        ));
+    }
     let (plan, mut skipped) = match intent {
         InfobaseTransferIntent::Configuration {
             state: ConfigurationState::Database,
@@ -1067,6 +1108,13 @@ fn select_provider(
         if let Some(error) = pending_interruption_error(context, "during provider selection") {
             let receipt = plan.receipt_for_nobody(skipped);
             return Err((error, receipt));
+        }
+        if maintenance && provider != Provider::Designer {
+            skipped.push(SkippedProvider {
+                provider,
+                reason: "maintenance transfers require the one-shot Designer provider".to_owned(),
+            });
+            continue;
         }
         if let Some(skip) = without_a_way(config, operation, provider) {
             skipped.push(skip);
@@ -1625,9 +1673,10 @@ fn run_configuration_provider(
         Provider::Designer => {
             let executable = executable_of(executable)?;
             let log = provider_log_path(config, "configuration-export")?;
+            let (connection, _window) = designer_transfer_connection(context, config)?;
             let dsl = DesignerDsl::new(
                 executable.to_path_buf(),
-                config.v8_connection(),
+                connection,
                 &runner,
                 Some(log),
                 context.process_policy(InterruptionSafetyClass::GracefulThenKill, None),
@@ -1680,9 +1729,15 @@ pub(crate) fn run_snapshot_provider(
             let executable = executable_of(executable)?;
             let runner = crate::platform::process::ProcessExecutor;
             let log = provider_log_path(config, "infobase-dump")?;
+            let (connection, _window) =
+                if context.command() == crate::use_cases::context::CommandName::InfobaseDump {
+                    designer_transfer_connection(context, config)?
+                } else {
+                    (config.v8_connection(), None)
+                };
             DesignerDsl::new(
                 executable.to_path_buf(),
-                config.v8_connection(),
+                connection,
                 &runner,
                 Some(log),
                 context.process_policy(InterruptionSafetyClass::GracefulThenKill, None),
@@ -1703,6 +1758,41 @@ pub(crate) fn run_snapshot_provider(
             .dump_infobase(staging_path)
             .map_err(AppError::from)
         }
+    }
+}
+
+fn designer_transfer_connection(
+    context: &ExecutionContext,
+    config: &AppConfig,
+) -> Result<
+    (
+        crate::platform::connection::V8Connection,
+        Option<super::sessions::MaintenanceTransfer>,
+    ),
+    AppError,
+> {
+    let mut connection = config.v8_connection();
+    let Some(code) = maintenance_code(context) else {
+        return Ok((connection, None));
+    };
+    let code = code
+        .into_string()
+        .map_err(|_| AppError::Validation("invalid maintenance code encoding".to_owned()))?;
+    let window = super::sessions::verify_transfer_code(context, config, &code)?;
+    if !connection.add_designer_maintenance_code(code) {
+        return Err(AppError::Validation(
+            "maintenance transfers require a single server address without extra connection arguments"
+                .to_owned(),
+        ));
+    }
+    Ok((connection, Some(window)))
+}
+
+fn maintenance_code(context: &ExecutionContext) -> Option<std::ffi::OsString> {
+    if context.transport() == crate::use_cases::context::ExecutionTransport::Cli {
+        std::env::var_os(crate::platform::secrets::MAINTENANCE_CODE_ENV)
+    } else {
+        None
     }
 }
 

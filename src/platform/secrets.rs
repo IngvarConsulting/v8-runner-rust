@@ -12,6 +12,8 @@ use std::path::Path;
 
 use super::connection::{closing_quote_start, declared_parts};
 
+pub(crate) const MAINTENANCE_CODE_ENV: &str = "V8TR_MAINTENANCE_CODE";
+
 /// Значение, которое встаёт на место секрета.
 const MASKED_VALUE: &str = "***";
 

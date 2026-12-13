@@ -79,6 +79,11 @@ impl<'a> DesignerDsl<'a> {
         log_file: Option<PathBuf>,
         execution_policy: ProcessExecutionPolicy,
     ) -> Self {
+        let log_file = if connection.maintenance_code().is_some() {
+            None
+        } else {
+            log_file
+        };
         Self {
             binary,
             connection,
@@ -784,8 +789,7 @@ impl<'a> DesignerDsl<'a> {
                 },
                 policy,
             )
-            .map_err(DesignerError::Spawn)?;
-
+            .map_err(DesignerError::Spawn);
         let (platform_log_path, platform_log, platform_log_read_error) =
             if let Some(path) = log_file {
                 match crate::support::fs::read_platform_log(path) {
@@ -803,6 +807,11 @@ impl<'a> DesignerDsl<'a> {
                 (None, None, None)
             };
 
+        let mut process = process?;
+        if let Some(code) = self.connection.maintenance_code() {
+            process.stdout = mask_text(&process.stdout, &[code]);
+            process.stderr = mask_text(&process.stderr, &[code]);
+        }
         Ok(PlatformCommandResult {
             process,
             platform_log_path,

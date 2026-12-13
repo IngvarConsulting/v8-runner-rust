@@ -84,7 +84,21 @@ esac"#,
     }
 
     fn run(config: &Path, arguments: &[&str]) -> (Output, serde_json::Value) {
-        let output = v8_runner_command()
+        run_with_code(config, arguments, None)
+    }
+
+    fn run_with_code(
+        config: &Path,
+        arguments: &[&str],
+        code: Option<&str>,
+    ) -> (Output, serde_json::Value) {
+        let mut command = v8_runner_command();
+        if let Some(code) = code {
+            command.env("V8TR_MAINTENANCE_CODE", code);
+        } else {
+            command.env_remove("V8TR_MAINTENANCE_CODE");
+        }
+        let output = command
             .arg("--config")
             .arg(config)
             .arg("--json-message")
@@ -223,12 +237,17 @@ esac"#,
             std::fs::write(bin.join("rac.code"), "\n").unwrap();
             std::fs::write(bin.join("rac.jobs"), format!("{original_jobs}\n")).unwrap();
             if original_jobs == "off" {
-                let (output, failed) = run(
+                let (output, failed) = run_with_code(
                     &project.config,
-                    &["sessions", "deny", "--jobs", "--code", "private-code"],
+                    &["sessions", "deny", "--jobs"],
+                    Some("private-code"),
                 );
                 assert!(!output.status.success(), "{failed}");
-                let (output, failed) = run(&project.config, &["sessions", "allow"]);
+                let (output, failed) = run_with_code(
+                    &project.config,
+                    &["sessions", "allow"],
+                    Some("private-code"),
+                );
                 assert!(!output.status.success(), "{failed}");
                 assert!(
                     failed.to_string().contains("unconfirmed outcome"),
@@ -244,10 +263,13 @@ esac"#,
                     .write_all(b"      user: cluster-admin\n      password: cluster-secret\n")
                     .unwrap();
             }
-            let (output, denied) = run(
-                &project.config,
-                &["sessions", "deny", "--jobs", "--code", "private-code"],
-            );
+            let owner_code = (original_jobs == "off").then_some("private-code");
+            let deny_args = if owner_code.is_some() {
+                &["sessions", "deny", "--jobs"][..]
+            } else {
+                &["sessions", "deny", "--jobs", "--code", "private-code"][..]
+            };
+            let (output, denied) = run_with_code(&project.config, deny_args, owner_code);
             assert!(output.status.success(), "{denied}");
             assert_eq!(denied["data"]["sessions_denied"], true);
             assert_eq!(denied["data"]["jobs_denied"], true);
@@ -255,7 +277,74 @@ esac"#,
                 assert!(!denied.to_string().contains(secret));
                 assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
             }
-            let (output, allowed) = run(&project.config, &["sessions", "allow"]);
+            if original_jobs == "off" {
+                for code in [None, Some("wrong-code")] {
+                    for action in ["deny", "allow"] {
+                        let (output, receipt) =
+                            run_with_code(&project.config, &["sessions", action], code);
+                        assert!(!output.status.success(), "{receipt}");
+                    }
+                }
+                let (output, repeated) = run_with_code(&project.config, deny_args, owner_code);
+                assert!(output.status.success(), "{repeated}");
+                assert_eq!(repeated["data"]["changed"], false);
+                write_shell_script(
+                    &bin.join("1cv8"),
+                    r#"while [ "$#" -gt 1 ]; do
+  case "$1" in
+    /UC) [ -z "$V8TR_MAINTENANCE_CODE" ] || exit 92; [ "$2" = private-code ] || exit 91; code=$2;;
+    /Out) exit 94;;
+    /DumpCfg) target=$2;;
+  esac
+  shift
+done
+[ -n "$code" ] || exit 93
+printf '%s\n' "$code" >&2
+case "$target" in *refused*) exit 95;; esac
+printf 'test configuration' > "$target""#,
+                );
+                let target = bin.join("maintenance.cf");
+                for code in ["wrong-code", "private-code"] {
+                    let output = v8_runner_command()
+                        .arg("--config")
+                        .arg(&project.config)
+                        .arg("--json-message")
+                        .env("V8TR_MAINTENANCE_CODE", code)
+                        .args(["download", "--output"])
+                        .arg(&target)
+                        .output()
+                        .unwrap();
+                    assert_eq!(
+                        output.status.success(),
+                        code == "private-code",
+                        "{}",
+                        String::from_utf8_lossy(&output.stdout)
+                    );
+                    for stream in [&output.stdout, &output.stderr] {
+                        assert!(!String::from_utf8_lossy(stream).contains(code));
+                    }
+                    assert_eq!(target.is_file(), code == "private-code");
+                }
+                let target = bin.join("refused").join("export.cf");
+                std::fs::create_dir(target.parent().unwrap()).unwrap();
+                let output = v8_runner_command()
+                    .arg("--config")
+                    .arg(&project.config)
+                    .arg("--json-message")
+                    .env("V8TR_MAINTENANCE_CODE", "private-code")
+                    .args(["download", "--output"])
+                    .arg(&target)
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success());
+                assert!(!target.exists());
+                let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(receipt["error"]["code"], "platform_failure", "{receipt}");
+                assert!(!String::from_utf8_lossy(&output.stdout).contains("private-code"));
+                assert!(!String::from_utf8_lossy(&output.stderr).contains("private-code"));
+            }
+            let (output, allowed) =
+                run_with_code(&project.config, &["sessions", "allow"], owner_code);
             assert!(output.status.success(), "{allowed}");
             assert_eq!(allowed["data"]["sessions_denied"], false);
             assert_eq!(allowed["data"]["jobs_denied"], original_jobs == "on");
