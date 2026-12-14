@@ -126,6 +126,9 @@ pub fn run() -> i32 {
         Err(error) => error.exit(),
     };
     cli.command = canonical_command(cli.command);
+    let _timer = (cli.verbose
+        && !matches!(command_name(&cli.command), "mcp serve" | "agent keeper"))
+    .then(|| crate::support::timing::start(command_name(&cli.command)));
     let output_format = cli_output_format(cli.json_message);
     let startup_refusal = global_flags::refusal(&leaf, cli.dry_run, cli.infobase.as_deref()).or_else(|| {
             // Очистка рабочего каталога и превью об одном каталоге спорят одинаково у всякой

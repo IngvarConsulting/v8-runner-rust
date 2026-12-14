@@ -43,6 +43,7 @@ Useful global flags:
 - `--workdir <WORKDIR>` overrides `workPath`, including a value from `v8project.local.yaml`. On Windows, an existing file before `..` is refused before the directory is created, including in preview.
 - `--infobase <NAME|CONNECTION>` to work with another declared infobase or an ad hoc connection string; defaults to `origin`. An ad hoc string carries nothing the output masks: `Usr=`, `Pwd=`, `Wsn=`, `Wsp=`, `Wsppwd=`, `Password=`, `WspUser=`, `/N`, `/P`, `/WSN`, `/WSP`, `/UC`, `/AccessToken`, a user or password in a `ws=`/`/WS` address — anywhere in it, glued forms included (so `/Proxy` is refused as `/P`) — is refused with `invalid_argument`; declare the base with `user`/`password` under `infobases.<name>` in `v8project.local.yaml` and pass its name.
 - `--clean-before-execution` to clear logs before execution.
+- Use `-v` / `--verbose` to trace exchange steps on stderr alongside JSON. Read the final platform, client wait and remaining wall time separately. Nested steps overlap.
 - `--log-level <error|warn|info|debug|trace>` for diagnostics.
 - `--no-color` for plain text output.
 

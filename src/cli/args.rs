@@ -31,6 +31,10 @@ pub struct Cli {
     )]
     pub events: Option<String>,
 
+    /// Report timed exchange steps and command totals on stderr
+    #[arg(short = 'v', long, global = true, help_heading = "Global options")]
+    pub verbose: bool,
+
     /// Log level
     #[arg(long, global = true, default_value = "info",
           value_parser = ["error", "warn", "info", "debug", "trace"],

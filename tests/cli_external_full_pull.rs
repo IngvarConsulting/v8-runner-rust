@@ -861,7 +861,12 @@ impl Session {
         self.input.take();
     }
 
-    fn finish(mut self) -> (ExitStatus, Value) {
+    fn finish(self) -> (ExitStatus, Value) {
+        let (status, terminal, _) = self.finish_verbose();
+        (status, terminal)
+    }
+
+    fn finish_verbose(mut self) -> (ExitStatus, Value, Vec<u8>) {
         let terminal = self.next("terminal");
         self.close_input();
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -891,7 +896,7 @@ impl Session {
             "CLI printed an extra protocol frame after terminal; stderr={}",
             String::from_utf8_lossy(&stderr)
         );
-        (status, terminal)
+        (status, terminal, stderr)
     }
 }
 
@@ -2467,6 +2472,69 @@ fn an_external_stage_inside_the_local_path_is_refused_before_the_platform() {
     );
     assert!(project.calls().is_empty(), "the platform was not started");
     assert!(snapshot(&project.stage).is_empty());
+}
+
+#[test]
+fn verbose_designer_times_the_selected_executor() {
+    let project = Project::new("designer", false);
+    let mut session = Session::start(
+        project
+            .command()
+            .args(["-v", "pull", "main", "--force", "--publication-stdio"])
+            .arg(&project.stage),
+    );
+    let ready = project.ready(&mut session);
+    session.decide(&ready, "rejected");
+    let (status, terminal, stderr) = session.finish_verbose();
+    assert!(!status.success());
+    assert_eq!(terminal["publication"], "not_published");
+    let trace = String::from_utf8(stderr).unwrap();
+    assert_eq!(trace.matches("[verbose] end=designer.export ").count(), 1);
+}
+
+#[test]
+fn verbose_snapshot_times_platform_and_client_without_polluting_protocol() {
+    let project = Project::new("designer", false);
+    project.seed_baseline();
+    let previous = project.baseline();
+    let mut session = Session::start(
+        project
+            .snapshot_command()
+            .args(["--prepare-merge-baseline", "--verbose"]),
+    );
+    let ready = project.snapshot_ready(&mut session);
+    let id = ready["merge_baseline"]["id"].as_str().unwrap();
+    session.decide(&ready, "rejected");
+    let (status, terminal, stderr) = session.finish_verbose();
+    assert_eq!(status.code(), Some(2));
+    assert_eq!(terminal["publication"], "not_published");
+    assert_eq!(project.baseline(), previous);
+    let trace = String::from_utf8(stderr).unwrap();
+    assert_eq!(trace.matches("[verbose] end=ibcmd.generation ").count(), 2);
+    assert_eq!(trace.matches("[verbose] end=ibcmd.export ").count(), 1);
+    assert!(trace.contains("[verbose] end=client.ready "));
+    assert_eq!(trace.matches("[verbose] total_ms=").count(), 1);
+    assert!(!trace.contains(project.stage.to_str().unwrap()));
+    assert!(!trace.contains('\x1b'));
+
+    let output = project
+        .command()
+        .args([
+            "--json-message",
+            "-v",
+            "pull",
+            "main",
+            "--check-merge-baseline",
+            id,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["data"]["baseline"], "ready");
+    let trace = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(trace.matches("[verbose] end=ibcmd.generation ").count(), 1);
+    assert_eq!(trace.matches("[verbose] total_ms=").count(), 1);
 }
 
 #[test]

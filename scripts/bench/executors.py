@@ -213,6 +213,8 @@ class Runner:
             "message": (error.get("message") or "")[:300] or None,
             "mode": data.get("mode"), "live": find_all(payload, "live"),
             "trace": os.path.basename(trace) if trace else None,
+            **({"verbose": "\n".join(line for line in q.stderr.decode("utf-8", "replace").splitlines()
+                                    if line.startswith("[verbose] "))} if "--verbose" in args else {}),
         }, payload
 
     def must(self, label, *args):

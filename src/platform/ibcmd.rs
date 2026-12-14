@@ -842,6 +842,7 @@ impl<'a> IbcmdDsl<'a> {
             args_with_data.insert(1, data_path.display().to_string());
             args_with_data.insert(1, "--data".to_owned());
         }
+        let _timing = crate::support::timing::platform(|| ibcmd_operation(args));
         let process = self
             .runner
             .run_with_policy(
@@ -872,6 +873,48 @@ impl<'a> IbcmdDsl<'a> {
             platform_log_read_error: None,
         })
     }
+}
+
+// Only fixed labels leave the adapter. Arguments may contain credentials or paths.
+fn ibcmd_operation(args: &[String]) -> &'static str {
+    let mut words = args.iter().map(String::as_str);
+    if words.next() != Some("infobase") {
+        return "ibcmd.command";
+    }
+    loop {
+        match words.next() {
+            Some("--db-path" | "--dbms" | "--database-server" | "--database-name") => {
+                words.next();
+            }
+            Some("config") => break,
+            _ => return "ibcmd.command",
+        }
+    }
+    match (words.next(), words.next()) {
+        (Some("generation-id"), _) => "ibcmd.generation",
+        (Some("export"), Some("status")) => "ibcmd.forecast",
+        (Some("export"), Some("info")) => "ibcmd.inventory",
+        (Some("export"), _) => "ibcmd.export",
+        (Some("import"), _) => "ibcmd.import",
+        (Some("apply"), _) => "ibcmd.apply",
+        (Some("reset"), _) => "ibcmd.reset",
+        _ => "ibcmd.command",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn verbose_labels_ignore_connection_values() {
+    let args = [
+        "infobase",
+        "--database-name",
+        "config",
+        "config",
+        "export",
+        "--password",
+        "status",
+    ];
+    assert_eq!(ibcmd_operation(&args.map(str::to_owned)), "ibcmd.export");
 }
 
 fn push_option_value(args: &mut Vec<String>, key: &str, value: impl ToString) {

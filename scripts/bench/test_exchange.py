@@ -11,6 +11,19 @@ import exchange as x
 
 
 class Exchange(unittest.TestCase):
+    diagnostic = ("[verbose] end=ibcmd.generation elapsed_ms=4\n"
+                  "[verbose] total_ms=10 platform_ms=4 client_wait_ms=1 runner_other_ms=5 scope=ibcmd,designer,agent\n")
+
+    def test_timing_requires_exact_platform_operations_and_one_complete_total(self):
+        parse = lambda value: x.parse_timing(value, ["ibcmd.generation"])
+        result = parse("noise\n" + self.diagnostic)
+        self.assertEqual(result["operations"], [("ibcmd.generation", 4)])
+        self.assertEqual(result["runner_other_ms"], 5)
+        for bad in ("", self.diagnostic * 2, self.diagnostic.replace("=4", "=6"),
+                    self.diagnostic.replace("generation", "export")):
+            with self.assertRaises(x.ex.StepFailed):
+                parse(bad)
+
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -31,10 +44,10 @@ class Exchange(unittest.TestCase):
 
     def response(self, action, *args):
         self.assertIn(self.receipt["id"], args)
-        return {}, dict(ok=True, command="pull", data=dict(source_set="main", generation="a"*40,
+        return {"verbose": self.diagnostic}, dict(ok=True, command="pull", data=dict(source_set="main", generation="a"*40,
                         provider="ibcmd", baseline={"check": "ready", "accept": "accepted"}[action]))
 
-    def export(self, runner, stage):
+    def export(self, runner, stage, report):
         x.ex.write_files(str(stage), {self.name: x.ex.marked(b"local", "edit"), "Configuration.xml": b"same"})
         return self.receipt
 

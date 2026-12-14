@@ -507,6 +507,7 @@ EDT, в прерванной загрузке `tools download`. Прежде т�
 | `--config <CONFIG>` | Путь к существующему `v8project.yaml`; по умолчанию `./v8project.yaml` |
 | `--json-message` | Structured JSON envelope вместо text output |
 | `--events -` | Только с `--json-message`: stdout становится NDJSON — события хода (`step`, `agent`, `cancel`, форма `docs/schemas/progress-event.schema.json`) строками по мере работы, последней строкой конверт одной строкой; после него ничего. Рядом с `--publication-stdio`, у `mcp serve` и без `--json-message` — отказ при старте текстом в stderr |
+| `--verbose`, `-v` | Этапы обмена и [разбиение времени команды](DEEP_DIVE.md#время-команды) в stderr. Совместимо с JSON и событиями. Исключены сервер MCP и фоновая служба агента |
 | `--log-level <LOG_LEVEL>` | `error`, `warn`, `info`, `debug`, `trace` |
 | `--clean-before-execution` | Очистить лог-файлы перед запуском |
 | `--no-color` | Отключить ANSI-цвета |

@@ -157,6 +157,7 @@ impl<'a> Overlay<'a> {
         consent: &crate::use_cases::destruction_guard::DestructionConsent,
         original: &FilesystemObjectIdentity,
     ) -> Result<Self, AppError> {
+        let _timing = crate::support::timing::detail("overlay.prepare");
         let interrupted = &|| crate::use_cases::interruption::interruption_pending(context);
         let canonical = fs::canonicalize(root).map_err(failure)?;
         let identity = filesystem_object_identity(root).map_err(failure)?;
@@ -366,6 +367,7 @@ impl<'a> Overlay<'a> {
         local: &LocalDir,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(DumpTransfers, Option<String>), AppError> {
+        let _timing = crate::support::timing::detail("overlay.publish");
         let mut transfers = std::mem::take(&mut self.transfers);
         self.check_kept(None, interrupted)?;
         if self.files.values().all(Destination::kept) {

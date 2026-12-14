@@ -81,6 +81,7 @@ pub(crate) fn analyze(
     preview: bool,
     designer: bool,
 ) -> Result<Vec<ContextAnalysis>, AppError> {
+    let _timing = crate::support::timing::detail("sources.analyze");
     let mut interrupted = || pending_interruption_error(execution, PLACE).is_some();
     // Память наборов читается, пока отвечает git (#645): ни то ни другое друг друга не ждёт.
     let mut memories: Vec<Option<analyzer::Memory>> = Vec::new();
@@ -193,6 +194,7 @@ pub(crate) fn prepare_full_snapshot(
     set: &SourceSetContext,
     staging: &Path,
 ) -> Result<analyzer::FullSnapshot, ChangeDetectionError> {
+    let _timing = crate::support::timing::detail("sources.snapshot");
     analyzer::prepare_full_snapshot(set, staging)
 }
 

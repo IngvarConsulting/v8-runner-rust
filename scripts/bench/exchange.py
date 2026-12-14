@@ -103,13 +103,38 @@ def handshake(read, send, stage, stand):
     return receipt
 
 
-def snapshot(runner, stage):
+def parse_timing(text, expected):
+    """Never count missing diagnostics as a fast operation or retain unrelated stderr."""
+    operations = []
+    totals = []
+    for line in text.splitlines():
+        if not line.startswith("[verbose] "):
+            continue
+        fields = dict(item.split("=", 1) for item in line.split()[1:] if "=" in item)
+        name = fields.get("end", "")
+        if name.startswith(("ibcmd.", "designer.", "agent.")):
+            operations.append((name, int(fields["elapsed_ms"])))
+        if "total_ms" in fields:
+            totals.append({key: int(fields[key]) for key in
+                           ("total_ms", "platform_ms", "client_wait_ms", "runner_other_ms")})
+    require([name for name, _ in operations] == expected and len(totals) == 1,
+            "incomplete exchange timings")
+    result = totals[0]
+    require(result["total_ms"] == sum(v for k, v in result.items() if k != "total_ms")
+            and min(result.values()) >= 0, "invalid time partition")
+    return dict(**result, operations=operations)
+
+
+def snapshot(runner, stage, report):
     stand = runner.stand
-    args = [runner.exe, "--config", stand.config, "--infobase", "origin", "pull", "main",
+    args = [runner.exe, "--verbose", "--config", stand.config, "--infobase", "origin", "pull", "main",
             "--force", "--publication-stdio", str(stage), "--snapshot-only",
             "--snapshot-platform-from-sources", "--prepare-merge-baseline"]
-    with subprocess.Popen(args, cwd=stand.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          text=True, encoding="utf-8") as proc:
+    # The child can report progress while blocked on our JSONL reply. Never leave
+    # stderr in an unread pipe or mix it with the protocol stream.
+    with tempfile.TemporaryFile() as diagnostic, subprocess.Popen(
+            args, cwd=stand.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=diagnostic, text=True, encoding="utf-8") as proc:
         timer = threading.Timer(600, proc.kill)
         timer.start()
         try:
@@ -120,6 +145,9 @@ def snapshot(runner, stage):
             receipt = handshake(lambda: json.loads(proc.stdout.readline()), send, stage, stand)
             proc.stdin.close()
             require(not proc.stdout.read() and proc.wait() == 2, "unexpected snapshot exit")
+            diagnostic.seek(0)
+            report["snapshot_timing"] = parse_timing(diagnostic.read().decode("utf-8", "replace"),
+                                                      ["ibcmd.generation", "ibcmd.export", "ibcmd.generation"])
             return receipt
         finally:
             timer.cancel()
@@ -128,13 +156,14 @@ def snapshot(runner, stage):
 
 
 def confirm(runner, receipt, action):
-    _, reply = runner.must(action, "--infobase", "origin", "pull", "main",
+    row, reply = runner.must(action, "--verbose", "--infobase", "origin", "pull", "main",
                            f"--{action}-merge-baseline", receipt["id"], "--snapshot-platform-from-sources")
     data = reply["data"]
     require(reply["ok"] is True and reply["command"] == "pull" and data["source_set"] == "main"
             and data["provider"] == receipt["provider"] and data["generation"] == receipt["generation"]
             and data["baseline"] == {"check": "ready", "accept": "accepted"}[action],
             f"unconfirmed {action}")
+    return parse_timing(row["verbose"], ["ibcmd.generation"])
 
 
 def stamp(info):
@@ -216,7 +245,7 @@ def preview(runner, module, marker, report):
     before = scan(root, scans, "project before export")
     start = perf_counter()
     stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=stand.work))
-    receipt = snapshot(runner, stage)
+    receipt = snapshot(runner, stage, report)
     report["export_s"] = perf_counter() - start
     start = perf_counter()
     # No cross-volume fallback or replacement of an existing snapshot.
@@ -249,7 +278,7 @@ def apply_choice(runner, review, choice, report):
     require(scan(root, scans, "project after choice") == before, "stale project")
     require(scan(dest, scans, "snapshot after choice") == incoming, "stale snapshot")
     start = perf_counter()
-    confirm(runner, receipt, "check")
+    report["check_timing"] = confirm(runner, receipt, "check")
     report["check_s"] = perf_counter() - start
     require(scan(root, scans, "project after generation check") == before, "late project change")
     # If the reply is lost, leave the receipt and original outside the source tree.
@@ -267,7 +296,7 @@ def apply_choice(runner, review, choice, report):
     require(os.path.samestat(owned_directory(target.parent), parent), "parent moved before acceptance")
     require(read_file(target) == (data if choice == "incoming" else original), "late project edit")
     start = perf_counter()
-    confirm(runner, receipt, "accept")
+    report["accept_timing"] = confirm(runner, receipt, "accept")
     report["accept_s"] = perf_counter() - start
     (attempt / "pending.json").rename(attempt / "accepted.json")
     return "accepted"

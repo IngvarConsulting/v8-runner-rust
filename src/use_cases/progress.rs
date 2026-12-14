@@ -80,23 +80,6 @@ pub(crate) fn log_live_stage_status(label: &str, status: LiveStageStatus, detail
 /// Промежуточные сообщения одного массива ответа агента — ход команды. Текст проходит маску
 /// известных учётных данных (`secrets`) и словаря секретов прозы
 /// (`crate::platform::secrets::mask_text`).
-/// Команды, чьи числовые сообщения могут быть привязаны к шагу текущего вызова.
-/// Служебные команды сессии и чтение одной описи не являются работой этого шага.
-pub(crate) fn agent_command_phase(command: &str) -> Option<ProgressPhase> {
-    let mut words = command.split_ascii_whitespace();
-    match (words.next(), words.next()) {
-        (Some("config"), Some("dump-config-to-files"))
-            if !words.any(|word| word == "--config-dump-info-only") =>
-        {
-            Some(ProgressPhase::Dump)
-        }
-        (Some("config"), Some("load-config-from-files")) => Some(ProgressPhase::Load),
-        (Some("config"), Some("update-db-cfg")) => Some(ProgressPhase::UpdateDb),
-        (Some("config"), Some("dump-cfg")) => Some(ProgressPhase::Package),
-        _ => None,
-    }
-}
-
 pub(crate) fn log_agent_messages(
     batch: &[AgentMessage],
     secrets: &[&str],
