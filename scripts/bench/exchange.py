@@ -1,5 +1,6 @@
 """One incoming module on a disposable bench stand. No Unica or Designer process."""
 import argparse
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -16,6 +17,8 @@ import bench
 import describe
 import executors as ex
 import flag
+
+COMMON_MODULE = re.compile(r"CommonModules/[\w]+/Ext/Module\.bsl")
 
 
 def require(valid, message):
@@ -61,7 +64,7 @@ def validate_stand(stand):
     require(bench.git(project, "ls-files", "--", "v8project.yaml").stdout.strip() == "v8project.yaml",
             "untracked recipe")
     module, = stand.modules["common1"]
-    require(re.fullmatch(r"CommonModules/[\w]+/Ext/Module\.bsl", module), "expected one common module")
+    require(COMMON_MODULE.fullmatch(module), "expected one common module")
     return module
 
 
@@ -230,76 +233,249 @@ def replace_module(path, original, incoming, parents, attempt):
     require(read_file(path) == incoming, "write not confirmed")
 
 
-def preview(runner, module, marker, report):
-    stand = runner.stand
-    root = Path(stand.src)
-    store = Path(stand.project) / ".build" / "unica" / "fetch"
-    for path in (store.parent, store):
-        path.mkdir(exist_ok=True)
-        plain(path, True)
-    dest = store / uuid4().hex
-    owned_directory((root / module).parent)
-    original = read_file(root / module)
-    expected = ex.marked(original, marker)
-    scans = report["scans"]
-    before = scan(root, scans, "project before export")
-    start = perf_counter()
-    stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=stand.work))
-    receipt = snapshot(runner, stage, report)
-    report["export_s"] = perf_counter() - start
-    start = perf_counter()
-    # No cross-volume fallback or replacement of an existing snapshot.
-    plain(stage, True)
-    owned_directory(store)
-    require(not os.path.lexists(dest), "occupied snapshot")
-    stage.rename(dest)
-    report["move_s"] = perf_counter() - start
-    incoming = scan(dest, scans, "snapshot for comparison")
-    require(scan(root, scans, "project after export") == before, "project changed during export")
-    changed = [name for name in before[0].keys() | incoming[0].keys()
-               if before[0].get(name) != incoming[0].get(name)]
-    require(changed == [module] and original != expected, "expected exactly one module")
-    # The fixture is an independent oracle, not the source of the written bytes.
-    data = read_file(filesystem_path(dest / module))
-    require(data == expected and hashlib.sha256(data).digest() == incoming[0][module],
-            "unexpected incoming bytes")
-    return module, dest, receipt, before, incoming, original, data
+@dataclass(frozen=True)
+class Revision:
+    """Synthetic history provider's source identity, uninterrupted epoch and watermark."""
+    binding: tuple
+    epoch: str
+    number: int
 
 
-def apply_choice(runner, review, choice, report):
-    module, dest, receipt, before, incoming, original, data = review
-    require(choice in ("cancel", "incoming", "local"), "unresolved choice")
-    if choice == "cancel":
-        return "cancelled"
-    root = Path(runner.stand.src)
-    target = root / module
-    parent = owned_directory(target.parent)
-    scans = report["scans"]
-    require(scan(root, scans, "project after choice") == before, "stale project")
-    require(scan(dest, scans, "snapshot after choice") == incoming, "stale snapshot")
-    start = perf_counter()
-    report["check_timing"] = confirm(runner, receipt, "check")
-    report["check_s"] = perf_counter() - start
-    require(scan(root, scans, "project after generation check") == before, "late project change")
-    # If the reply is lost, leave the receipt and original outside the source tree.
-    # A pending attempt never authorizes another write.
-    attempt = Path(runner.stand.work) / ("attempt-" + dest.name)
-    attempt.mkdir()
-    (attempt / "original").write_bytes(original)
-    (attempt / "pending.json").write_text(json.dumps(dict(receipt=receipt, module=module, choice=choice,
-                                                         digest=hashlib.sha256(data).hexdigest())), encoding="utf-8")
-    if choice == "incoming":
-        owned_directory(filesystem_path(dest / module).parent)
-        require(read_file(filesystem_path(dest / module)) == data, "late snapshot change")
-        replace_module(target, original, data, parent, attempt)
-    require(scan(dest, scans, "snapshot before acceptance") == incoming, "snapshot changed before acceptance")
-    require(os.path.samestat(owned_directory(target.parent), parent), "parent moved before acceptance")
-    require(read_file(target) == (data if choice == "incoming" else original), "late project edit")
-    start = perf_counter()
-    report["accept_timing"] = confirm(runner, receipt, "accept")
-    report["accept_s"] = perf_counter() - start
-    (attempt / "pending.json").rename(attempt / "accepted.json")
-    return "accepted"
+@dataclass(frozen=True)
+class History:
+    start: Revision
+    end: Revision
+    events: tuple[tuple[int, str], ...]
+    complete: bool
+
+    def covers(self, previous, binding):
+        return (self.complete and previous == self.start
+                and self.start.binding == self.end.binding == binding
+                and self.start.epoch == self.end.epoch and bool(self.end.epoch)
+                and self.start.number >= 0 and self.end.number == self.start.number + len(self.events)
+                and all(seq == self.start.number + i for i, (seq, _) in enumerate(self.events, 1)))
+
+
+def identity(path):
+    info = plain(path, True)
+    return info.st_dev, info.st_ino
+
+
+def selection(module, tree):
+    """Own only the compared object, its descriptor and the configuration root."""
+    files, directories = tree
+    obj = Path(module).parents[1]
+    prefix = obj.as_posix() + "/"
+    members = {name[len(prefix):]: digest for name, digest in files.items() if name.startswith(prefix)}
+    parents = {path.relative_to(obj): value for path, value in directories.items() if path.is_relative_to(obj)}
+    descriptors = {key: files.get(key) for key in ("Configuration.xml", obj.as_posix() + ".xml")}
+    require(module in files and obj in directories and descriptors["Configuration.xml"] is not None,
+            "incomplete common module")
+    return ObjectState(obj, members, parents, descriptors, directories[Path(".")], directories[obj.parent])
+
+
+@dataclass(frozen=True)
+class ObjectState:
+    obj: Path
+    files: dict
+    directories: dict
+    descriptors: dict
+    root_id: tuple
+    container_id: tuple
+
+    def verify(self, root, report, reason):
+        start = perf_counter()
+        root = filesystem_path(root)
+        owned_directory(root)
+        require(identity(root) == self.root_id and identity(root / self.obj.parent) == self.container_id,
+                "source or common modules directory moved")
+        metrics = report.setdefault("object_checks", [])
+        actual = scan(root / self.obj, metrics, reason)
+        require(actual == (self.files, self.directories), "compared object changed")
+        row = metrics[-1]
+        for name, expected in self.descriptors.items():
+            path = root / name
+            if expected is None:
+                require(not os.path.lexists(path), "object descriptor appeared")
+            else:
+                data = read_file(path)
+                row["files"] += 1
+                row["bytes"] += len(data)
+                require(hashlib.sha256(data).digest() == expected, "descriptor changed")
+        row["seconds"] = perf_counter() - start
+
+    def includes(self, name):
+        path = Path(name)
+        require(path.parts and not path.anchor and path.as_posix() == name
+                and "\\" not in name and ":" not in name
+                and all(part != ".." and part == part.rstrip(" .") for part in path.parts),
+                "ambiguous buffer path")
+        return path.is_relative_to(self.obj) or path in (Path(key) for key in self.descriptors)
+
+
+@dataclass(frozen=True)
+class Decision:
+    module: str
+    dest: Path
+    receipt: dict
+    binding: tuple
+    project: ObjectState
+    snapshot: ObjectState
+    original: bytes
+    incoming: bytes
+
+
+class RunnerModel:
+    """One simulated runner session. CLI calls still use the existing publication contract."""
+
+    def __init__(self, runner):
+        self.runner = runner
+        self.index = None
+        self.revision = None
+        self.written = None
+        self.decision = None
+
+    def binding(self):
+        s = self.runner.stand
+        root = Path(s.src)
+        owned_directory(root)
+        return (str(s.project), str(root), identity(root), str(getattr(s, "infobase", "")),
+                getattr(s, "source_set", "main"))
+
+    def project_state(self, report, history=None):
+        """Only a complete, bound interval permits reuse. Unknown topology needs a new scan."""
+        root = Path(self.runner.stand.src)
+        key = self.binding()
+        prior = self.revision
+        self.revision = None
+        if history is not None and history.covers(prior, key):
+            names = dict.fromkeys(name for _, name in history.events)
+        else:
+            names = None
+        if names is not None and (self.written is None or self.written in names):
+            files, directories = self.index
+            changes = {}
+            for name in names:
+                # Only edits of known ordinary files in unchanged directories are incremental.
+                if name not in files:
+                    break
+                path = Path(name)
+                try:
+                    if any(identity(filesystem_path(root / p)) != directories[p] for p in reversed(path.parents)):
+                        break
+                    data = read_file(filesystem_path(root / path))
+                except (FileNotFoundError, NotADirectoryError, ex.StepFailed):
+                    # A changed type needs a fresh traversal. The scanner still rejects links.
+                    break
+                changes[name] = hashlib.sha256(data).digest()
+            else:
+                files.update(changes)
+                self.revision = history.end
+                self.written = None
+                report["index"] = {"mode": "incremental" if changes else "reused", "updated": len(changes)}
+                return self.index
+        mode = "initial" if self.index is None else "rebuilt"
+        self.index = scan(root, report["scans"], "project before export")
+        require(self.binding() == key, "project moved while indexing")
+        self.written = None
+        if (history is not None and history.complete and history.end.binding == key
+                and history.end.epoch and history.end.number >= 0):
+            self.revision = history.end
+        report["index"] = {"mode": mode, "updated": len(self.index[0])}
+        return self.index
+
+    def preview(self, module, marker, report, history=None):
+        self.decision = None
+        stand = self.runner.stand
+        root = Path(stand.src)
+        require(COMMON_MODULE.fullmatch(module), "expected one common module")
+        store = Path(stand.project) / ".build" / "unica" / "fetch"
+        for path in (store.parent, store):
+            path.mkdir(exist_ok=True)
+            plain(path, True)
+        dest = store / uuid4().hex
+        key = self.binding()
+        before = self.project_state(report, history)
+        project = selection(module, before)
+        owned_directory(filesystem_path(root / module).parent)
+        original = read_file(filesystem_path(root / module))
+        require(hashlib.sha256(original).digest() == before[0][module], "stale module in index")
+        expected = ex.marked(original, marker)
+        start = perf_counter()
+        stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=stand.work))
+        receipt = snapshot(self.runner, stage, report)
+        report["export_s"] = perf_counter() - start
+        start = perf_counter()
+        # No cross-volume fallback or replacement of an existing snapshot.
+        plain(stage, True)
+        owned_directory(store)
+        require(not os.path.lexists(dest), "occupied snapshot")
+        stage.rename(dest)
+        report["move_s"] = perf_counter() - start
+        incoming = scan(dest, report["scans"], "snapshot for comparison")
+        changed = [name for name in before[0].keys() | incoming[0].keys()
+                   if before[0].get(name) != incoming[0].get(name)]
+        require(changed == [module] and original != expected, "expected exactly one module")
+        # The fixture is an independent oracle, not the source of the written bytes.
+        data = read_file(filesystem_path(dest / module))
+        require(data == expected and hashlib.sha256(data).digest() == incoming[0][module],
+                "unexpected incoming bytes")
+        project.verify(root, report, "project after export")
+        require(self.binding() == key, "project changed during export")
+        self.decision = Decision(module, dest, receipt, key, project, selection(module, incoming), original, data)
+        return dest
+
+    def apply_choice(self, dest, choice, report, dirty_buffers=()):
+        require(choice in ("cancel", "incoming", "local"), "unresolved choice")
+        d = self.decision
+        require(d is not None and dest == d.dest, "unknown or completed review")
+        if choice == "cancel":
+            self.decision = None
+            return "cancelled"
+        require(not any(d.project.includes(name) for name in dirty_buffers), "unsaved buffer in selection")
+        root = Path(self.runner.stand.src)
+        target = filesystem_path(root / d.module)
+
+        def verify(phase, project):
+            require(self.binding() == d.binding, "different project or infobase")
+            project.verify(root, report, "project " + phase)
+            d.snapshot.verify(dest, report, "snapshot " + phase)
+
+        verify("after choice", d.project)
+        parent = owned_directory(target.parent)
+        start = perf_counter()
+        report["check_timing"] = confirm(self.runner, d.receipt, "check")
+        report["check_s"] = perf_counter() - start
+        verify("after generation check", d.project)
+        # Never replay a write after an uncertain outcome. The client retains the original.
+        attempt = Path(self.runner.stand.work) / ("attempt-" + dest.name)
+        attempt.mkdir()
+        (attempt / "original").write_bytes(d.original)
+        (attempt / "pending.json").write_text(json.dumps(dict(receipt=d.receipt, module=d.module, choice=choice,
+                                                             digest=hashlib.sha256(d.incoming).hexdigest())), encoding="utf-8")
+        self.decision = None
+        result = d.project
+        prior = self.revision
+        if choice == "incoming":
+            # A write must never leave a reusable pre-write project revision, even on failure.
+            self.revision = None
+            replace_module(target, d.original, d.incoming, parent, attempt)
+            member = Path(d.module).relative_to(d.project.obj).as_posix()
+            result = replace(d.project, files={**d.project.files, member: d.snapshot.files[member]})
+        verify("before acceptance", result)
+        require(os.path.samestat(owned_directory(target.parent), parent), "parent moved before acceptance")
+        require(read_file(target) == (d.incoming if choice == "incoming" else d.original), "late project edit")
+        start = perf_counter()
+        report["accept_timing"] = confirm(self.runner, d.receipt, "accept")
+        report["accept_s"] = perf_counter() - start
+        report["baseline"] = "accepted"
+        verify("after acceptance", result)
+        (attempt / "pending.json").rename(attempt / "accepted.json")
+        if choice == "incoming":
+            # Keep the prior index only as a starting point for a journal covering our write.
+            self.written = d.module
+            self.revision = prior
+        return "accepted"
 
 
 def measure(stand, executable, marker):
@@ -308,10 +484,11 @@ def measure(stand, executable, marker):
     runner = ex.Runner(str(executable), stand, "", trace=False)
     report = {"scans": []}
     start = perf_counter()
-    review = preview(runner, module, marker, report)
+    model = RunnerModel(runner)
+    review = model.preview(module, marker, report)
     shown = perf_counter()
     report["view_s"] = shown - start
-    report["outcome"] = apply_choice(runner, review, "incoming", report)
+    report["outcome"] = model.apply_choice(review, "incoming", report)
     done = perf_counter()
     report["apply_s"] = done - shown
     report["total_s"] = done - start

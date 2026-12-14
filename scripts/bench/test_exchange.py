@@ -1,5 +1,7 @@
 """Small exchanges with real files and a simulated platform."""
 import json
+import os
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -41,6 +43,8 @@ class Exchange(unittest.TestCase):
         self.receipt = dict(id=str(uuid4()), generation="a"*40, provider="ibcmd", base_generation=None)
         self.report = {"scans": []}
         self.runner.must.side_effect = self.response
+        self.extra = {}
+        self.model = x.RunnerModel(self.runner)
 
     def response(self, action, *args):
         self.assertIn(self.receipt["id"], args)
@@ -48,15 +52,15 @@ class Exchange(unittest.TestCase):
                         provider="ibcmd", baseline={"check": "ready", "accept": "accepted"}[action]))
 
     def export(self, runner, stage, report):
-        x.ex.write_files(str(stage), {self.name: x.ex.marked(b"local", "edit"), "Configuration.xml": b"same"})
+        x.ex.write_files(str(stage), {self.name: x.ex.marked(b"local", "edit"), "Configuration.xml": b"same", **self.extra})
         return self.receipt
 
-    def review(self):
+    def review(self, history=None):
         with patch.object(x, "snapshot", side_effect=self.export):
-            return x.preview(self.runner, self.name, "edit", self.report)
+            return self.model.preview(self.name, "edit", self.report, history)
 
     def apply(self, review, choice="incoming"):
-        return x.apply_choice(self.runner, review, choice, self.report)
+        return self.model.apply_choice(review, choice, self.report)
 
     def test_incoming_has_one_comparison_and_checks_each_new_state(self):
         review = self.review()
@@ -65,16 +69,283 @@ class Exchange(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.runner.must.call_args_list], ["check", "accept"])
         scans = self.report["scans"]
         self.assertEqual([row["reason"] for row in scans], [
-            "project before export", "snapshot for comparison", "project after export",
-            "project after choice", "snapshot after choice", "project after generation check",
-            "snapshot before acceptance"])
+            "project before export", "snapshot for comparison"])
+        self.assertEqual([row["reason"] for row in self.report["object_checks"]], [
+            "project after export", "project after choice", "snapshot after choice",
+            "project after generation check", "snapshot after generation check",
+            "project before acceptance", "snapshot before acceptance",
+            "project after acceptance", "snapshot after acceptance"])
         self.assertTrue(all(row["files"] == 2 for row in scans))
+
+    def test_unrelated_file_is_read_once_and_survives_selection(self):
+        other = "CommonModules/Other/Ext/Module.bsl"
+        x.ex.write_files(str(self.src), {other: b"other"})
+        self.extra[other] = b"other"
+        with patch.object(x, "read_file", wraps=x.read_file) as read, \
+                patch.object(x.os, "scandir", wraps=x.os.scandir) as listed:
+            dest = self.review()
+            path = self.src / other
+            stamp = path.stat()
+            path.write_bytes(b"OTHER")
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            (dest / other).write_bytes(b"untrusted copy")
+            self.assertEqual(self.apply(dest), "accepted")
+            self.assertEqual(path.read_bytes(), b"OTHER")
+            self.assertEqual(path.stat().st_mtime_ns, stamp.st_mtime_ns)
+            paths = [a.args[0] for a in read.call_args_list]
+            directories = [a.args[0] for a in listed.call_args_list]
+            for tree in (self.src, dest):
+                root = x.filesystem_path(tree)
+                self.assertEqual(directories.count(root), 1)
+                self.assertEqual(directories.count(root / "CommonModules"), 1)
+                self.assertEqual(paths.count(root / other), 1)
+        self.assertEqual(len(self.report["scans"]), 2)
+        self.assertTrue(self.report["object_checks"])
+        self.assertIsNone(self.model.decision)
+
+    def test_descriptor_and_object_membership_are_part_of_selection(self):
+        descriptor = "CommonModules/Example.xml"
+        related = "CommonModules/Example/Ext/Other.bsl"
+        self.extra = {descriptor: b"xml", related: b"related"}
+        x.ex.write_files(str(self.src), self.extra)
+        dest = self.review()
+        for tree in (self.src, dest):
+            for name, original in self.extra.items():
+                item = tree / name
+                item.write_bytes(original.upper())
+                with self.assertRaises(x.ex.StepFailed):
+                    self.apply(dest)
+                item.unlink()
+                with self.assertRaises((x.ex.StepFailed, FileNotFoundError)):
+                    self.apply(dest)
+                item.write_bytes(original)
+            added = tree / "CommonModules/Example/Ext/new.xml"
+            added.touch()
+            with self.assertRaises(x.ex.StepFailed):
+                self.apply(dest)
+            added.unlink()
+        self.runner.must.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), b"local")
+
+    def test_missing_descriptor_may_not_appear_and_parent_may_not_be_replaced(self):
+        dest = self.review()
+        descriptor = self.src / "CommonModules/Example.xml"
+        descriptor.touch()
+        with self.assertRaises(x.ex.StepFailed):
+            self.apply(dest)
+        descriptor.unlink()
+        for tree in (self.src, dest):
+            for rel in ("CommonModules/Example/Ext", "CommonModules/Example", "CommonModules", "."):
+                parent = tree / rel
+                moved = self.work / "saved"
+                parent.rename(moved)
+                try:
+                    shutil.copytree(moved, parent)
+                    with self.assertRaises(x.ex.StepFailed):
+                        self.apply(dest)
+                finally:
+                    shutil.rmtree(parent)
+                    moved.rename(parent)
+        self.runner.must.assert_not_called()
+
+    def test_unsaved_buffer_or_another_binding_refuses_without_check(self):
+        dest = self.review()
+        for name in (self.name, str(self.file), self.file.as_posix(), "dir/../" + self.name,
+                     "CommonModules/Example.xml", "Configuration.xml", self.name.replace("/", "\\")):
+            with self.subTest(buffer=name), self.assertRaises(x.ex.StepFailed):
+                self.model.apply_choice(dest, "incoming", self.report, dirty_buffers=[name])
+        self.stand.infobase = "another"
+        with self.assertRaises(x.ex.StepFailed):
+            self.apply(dest)
+        self.runner.must.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), b"local")
+
+    def test_project_modified_during_export_is_rejected_before_display(self):
+        def edit(*args):
+            self.file.write_bytes(b"late")
+            return self.export(*args)
+
+        with patch.object(x, "snapshot", side_effect=edit), self.assertRaises(x.ex.StepFailed):
+            self.model.preview(self.name, "edit", self.report)
+        self.assertIsNone(self.model.decision)
+        self.assertEqual(self.file.read_bytes(), b"late")
+
+    def test_related_snapshot_change_during_generation_check_prevents_write(self):
+        dest = self.review()
+
+        def edit(*args):
+            (dest / "Configuration.xml").write_bytes(b"late")
+            return self.response(*args)
+
+        self.runner.must.side_effect = edit
+        with self.assertRaises(x.ex.StepFailed):
+            self.apply(dest)
+        self.assertEqual(self.file.read_bytes(), b"local")
+        self.assertEqual(self.runner.must.call_count, 1)
+
+    def test_snapshot_change_after_write_leaves_pending_before_accept(self):
+        dest = self.review()
+        write = x.replace_module
+
+        def change(*args):
+            write(*args)
+            (dest / self.name).write_bytes(b"late")
+
+        with patch.object(x, "replace_module", side_effect=change), self.assertRaises(x.ex.StepFailed):
+            self.apply(dest)
+        self.assertEqual(self.runner.must.call_count, 1)
+        self.assertEqual(self.file.read_bytes(), x.ex.marked(b"local", "edit"))
+        self.assertEqual(len(list(self.work.glob("attempt-*/pending.json"))), 1)
+        self.assertNotIn("baseline", self.report)
+
+    def test_late_write_during_accept_preserves_receipt_and_actual_outcome(self):
+        dest = self.review()
+
+        def change(action, *args):
+            if action == "accept":
+                self.file.write_bytes(b"later")
+            return self.response(action, *args)
+
+        self.runner.must.side_effect = change
+        with self.assertRaises(x.ex.StepFailed):
+            self.apply(dest)
+        self.assertEqual(self.report["baseline"], "accepted")
+        self.assertEqual(self.file.read_bytes(), b"later")
+        self.assertEqual(len(list(self.work.glob("attempt-*/pending.json"))), 1)
+        with self.assertRaises(x.ex.StepFailed):
+            self.apply(dest)
+        self.assertEqual(self.runner.must.call_count, 2)
+
+    def history(self, start, end, *events, complete=True, epoch="one"):
+        def revision(number):
+            return x.Revision(self.model.binding(), epoch, number)
+        return x.History(revision(start), revision(end), events, complete)
+
+    def test_confirmed_idle_revision_has_no_file_reads_or_listings_until_restart(self):
+        h = self.history(4, 4)
+        self.model.project_state(self.report, h)
+        with patch.object(x, "read_file", wraps=x.read_file) as read, \
+                patch.object(x.os, "scandir", wraps=x.os.scandir) as listed:
+            state = self.model.project_state(self.report, h)
+            read.assert_not_called()
+            listed.assert_not_called()
+        self.assertEqual(self.report["index"]["mode"], "reused")
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+        restarted = x.RunnerModel(self.runner)
+        self.assertEqual(restarted.project_state(self.report, h), state)
+        self.assertEqual(self.report["index"]["mode"], "initial")
+        self.assertEqual(len(self.report["scans"]), 2)
+        self.runner.must.assert_not_called()
+
+    def test_warm_review_reuses_only_project_and_rescans_new_snapshot(self):
+        h = self.history(3, 3)
+        first = self.review(h)
+        (first / self.name).write_bytes(b"changed")
+        self.assertEqual(self.apply(first, "cancel"), "cancelled")
+        self.report = {"scans": []}
+        dest = self.review(h)
+        self.assertNotEqual(first, dest)
+        self.assertEqual(self.report["index"]["mode"], "reused")
+        self.assertEqual([r["reason"] for r in self.report["scans"]], ["snapshot for comparison"])
+        self.assertEqual(self.apply(dest), "accepted")
+        state = self.model.project_state(self.report, h)
+        self.assertEqual(self.report["index"]["mode"], "rebuilt")
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+
+    def test_confirmed_write_and_other_edit_refresh_each_file_once(self):
+        other = "CommonModules/Other/Ext/Module.bsl"
+        self.extra[other] = b"other"
+        x.ex.write_files(str(self.src), self.extra)
+        dest = self.review(self.history(0, 0))
+        (self.src / other).write_bytes(b"OTHER")
+        self.assertEqual(self.model.apply_choice(dest, "incoming", self.report, [other]), "accepted")
+        history = self.history(0, 3, (1, other), (2, self.name), (3, self.name))
+        with patch.object(x, "read_file", wraps=x.read_file) as read:
+            state = self.model.project_state(self.report, history)
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+        self.assertEqual(self.report["index"], {"mode": "incremental", "updated": 2})
+        self.model.project_state(self.report, self.history(3, 3))
+        self.assertEqual(self.report["index"]["mode"], "reused")
+        self.assertEqual(len(self.report["scans"]), 2)
+
+    def test_history_with_removed_parent_or_file_becoming_directory_rebuilds(self):
+        for directory in (False, True):
+            self.model.project_state(self.report, self.history(0, 0))
+            self.file.unlink()
+            if directory:
+                self.file.mkdir()
+            else:
+                self.file.parent.rmdir()
+            state = self.model.project_state(self.report, self.history(0, 1, (1, self.name)))
+            self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+            self.assertEqual(self.report["index"]["mode"], "rebuilt")
+            if directory:
+                self.file.rmdir()
+            else:
+                self.file.parent.mkdir()
+            self.file.write_bytes(b"local")
+
+    def test_incremental_refresh_and_fallback_both_reject_linked_file(self):
+        self.model.project_state(self.report, self.history(0, 0))
+        (self.work / "alias").hardlink_to(self.file)
+        with self.assertRaises(x.ex.StepFailed):
+            self.model.project_state(self.report, self.history(0, 1, (1, self.name)))
+        self.assertIsNone(self.model.revision)
+
+    def test_index_updates_confirmed_file_and_detects_same_size_same_time(self):
+        self.model.project_state(self.report, self.history(0, 0))
+        old = self.file.stat()
+        self.file.write_bytes(b"LOCAL")
+        os.utime(self.file, ns=(old.st_atime_ns, old.st_mtime_ns))
+        with patch.object(x, "read_file", wraps=x.read_file) as read:
+            observed = self.model.project_state(self.report, self.history(0, 1, (1, self.name)))
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(observed, x.scan(self.src, [], "independent reference"))
+        self.assertEqual(len(self.report["scans"]), 1)
+        self.assertEqual(self.report["index"], {"mode": "incremental", "updated": 1})
+
+    def test_missing_event_gap_restart_and_unconfirmed_history_rebuild(self):
+        for history in (self.history(0, 2, (1, self.name)), self.history(0, 2, (2, self.name)),
+                        self.history(0, 1, (2, self.name)), self.history(1, 1), self.history(0, 0, epoch="other"),
+                        self.history(0, 0, complete=False), None):
+            self.model.project_state(self.report, self.history(0, 0))
+            self.file.write_bytes(self.file.read_bytes() + b"x")
+            state = self.model.project_state(self.report, history)
+            self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+            self.assertEqual(self.report["index"]["mode"], "rebuilt")
+
+    def test_replaced_root_new_base_and_structural_event_rebuild(self):
+        h = self.history(0, 0)
+        self.model.project_state(self.report, h)
+        saved = self.work / "old"
+        self.src.rename(saved)
+        shutil.copytree(saved, self.src)
+        self.model.project_state(self.report, h)
+        self.assertEqual(self.report["index"]["mode"], "rebuilt")
+        self.model.project_state(self.report, self.history(0, 0))
+        self.stand.infobase = "different"
+        self.model.project_state(self.report, self.history(0, 0))
+        self.assertEqual(self.report["index"]["mode"], "rebuilt")
+        (self.src / "new.xml").touch()
+        state = self.model.project_state(self.report, self.history(0, 1, (1, "new.xml")))
+        self.assertIn("new.xml", state[0])
+        self.assertEqual(self.report["index"]["mode"], "rebuilt")
+
+    def test_refresh_does_not_rebase_an_already_shown_decision(self):
+        dest = self.review(self.history(0, 0))
+        self.file.write_bytes(b"late")
+        self.model.project_state(self.report, self.history(0, 1, (1, self.name)))
+        with self.assertRaises(x.ex.StepFailed):
+            self.apply(dest)
+        self.assertEqual(self.file.read_bytes(), b"late")
+        self.runner.must.assert_not_called()
 
     def test_local_choice_preserves_outgoing_difference(self):
         review = self.review()
         self.assertEqual(self.apply(review, "local"), "accepted")
         self.assertEqual(self.file.read_bytes(), b"local")
-        self.assertNotEqual(self.file.read_bytes(), (review[1] / self.name).read_bytes())
+        self.assertNotEqual(self.file.read_bytes(), (review / self.name).read_bytes())
 
     def test_cancel_and_unresolved_do_not_write(self):
         review = self.review()
@@ -86,7 +357,7 @@ class Exchange(unittest.TestCase):
 
     def test_stale_project_or_snapshot(self):
         review = self.review()
-        for path in (self.src / "Configuration.xml", review[1] / "Configuration.xml"):
+        for path in (self.src / "Configuration.xml", review / "Configuration.xml"):
             path.write_bytes(b"late")
             with self.assertRaises(x.ex.StepFailed):
                 self.apply(review)
@@ -117,17 +388,18 @@ class Exchange(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), b"late")
 
     def test_lost_confirmation_preserves_receipt_and_refuses_rewrite(self):
-        review = self.review()
+        review = self.review(self.history(0, 0))
         self.runner.must.side_effect = [self.response("check", self.receipt["id"]), TimeoutError()]
         with self.assertRaises(TimeoutError):
             self.apply(review)
+        self.assertIsNone(self.model.revision)
         pending, = self.work.glob("attempt-*/pending.json")
         self.assertEqual(json.loads(pending.read_text())["receipt"], self.receipt)
         self.assertEqual((pending.parent / "original").read_bytes(), b"local")
         with self.assertRaises(x.ex.StepFailed):
             self.apply(review)
         self.assertEqual(self.runner.must.call_count, 2)
-        self.assertEqual(self.file.read_bytes(), review[-1])
+        self.assertEqual(self.file.read_bytes(), x.ex.marked(b"local", "edit"))
 
     def test_late_refusal_leaves_no_extra_source(self):
         parent = self.file.parent.stat()
