@@ -171,7 +171,22 @@ fn setup_edt_init_project(
     write_script(
         &edt_path,
         &format!(
-            "args=\"$*\"\ntarget=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--configuration-files\" ]; then target=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$target\" ]; then\n  mkdir -p \"$target\"\n  printf '<Configuration />\\n' > \"$target/Configuration.xml\"\n  printf '%s\\n' \"$args\" >> \"{}\"\n  exit 0\nfi\nprintf '%s\\n' \"$args\" >> \"{}\"\nexit 0",
+            r#"args="$*"
+case "$args" in *"-command project-info "*) exit 0 ;; esac
+target=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--configuration-files" ]; then target="$arg"; fi
+  prev="$arg"
+done
+if [ -n "$target" ]; then
+  mkdir -p "$target"
+  printf '<Configuration />\n' > "$target/Configuration.xml"
+  printf '%s\n' "$args" >> "{}"
+  exit 0
+fi
+printf '%s\n' "$args" >> "{}"
+exit 0"#,
             dir.path().join("edt.export.log").display(),
             edt_calls_log.display()
         ),
