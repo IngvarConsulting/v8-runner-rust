@@ -304,7 +304,12 @@ case "$target" in *refused*) exit 95;; esac
 printf 'test configuration' > "$target""#,
                 );
                 let target = bin.join("maintenance.cf");
-                for code in ["wrong-code", "private-code"] {
+                for (code, live_code, accepted) in [
+                    ("wrong-code", "private-code", false),
+                    ("private-code", "foreign-code", false),
+                    ("private-code", "private-code", true),
+                ] {
+                    std::fs::write(bin.join("rac.code"), format!("{live_code}\n")).unwrap();
                     let output = v8_runner_command()
                         .arg("--config")
                         .arg(&project.config)
@@ -316,14 +321,23 @@ printf 'test configuration' > "$target""#,
                         .unwrap();
                     assert_eq!(
                         output.status.success(),
-                        code == "private-code",
+                        accepted,
                         "{}",
                         String::from_utf8_lossy(&output.stdout)
                     );
                     for stream in [&output.stdout, &output.stderr] {
                         assert!(!String::from_utf8_lossy(stream).contains(code));
                     }
-                    assert_eq!(target.is_file(), code == "private-code");
+                    if !accepted {
+                        let receipt: serde_json::Value =
+                            serde_json::from_slice(&output.stdout).unwrap();
+                        assert_eq!(
+                            receipt["error"]["code"], "environment_unavailable",
+                            "{receipt}"
+                        );
+                        assert_eq!(receipt["data"]["target_state"], "unchanged", "{receipt}");
+                    }
+                    assert_eq!(target.is_file(), accepted);
                 }
                 let target = bin.join("refused").join("export.cf");
                 std::fs::create_dir(target.parent().unwrap()).unwrap();

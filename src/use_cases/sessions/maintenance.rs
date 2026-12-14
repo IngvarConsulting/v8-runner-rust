@@ -28,9 +28,7 @@ pub(crate) fn verify_transfer_code(
         ));
     }
     let runner = crate::platform::process::ProcessExecutor;
-    let preflight = super::ExecutionContext::new(context.command(), context.transport())
-        .with_cancellation(context.cancellation());
-    let backend = Backend::open(&preflight, config, &runner, &Request::Allow)?;
+    let backend = Backend::open(context, config, &runner, &Request::Allow)?;
     let Endpoint::Cluster { admin, base } = &backend.endpoint else {
         return Err(AppError::environment(
             "maintenance transfers require a cluster infobase",
@@ -58,12 +56,12 @@ pub(crate) fn verify_transfer_code(
     if field_hash(&intent.token, code) != intent.code_hash {
         return Err(foreign_lock());
     }
-    let policy = preflight.process_policy(
+    let policy = context.process_policy(
         InterruptionSafetyClass::GracefulThenKill,
         Some(super::TIMEOUT),
     );
     let command = rac::infobase_info(admin.rac(), admin.address(), &target);
-    let result = super::ProcessRunner::run_with_policy(&runner, &command, &policy)?;
+    let result = rac::probe_infobases(&runner, &command, &policy)?;
     if result.outcome().is_err() {
         return Err(AppError::Platform(
             "RAC could not confirm the maintenance window".to_owned(),
