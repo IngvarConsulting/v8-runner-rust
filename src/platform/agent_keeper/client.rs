@@ -1075,7 +1075,10 @@ impl KeeperClient {
                 });
             }
         }
+        let timing =
+            crate::support::timing::platform(|| crate::platform::agent::operation(command).0);
         let outcome = self.exchange_run(command, policy, on_batch);
+        drop(timing);
         // Критическую команду ни отмена, ни срок не прерывают: сторож доводит её до исхода, а
         // команда называет отложенное прерывание, как с разовым агентом.
         if policy.is_critical() {

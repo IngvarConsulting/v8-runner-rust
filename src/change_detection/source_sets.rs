@@ -365,6 +365,10 @@ mod tests {
         config.local_path = dir.path().join(".local");
         std::fs::create_dir(dir.path().join("src")).expect("source");
         std::fs::write(dir.path().join("src/module.bsl"), "source").expect("write");
+        config.infobase.connection = format!("File={}", dir.path().join("ib").display());
+        let original_address = config
+            .infobase_memory_address(dir.path())
+            .expect("file address");
         let a = SourceSetsService::new(&config)
             .designer_contexts()
             .remove(0);
@@ -397,7 +401,7 @@ mod tests {
         // Выходы с глобальными ключами вызова дописывает сценарий: здесь их не из чего собрать.
         assert!(error.to_string().contains("belongs to"));
         assert!(!error.to_string().contains("--force"));
-        assert!(error.to_string().contains("/tmp/ib"));
+        assert!(error.to_string().contains(&original_address));
         rescan_and_commit_full(&foreign, &config.work_path).expect("explicit rebuild");
         assert!(matches!(
             analyze_context(&foreign, &config.work_path, &mut || false).outcome,
@@ -496,9 +500,17 @@ mod tests {
     #[test]
     fn tool_extension_memory_lies_under_the_base_apart_from_source_sets() {
         let mut config = single_set_config(SourceFormat::Designer, "/tmp/work");
+        let dir = tempfile::tempdir().expect("workspace");
+        config.base_path = dir.path().to_owned();
+        config.local_path = dir.path().join(".local");
+        config.work_path = dir.path().join("work");
+        config.infobase.connection = format!("File={}", dir.path().join("ib").display());
+        let address = config
+            .infobase_memory_address(dir.path())
+            .expect("file address");
         config.source_sets[0].name = "client_mcp".to_owned();
         let service = SourceSetsService::new(&config);
-        let tool = service.tool_extension_context("client_mcp", PathBuf::from("/tmp/tool"));
+        let tool = service.tool_extension_context("client_mcp", dir.path().join("tool"));
         let set = service.designer_contexts().remove(0);
         assert_eq!(
             tool.storage_path(&config.work_path),
@@ -512,12 +524,12 @@ mod tests {
             tool.storage_path(&config.work_path),
             set.storage_path(&config.work_path)
         );
-        assert!(tool.storage_identity().expect("bound").contains("/tmp/ib"));
+        assert!(tool.storage_identity().expect("bound").contains(&address));
         assert_eq!(tool.version_file_copy_dir(), None);
         assert_eq!(tool.generation_file(), None);
         config.infobase_name = Some("other".to_owned());
         let other = SourceSetsService::new(&config)
-            .tool_extension_context("client_mcp", PathBuf::from("/tmp/tool"));
+            .tool_extension_context("client_mcp", dir.path().join("tool"));
         assert_ne!(
             other.storage_path(&config.work_path),
             tool.storage_path(&config.work_path)

@@ -71,7 +71,7 @@ pub enum DetectionPath {
     /// Изменения назвал git, которому о файлах сообщает демон `core.fsmonitor`.
     #[serde(rename = "git+fsmonitor")]
     GitFsmonitor,
-    /// Раннер прочёл каждый файл набора сам.
+    /// Раннер проверил исходники вне Git, в том числе через индекс проекта.
     #[serde(rename = "scan")]
     Scan,
 }

@@ -270,6 +270,10 @@ impl StdioControl {
     }
 
     fn receive(&self, expected: Phase) -> Result<Decision, AppError> {
+        let _wait = crate::support::timing::client(match expected {
+            Phase::Selected => "client.selected",
+            Phase::Ready => "client.ready",
+        });
         let input = self
             .input
             .lock()

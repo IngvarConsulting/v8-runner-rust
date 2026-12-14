@@ -382,6 +382,10 @@ fn run_dump_fixture(
         if arguments.iter().any(|arg| {
             arg == flag || flag.ends_with('=') && arg.to_string_lossy().starts_with(flag)
         }) {
+            if flag == "--base=" && scenario.join("staged").is_file() {
+                // The retry must clear even a partially written export.
+                write_artifact(&target.join("unfinished.xml"), b"partial");
+            }
             std::process::exit(code.parse().expect("fake platform exit code"));
         }
     }

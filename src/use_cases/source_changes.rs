@@ -16,11 +16,13 @@ use crate::change_detection::analyzer::{
     self, ChangeDetectionError, ChangeSource, ContextAnalysis,
 };
 use crate::change_detection::git_tree::{BlobHashError, BlobHasher, GitSource};
+use crate::change_detection::project_index::ProjectIndex;
 use crate::domain::git_worktree::{GitIndexEntry, GitWorktree, ScanReason};
+use crate::domain::source_history::Mode;
 use crate::domain::source_set::SourceSetContext;
 use crate::platform::git::{self, GitQueryError, Placement};
 use crate::support::error::AppError;
-use crate::use_cases::context::ExecutionContext;
+use crate::use_cases::context::{CommandName, ExecutionContext};
 use crate::use_cases::interruption::pending_interruption_error;
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 
@@ -81,7 +83,35 @@ pub(crate) fn analyze(
     preview: bool,
     designer: bool,
 ) -> Result<Vec<ContextAnalysis>, AppError> {
+    let _timing = crate::support::timing::detail("sources.analyze");
     let mut interrupted = || pending_interruption_error(execution, PLACE).is_some();
+    let channel = execution.source_history();
+    let command = execution.command();
+    let write = !preview
+        && (command == CommandName::Build || (command == CommandName::Status && channel.is_some()));
+    let can_index = |context: &SourceSetContext| {
+        designer
+            && matches!(command, CommandName::Build | CommandName::Status)
+            && context.persists_snapshot()
+    };
+    // Freeze each client's endpoint BEFORE Git or the filesystem observes
+    // the tree. A write reported during the dialogue must be visible to Git.
+    let mut requested = Vec::new();
+    if let Some(channel) = channel {
+        for context in contexts {
+            if interrupted() {
+                return Err(interruption(execution));
+            }
+            let mut cache = ProjectIndex::open(context, work_path, can_index(context), write);
+            if let Some(interval) = channel.request(&cache.query, &mut interrupted)? {
+                cache
+                    .accept(interval)
+                    .map_err(|message| AppError::Validation(message.into()))?;
+            }
+            requested.push(cache);
+        }
+    }
+    let mut requested = requested.into_iter();
     // Память наборов читается, пока отвечает git (#645): ни то ни другое друг друга не ждёт.
     let mut memories: Vec<Option<analyzer::Memory>> = Vec::new();
     let lookup = if designer {
@@ -124,13 +154,42 @@ pub(crate) fn analyze(
         .map(|(index, context)| {
             let memory = memories.get_mut(index).and_then(Option::take);
             lookup.with_source(index, |source| {
-                analyzer::analyze_remembered(
+                let eligible = can_index(context) && matches!(source, ChangeSource::Scan(Some(_)));
+                let mut cache = requested.next().or_else(|| {
+                    eligible.then(|| ProjectIndex::open(context, work_path, true, write))
+                });
+                let source = match (source, cache.as_mut()) {
+                    (ChangeSource::Scan(Some(reason)), Some(cache))
+                        if eligible && (channel.is_some() || cache.available()) =>
+                    {
+                        ChangeSource::Indexed(reason, cache)
+                    }
+                    (other, _) => other,
+                };
+                let found = analyzer::analyze_remembered(
                     context,
                     work_path,
                     || memory.unwrap_or_else(|| analyzer::read_memory(context, work_path)),
                     source,
                     &mut interrupted,
-                )
+                );
+                if let (Some(channel), Some(mut cache)) = (channel, cache) {
+                    if let Some(detection) = found.detection {
+                        if detection.reason.is_none() {
+                            cache.report.mode = Mode::Git;
+                        } else if matches!(cache.report.mode, Mode::Unavailable)
+                            && matches!(
+                                found.outcome,
+                                Ok(analyzer::AnalysisOutcome::NoChanges
+                                    | analyzer::AnalysisOutcome::Changes { .. })
+                            )
+                        {
+                            cache.report.mode = Mode::Scan;
+                        }
+                    }
+                    channel.record(cache.report);
+                }
+                found
             })
         })
         .collect();
@@ -193,6 +252,7 @@ pub(crate) fn prepare_full_snapshot(
     set: &SourceSetContext,
     staging: &Path,
 ) -> Result<analyzer::FullSnapshot, ChangeDetectionError> {
+    let _timing = crate::support::timing::detail("sources.snapshot");
     analyzer::prepare_full_snapshot(set, staging)
 }
 
@@ -220,7 +280,7 @@ pub(crate) fn full_pull_memory(
     let by_git = match &lookup {
         Some(lookup) => lookup.with_source(0, |source| match source {
             ChangeSource::Git(git) => analyzer::full_snapshot_by_git(set, &prepared, git),
-            ChangeSource::Scan(_) => Ok(None),
+            ChangeSource::Scan(_) | ChangeSource::Indexed(..) => Ok(None),
         })?,
         None => None,
     };
@@ -279,25 +339,120 @@ pub(crate) fn prepare_source_snapshot(
 /// нужно: место набора в рабочей копии git и записи индекса под ним, или ничего вне git.
 /// Выгрузка индекс не трогает, поэтому его читают, пока она идёт (#574); правку индекса за эти
 /// секунды хешер не увидит — как не видел и правку после чтения.
+#[derive(Debug)]
 pub(crate) struct DumpHashing {
     placed: Option<(PathBuf, String, Vec<GitIndexEntry>)>,
 }
 
 impl DumpHashing {
+    pub(crate) fn relative_to_set<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let (_, root, _) = self.placed.as_ref()?;
+        path.strip_prefix(root).ok()
+    }
+
     pub(crate) fn of(set: &SourceSetContext) -> Self {
-        let placed = toplevel_of(set.path()).and_then(|toplevel| {
-            let root = relative_root(set.path(), &toplevel)?;
-            let index =
-                git::index_entries_under(&toplevel, std::slice::from_ref(&root), &mut || false)
-                    .ok()?;
-            Some((toplevel, root, index))
-        });
+        // При наблюдении уже состоявшейся выгрузки недоступный Git оставляет
+        // хеш-память Git прежней. До переноса такая ошибка должна остановить запись.
+        Self::for_directory(set.path(), &mut || false).unwrap_or(Self { placed: None })
+    }
+
+    pub(crate) fn for_directory(
+        directory: &Path,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<Self, AppError> {
+        let failed = |reason: String| {
+            AppError::Validation(format!(
+                "refusing to overwrite files in '{}': could not verify the Git index: {reason}",
+                directory.display()
+            ))
+        };
+        let toplevel =
+            match git::placement_of(directory, interrupted).map_err(|e| failed(e.to_string()))? {
+                // Для защиты у подмодуля собственный индекс. Анализ push читает файлы.
+                Placement::Inside { toplevel, .. } | Placement::Submodule { toplevel } => toplevel,
+                Placement::Outside(_) => return Ok(Self { placed: None }),
+                Placement::Failed(reason) => return Err(failed(reason)),
+            };
+        let root = relative_root(directory, &toplevel)
+            .ok_or_else(|| failed("source directory is outside the working tree".into()))?;
+        let index = git::index_entries_under(&toplevel, std::slice::from_ref(&root), interrupted)
+            .map_err(|e| failed(e.to_string()))?;
         tracing::debug!(
-            source_set = %set.name(),
-            entries = placed.as_ref().map_or(0, |(_, _, index)| index.len()),
+            source_set = %directory.display(),
+            entries = index.len(),
             "the git index was read for the dump hasher"
         );
-        Self { placed }
+        Ok(Self {
+            placed: Some((toplevel, root, index)),
+        })
+    }
+
+    /// Содержимое файлов, которые предстоит убрать, должно восстанавливаться из индекса.
+    /// HEAD не подходит: пользователь мог подготовить другую версию к коммиту.
+    pub(crate) fn verify_indexed<'a>(
+        &self,
+        mut relative: impl Iterator<Item = (&'a Path, bool)>,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<(), AppError> {
+        let Some((toplevel, root, index)) = &self.placed else {
+            return if relative.any(|(_, present)| present) {
+                Err(AppError::Validation(
+                    "refusing to overwrite files without a verified Git index".into(),
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        let known: HashMap<_, _> = index
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect();
+        let conflict = |name: &str| {
+            AppError::Validation(format!(
+                "refusing to overwrite '{name}': save the local change and retry the pull"
+            ))
+        };
+        let mut names = Vec::new();
+        let mut expected = Vec::new();
+        #[cfg(windows)]
+        let mut additions = std::collections::HashSet::new();
+        for (path, present) in relative {
+            let name = join(root, &slashed(path));
+            match (known.get(name.as_str()), present) {
+                (Some(entry), true)
+                    if entry.stage == 0 && matches!(entry.mode, 0o100644 | 0o100755) =>
+                {
+                    expected.push(*entry);
+                    names.push(name);
+                }
+                (None, false) => {
+                    #[cfg(windows)]
+                    additions.insert(name.to_lowercase());
+                }
+                // Не воссоздавать файл, который пользователь удалил поверх индекса.
+                _ => return Err(conflict(&name)),
+            }
+        }
+        // Удалённого локально файла уже нет на диске. Смена регистра в
+        // стадии не должна превращать такое удаление в безопасное добавление.
+        #[cfg(windows)]
+        if !additions.is_empty() {
+            for entry in index {
+                if additions.contains(&entry.path.to_lowercase()) {
+                    return Err(conflict(&entry.path));
+                }
+            }
+        }
+        let actual =
+            git::blob_ids_as_added(toplevel, &names, &expected, interrupted).map_err(|e| {
+                AppError::Runtime(format!("could not verify the dump destinations: {e}"))
+            })?;
+        for (file, oid) in expected.iter().zip(actual) {
+            if oid != file.oid {
+                return Err(conflict(&file.path));
+            }
+        }
+        Ok(())
     }
 
     /// `f` получает корень набора от корня рабочей копии и хешер, или `None` вне git.
@@ -309,15 +464,6 @@ impl DumpHashing {
             }
             None => f(None),
         }
-    }
-}
-
-/// Корень рабочей копии git, в которой лежит `path`, если набор не в подмодуле и в репозитории
-/// хешей SHA-1.
-fn toplevel_of(path: &Path) -> Option<PathBuf> {
-    match git::placement_of(path, &mut || false) {
-        Ok(Placement::Inside { toplevel, .. }) => Some(toplevel),
-        _ => None,
     }
 }
 
@@ -398,7 +544,7 @@ fn lookup(
                 choices.push(Choice::Scan(ScanReason::NoRepository));
                 continue;
             }
-            Placement::Submodule => {
+            Placement::Submodule { .. } => {
                 choices.push(Choice::Scan(ScanReason::Submodule));
                 continue;
             }
@@ -789,6 +935,12 @@ mod tests {
             ],
         );
         let root = outer.path().join("sub").join("src").join("cf");
+        let hashing = super::DumpHashing::for_directory(&root, &mut || false).unwrap();
+        let verify =
+            || hashing.verify_indexed([(Path::new("Module.bsl"), true)].into_iter(), &mut || false);
+        verify().expect("the submodule index protects a clean destination");
+        fs::write(root.join("Module.bsl"), "edited").unwrap();
+        assert!(verify().is_err());
         let set = SourceSetContext::new("main", root, "designer-main");
         let work = outer.path().join("work");
 
@@ -1330,6 +1482,52 @@ mod tests {
             .remove(0);
         assert_eq!(analysis.detection, Some(ChangeDetection::git(false)));
         assert_eq!(changes(&analysis), BTreeMap::new());
+    }
+
+    /// После публикации также может исчезнуть только что выгруженный новый файл.
+    #[test]
+    fn reverting_a_transferred_file_to_the_previous_bytes_stays_a_change() {
+        use crate::change_detection::analyzer::{mark_dump_start, DumpTransfers};
+        let project = Project::new(&[("Module.bsl", "previous")]);
+        let set = project.set().with_infobase_memory(
+            &project.local(),
+            "ib",
+            "file:/ib; source=src/cf".to_owned(),
+        );
+        let work = project.work();
+        rescan_and_commit_full(&set, &work).unwrap();
+        let start = mark_dump_start(&project.root()).unwrap();
+        project.write("Module.bsl", "platform");
+        let mut transfer = DumpTransfers::default();
+        transfer
+            .record(
+                Path::new("Module.bsl"),
+                Some(&project.root().join("Module.bsl")),
+                &|| false,
+            )
+            .unwrap();
+        project.write("Added.bsl", "added");
+        let added = project.root().join("Added.bsl");
+        transfer
+            .record(Path::new("Added.bsl"), Some(&added), &|| false)
+            .unwrap();
+        super::DumpHashing::of(&set)
+            .with(|blobs| transfer.seal(&project.root(), blobs, Default::default(), &|| false))
+            .unwrap();
+        project.write("Module.bsl", "previous");
+        fs::remove_file(added).unwrap();
+        transfer
+            .observe(&set, &work, start)
+            .unwrap()
+            .commit(&set, &work)
+            .unwrap();
+        let execution = ExecutionContext::cli(CommandName::Status);
+        let analysis = analyze(&execution, &[set], &work, false, true)
+            .unwrap()
+            .remove(0);
+        let changes = changes(&analysis);
+        assert!(changes.contains_key("Module.bsl"));
+        assert!(changes.contains_key("Added.bsl"));
     }
 
     /// Выгрузка по изменившемуся под git запоминает записанное хешами git: при `core.autocrlf`

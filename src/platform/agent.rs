@@ -1088,6 +1088,7 @@ impl AgentSession {
                 command: self.display_command(command),
             });
         }
+        let timing = crate::support::timing::platform(|| operation(command).0);
         let started = Instant::now();
         self.send(command)?;
         // Команда ушла агенту: это работа команды, чем бы она ни кончилась. Служебные
@@ -1119,6 +1120,7 @@ impl AgentSession {
         }
         let reply = AgentReply { messages };
         let secrets: Vec<&str> = self.known_secrets.iter().map(String::as_str).collect();
+        drop(timing);
         log_reply(command, &secrets, &reply, started.elapsed());
         if let Some((reason, observed)) = self.awaited_interruption {
             // Вопрос останавливает чтение, но не подтверждает конец команды. Отказ
@@ -1753,6 +1755,53 @@ fn excerpt(text: &str, limit: usize) -> String {
         result.push_str("\n[truncated]");
     }
     result
+}
+
+/// One classification for timing and the phase of numeric progress messages.
+/// Inventory and session operations cannot advance a dump.
+pub(crate) fn operation(
+    command: &str,
+) -> (&'static str, Option<crate::domain::progress::ProgressPhase>) {
+    use crate::domain::progress::ProgressPhase;
+    let mut words = command.split_ascii_whitespace();
+    match (words.next(), words.next()) {
+        (Some("config"), Some("dump-config-to-files")) => {
+            // A quoted directory or extension can itself contain a flag-shaped word.
+            let mut quoted = false;
+            for word in words {
+                if !quoted && word == "--config-dump-info-only" {
+                    return ("agent.inventory", None);
+                }
+                if word.matches('"').count() % 2 == 1 {
+                    quoted = !quoted;
+                }
+            }
+            ("agent.export", Some(ProgressPhase::Dump))
+        }
+        (Some("config"), Some("load-config-from-files")) => {
+            ("agent.import", Some(ProgressPhase::Load))
+        }
+        (Some("config"), Some("update-db-cfg")) => ("agent.apply", Some(ProgressPhase::UpdateDb)),
+        (Some("config"), Some("dump-cfg")) => ("agent.package", Some(ProgressPhase::Package)),
+        (Some("config"), Some("generation-id")) => ("agent.generation", None),
+        _ => ("agent.command", None),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn verbose_agent_inventory_is_not_export_progress() {
+    assert_eq!(
+        operation("config dump-config-to-files --dir=x --config-dump-info-only"),
+        ("agent.inventory", None)
+    );
+    assert_eq!(
+        operation("config dump-config-to-files --dir=\"x --config-dump-info-only y\""),
+        (
+            "agent.export",
+            Some(crate::domain::progress::ProgressPhase::Dump)
+        )
+    );
 }
 
 /// Отладочная строка `agent replied` об одной команде агента: команда с маской секретов, число

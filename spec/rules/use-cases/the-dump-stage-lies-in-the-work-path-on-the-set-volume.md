@@ -3,7 +3,7 @@ id: INV.USE-CASES.THE-DUMP-STAGE-LIES-IN-THE-WORK-PATH-ON-THE-SET-VOLUME
 check:
   - src/use_cases/dump_config.rs::the_full_dump_stage_lies_in_the_work_path_and_lands_on_the_set
   - src/use_cases/dump_config.rs::a_set_on_another_volume_than_the_work_path_is_refused_before_anything_is_written
-  - src/use_cases/dump_config.rs::an_ibcmd_full_forecast_dumps_through_the_stage_without_sync
+  - src/use_cases/dump_config.rs::an_ibcmd_dump_by_changes_exports_once_without_a_forecast
 ---
 
 # Промежуточный каталог выгрузки лежит в `workPath` на томе набора

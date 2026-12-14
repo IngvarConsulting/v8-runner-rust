@@ -227,7 +227,7 @@ impl AgentHandle {
         wait: &WaitPolicy,
     ) -> Result<AgentReply, AgentError> {
         let secrets: Vec<&str> = self.secrets.iter().map(String::as_str).collect();
-        let progress_phase = crate::use_cases::progress::agent_command_phase(command);
+        let progress_phase = crate::platform::agent::operation(command).1;
         let mut progress = |batch: &[AgentMessage]| {
             crate::use_cases::progress::log_agent_messages(batch, &secrets, progress_phase)
         };
