@@ -115,6 +115,7 @@
   <div class="mode-row"><dt><a class="mode-label mode-edt" href="glossary.html#format-edt"><span class="mode-icon" aria-hidden="true"></span>EDT</a></dt><dd>Сначала экспортирует проект EDT в XML, затем загружает полученные исходники в основную конфигурацию базы.</dd></div>
 </dl>
 <h2 id="push-execution">Исполнение</h2>
+<p>В Designer см. <a href="usecases.html#update">«Обновить ИБ»</a> и <a href="usecases.html#choose">что отправится после выборочного слияния</a>.</p>
 <ol>
   <li>Читает настройки проекта, выбирает базу и наборы исходников, проверяет исполнителя и доступ к <code>workPath</code>.</li>
   <li>Проверяет сохранённое поколение базы. <span class="plan-badge">План</span> Без <code>--force</code> отказывает, если база ушла вперёд относительно сохранённого поколения или нет памяти обмена с непустой базой. Неприменённые изменения после собственного <code>push --no-apply</code> сами по себе не означают расхождения поколений.</li>
