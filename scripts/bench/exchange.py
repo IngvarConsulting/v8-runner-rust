@@ -1,5 +1,6 @@
 """One incoming module on a disposable bench stand. No Unica or Designer process."""
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -17,6 +18,7 @@ import bench
 import describe
 import executors as ex
 import flag
+from project_index import ProjectIndex, change_time
 
 COMMON_MODULE = re.compile(r"CommonModules/[\w]+/Ext/Module\.bsl")
 
@@ -173,13 +175,42 @@ def stamp(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def read_file(path):
+@contextmanager
+def checked_stream(path):
     before = plain(path)
     with path.open("rb") as stream:
         require(stamp(os.fstat(stream.fileno())) == stamp(before), "file changed before read")
-        data = stream.read()
+        yield stream, before
+        require(stamp(os.fstat(stream.fileno())) == stamp(before), "file changed during read")
     require(stamp(plain(path)) == stamp(before), "file changed during read")
-    return data
+
+
+def read_file(path, stream=None):
+    if stream is not None:
+        return stream.read()
+    with checked_stream(path) as (opened, _):
+        return opened.read()
+
+
+def fingerprint(path, previous, counters):
+    """Read the tag and content from the same handle, even with restored mtime."""
+    with checked_stream(path) as (stream, info):
+        counters["opened"] += 1
+        changed = change_time(stream)
+        tag = (*stamp(info), changed)
+        trusted = (info.st_ino and info.st_mtime_ns > 0 and changed and changed > 0
+                   and changed % (10_000_000 if os.name == "nt" else 1_000_000_000))
+        if trusted and previous and previous[0] is not None and previous[1] == tag:
+            digest = previous[0]
+            counters["reused"] += 1
+            size = 0
+        else:
+            data = read_file(path, stream)
+            size = len(data)
+            counters["hashed"] += 1
+            digest = hashlib.sha256(data).digest()
+        require(change_time(stream) == changed, "file metadata changed during read")
+    return digest, tag, size
 
 
 def filesystem_path(path):
@@ -190,7 +221,7 @@ def filesystem_path(path):
     return path
 
 
-def scan(root, metrics, reason):
+def scan(root, metrics, reason, *, indexed=None):
     """One tree pass. Keep only digests, preserving the identity of each parent."""
     start = perf_counter()
     root = filesystem_path(root)
@@ -208,9 +239,14 @@ def scan(root, metrics, reason):
                 if entry.is_dir(follow_symlinks=False):
                     visit(child)
                 else:
-                    data = read_file(child)
-                    files[child.relative_to(root).as_posix()] = hashlib.sha256(data).digest()
-                    size += len(data)
+                    name = child.relative_to(root).as_posix()
+                    if indexed is None:
+                        data = read_file(child)
+                        files[name] = hashlib.sha256(data).digest()
+                        size += len(data)
+                    else:
+                        files[name], length = indexed(child, name)
+                        size += length
         require(stamp(plain(path, True)) == stamp(info), "directory changed during scan")
 
     visit(root)
@@ -254,6 +290,43 @@ class History:
                 and self.start.epoch == self.end.epoch and bool(self.end.epoch)
                 and self.start.number >= 0 and self.end.number == self.start.number + len(self.events)
                 and all(seq == self.start.number + i for i, (seq, _) in enumerate(self.events, 1)))
+
+
+class UnicaQueue:
+    """A bounded double. The fixture supplies the final watermark independently."""
+    def __init__(self, start, capacity=64):
+        self.start = start
+        self.capacity = capacity
+        self.events = []
+        self.complete = True
+
+    def notify(self, number, path):
+        if len(self.events) >= self.capacity:
+            self.complete = False
+        elif self.complete:
+            self.events.append((number, path))
+
+    def move(self, number, old, new):
+        self.notify(number, old)
+        self.notify(number + 1, new)
+
+    def interval(self, end):
+        return History(self.start, end, tuple(self.events), self.complete)
+
+
+def canonical(name):
+    path = Path(name)
+    return (bool(path.parts) and not path.anchor and path.as_posix() == name
+            and "\\" not in name and ":" not in name and "\0" not in name
+            and all(part != ".." and part == part.rstrip(" .") for part in path.parts))
+
+
+def affected_paths(events):
+    # Validate the sequence before coalescing. A parent event covers all descendants.
+    names = {name for _, name in events}
+    require(all(canonical(name) for name in names), "ambiguous event path")
+    return sorted(name for name in names
+                  if not any(p.as_posix() in names for p in Path(name).parents))
 
 
 def identity(path):
@@ -305,11 +378,8 @@ class ObjectState:
         row["seconds"] = perf_counter() - start
 
     def includes(self, name):
+        require(canonical(name), "ambiguous buffer path")
         path = Path(name)
-        require(path.parts and not path.anchor and path.as_posix() == name
-                and "\\" not in name and ":" not in name
-                and all(part != ".." and part == part.rstrip(" .") for part in path.parts),
-                "ambiguous buffer path")
         return path.is_relative_to(self.obj) or path in (Path(key) for key in self.descriptors)
 
 
@@ -330,9 +400,7 @@ class RunnerModel:
 
     def __init__(self, runner):
         self.runner = runner
-        self.index = None
         self.revision = None
-        self.written = None
         self.decision = None
 
     def binding(self):
@@ -342,47 +410,104 @@ class RunnerModel:
         return (str(s.project), str(root), identity(root), str(getattr(s, "infobase", "")),
                 getattr(s, "source_set", "main"))
 
-    def project_state(self, report, history=None):
-        """Only a complete, bound interval permits reuse. Unknown topology needs a new scan."""
-        root = Path(self.runner.stand.src)
+    def store(self, metrics):
+        root = Path(self.runner.stand.work)
+        owned_directory(root)
+        path = root / "exchange-index.sqlite"
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            item = root / (path.name + suffix)
+            if os.path.lexists(item):
+                plain(item)
+        return ProjectIndex(path, metrics).transaction()
+
+    def project_state(self, report, history=None, *, materialize=True):
+        """Refresh the persisted project. Only comparison needs the complete map."""
+        root = filesystem_path(Path(self.runner.stand.src))
         key = self.binding()
-        prior = self.revision
+        binding = json.dumps(key)
         self.revision = None
-        if history is not None and history.covers(prior, key):
-            names = dict.fromkeys(name for _, name in history.events)
-        else:
-            names = None
-        if names is not None and (self.written is None or self.written in names):
-            files, directories = self.index
-            changes = {}
-            for name in names:
-                # Only edits of known ordinary files in unchanged directories are incremental.
-                if name not in files:
-                    break
-                path = Path(name)
-                try:
-                    if any(identity(filesystem_path(root / p)) != directories[p] for p in reversed(path.parents)):
-                        break
-                    data = read_file(filesystem_path(root / path))
-                except (FileNotFoundError, NotADirectoryError, ex.StepFailed):
-                    # A changed type needs a fresh traversal. The scanner still rejects links.
-                    break
-                changes[name] = hashlib.sha256(data).digest()
-            else:
-                files.update(changes)
-                self.revision = history.end
-                self.written = None
-                report["index"] = {"mode": "incremental" if changes else "reused", "updated": len(changes)}
-                return self.index
-        mode = "initial" if self.index is None else "rebuilt"
-        self.index = scan(root, report["scans"], "project before export")
-        require(self.binding() == key, "project moved while indexing")
-        self.written = None
+        metrics = report["index_io"] = {}
+        counters = report["source_io"] = dict(opened=0, hashed=0, reused=0)
+        endpoint = None
         if (history is not None and history.complete and history.end.binding == key
                 and history.end.epoch and history.end.number >= 0):
-            self.revision = history.end
-        report["index"] = {"mode": mode, "updated": len(self.index[0])}
-        return self.index
+            endpoint = history.end
+
+        with self.store(metrics) as index:
+            same = index.state.get("binding") == binding
+            last = index.state.get("revision")
+            prior = Revision(key, *last) if same and last else None
+            written = index.state.get("written")
+            paths = None
+            if endpoint and history.covers(prior, key):
+                if written is None or any(name == written for _, name in history.events):
+                    paths = affected_paths(history.events)
+                    if (len(set(map(Path, paths))) != len(paths)
+                            or not all(self.known_parents(index, root, name) for name in paths)):
+                        paths = None
+            if paths is None:
+                mode = "rebuilt" if index.state else "initial"
+                reusable = same and "pending" not in index.state
+                self.index_branch(index, root, ".", counters, report["scans"], reusable)
+            else:
+                mode = "incremental" if paths else "reused"
+                for name in paths:
+                    self.index_branch(index, root, name, counters, report.setdefault("subtrees", []), False)
+            require(self.binding() == key, "project moved while indexing")
+            revision = [endpoint.epoch, endpoint.number] if endpoint else None
+            index.state = dict(binding=binding, revision=revision)
+            tree = index.tree() if materialize else None
+        self.revision = endpoint
+        report["index"] = dict(mode=mode, updated=counters["hashed"])
+        return tree
+
+    @staticmethod
+    def known_parents(index, root, name):
+        path = Path(name)
+        for parent in reversed(path.parents):
+            prior = index.get(parent.as_posix())
+            try:
+                if not prior or prior[0] is not None or identity(root / parent) != prior[1]:
+                    return False
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+        try:
+            info = (root / path).lstat()
+        except FileNotFoundError:
+            return index.get(name) is not None
+        prior = index.get(name)
+        if prior and (prior[0] is None) != stat.S_ISDIR(info.st_mode):
+            return False
+        # The synthetic event source must supply actual on-disk spelling.
+        # On Windows the old spelling can still open the renamed file or folder.
+        return os.name != "nt" or str((root / path).resolve(strict=True)) == str(root / path)
+
+    @staticmethod
+    def index_branch(index, root, name, counters, scans, reusable):
+        target = root / name
+        before = index.branch(name)
+        rows = {}
+
+        def collect(child, relative):
+            key = (Path(name) / relative).as_posix()
+            previous = before.get(key) if reusable else None
+            digest, tag, size = fingerprint(child, previous, counters)
+            rows[key] = digest, tag
+            return digest, size
+
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            require(name != ".", "missing source root")
+        else:
+            if stat.S_ISDIR(info.st_mode):
+                reason = "project before export" if name == "." else "changed subtree"
+                _, dirs = scan(target, scans, reason, indexed=collect)
+                for relative, tag in dirs.items():
+                    rows[(Path(name) / relative).as_posix()] = None, tag
+            else:
+                collect(target, ".")
+        index.replace(before, rows)
 
     def preview(self, module, marker, report, history=None):
         self.decision = None
@@ -455,10 +580,12 @@ class RunnerModel:
                                                              digest=hashlib.sha256(d.incoming).hexdigest())), encoding="utf-8")
         self.decision = None
         result = d.project
-        prior = self.revision
         if choice == "incoming":
-            # A write must never leave a reusable pre-write project revision, even on failure.
+            # Commit invalidation before touching sources, including across process loss.
             self.revision = None
+            with self.store(report.setdefault("before_write_io", {})) as index:
+                prior = index.state.pop("revision", None)
+                index.state["pending"] = dest.name
             replace_module(target, d.original, d.incoming, parent, attempt)
             member = Path(d.module).relative_to(d.project.obj).as_posix()
             result = replace(d.project, files={**d.project.files, member: d.snapshot.files[member]})
@@ -473,8 +600,11 @@ class RunnerModel:
         (attempt / "pending.json").rename(attempt / "accepted.json")
         if choice == "incoming":
             # Keep the prior index only as a starting point for a journal covering our write.
-            self.written = d.module
-            self.revision = prior
+            with self.store(report.setdefault("after_write_io", {})) as index:
+                if index.state.get("pending") == dest.name:
+                    del index.state["pending"]
+                    index.state.update(written=d.module, revision=prior)
+                    self.revision = Revision(d.binding, *prior) if prior else None
         return "accepted"
 
 

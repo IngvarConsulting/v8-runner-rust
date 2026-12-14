@@ -221,7 +221,7 @@ class Exchange(unittest.TestCase):
             return x.Revision(self.model.binding(), epoch, number)
         return x.History(revision(start), revision(end), events, complete)
 
-    def test_confirmed_idle_revision_has_no_file_reads_or_listings_until_restart(self):
+    def test_confirmed_idle_revision_has_no_file_reads_or_listings_across_restart(self):
         h = self.history(4, 4)
         self.model.project_state(self.report, h)
         with patch.object(x, "read_file", wraps=x.read_file) as read, \
@@ -233,8 +233,9 @@ class Exchange(unittest.TestCase):
         self.assertEqual(state, x.scan(self.src, [], "independent reference"))
         restarted = x.RunnerModel(self.runner)
         self.assertEqual(restarted.project_state(self.report, h), state)
-        self.assertEqual(self.report["index"]["mode"], "initial")
-        self.assertEqual(len(self.report["scans"]), 2)
+        self.assertEqual(self.report["index"]["mode"], "reused")
+        self.assertEqual(self.report["source_io"]["opened"], 0)
+        self.assertEqual(len(self.report["scans"]), 1)
         self.runner.must.assert_not_called()
 
     def test_warm_review_reuses_only_project_and_rescans_new_snapshot(self):
@@ -315,7 +316,7 @@ class Exchange(unittest.TestCase):
             self.assertEqual(state, x.scan(self.src, [], "independent reference"))
             self.assertEqual(self.report["index"]["mode"], "rebuilt")
 
-    def test_replaced_root_new_base_and_structural_event_rebuild(self):
+    def test_replaced_root_and_new_base_rebuild_but_one_new_file_is_incremental(self):
         h = self.history(0, 0)
         self.model.project_state(self.report, h)
         saved = self.work / "old"
@@ -330,6 +331,106 @@ class Exchange(unittest.TestCase):
         (self.src / "new.xml").touch()
         state = self.model.project_state(self.report, self.history(0, 1, (1, "new.xml")))
         self.assertIn("new.xml", state[0])
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+        self.assertEqual(self.report["index"], {"mode": "incremental", "updated": 1})
+
+    def test_subtree_move_does_not_match_siblings_and_groups_descendants(self):
+        old, new = "CommonModules/A_B", "CommonModules/Moved"
+        leaf = "/Ext/Module.bsl"
+        x.ex.write_files(str(self.src), {old + leaf: b"a", old + "2" + leaf: b"b",
+                                         "CommonModules/AXB" + leaf: b"c"})
+        h = self.history(0, 0)
+        self.model.project_state(self.report, h)
+        (self.src / old).rename(self.src / new)
+        queue = x.UnicaQueue(h.end)
+        queue.move(1, old, new)
+        queue.notify(3, new + leaf)
+        queue.notify(4, new + leaf)
+        with patch.object(x, "read_file", wraps=x.read_file) as read, \
+                patch.object(x.os, "scandir", wraps=x.os.scandir) as listed:
+            state = x.RunnerModel(self.runner).project_state(self.report, queue.interval(self.history(0, 4).end))
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(listed.call_count, 2)
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+        self.assertEqual(len(self.report["scans"]), 1)
+        self.assertEqual(self.report["index_io"]["rows_written"], 6)
+
+    def test_case_only_move_never_preserves_the_old_spelling(self):
+        h = self.history(0, 0)
+        self.model.project_state(self.report, h)
+        old, new = "CommonModules/Example", "CommonModules/example"
+        (self.src / old).rename(self.src / "temp")
+        (self.src / "temp").rename(self.src / new)
+        queue = x.UnicaQueue(h.end)
+        queue.move(1, old, new)
+        state = x.RunnerModel(self.runner).project_state(self.report, queue.interval(self.history(0, 2).end))
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+        self.assertNotIn(self.name, state[0])
+        self.assertIn(new + "/Ext/Module.bsl", state[0])
+
+    def test_idle_request_does_not_materialize_or_write_entries(self):
+        h = self.history(0, 0)
+        self.model.project_state(self.report, h)
+        x.RunnerModel(self.runner).project_state(self.report, h, materialize=False)
+        io = self.report["index_io"]
+        self.assertEqual((io["materialized"], io["rows_read"], io["rows_written"]), (0, 0, 0))
+        self.assertEqual(io["update_s"], 0)
+        self.assertEqual(self.report["source_io"]["opened"], 0)
+
+    def test_overflow_and_missing_last_event_reconcile_with_restored_mtime(self):
+        initial = self.history(0, 0)
+        self.model.project_state(self.report, initial)
+        for capacity, value in ((1, b"FIRST"), (2, b"OTHER")):
+            info = self.file.stat()
+            self.file.write_bytes(value)
+            os.utime(self.file, ns=(info.st_atime_ns, info.st_mtime_ns))
+            queue = x.UnicaQueue(initial.end, capacity)
+            queue.notify(1, "Configuration.xml")
+            queue.notify(2, "Configuration.xml")
+            history = queue.interval(self.history(0, 3).end)
+            self.assertEqual(history.complete, capacity == 2)
+            state = x.RunnerModel(self.runner).project_state(self.report, history)
+            self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+            self.assertEqual(self.report["index"]["mode"], "rebuilt")
+            self.assertEqual(self.report["source_io"]["opened"], 2)
+            self.model.project_state(self.report, initial)
+
+    def test_reconcile_with_reliable_and_unavailable_change_time(self):
+        with patch.object(x, "change_time", return_value=10001):
+            first = self.model.project_state(self.report)
+            self.assertEqual(self.model.project_state(self.report), first)
+            self.assertEqual(self.report["source_io"], dict(opened=2, reused=2, hashed=0))
+        with patch.object(x, "change_time", return_value=None):
+            self.assertEqual(self.model.project_state(self.report), first)
+            self.assertEqual(self.report["source_io"], dict(opened=2, reused=0, hashed=2))
+
+    def test_index_rolls_back_when_confirmation_of_transaction_fails(self):
+        initial = self.history(0, 0)
+        before = self.model.project_state(self.report, initial)
+        self.file.write_bytes(b"modified")
+        edits = self.history(0, 1, (1, self.name))
+        with patch.object(x.ProjectIndex, "tree", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            self.model.project_state(self.report, edits)
+        restarted = x.RunnerModel(self.runner)
+        with restarted.store({}) as index:
+            self.assertEqual(index.tree(), before)
+            self.assertEqual(index.state["revision"], ["one", 0])
+        state = restarted.project_state(self.report, edits)
+        self.assertEqual(self.report["index"]["mode"], "incremental")
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+
+    def test_unsafe_event_never_leaves_the_project(self):
+        self.model.project_state(self.report, self.history(0, 0))
+        for path in ("", ".", "../outside", "a/../outside", "C:/x", "/x", "dir\\name", "a//b"):
+            with self.subTest(path=path), self.assertRaises(x.ex.StepFailed):
+                self.model.project_state(self.report, self.history(0, 1, (1, path)))
+
+    def test_own_write_requires_event_after_restarting_runner(self):
+        h = self.history(0, 0)
+        self.apply(self.review(h))
+        restarted = x.RunnerModel(self.runner)
+        state = restarted.project_state(self.report, h)
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
         self.assertEqual(self.report["index"]["mode"], "rebuilt")
 
     def test_refresh_does_not_rebase_an_already_shown_decision(self):
@@ -393,6 +494,10 @@ class Exchange(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.apply(review)
         self.assertIsNone(self.model.revision)
+        state = x.RunnerModel(self.runner).project_state(self.report, self.history(0, 0))
+        self.assertEqual(state, x.scan(self.src, [], "independent reference"))
+        self.assertEqual(self.report["index"]["mode"], "rebuilt")
+        self.assertEqual(self.report["source_io"]["reused"], 0)
         pending, = self.work.glob("attempt-*/pending.json")
         self.assertEqual(json.loads(pending.read_text())["receipt"], self.receipt)
         self.assertEqual((pending.parent / "original").read_bytes(), b"local")
