@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::change_detection::analyzer::DumpTransfers;
-use crate::change_detection::scanner::hash_file;
+use crate::change_detection::scanner::{hash_file, hash_file_with_stamp};
 use crate::support::error::AppError;
 use crate::support::local_dir::LocalDir;
 use crate::support::path::{
@@ -235,8 +235,8 @@ impl<'a> Overlay<'a> {
                 .map_err(failure)?;
             let path = destination(root, rel)?;
             if regular(&path)? {
-                let stamp = file_stamp(&path).map_err(failure)?;
-                let hash = fingerprint(&path, interrupted)?;
+                let (hash, stamp) =
+                    hash_file_with_stamp(&path, &mut || interrupted()).map_err(failure)?;
                 let keep = transfers.keep_if_matching(rel, &hash);
                 file.original = Some(Original { hash, stamp, keep });
             } else if file.staged.is_none() {
@@ -819,6 +819,26 @@ mod tests {
             analyze_context(&set, &work, &mut || false).outcome.unwrap(),
             AnalysisOutcome::NoChanges
         ));
+    }
+
+    #[test]
+    fn preparation_opens_each_original_once_before_git_and_rechecks_it_afterwards() {
+        use crate::change_detection::scanner::HASH_OPENS;
+        use crate::support::path::FILE_STAMP_READS;
+
+        let (_dir, root, stage) = fixture();
+        fs::write(stage.join("C"), "new").unwrap();
+        HASH_OPENS.set(0);
+        FILE_STAMP_READS.set(0);
+        let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
+        // Хешируем A и B в исходниках, B и C в стадии. Только после Git
+        // заново открываем оба оригинала по имени для проверки штампа.
+        assert_eq!(HASH_OPENS.get(), 4);
+        assert_eq!(FILE_STAMP_READS.get(), 2);
+        assert_eq!(
+            plan.files[Path::new("B")].original.as_ref().unwrap().stamp,
+            file_stamp(&root.join("B")).unwrap()
+        );
     }
 
     #[test]

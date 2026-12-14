@@ -13,10 +13,11 @@ use walkdir::WalkDir;
 use crate::change_detection::file_state::{mtime_nanos, MtimeError};
 use crate::change_detection::partial_load::CONFIGURATION_XML;
 use crate::domain::source_set::SourceSetContext;
-use crate::support::path::filesystem_object_identity;
+use crate::support::path::{filesystem_object_identity, open_file_stamp, FileStamp};
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static HASH_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static METADATA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORKER_START_LIMIT: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
@@ -864,21 +865,74 @@ const LENGTH_RETRIES: usize = 2;
 /// SHA-1 of `blob <length>\0` and the bytes (#575). Without git the memory holds the ids git
 /// would give the file without filters, so one memory serves a set with and without git.
 pub fn hash_file(path: &Path, interrupted: &mut dyn FnMut() -> bool) -> Result<String, ScanError> {
-    let read_error = |source| ScanError::Read {
-        path: path.to_path_buf(),
+    check_interruption(interrupted)?;
+    HashInput::open(path)?.hash(interrupted)
+}
+
+/// The stamp belongs to the first opening, even if hashing retries by name.
+/// The caller checks it again after Git before moving any original.
+pub(crate) fn hash_file_with_stamp(
+    path: &Path,
+    interrupted: &mut dyn FnMut() -> bool,
+) -> Result<(String, FileStamp), ScanError> {
+    let input = HashInput::open(path)?;
+    let stamp = open_file_stamp(&input.file).map_err(|source| ScanError::Read {
+        path: path.to_owned(),
         source,
-    };
-    for _ in 0..=LENGTH_RETRIES {
-        check_interruption(interrupted)?;
+    })?;
+    Ok((input.hash(interrupted)?, stamp))
+}
+
+/// Keep the first file and its length together. A caller can take a stamp or
+/// modification time from that same opening before consuming it for hashing.
+pub(super) struct HashInput<'a> {
+    path: &'a Path,
+    file: std::fs::File,
+    metadata: std::fs::Metadata,
+}
+
+impl<'a> HashInput<'a> {
+    pub(super) fn open(path: &'a Path) -> Result<Self, ScanError> {
+        let read_error = |source| ScanError::Read {
+            path: path.to_owned(),
+            source,
+        };
+        #[cfg(test)]
+        HASH_OPENS.set(HASH_OPENS.get() + 1);
         let file = std::fs::File::open(path).map_err(read_error)?;
-        let length = file.metadata().map_err(read_error)?.len();
-        if let Some(id) = hash_reader(file, length, path, interrupted)? {
-            return Ok(id);
-        }
+        let metadata = file.metadata().map_err(read_error)?;
+        Ok(Self {
+            path,
+            file,
+            metadata,
+        })
     }
-    Err(read_error(std::io::Error::other(
-        "the file length kept changing while it was read",
-    )))
+
+    pub(super) fn modified(&self) -> std::io::Result<std::time::SystemTime> {
+        self.metadata.modified()
+    }
+
+    /// Retries reopen by name without replacing the caller's original observation.
+    pub(super) fn hash(
+        mut self,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<String, ScanError> {
+        let path = self.path;
+        for attempt in 0..=LENGTH_RETRIES {
+            if let Some(id) = hash_reader(self.file, self.metadata.len(), path, interrupted)? {
+                return Ok(id);
+            }
+            if attempt == LENGTH_RETRIES {
+                break;
+            }
+            check_interruption(interrupted)?;
+            self = Self::open(path)?;
+        }
+        Err(ScanError::Read {
+            path: path.to_owned(),
+            source: std::io::Error::other("the file length kept changing while it was read"),
+        })
+    }
 }
 
 /// The blob id of `length` bytes read from `reader`; `None` when the reader gave another number
@@ -1277,6 +1331,33 @@ mod tests {
             super::hash_file(&module, &mut || false).expect("edited hash")
         );
     }
+
+    #[test]
+    fn retrying_a_hash_by_name_keeps_the_first_original_stamp() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("module");
+        fs::write(&path, "original").unwrap();
+        let initial = crate::support::path::file_stamp(&path).unwrap();
+        let expected = super::hash_file(&path, &mut || false).unwrap();
+        let saved = dir.path().join("editor");
+        super::HASH_OPENS.set(0);
+        let (hash, stamp) = super::hash_file_with_stamp(&path, &mut || {
+            if !saved.exists() {
+                // Change the length of the open file, then restore the old bytes under its name.
+                fs::write(&path, "a longer edit").unwrap();
+                fs::rename(&path, &saved).unwrap();
+                fs::write(&path, "original").unwrap();
+            }
+            false
+        })
+        .unwrap();
+        assert_eq!(super::HASH_OPENS.get(), 2);
+        assert_eq!(hash, expected);
+        assert_eq!(stamp, initial);
+        assert_ne!(stamp.0, crate::support::path::file_stamp(&path).unwrap().0);
+        assert_eq!(fs::read(saved).unwrap(), b"a longer edit");
+    }
+
     /// Buffer capacity bounds memory, never accepted file size.
     #[test]
     fn hashing_streams_files_larger_than_its_working_buffer() {

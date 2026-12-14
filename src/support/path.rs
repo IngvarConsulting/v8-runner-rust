@@ -80,8 +80,11 @@ pub(crate) type FileStamp = (FilesystemObjectIdentity, FileChangeTime);
 pub(crate) fn file_stamp(path: &Path) -> std::io::Result<FileStamp> {
     #[cfg(test)]
     FILE_STAMP_READS.with(|count| count.set(count.get() + 1));
-    let file = std::fs::File::open(path)?;
-    Ok((open_file_identity(&file)?, open_file_change_time(&file)?))
+    open_file_stamp(&std::fs::File::open(path)?)
+}
+
+pub(crate) fn open_file_stamp(file: &std::fs::File) -> std::io::Result<FileStamp> {
+    Ok((open_file_identity(file)?, open_file_change_time(file)?))
 }
 
 /// Native metadata-change time of an open object. Unlike the writable modification

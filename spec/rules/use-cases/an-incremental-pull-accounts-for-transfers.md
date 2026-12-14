@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.AN-INCREMENTAL-PULL-ACCOUNTS-FOR-TRANSFERS
 check:
+  - src/change_detection/analyzer.rs::a_staged_file_keeps_its_first_time_and_read_errors_leave_no_record
   - src/use_cases/dump_config/overlay.rs::matching_files_keep_their_identity_and_update_the_snapshot
   - src/change_detection/analyzer.rs::restoring_the_staged_bytes_after_git_read_an_edit_rejects_the_id
   - tests/cli_pull_memory.rs::counting_transfers_needs_no_complete_source_listing
@@ -20,6 +21,8 @@ check:
 байтов учитывается и при сохранении оригинала. Память хешей байтов получает время
 оригинала, память Git по-прежнему хранит только идентификатор Git. Полные перечни рабочего дерева до и после
 ради [записи памяти](a-pull-by-changes-records-what-it-wrote.md) не требуются.
+Время файла стадии берётся из метаданных первого открытия для хеширования.
+При успешном чтении отдельного запроса времени по имени нет.
 Сохранённый хеш соответствует перенесённому содержимому. Чужая правка с той же
 отметкой времени не становится записью платформы.
 

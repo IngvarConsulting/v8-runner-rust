@@ -1410,17 +1410,24 @@ impl DumpTransfers {
     ) -> Result<(), ScanError> {
         let key = relative.to_string_lossy().replace('\\', "/");
         if let Some(path) = staged {
-            let time = std::fs::metadata(path)
-                .and_then(|m| m.modified())
-                .map_err(|source| ScanError::Meta {
-                    path: path.to_owned(),
-                    source,
-                })?;
+            let input = scanner::HashInput::open(path);
+            let time = match &input {
+                Ok(file) => file.modified(),
+                // Как и прежде, отличаем недоступность метаданных от отказа чтения.
+                Err(_) => std::fs::metadata(path).and_then(|m| m.modified()),
+            }
+            .map_err(|source| ScanError::Meta {
+                path: path.to_owned(),
+                source,
+            })?;
             let mtime_ns = mtime_nanos(time, path).map_err(|source| ScanError::Mtime {
                 path: path.to_owned(),
                 source,
             })?;
-            let hash = scanner::hash_file(path, &mut || interrupted())?;
+            if interrupted() {
+                return Err(ScanError::Interrupted);
+            }
+            let hash = input?.hash(&mut || interrupted())?;
             self.written.insert(key, StoredFileState { mtime_ns, hash });
         } else {
             self.removed.push(key);
@@ -2209,6 +2216,55 @@ mod tests {
             analyze_context(&context, &work, &mut || false).outcome,
             Ok(AnalysisOutcome::NoChanges)
         ));
+    }
+
+    #[test]
+    fn a_staged_file_keeps_its_first_time_and_read_errors_leave_no_record() {
+        use super::{DumpTransfers, ScanError};
+        use std::path::Path;
+
+        let dir = tempdir().unwrap();
+        let relative = Path::new("module");
+        let path = dir.path().join(relative);
+        let mut transfer = DumpTransfers::default();
+        assert!(matches!(
+            transfer.record(relative, Some(&path), &|| true),
+            Err(ScanError::Meta { .. })
+        ));
+        // Метаданные каталога доступны, но прочитать его как файл нельзя.
+        assert!(matches!(
+            transfer.record(relative, Some(dir.path()), &|| false),
+            Err(ScanError::Read { .. })
+        ));
+        std::fs::write(&path, "stage").unwrap();
+        assert!(matches!(
+            transfer.record(relative, Some(&path), &|| true),
+            Err(ScanError::Interrupted)
+        ));
+        assert!(transfer.written.is_empty());
+
+        // После открытия подменяем имя. Время и байты берём с открытого файла.
+        let saved = dir.path().join("saved");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let expected = super::scanner::hash_file(&path, &mut || false).unwrap();
+        transfer
+            .record(relative, Some(&path), &|| {
+                if !saved.exists() {
+                    std::fs::rename(&path, &saved).unwrap();
+                    std::fs::write(&path, "other").unwrap();
+                    File::options()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(modified - std::time::Duration::from_secs(3600))
+                        .unwrap();
+                }
+                false
+            })
+            .unwrap();
+        let row = &transfer.written["module"];
+        assert_eq!(row.mtime_ns, super::mtime_nanos(modified, &saved).unwrap());
+        assert_eq!(row.hash, expected);
     }
 
     #[test]

@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.A-PULL-PROTECTS-THE-PATHS-IT-CHANGES
 check:
+  - src/use_cases/dump_config/overlay.rs::preparation_opens_each_original_once_before_git_and_rechecks_it_afterwards
+  - src/change_detection/scanner.rs::retrying_a_hash_by_name_keeps_the_first_original_stamp
   - src/use_cases/dump_config/overlay.rs::a_kept_file_replaced_with_equal_bytes_after_moves_is_a_conflict
   - src/use_cases/dump_config/overlay.rs::moving_another_link_preserves_a_matching_original
   - src/use_cases/dump_config/overlay.rs::a_matching_file_is_checked_again_after_its_neighbour_is_published
@@ -39,6 +41,11 @@ check:
 
 При полной замене без `--force` под защитой весь каталог. Согласие `--force`,
 прямая запись по `--object` и замена проекта EDT сохраняют свои границы. Вне Git [проверка](replacing-a-user-directory-asks-first.md) охватывает весь каталог до выгрузки.
+
+До первой сверки Git раннер получает идентичность, время изменения записи и байты
+оригинала при одном открытии. Если длина меняется при чтении, повторное открытие
+для хеширования не заменяет исходные признаки. После Git раннер снова проверяет
+их по имени до первого перемещения. Проверки корня и предков каждого пути сохраняются.
 
 При совпадении исходных байтов с файлом стадии раннер оставляет файл на месте,
 сохраняет его время и проверяет назначение, индекс Git и итоговые байты на общих
