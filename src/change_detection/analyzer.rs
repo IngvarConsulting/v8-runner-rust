@@ -50,6 +50,7 @@ pub struct PreparedStateUpdate {
 pub enum ChangeSource<'v, 'h> {
     /// Every file is read; the reason is named when the caller knows why git is not asked.
     Scan(Option<ScanReason>),
+    Indexed(ScanReason, &'v mut super::project_index::ProjectIndex),
     /// Git names the files and their blob ids.
     Git(GitSource<'v, 'h>),
 }
@@ -244,7 +245,12 @@ fn analyze_snapshot(
 ) -> Found {
     // A memory of another hasher compares with nothing: the set loads whole (#575).
     let other_kind = |kind: HashKind| !snapshot.entries.is_empty() && snapshot.hash_kind != kind;
+    let mut index = None;
     let reason = match source {
+        ChangeSource::Indexed(reason, cache) => {
+            index = Some(cache);
+            Some(reason)
+        }
         ChangeSource::Scan(reason) => reason,
         ChangeSource::Git(mut git) => {
             let runner_dirs = runner_dirs_below(context, work_path);
@@ -325,7 +331,7 @@ fn analyze_snapshot(
             detection,
         };
     }
-    let mut found = scan_snapshot(context, work_path, snapshot, interrupted);
+    let mut found = scan_snapshot(context, work_path, snapshot, index, interrupted);
     found.detection = detection;
     found
 }
@@ -624,10 +630,15 @@ fn scan_snapshot(
     context: &SourceSetContext,
     work_path: &Path,
     snapshot: &StorageSnapshot,
+    index: Option<&mut super::project_index::ProjectIndex>,
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Found {
     let excluded = runner_dirs(context, work_path);
-    let scan = match scan_sources(context, context.path(), &excluded, interrupted) {
+    let result = match index {
+        Some(cache) => cache.scan(context, &excluded, interrupted),
+        None => scan_sources(context, context.path(), &excluded, interrupted),
+    };
+    let scan = match result {
         Ok(scan) => scan,
         Err(ScanError::Interrupted) => return Found::early(Err(ChangeDetectionError::Interrupted)),
         Err(error) => {

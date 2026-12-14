@@ -296,6 +296,10 @@ pub struct AgentKeeperArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct StatusArgs {
+    /// Request source history over stdin/stdout and emit a JSONL result
+    #[arg(long)]
+    pub source_history_stdio: bool,
+
     /// Ask the platform: the configuration generation of every source-set, the extensions
     /// installed in the infobase, and the working copies that hold a file infobase
     #[arg(long, conflicts_with = "all")]
@@ -675,6 +679,10 @@ impl SourceSetArg {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct BuildArgs {
+    /// Request source history over stdin/stdout and emit a JSONL result
+    #[arg(long)]
+    pub source_history_stdio: bool,
+
     /// Clear change cache and send everything anew
     #[arg(long = "full", alias = "full-rebuild")]
     pub full_rebuild: bool,

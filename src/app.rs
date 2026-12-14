@@ -77,12 +77,21 @@ fn render_startup_refusal(
         eprintln!("{error}");
         return error.exit_code();
     }
-    let presenter = Presenter::new(output_format.to_owned(), color_mode(no_color));
+    let presenter = Presenter::new(output_format.to_owned(), color_mode(no_color))
+        .with_source_history(output_format == "json" && source_history_requested(command));
     let message = error.to_string();
     // Конверт называет команду тем же именем, что и остальные её ответы; лист назван внутри
     // сообщения, где он и нужен читателю.
     print_command_error(&presenter, command_name(command), &error, &message);
     error.exit_code()
+}
+
+fn source_history_requested(command: &Command) -> bool {
+    match command {
+        Command::Build(args) => args.source_history_stdio,
+        Command::Status(args) => args.source_history_stdio,
+        _ => false,
+    }
 }
 
 fn platform_inventory_refusal(presenter: &Presenter, message: &str) -> i32 {
@@ -129,7 +138,8 @@ pub fn run() -> i32 {
     let _timer = (cli.verbose
         && !matches!(command_name(&cli.command), "mcp serve" | "agent keeper"))
     .then(|| crate::support::timing::start(command_name(&cli.command)));
-    let output_format = cli_output_format(cli.json_message);
+    let source_history = source_history_requested(&cli.command);
+    let output_format = cli_output_format(cli.json_message || source_history);
     let startup_refusal = global_flags::refusal(&leaf, cli.dry_run, cli.infobase.as_deref()).or_else(|| {
             // Очистка рабочего каталога и превью об одном каталоге спорят одинаково у всякой
             // команды, поэтому спрашивается это один раз и до того, как каталог тронут.
@@ -141,6 +151,18 @@ pub fn run() -> i32 {
             })
         });
     if cli.events.is_some() {
+        if source_history {
+            return render_startup_refusal(
+                &leaf,
+                &cli.command,
+                cli.no_color,
+                "text",
+                UseCaseError::new(
+                    UseCaseErrorKind::Validation,
+                    "--events cannot be combined with --source-history-stdio",
+                ),
+            );
+        }
         let publication_stdio =
             matches!(&cli.command, Command::Dump(args) if args.publication_stdio.is_some());
         if let Some(error) =
@@ -208,7 +230,8 @@ pub fn run() -> i32 {
     }
 
     let color_mode = color_mode(cli.no_color);
-    let presenter = Presenter::new(output_format.to_owned(), color_mode);
+    let presenter =
+        Presenter::new(output_format.to_owned(), color_mode).with_source_history(source_history);
 
     if let Command::Tools(crate::cli::args::ToolsArgs {
         command: ToolsCommand::Download(args),

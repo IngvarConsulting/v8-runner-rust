@@ -16,11 +16,13 @@ use crate::change_detection::analyzer::{
     self, ChangeDetectionError, ChangeSource, ContextAnalysis,
 };
 use crate::change_detection::git_tree::{BlobHashError, BlobHasher, GitSource};
+use crate::change_detection::project_index::ProjectIndex;
 use crate::domain::git_worktree::{GitIndexEntry, GitWorktree, ScanReason};
+use crate::domain::source_history::Mode;
 use crate::domain::source_set::SourceSetContext;
 use crate::platform::git::{self, GitQueryError, Placement};
 use crate::support::error::AppError;
-use crate::use_cases::context::ExecutionContext;
+use crate::use_cases::context::{CommandName, ExecutionContext};
 use crate::use_cases::interruption::pending_interruption_error;
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 
@@ -83,6 +85,33 @@ pub(crate) fn analyze(
 ) -> Result<Vec<ContextAnalysis>, AppError> {
     let _timing = crate::support::timing::detail("sources.analyze");
     let mut interrupted = || pending_interruption_error(execution, PLACE).is_some();
+    let channel = execution.source_history();
+    let command = execution.command();
+    let write = !preview
+        && (command == CommandName::Build || (command == CommandName::Status && channel.is_some()));
+    let can_index = |context: &SourceSetContext| {
+        designer
+            && matches!(command, CommandName::Build | CommandName::Status)
+            && context.persists_snapshot()
+    };
+    // Freeze each client's endpoint BEFORE Git or the filesystem observes
+    // the tree. A write reported during the dialogue must be visible to Git.
+    let mut requested = Vec::new();
+    if let Some(channel) = channel {
+        for context in contexts {
+            if interrupted() {
+                return Err(interruption(execution));
+            }
+            let mut cache = ProjectIndex::open(context, work_path, can_index(context), write);
+            if let Some(interval) = channel.request(&cache.query, &mut interrupted)? {
+                cache
+                    .accept(interval)
+                    .map_err(|message| AppError::Validation(message.into()))?;
+            }
+            requested.push(cache);
+        }
+    }
+    let mut requested = requested.into_iter();
     // Память наборов читается, пока отвечает git (#645): ни то ни другое друг друга не ждёт.
     let mut memories: Vec<Option<analyzer::Memory>> = Vec::new();
     let lookup = if designer {
@@ -125,13 +154,42 @@ pub(crate) fn analyze(
         .map(|(index, context)| {
             let memory = memories.get_mut(index).and_then(Option::take);
             lookup.with_source(index, |source| {
-                analyzer::analyze_remembered(
+                let eligible = can_index(context) && matches!(source, ChangeSource::Scan(Some(_)));
+                let mut cache = requested.next().or_else(|| {
+                    eligible.then(|| ProjectIndex::open(context, work_path, true, write))
+                });
+                let source = match (source, cache.as_mut()) {
+                    (ChangeSource::Scan(Some(reason)), Some(cache))
+                        if eligible && (channel.is_some() || cache.available()) =>
+                    {
+                        ChangeSource::Indexed(reason, cache)
+                    }
+                    (other, _) => other,
+                };
+                let found = analyzer::analyze_remembered(
                     context,
                     work_path,
                     || memory.unwrap_or_else(|| analyzer::read_memory(context, work_path)),
                     source,
                     &mut interrupted,
-                )
+                );
+                if let (Some(channel), Some(mut cache)) = (channel, cache) {
+                    if let Some(detection) = found.detection {
+                        if detection.reason.is_none() {
+                            cache.report.mode = Mode::Git;
+                        } else if matches!(cache.report.mode, Mode::Unavailable)
+                            && matches!(
+                                found.outcome,
+                                Ok(analyzer::AnalysisOutcome::NoChanges
+                                    | analyzer::AnalysisOutcome::Changes { .. })
+                            )
+                        {
+                            cache.report.mode = Mode::Scan;
+                        }
+                    }
+                    channel.record(cache.report);
+                }
+                found
             })
         })
         .collect();
@@ -222,7 +280,7 @@ pub(crate) fn full_pull_memory(
     let by_git = match &lookup {
         Some(lookup) => lookup.with_source(0, |source| match source {
             ChangeSource::Git(git) => analyzer::full_snapshot_by_git(set, &prepared, git),
-            ChangeSource::Scan(_) => Ok(None),
+            ChangeSource::Scan(_) | ChangeSource::Indexed(..) => Ok(None),
         })?,
         None => None,
     };

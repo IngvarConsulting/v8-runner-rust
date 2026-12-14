@@ -1,7 +1,11 @@
 ---
 id: INV.USE-CASES.SOURCE-ANALYSIS-USES-CONFIRMED-HISTORY
-check: []
-gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/571
+check:
+  - tests/cli_source_history.rs::confirmed_history_reuses_unchanged_files_and_preserves_unpushed_edits
+  - tests/cli_source_history.rs::push_confirms_the_infobase_only_after_a_successful_import
+  - tests/cli_source_history.rs::history_does_not_replace_git_or_hide_its_refusals
+  - tests/cli_source_history.rs::moving_and_removing_a_directory_replaces_its_whole_subtree
+  - src/change_detection/project_index.rs::new_epoch_and_missing_numbers_force_a_walk
 ---
 
 # Анализ исходников использует подтверждённую историю рабочей области
@@ -17,7 +21,12 @@ gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/571
 поколение базы. Чтение истории не подтверждает обмен. Нельзя сдвинуть позицию за пределы
 успешно обработанных изменений или потерять неотправленную правку.
 
-Сейчас анализ доступен без модели. Поддержка поставщика описана в
+В [канале истории](../wire/source-history.md) раннер принимает позицию от доверенного
+поставщика до проверки дерева. Повтор доступен файловому анализу DESIGNER.
+Готовый Git сохраняет проверку игнорирования и свой способ определения изменений.
+Пустой подтверждённый интервал сохраняет неотправленные изменения. Превью
+оставляет прежнюю позицию. Позиция и файлы индекса записываются одной транзакцией.
+Поддержка поставщика описана в
 [Unica #3671](https://github.com/IngvarConsulting/unica/issues/3671).
 
 [Приёмка и границы](../../../specs/003-sync-cost/spec.md).

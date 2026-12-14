@@ -290,6 +290,92 @@ pub(super) struct Listing {
     pub(super) has_untracked_links: bool,
 }
 
+/// Refresh only named entries. If an ancestor, spelling or link cannot be
+/// resolved exactly, let the normal walk determine the authoritative names.
+pub(super) fn list_changes(
+    root: &Path,
+    excluded: &[PathBuf],
+    interrupted: &mut dyn FnMut() -> bool,
+    scope: ScanScope,
+    changes: &std::collections::BTreeSet<String>,
+) -> Result<Option<Listing>, ScanError> {
+    let started =
+        mtime_nanos(std::time::SystemTime::now(), root).map_err(|source| ScanError::Mtime {
+            path: root.into(),
+            source,
+        })?;
+    if changes.is_empty() {
+        return Ok(Some(Listing {
+            scan_started_at: started,
+            files: Vec::new(),
+            has_untracked_links: false,
+        }));
+    }
+    let walk = TreeWalk::new(root, excluded, scope);
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    'entry: for rel in changes {
+        check_interruption(interrupted)?;
+        let mut path = root.to_owned();
+        let mut parts = rel.split('/').peekable();
+        while let Some(name) = parts.next() {
+            let aliases = if path == root {
+                walk.service_aliases
+            } else {
+                RootServiceAliases::default()
+            };
+            path.push(name);
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'entry,
+                Err(_) => return Ok(None),
+            };
+            if !crate::support::fs::is_plain_filesystem_entry(&meta) {
+                return Ok(None);
+            }
+            if meta.is_dir()
+                && (excluded.contains(&path) || is_ignored_dir_name(name, scope, aliases))
+            {
+                continue 'entry;
+            }
+            if parts.peek().is_some() {
+                if !meta.is_dir() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                let Ok(full) = path.canonicalize() else {
+                    return Ok(None);
+                };
+                let Ok(base) = root.canonicalize() else {
+                    return Ok(None);
+                };
+                if full.strip_prefix(base).ok() != Some(Path::new(rel)) {
+                    return Ok(None);
+                }
+            }
+            if meta.is_dir() {
+                dirs.push(path);
+            } else if meta.is_file() && selects_file_name(&path, OsStr::new(name), root, scope) {
+                files.push(Candidate::from_metadata(root, path, meta)?);
+            }
+            break;
+        }
+    }
+    if !dirs.is_empty() {
+        let below = walk.read_below(dirs, walk_workers(), interrupted)?;
+        files.extend(below.files);
+    }
+    files.sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(Some(Listing {
+        scan_started_at: started,
+        files,
+        has_untracked_links: false,
+    }))
+}
+
 /// Walk the tree and select its source files without reading them.
 pub(super) fn list_in_scope(
     root: &Path,
@@ -486,19 +572,7 @@ impl<'w> TreeWalk<'w> {
                 path: path.clone(),
                 source,
             })?;
-            let mtime_ns = mtime_nanos(
-                meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-                &path,
-            )
-            .map_err(|source| ScanError::Mtime {
-                path: path.clone(),
-                source,
-            })?;
-            let file = Candidate {
-                rel_path: rel_path(self.root, &path)?,
-                path,
-                mtime_ns,
-            };
+            let file = Candidate::from_metadata(self.root, path, meta)?;
             if visit(file).is_break() {
                 return Ok(ControlFlow::Break(()));
             }
@@ -701,6 +775,28 @@ pub(super) struct Candidate {
     pub(super) mtime_ns: u64,
 }
 
+impl Candidate {
+    fn from_metadata(
+        root: &Path,
+        path: PathBuf,
+        meta: std::fs::Metadata,
+    ) -> Result<Self, ScanError> {
+        let mtime_ns = mtime_nanos(
+            meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+            &path,
+        )
+        .map_err(|source| ScanError::Mtime {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(Self {
+            rel_path: rel_path(root, &path)?,
+            path,
+            mtime_ns,
+        })
+    }
+}
+
 /// Below this many files the threads cost more than they save; the set is read in order.
 const PARALLEL_HASH_FROM: usize = 64;
 /// Reading past this many threads gave nothing on the measured disks (#556).
@@ -710,7 +806,7 @@ const INTERRUPTION_POLL: Duration = Duration::from_millis(5);
 /// No candidate has failed yet.
 const NO_FAILURE: usize = usize::MAX;
 
-fn hash_workers() -> usize {
+pub(super) fn hash_workers() -> usize {
     std::thread::available_parallelism()
         .map_or(1, NonZeroUsize::get)
         .min(MAX_HASH_WORKERS)
@@ -760,7 +856,7 @@ impl Drop for StopOnPanic<'_> {
 /// each block. A read failure stops the workers on later candidates only, so the earliest
 /// failing candidate is reported, as a sequential read reports it. No digest is returned
 /// after a cancellation or a failure.
-fn hash_candidates<H, T>(
+pub(super) fn hash_candidates<H, T>(
     candidates: &[Candidate],
     workers: usize,
     interrupted: &mut dyn FnMut() -> bool,
@@ -912,6 +1008,21 @@ impl<'a> HashInput<'a> {
         self.metadata.modified()
     }
 
+    /// Attributes of the same handle as the digest. A failed observation never
+    /// permits reuse, even if another attempt succeeds.
+    pub(super) fn attributes(&self) -> Option<(FileStamp, u64, u64)> {
+        let metadata = self.file.metadata().ok()?;
+        let modified = mtime_nanos(metadata.modified().ok()?, self.path).ok()?;
+        Some((open_file_stamp(&self.file).ok()?, metadata.len(), modified))
+    }
+
+    pub(super) fn hash_once(
+        &self,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<String>, ScanError> {
+        hash_reader(&self.file, self.metadata.len(), self.path, interrupted)
+    }
+
     /// Retries reopen by name without replacing the caller's original observation.
     pub(super) fn hash(
         mut self,
@@ -978,7 +1089,7 @@ fn check_interruption(interrupted: &mut dyn FnMut() -> bool) -> Result<(), ScanE
     }
 }
 
-fn rel_path(root: &Path, path: &Path) -> Result<String, ScanError> {
+pub(super) fn rel_path(root: &Path, path: &Path) -> Result<String, ScanError> {
     let rel = path
         .strip_prefix(root)
         .map_err(|_| ScanError::RelativePath {

@@ -1,7 +1,8 @@
 ---
 id: INV.USE-CASES.A-FILE-HASH-CAN-BE-REUSED-WITH-TRUSTED-METADATA
-check: []
-gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/571
+check:
+  - tests/cli_source_history.rs::missing_event_forces_independent_detection
+  - src/change_detection/project_index.rs::cancel_or_busy_index_never_advances_a_checkpoint
 ---
 
 # Повторное чтение неизменённого файла можно пропустить
@@ -15,6 +16,9 @@ gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/571
 Проверка новых и удалённых путей сохраняется. Восстановленный файл с прежним размером
 и временем, но другими байтами должен быть замечен
 ([#447](https://github.com/IngvarConsulting/v8-runner-rust/issues/447)).
-Пока самостоятельный обход хеширует все выбранные файлы.
+Для файлового анализа DESIGNER при status и push повтор допускается из
+отдельного индекса проекта. Отметка должна быть однозначной уже в момент
+исходного чтения. Слишком свежая запись, неизвестный идентификатор или
+изменение признаков за время чтения исключают повтор по метаданным.
 
 [Приёмка и границы](../../../specs/003-sync-cost/spec.md).

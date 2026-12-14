@@ -78,6 +78,7 @@
 <h1>push</h1>
 <p class="lede">Отправьте исходники выбранного набора в базу.</p>
 <p class="hint">Ход загрузки и применения можно читать в <a href="glossary.html#command-progress">потоке прогресса</a>.</p>
+<p>Ключ <code>--source-history-stdio</code> подключает <a href="cli-status.html#source-history">историю исходников редактора</a>. Обычная отправка может обновить индекс проекта. Превью <code>push --dry-run</code> возвращает проверенную позицию, сохраняя прежнюю позицию на диске. Проверка поколения базы остаётся в силе при отправке.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-push">push main <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>

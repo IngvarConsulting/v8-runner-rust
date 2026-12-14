@@ -16,6 +16,22 @@ pub enum FilesystemObjectIdentity {
     },
 }
 
+impl FilesystemObjectIdentity {
+    pub(crate) fn reliable(&self) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::Windows {
+                file_index,
+                volume_serial,
+            } => *file_index != 0 && *volume_serial != 0,
+            #[cfg(unix)]
+            Self::Unix { inode, .. } => *inode != 0,
+            #[cfg(not(any(unix, windows)))]
+            Self::Portable { .. } => false,
+        }
+    }
+}
+
 pub fn filesystem_object_identity(path: &Path) -> std::io::Result<FilesystemObjectIdentity> {
     #[cfg(unix)]
     {
@@ -89,8 +105,19 @@ pub(crate) fn open_file_stamp(file: &std::fs::File) -> std::io::Result<FileStamp
 
 /// Native metadata-change time of an open object. Unlike the writable modification
 /// time, this also detects a rewrite whose original bytes and mtime were restored.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileChangeTime(i128);
+
+impl FileChangeTime {
+    /// Exclude coarse and recent observations where another write can have the same time.
+    pub(crate) fn precedes_scan(&self, started: u64) -> bool {
+        #[cfg(windows)]
+        let ns = (self.0 - 116_444_736_000_000_000) * 100;
+        #[cfg(not(windows))]
+        let ns = self.0;
+        ns > 0 && ns % 1_000_000_000 != 0 && ns < i128::from(started.saturating_sub(2_000_000_000))
+    }
+}
 
 pub fn open_file_change_time(file: &std::fs::File) -> std::io::Result<FileChangeTime> {
     #[cfg(unix)]
@@ -176,6 +203,17 @@ fn windows_filesystem_object_identity(path: &Path) -> std::io::Result<Filesystem
 fn windows_handle_identity(
     handle: windows_sys::Win32::Foundation::HANDLE,
 ) -> std::io::Result<FilesystemObjectIdentity> {
+    let information = windows_file_info(handle)?;
+    Ok(FilesystemObjectIdentity::Windows {
+        volume_serial: information.dwVolumeSerialNumber,
+        file_index: ((information.nFileIndexHigh as u64) << 32) | information.nFileIndexLow as u64,
+    })
+}
+
+#[cfg(windows)]
+fn windows_file_info(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+) -> std::io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
@@ -187,10 +225,25 @@ fn windows_handle_identity(
     if success == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(FilesystemObjectIdentity::Windows {
-        volume_serial: information.dwVolumeSerialNumber,
-        file_index: ((information.nFileIndexHigh as u64) << 32) | information.nFileIndexLow as u64,
-    })
+    Ok(information)
+}
+
+pub(crate) fn single_link(file: &std::fs::File) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        Ok(windows_file_info(file.as_raw_handle())?.nNumberOfLinks == 1)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(file.metadata()?.nlink() == 1)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = file;
+        Ok(false)
+    }
 }
 
 /// Том, на котором лежит путь: устройство на Unix, серийный номер тома на Windows.

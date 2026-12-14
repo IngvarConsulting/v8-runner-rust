@@ -429,6 +429,7 @@ fn execute_status(
         (false, false) => StatusScope::Selected,
     };
     let context = cli_context(config, CommandName::Status, cancellation);
+    let context = super::source_history::attach(context, presenter);
     with_cli_workspace_lock(
         config,
         presenter,
@@ -1528,6 +1529,7 @@ fn execute_build(
     let context = cli_context(config, CommandName::Build, cancellation)
         .with_command_line(command_line.clone())
         .with_sessions(sessions);
+    let context = super::source_history::attach(context, presenter);
     with_cli_workspace_lock(
         config,
         presenter,
@@ -1558,6 +1560,8 @@ fn execute_build(
                             result,
                             &error,
                         ));
+                    } else if args.source_history_stdio {
+                        print_command_use_case_error(presenter, CommandName::Build, &error);
                     }
                 } else {
                     if let Some(result) = failure.payload.as_ref() {
@@ -7341,6 +7345,7 @@ mod tests {
         assert!(
             map_build_request(
                 &BuildArgs {
+                    source_history_stdio: false,
                     full_rebuild: true,
                     source_set: SourceSetArg::default(),
                     force: false,
@@ -7823,6 +7828,7 @@ mod tests {
         );
         assert_eq!(
             command_name(&Command::Build(BuildArgs {
+                source_history_stdio: false,
                 full_rebuild: false,
                 source_set: SourceSetArg::default(),
                 force: false,
@@ -7906,6 +7912,7 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Build(BuildArgs {
+                source_history_stdio: false,
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),
                 force: false,
@@ -8118,6 +8125,7 @@ mod tests {
         let _ = execute_command(
             &config,
             &Command::Build(BuildArgs {
+                source_history_stdio: false,
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),
                 force: false,
