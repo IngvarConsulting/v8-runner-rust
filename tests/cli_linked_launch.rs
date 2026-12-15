@@ -81,9 +81,10 @@ impl Project {
         project
     }
 
-    fn run(&self, base: &str, args: &[&str]) -> Value {
+    fn command(&self, base: &str, args: &[&str]) -> Command {
         let root = self.0.path();
-        let output = support::v8_runner_command()
+        let mut command = support::v8_runner_command();
+        command
             .current_dir(root)
             .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap())
             .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", "1".repeat(40))
@@ -96,9 +97,12 @@ impl Project {
                 base,
                 "--json-message",
             ])
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args);
+        command
+    }
+
+    fn run(&self, base: &str, args: &[&str]) -> Value {
+        let output = self.command(base, args).output().unwrap();
         let result: Value = serde_json::from_slice(&output.stdout).expect("command envelope");
         assert_eq!(output.status.success(), result["ok"], "{result}");
         result
@@ -150,6 +154,33 @@ fn preview_and_later_source_edits_preserve_one_launch_of_the_applied_version() {
     let calls = project.calls();
     assert_eq!(calls.matches("ENTERPRISE").count(), 1);
     assert!(!calls.contains(&receipt));
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_an_active_save_stops_the_launch_before_client_dispatch() {
+    use std::process::Stdio;
+    let project = Project::new();
+    let receipt = project.prepare();
+    let saving = project.0.path().join("saving");
+    let mut runner = support::RunnerGuard(
+        project
+            .command("dev", &["launch", "thin", "--after-push", &receipt])
+            .env("V8_RUNNER_FAKE_HOLD_SAVE", &saving)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let timeout = Duration::from_secs(30);
+    assert!(support::wait_for_file(&saving, timeout));
+    assert!(support::terminate_and_wait(&mut runner.0, timeout));
+    assert_eq!(runner.0.wait().unwrap().code(), Some(4));
+    let answer: Value = serde_json::from_reader(runner.0.stdout.take().unwrap()).unwrap();
+    assert_eq!(answer["error"]["kind"], "interruption", "{answer}");
+    assert_eq!(answer["error"]["code"], "cancelled", "{answer}");
+    assert!(answer["data"].get("pid").is_none());
+    project.refused("dev", &receipt);
+    assert!(!project.calls().contains("ENTERPRISE"));
 }
 
 #[test]

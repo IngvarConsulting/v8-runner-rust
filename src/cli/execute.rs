@@ -1581,11 +1581,16 @@ fn execute_build(
                 })
                 .transpose()
                 .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Build, error))?;
-            let (outcome, ticket) = match target {
-                Some(target) => {
-                    build_project::execute_for_launch(&context, config, &request, target)
-                }
-                None => (build_project::execute(&context, config, &request), None),
+            let mut ticket = None;
+            let outcome = match target {
+                Some(target) => build_project::execute_for_launch(
+                    &context,
+                    config,
+                    &request,
+                    target,
+                    &mut ticket,
+                ),
+                None => build_project::execute(&context, config, &request),
             };
             match outcome {
                 Ok(result) => {
@@ -4639,12 +4644,6 @@ fn execute_launch(
     } else {
         BaseAccess::Writes
     };
-    let dispatch = || {
-        if let Some(id) = &args.after_push {
-            return launch_app::execute_linked(&context, config, &request, id);
-        }
-        launch_app::execute(&context, config, &request)
-    };
     let started = Instant::now();
     with_cli_workspace_lock(
         config,
@@ -4653,50 +4652,56 @@ fn execute_launch(
         access,
         clean_before_execution,
         dry_run,
-        || match dispatch() {
-            Ok(result) => {
-                if presenter.is_json() {
-                    presenter.print_envelope(&Envelope::ok(
-                        CommandName::Launch.as_str(),
-                        started.elapsed().as_millis() as u64,
-                        result,
-                    ));
-                } else {
-                    render_launch_text(&result, presenter, Requested::from_dry_run(dry_run));
-                }
-                Ok(())
-            }
-            Err(failure) => {
-                let error = failure.error;
-                if presenter.is_json() {
-                    match failure.payload {
-                        Some(result) => presenter.print_envelope(&failure_envelope(
+        || {
+            let outcome = match &args.after_push {
+                Some(id) => launch_app::execute_linked(&context, config, &request, id),
+                None => launch_app::execute(&context, config, &request),
+            };
+            match outcome {
+                Ok(result) => {
+                    if presenter.is_json() {
+                        presenter.print_envelope(&Envelope::ok(
                             CommandName::Launch.as_str(),
                             started.elapsed().as_millis() as u64,
                             result,
-                            &error,
-                        )),
-                        None => presenter.print_envelope(&failure_envelope(
-                            CommandName::Launch.as_str(),
-                            started.elapsed().as_millis() as u64,
-                            crate::cli::output::RefusalData {
-                                message: error.message().to_owned(),
-                            },
-                            &error,
-                        )),
+                        ));
+                    } else {
+                        render_launch_text(&result, presenter, Requested::from_dry_run(dry_run));
                     }
-                } else {
-                    if let Some(result) = failure.payload.as_ref() {
-                        render_launch_text_with_status(
-                            result,
-                            presenter,
-                            TimelineStatus::Failed,
-                            "Launch",
-                        );
-                    }
-                    presenter.print_error(&error.to_string());
+                    Ok(())
                 }
-                Err(error)
+                Err(failure) => {
+                    let error = failure.error;
+                    if presenter.is_json() {
+                        match failure.payload {
+                            Some(result) => presenter.print_envelope(&failure_envelope(
+                                CommandName::Launch.as_str(),
+                                started.elapsed().as_millis() as u64,
+                                result,
+                                &error,
+                            )),
+                            None => presenter.print_envelope(&failure_envelope(
+                                CommandName::Launch.as_str(),
+                                started.elapsed().as_millis() as u64,
+                                crate::cli::output::RefusalData {
+                                    message: error.message().to_owned(),
+                                },
+                                &error,
+                            )),
+                        }
+                    } else {
+                        if let Some(result) = failure.payload.as_ref() {
+                            render_launch_text_with_status(
+                                result,
+                                presenter,
+                                TimelineStatus::Failed,
+                                "Launch",
+                            );
+                        }
+                        presenter.print_error(&error.to_string());
+                    }
+                    Err(error)
+                }
             }
         },
     )

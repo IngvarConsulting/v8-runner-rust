@@ -5,6 +5,7 @@ use super::{
     build_project::confirm_current_sources,
     context::ExecutionContext,
     exchange_guard, infobase_owner,
+    interruption::pending_interruption_error,
     result::{UseCaseError, UseCaseErrorKind},
     source_inventory::SourceSetInventory,
 };
@@ -164,7 +165,12 @@ impl Target {
         ctx: &ExecutionContext,
         config: &AppConfig,
     ) -> Result<Option<Box<super::agent_session::AppliedSession>>, AppError> {
-        if ctx.interruption().is_some() || !self.record.applied {
+        if let Some(error) =
+            pending_interruption_error(ctx, "before confirming the applied configuration")
+        {
+            return Err(error);
+        }
+        if !self.record.applied {
             return Err(refuse());
         }
         if self.record.tool == Provider::Agent {
@@ -172,9 +178,13 @@ impl Target {
                 .map(Some)
                 .ok_or_else(refuse);
         }
-        if !confirm_current_sources(ctx, config, &self.set, &self.record)?
-            || ctx.interruption().is_some()
+        let confirmed = confirm_current_sources(ctx, config, &self.set, &self.record)?;
+        if let Some(error) =
+            pending_interruption_error(ctx, "after confirming the applied configuration")
         {
+            return Err(error);
+        }
+        if !confirmed {
             return Err(refuse());
         }
         Ok(None)
@@ -198,9 +208,12 @@ impl Target {
             return Err(refuse());
         }
         let updated = Self::check(config, Some(self.set.name()))?;
+        if let Some(error) = pending_interruption_error(ctx, "before preparing the launch receipt")
+        {
+            return Err(error);
+        }
         if updated.identity != self.identity
             || !confirms_step(&self.record, &updated.record, step.applied)
-            || ctx.interruption().is_some()
         {
             return Err(refuse());
         }
@@ -272,7 +285,9 @@ pub(crate) fn consume(
     {
         return Err(refuse());
     }
-    let session = target.confirm(&ctx.before_launch(), config)?;
+    let session = target
+        .confirm(&ctx.before_launch(), config)
+        .map_err(super::interruption::launch_check_error)?;
     if ticket.application.as_ref() != session.as_ref().map(|s| &s.id) {
         return Err(refuse());
     }

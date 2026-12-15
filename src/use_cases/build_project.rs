@@ -83,7 +83,8 @@ pub(crate) fn execute_for_launch(
     config: &AppConfig,
     args: &BuildArgs,
     target: super::linked_launch::Target,
-) -> (UseCaseResult<BuildResult>, Option<String>) {
+    ticket: &mut Option<String>,
+) -> UseCaseResult<BuildResult> {
     let mut reserved = None;
     let outcome = execute_build(
         context,
@@ -94,21 +95,17 @@ pub(crate) fn execute_for_launch(
     );
     // The closure owns the reservation even when the build fails. Its drop
     // ends the session before the endpoint is stamped into the receipt.
-    let mut ticket = None;
     let outcome =
         outcome.and_then(
             |result| match target.issue(context, config, &result, reserved) {
                 Ok(id) => {
-                    ticket = Some(id);
+                    *ticket = Some(id);
                     Ok(result)
                 }
                 Err(error) => Err(BuildExecutionFailure::with_payload(error, result)),
             },
         );
-    (
-        stamp_dispatch(stamp_session(outcome, context), context.work()),
-        ticket,
-    )
+    stamp_dispatch(stamp_session(outcome, context), context.work())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

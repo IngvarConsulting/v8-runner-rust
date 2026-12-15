@@ -601,6 +601,10 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
             return false;
         }
     } else if let Some(save) = ibcmd_config_args(args, "save") {
+        if let Some(marker) = std::env::var_os("V8_RUNNER_FAKE_HOLD_SAVE") {
+            fs::write(marker, b"").unwrap();
+            std::thread::sleep(Duration::from_secs(45));
+        }
         let source = if save.iter().any(|arg| arg == "--db") {
             applied
         } else {

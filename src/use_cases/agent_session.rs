@@ -37,7 +37,7 @@ use crate::support::error::{AppError, EnvironmentLayer};
 use crate::support::fs::copy_dir_recursively;
 use crate::support::temp::platform_logs_dir;
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
-use crate::use_cases::interruption::{CommandFailure, Deferrals};
+use crate::use_cases::interruption::{pending_interruption_error, CommandFailure, Deferrals};
 
 /// Открытая точка входа и учётные данные, которые ход её команд не показывает.
 pub(crate) struct AgentHandle {
@@ -2306,6 +2306,11 @@ impl AppliedSession {
             return Ok(false);
         };
         let status = live.client.status().map_err(AppError::from)?;
+        if let Some(error) =
+            pending_interruption_error(&self.context, "after checking the agent session")
+        {
+            return Err(error);
+        }
         let Some((token, id)) = status.application else {
             return Ok(false);
         };
@@ -2313,7 +2318,6 @@ impl AppliedSession {
             || !status.attached
             || status.closing
             || status.busy.is_some()
-            || self.context.interruption().is_some()
             || token != expected
             || id.is_empty()
         {
