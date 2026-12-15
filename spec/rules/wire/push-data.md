@@ -1,8 +1,14 @@
 ---
 id: CTR.WIRE.PUSH-DATA
-version: 7
+version: 8
 artifact: docs/schemas/command-data/push.schema.json
 check:
+  - tests/cli_linked_launch.rs::simultaneous_attempts_with_one_receipt_start_one_client
+  - tests/cli_linked_launch.rs::moving_a_receipt_to_another_attempt_cannot_authorize_launch
+  - src/use_cases/linked_launch.rs::a_stale_build_record_cannot_confirm_another_application
+  - tests/cli_linked_launch.rs::preview_and_later_source_edits_preserve_one_launch_of_the_applied_version
+  - tests/cli_linked_launch.rs::another_base_or_a_changed_generation_invalidates_the_receipt
+  - tests/cli_linked_launch.rs::incompatible_preparation_is_refused_before_import
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/mcp_stdio.rs::mcp_stdio_tools_answer_in_the_forms_of_their_commands
@@ -65,3 +71,19 @@ check:
   ]
 }
 ```
+
+## Связанный запуск
+
+Только успешный `push --prepare-launch` возвращает непустую строку
+`data.launch_receipt`. Без запроса, в MCP, при отказе и в превью поле отсутствует.
+Подготовка требует JSON и исключает полную, принудительную и отложенную загрузку.
+До записи проверить единственного владельца, прежнюю память, исполнителя,
+поколение и область одной основной конфигурации без установки Client MCP.
+
+Если после применения сохранилась прежняя запись поколения, отказать в выдаче ссылки.
+Ссылка относится к одной рабочей копии, именованной файловой ИБ и применённой
+версии. Срок действия пять минут. Только прямой `launch thin --after-push <id>`
+с этой целью может использовать ссылку. Превью её не расходует. При исполнении
+раннер исключает повтор и до запуска подтверждает применение. Редактирование
+исходников после загрузки не меняет уже применённую версию. При отказе нельзя
+автоматически повторять запись или переходить к безусловному запуску.

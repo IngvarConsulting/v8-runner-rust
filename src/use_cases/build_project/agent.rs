@@ -151,6 +151,14 @@ impl AgentLoader {
         Ok((handle, wait.clone()))
     }
 
+    pub(super) fn reserve_application(
+        &mut self,
+        context: &ExecutionContext,
+    ) -> Option<Box<AppliedSession>> {
+        let (handle, _) = self.session.take()?;
+        Some(AppliedSession::reserve(context, handle))
+    }
+
     pub(super) fn opening_refusal(
         &self,
         context: &ExecutionContext,

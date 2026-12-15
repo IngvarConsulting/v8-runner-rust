@@ -24,6 +24,16 @@ const REPOSITORY_RAW_SCHEMA_BASE: &str =
 pub(crate) const REPOSITORY_RAW_SCHEMA_ROOT: &str =
     "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas";
 
+/// The CLI push response can carry a one-time handoff. MCP returns BuildResult directly.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct PushData {
+    #[serde(flatten)]
+    pub result: crate::domain::build::BuildResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String", length(min = 1))]
+    pub launch_receipt: Option<String>,
+}
+
 /// Каталог, в котором лежат порождённые формы.
 pub const COMMAND_DATA_SCHEMA_DIR: &str = "docs/schemas/command-data";
 
@@ -82,7 +92,7 @@ command_data_forms! {
     "infobase create", "infobase-create" => crate::domain::init::InitResult;
     "extensions", "extensions" => crate::domain::extensions::ExtensionsResult;
     "extensions", "extensions-inventory" => crate::domain::extensions::ExtensionInventoryResult;
-    "push", "push" => crate::domain::build::BuildResult;
+    "push", "push" => PushData;
     "sessions list", "sessions-list" => crate::domain::sessions::SessionsListResult;
     "sessions terminate", "sessions-terminate" => crate::domain::sessions::SessionsTerminateResult;
     "sessions deny", "sessions-deny" => crate::domain::sessions::SessionsLockResult;

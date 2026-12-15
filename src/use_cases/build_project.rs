@@ -38,6 +38,7 @@ use tracing::debug;
 
 mod agent;
 mod coordinator;
+pub(crate) use coordinator::confirm_current_sources;
 mod helpers;
 
 pub(crate) use self::helpers::ensure_platform_success;
@@ -66,10 +67,47 @@ pub fn execute(
 ) -> UseCaseResult<BuildResult> {
     stamp_dispatch(
         stamp_session(
-            execute_build(context, config, args, BuildPurpose::Push),
+            execute_build(context, config, args, BuildPurpose::Push, None),
             context,
         ),
         context.work(),
+    )
+}
+
+use super::agent_session::AppliedSession;
+
+/// Only the linked CLI push has a place to retain the session. It cannot
+/// escape into a context clone or outlive the locks owned by the caller.
+pub(crate) fn execute_for_launch(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    args: &BuildArgs,
+    target: super::linked_launch::Target,
+) -> (UseCaseResult<BuildResult>, Option<String>) {
+    let mut reserved = None;
+    let outcome = execute_build(
+        context,
+        config,
+        args,
+        BuildPurpose::Push,
+        Some(&mut reserved),
+    );
+    // The closure owns the reservation even when the build fails. Its drop
+    // ends the session before the endpoint is stamped into the receipt.
+    let mut ticket = None;
+    let outcome =
+        outcome.and_then(
+            |result| match target.issue(context, config, &result, reserved) {
+                Ok(id) => {
+                    ticket = Some(id);
+                    Ok(result)
+                }
+                Err(error) => Err(BuildExecutionFailure::with_payload(error, result)),
+            },
+        );
+    (
+        stamp_dispatch(stamp_session(outcome, context), context.work()),
+        ticket,
     )
 }
 
@@ -116,7 +154,7 @@ fn run_test_preparation(
     let ordered = inventory
         .test_preparation_source_sets(selected)
         .map_err(refused_before_work)?;
-    let mut result = execute_build(context, config, args, BuildPurpose::TestPreparation)?;
+    let mut result = execute_build(context, config, args, BuildPurpose::TestPreparation, None)?;
     if !args.dry_run {
         for set in ordered {
             let confirmed = result
@@ -149,6 +187,7 @@ fn execute_build(
     config: &AppConfig,
     args: &BuildArgs,
     purpose: BuildPurpose,
+    reserved: Option<&mut Option<Box<AppliedSession>>>,
 ) -> UseCaseResult<BuildResult> {
     debug!(
         command = context.command().as_str(),
@@ -156,7 +195,7 @@ fn execute_build(
         "executing build use case"
     );
     crate::use_cases::apply::sessions::stamp_sessions(
-        run_build_branch(context, config, args, purpose),
+        run_build_branch(context, config, args, purpose, reserved),
         context,
     )
 }
@@ -191,6 +230,7 @@ fn run_build_branch(
     config: &AppConfig,
     args: &BuildArgs,
     purpose: BuildPurpose,
+    reserved: Option<&mut Option<Box<AppliedSession>>>,
 ) -> UseCaseResult<BuildResult> {
     // Provider selection can release a managed agent. Refuse an invalid graph
     // before even picking a provider for this infobase.
@@ -263,6 +303,9 @@ fn run_build_branch(
         Ok(selected) => (selected.provider, selected.receipt),
         Err((_error, receipt)) => (fallback, receipt),
     };
+    if context.prepare_launch && provider != config.selected_provider(Operation::Build) {
+        return Err(refused_before_work(super::linked_launch::refuse()));
+    }
     let receipt = receipt.with_reason(reason);
     // Выбран не агент: поднятый заранее агент отпускается до работы другого исполнителя.
     if provider != Provider::Agent {
@@ -272,7 +315,7 @@ fn run_build_branch(
     }
     let outcome = match memory {
         Ok(()) => run_build_selected(
-            context, config, args, provider, analysis, &mut early, purpose,
+            context, config, args, provider, analysis, &mut early, purpose, reserved,
         ),
         Err(error) => Err(BuildExecutionFailure::with_payload(
             error,
@@ -473,6 +516,7 @@ fn forget_new_owner_after_a_push(
     outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_build_selected(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -481,6 +525,7 @@ fn run_build_selected(
     analysis: Option<AnalysisByName>,
     early: &mut Option<EarlyAgent>,
     purpose: BuildPurpose,
+    reserved: Option<&mut Option<Box<AppliedSession>>>,
 ) -> UseCaseResult<BuildResult> {
     let started = Instant::now();
     let mut result = if config.format == SourceFormat::Edt {
@@ -503,6 +548,7 @@ fn run_build_selected(
                 analysis,
                 early.take(),
                 purpose,
+                reserved,
             )?,
             other => {
                 return Err(refused_before_work(

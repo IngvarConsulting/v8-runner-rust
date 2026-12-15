@@ -654,6 +654,7 @@
   "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/push.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "description": "The CLI push response can carry a one-time handoff. MCP returns BuildResult directly.",
   "properties": {
     "detection": {
       "additionalProperties": {
@@ -666,6 +667,10 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "launch_receipt": {
+      "minLength": 1,
+      "type": "string"
     },
     "ok": {
       "type": "boolean"
@@ -709,6 +714,6 @@
     "steps",
     "duration_ms"
   ],
-  "title": "BuildResult",
+  "title": "PushData",
   "type": "object"
 }

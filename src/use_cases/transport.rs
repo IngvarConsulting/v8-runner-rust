@@ -174,6 +174,9 @@ fn acquire(
     command: CommandName,
     base: BaseAccess,
 ) -> Result<(CommandLocks, InfobaseLock, Vec<BoundaryNote>), BoundaryRefusal> {
+    let keep = command == CommandName::Launch
+        && base == BaseAccess::ReadsWithMemory
+        && super::linked_launch::agent_scope(config);
     let workspace_lock =
         acquire_workspace_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
             phase: InfobaseTransferPhase::WorkspaceLock,
@@ -224,7 +227,11 @@ fn acquire(
         crate::use_cases::infobase_lock::settle_live_agents(
             config,
             command.as_str(),
-            live_agents_at_the_boundary(command),
+            if keep {
+                crate::use_cases::infobase_lock::LiveAgents::Keep
+            } else {
+                live_agents_at_the_boundary(command)
+            },
         )
         .map(|_| ())
         .map_err(|error| BoundaryRefusal {

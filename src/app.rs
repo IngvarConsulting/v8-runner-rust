@@ -88,8 +88,9 @@ fn render_startup_refusal(
 
 fn source_history_requested(command: &Command) -> bool {
     match command {
-        Command::Build(args) => args.source_history_stdio,
-        Command::Status(args) => args.source_history_stdio,
+        Command::Build(args) => args.source_history_stdio.is_some(),
+        Command::Status(args) => args.source_history_stdio.is_some(),
+        Command::Test(args) => args.source_history_stdio.is_some(),
         _ => false,
     }
 }
@@ -151,18 +152,6 @@ pub fn run() -> i32 {
             })
         });
     if cli.events.is_some() {
-        if source_history {
-            return render_startup_refusal(
-                &leaf,
-                &cli.command,
-                cli.no_color,
-                "text",
-                UseCaseError::new(
-                    UseCaseErrorKind::Validation,
-                    "--events cannot be combined with --source-history-stdio",
-                ),
-            );
-        }
         let publication_stdio =
             matches!(&cli.command, Command::Dump(args) if args.publication_stdio.is_some());
         if let Some(error) =

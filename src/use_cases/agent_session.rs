@@ -561,6 +561,11 @@ pub(crate) fn connect(
         point: open_handle(context, config, utilities, v8, transcript_log, wait, early)?,
         secrets: progress_secrets(config),
     };
+    if context.prepare_launch && !matches!(handle.point, AgentPoint::Live(_)) {
+        // A one-shot fallback cannot attest application across two CLI processes.
+        handle.finish(context, wait);
+        return Err(super::linked_launch::refuse());
+    }
     context.note_session(handle.endpoint());
     match &handle.point {
         AgentPoint::Live(live) => context.note_live(live.receipt.clone()),
@@ -2387,6 +2392,7 @@ mod tests {
     fn keeper_status(closing: bool) -> crate::platform::agent_keeper::protocol::KeeperStatus {
         crate::platform::agent_keeper::protocol::KeeperStatus {
             keeper_pid: 1,
+            application: None,
             agent_pid: Some(2),
             fingerprint: None,
             busy: None,
@@ -3022,5 +3028,88 @@ mod tests {
             rejected.environment_layer(),
             Some(EnvironmentLayer::InfobaseUser)
         );
+    }
+}
+
+/// Reserve the keeper session from the generation read through ticket
+/// publication or process dispatch, including all early returns.
+pub(crate) struct AppliedSession {
+    context: ExecutionContext,
+    handle: Option<AgentHandle>,
+    pub(crate) id: String,
+}
+
+impl Drop for AppliedSession {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.finish(&self.context, &wait_policy(&self.context));
+        }
+    }
+}
+
+pub(crate) fn applied_session(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    expected: &str,
+) -> Result<Option<Box<AppliedSession>>, AppError> {
+    let mut utilities = PlatformUtilities::from_config(config);
+    let binary = utilities.locate(UtilityType::V8)?.path;
+    if !live_agent_is_up(config, &binary) {
+        return Ok(None);
+    }
+    let wait = wait_policy(context);
+    let handle = connect(
+        context,
+        config,
+        &mut utilities,
+        Some(&binary),
+        transcript_log(config, "confirm-application")?,
+        &wait,
+        None,
+    )?;
+    let mut guard = AppliedSession::reserve(context, handle);
+    let Some(handle) = guard.handle.as_mut() else {
+        return Ok(None);
+    };
+    if !matches!(handle.point, AgentPoint::Live(_))
+        || generation_id(handle, None, &wait)? != expected
+        || !guard.confirm(expected)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(guard))
+}
+
+impl AppliedSession {
+    pub(super) fn reserve(context: &ExecutionContext, handle: AgentHandle) -> Box<Self> {
+        Box::new(Self {
+            context: context.clone(),
+            handle: Some(handle),
+            id: String::new(),
+        })
+    }
+
+    // Always read after generation-id. A healed attachment cannot inherit
+    // application evidence, even if the generation and PID happen to match.
+    pub(super) fn confirm(&mut self, expected: &str) -> Result<bool, AppError> {
+        let Some(AgentPoint::Live(live)) = self.handle.as_ref().map(|h| &h.point) else {
+            return Ok(false);
+        };
+        let status = live.client.status().map_err(AppError::from)?;
+        let Some((token, id)) = status.application else {
+            return Ok(false);
+        };
+        if !status.connected
+            || !status.attached
+            || status.closing
+            || status.busy.is_some()
+            || self.context.interruption().is_some()
+            || token != expected
+            || id.is_empty()
+        {
+            return Ok(false);
+        }
+        self.id = id;
+        Ok(true)
     }
 }
