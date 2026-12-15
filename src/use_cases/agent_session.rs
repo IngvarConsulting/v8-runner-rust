@@ -405,6 +405,7 @@ pub(crate) fn transcript_log(config: &AppConfig, name: &str) -> Result<PathBuf, 
 pub(crate) struct EarlyAgent {
     key: String,
     stop: tokio_util::sync::CancellationToken,
+    stop_start: tokio_util::sync::CancellationToken,
     started: Option<std::thread::JoinHandle<Result<KeeperClient, KeeperStartError>>>,
 }
 
@@ -436,10 +437,13 @@ impl EarlyAgent {
         let infobase = canonical_infobase(config);
         let command = context.command().as_str();
         let cancel = context.cancellation();
-        // Отмена команды останавливает и ожидание: `stop` — её дочерний знак.
+        // Отмена команды и отказ подготовки останавливают оба ожидания. Успешный
+        // пропуск останавливает только подъём, пока Attach ещё не передан.
         let stop = cancel.child_token();
         let thread_key = key.clone();
-        let thread_stop = stop.clone();
+        let stop_start = stop.child_token();
+        let thread_start = stop_start.clone();
+        let stop_attach = stop.clone();
         let span = tracing::Span::current();
         let started = std::thread::Builder::new()
             .name("live-agent-start".to_owned())
@@ -461,9 +465,10 @@ impl EarlyAgent {
                         limit,
                         &EarlyWait {
                             cancel: &cancel,
-                            stop: &thread_stop,
+                            stop: &thread_start,
                         },
                         session,
+                        &stop_attach,
                     )
                 })
             })
@@ -471,6 +476,7 @@ impl EarlyAgent {
         Some(Self {
             key,
             stop,
+            stop_start,
             started: Some(started),
         })
     }
@@ -481,12 +487,25 @@ impl EarlyAgent {
         if self.key != key {
             return None;
         }
+        self.join()
+    }
+
+    fn join(&mut self) -> Option<Result<KeeperClient, KeeperStartError>> {
         let started = self.started.take()?;
         Some(
             started
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
         )
+    }
+
+    /// Успешная отправка не открыла сессию. Остановить подъём, но довести свой
+    /// начатый Attach под замком базы. Само подключение остаётся сторожу (#872).
+    pub(crate) fn finish_unused_push(mut self) {
+        self.stop_start.cancel();
+        let _timing = crate::support::timing::detail("agent.finish-attach");
+        // От подключения без работы итог отправки не зависит.
+        let _ = self.join();
     }
 
     /// Команда выбрала другого исполнителя: агент отпускается до его работы. Ожидание не
@@ -2395,6 +2414,7 @@ mod tests {
         });
         let early = EarlyAgent {
             key: "key".to_owned(),
+            stop_start: stop.child_token(),
             stop,
             started: Some(started),
         };
@@ -2448,6 +2468,7 @@ mod tests {
         });
         let early = EarlyAgent {
             key: "one".to_owned(),
+            stop_start: tokio_util::sync::CancellationToken::new(),
             stop: tokio_util::sync::CancellationToken::new(),
             started: Some(started),
         };

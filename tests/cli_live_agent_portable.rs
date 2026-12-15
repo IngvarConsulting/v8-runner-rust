@@ -11,8 +11,9 @@
 mod support;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -79,20 +80,14 @@ struct Bench {
 
 impl Bench {
     fn new(agent_yaml: &str) -> Self {
-        let state = if cfg!(unix) {
-            tempfile::Builder::new()
-                .prefix("v8rp")
-                .tempdir_in("/tmp")
-                .expect("state dir")
-        } else {
-            tempfile::tempdir().expect("state dir")
-        };
-        Self::sharing(agent_yaml, std::rc::Rc::new(state), false)
+        Self::with_hold(agent_yaml, None)
     }
 
-    /// Стенд, двойник которого держит выгрузку `config dump-cfg`, пока тест не положит
-    /// [`Self::release_held`].
     fn held(agent_yaml: &str) -> Self {
+        Self::with_hold(agent_yaml, Some("config dump-cfg"))
+    }
+
+    fn with_hold(agent_yaml: &str, command: Option<&str>) -> Self {
         let state = if cfg!(unix) {
             tempfile::Builder::new()
                 .prefix("v8rp")
@@ -101,13 +96,17 @@ impl Bench {
         } else {
             tempfile::tempdir().expect("state dir")
         };
-        Self::sharing(agent_yaml, std::rc::Rc::new(state), true)
+        Self::sharing(agent_yaml, std::rc::Rc::new(state), command)
     }
 
     /// Стенд другой рабочей копии с тем же каталогом состояния, двойник которого держит
     /// выгрузку.
     fn held_beside(&self, agent_yaml: &str) -> Self {
-        Self::sharing(agent_yaml, std::rc::Rc::clone(&self.state), true)
+        Self::sharing(
+            agent_yaml,
+            std::rc::Rc::clone(&self.state),
+            Some("config dump-cfg"),
+        )
     }
 
     fn held_started(&self) -> PathBuf {
@@ -115,23 +114,27 @@ impl Bench {
     }
 
     fn release_held(&self) {
-        fs::write(self.marks.join("held.release"), "go").expect("release the held dump");
+        fs::write(self.marks.join("held.release"), "go").expect("release the held command");
     }
 
     /// Стенд другой рабочей копии с тем же каталогом состояния учётной записи: предел живых
     /// агентов у них общий.
     fn beside(&self, agent_yaml: &str) -> Self {
-        Self::sharing(agent_yaml, std::rc::Rc::clone(&self.state), false)
+        Self::sharing(agent_yaml, std::rc::Rc::clone(&self.state), None)
     }
 
-    fn sharing(agent_yaml: &str, state: std::rc::Rc<tempfile::TempDir>, held: bool) -> Self {
+    fn sharing(
+        agent_yaml: &str,
+        state: std::rc::Rc<tempfile::TempDir>,
+        held: Option<&str>,
+    ) -> Self {
         let dir = temp_workspace();
         let root = dir.path().to_path_buf();
         let project = root.join("project").join("configuration");
         fs::create_dir_all(&project).expect("configuration");
         fs::write(project.join("Configuration.xml"), "<Configuration/>").expect("root");
         fs::create_dir_all(root.join("work")).expect("work dir");
-        let ib = root.join("ib");
+        let ib = root.join("dev");
         fs::create_dir_all(&ib).expect("ib");
         fs::write(ib.join("1Cv8.1CD"), "db").expect("ib file");
         let bin = root.join("platform").join("8.3.27.2074").join("bin");
@@ -150,8 +153,8 @@ impl Bench {
             marks.join("base-dir.txt"),
             marks.join("designer.pid"),
         );
-        agent.hold = held.then(|| Hold {
-            command: "config dump-cfg".to_owned(),
+        agent.hold = held.map(|command| Hold {
+            command: command.to_owned(),
             started: marks.join("held.started"),
             release: marks.join("held.release"),
             reply: HoldReply::Normal,
@@ -175,6 +178,20 @@ impl Bench {
             config_path,
             marks,
         }
+    }
+
+    fn install_client(&self) -> PathBuf {
+        static CLIENT: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+        let client = compiled(&CLIENT, "fake_platform.rs", "1cv8c");
+        fs::copy(
+            client,
+            self.dir
+                .path()
+                .join("platform/8.3.27.2074/bin")
+                .join(client.file_name().unwrap()),
+        )
+        .unwrap();
+        self.marks.join("client.log")
     }
 
     fn command(&self, arguments: &[&str]) -> Command {
@@ -856,7 +873,7 @@ async fn reserved_agent_waits_for_a_new_key_after_the_previous_launch_ends() {
 fn a_managed_agent_gets_a_spaced_file_path_as_one_argument() {
     for agent_yaml in ["    live: false\n", ""] {
         let bench = Bench::new(agent_yaml);
-        let old_ib = bench.dir.path().join("ib");
+        let old_ib = bench.dir.path().join("dev");
         let ib = bench.dir.path().join("Тестовая БСП");
         fs::rename(&old_ib, &ib).expect("move the fake infobase");
         let config = fs::read_to_string(&bench.config_path).expect("config");
@@ -1459,7 +1476,6 @@ fn a_single_use_agent_cannot_prepare_a_linked_launch_or_change_the_database() {
 #[test]
 fn releasing_the_agent_invalidates_a_linked_launch() {
     let bench = Bench::new("    live: true\n");
-    let root = bench.dir.path();
     let seed = seed_for_linked_push(&bench);
     if in_a_closed_job(&seed) {
         return;
@@ -1477,15 +1493,7 @@ fn releasing_the_agent_invalidates_a_linked_launch() {
     assert_eq!(release["data"]["disconnected"], true, "{release}");
     assert!(alive(pid));
 
-    static CLIENT: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
-    let client = compiled(&CLIENT, "fake_platform.rs", "1cv8c");
-    fs::copy(
-        client,
-        root.join("platform/8.3.27.2074/bin")
-            .join(client.file_name().unwrap()),
-    )
-    .unwrap();
-    let log = bench.marks.join("client.log");
+    let log = bench.install_client();
     let result = bench
         .command(&["--infobase", "dev", "launch", "thin", "--after-push", id])
         .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &log)
@@ -1496,4 +1504,193 @@ fn releasing_the_agent_invalidates_a_linked_launch() {
     assert_eq!(refused["error"]["code"], "non_fast_forward", "{refused}");
     assert!(!log.exists());
     assert_eq!(bench.designer_pid(), pid);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AttachScenario {
+    Analysis,
+    Connection,
+    #[cfg(unix)]
+    CancelDuringJoin,
+    RefuseAnalysis,
+}
+
+#[test]
+fn skipped_push_finishes_its_attach_before_launch() {
+    check_early_attach(AttachScenario::Analysis);
+}
+
+#[test]
+fn skipped_push_keeps_an_already_finished_attach_until_launch() {
+    check_early_attach(AttachScenario::Connection);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_interrupts_the_wait_for_a_skipped_push_connection() {
+    check_early_attach(AttachScenario::CancelDuringJoin);
+}
+
+#[test]
+fn refused_analysis_does_not_wait_for_an_early_attach() {
+    check_early_attach(AttachScenario::RefuseAnalysis);
+}
+
+fn check_early_attach(order: AttachScenario) {
+    let bench = Bench::with_hold("", Some("common connect-ib"));
+    let log = bench.install_client();
+    let root = bench.dir.path();
+    fs::write(
+        root.join("dev/applied.bsl"),
+        "Procedure Version1()\nEndProcedure\n",
+    )
+    .unwrap();
+    let launch = || {
+        let out = bench
+            .command(&["launch", "thin"])
+            .env("V8_RUNNER_FAKE_F5", root)
+            .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &log)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    bench.release_held();
+    let (code, seed) = bench.run(&["push", "--force"]);
+    assert_eq!(code, 0, "{seed}");
+    if in_a_closed_job(&seed) {
+        return;
+    }
+    let pid = bench.designer_pid();
+    let (code, release) = bench.run(&["agent", "release"]);
+    assert_eq!(code, 0, "{release}");
+    assert_eq!(release["data"]["disconnected"], true, "{release}");
+    fs::remove_file(bench.held_started()).unwrap();
+    fs::remove_file(bench.marks.join("held.release")).unwrap();
+    let connects = bench.sent("common connect-ib");
+    let disconnects = bench.sent("common disconnect-ib");
+    let (code, preview) = bench.run(&["push", "--dry-run"]);
+    assert_eq!(code, 0, "{preview}");
+    assert_eq!(preview["data"]["steps"][0]["mode"], "skipped", "{preview}");
+
+    // The source history request pauses analysis. The fake agent independently
+    // holds connect-ib inside the real keeper until the test releases it.
+    let mut child = support::RunnerGuard(
+        bench
+            .command(&["--verbose", "push", "--source-history-stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let push = &mut child.0;
+    let mut output = BufReader::new(push.stdout.take().unwrap()).lines();
+    let request: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+    assert_eq!(request["phase"], "request", "{request}");
+    assert!(wait_until(Duration::from_secs(4), || bench
+        .held_started()
+        .exists()));
+    if matches!(order, AttachScenario::Connection) {
+        bench.release_held();
+        assert!(wait_until(Duration::from_secs(4), || {
+            bench.run_without_project(&["agent", "status", "--all"]).1["data"]["agents"][0]
+                ["attached"]
+                == true
+        }));
+    }
+    // A real reply proves analysis was still at the barrier. A history
+    // timeout would fall back to disk and leave "checked" empty.
+    let response = if matches!(order, AttachScenario::RefuseAnalysis) {
+        json!({})
+    } else {
+        json!({
+            "version": 1, "phase": "history", "nonce": request["nonce"],
+            "binding": request["binding"], "epoch": "test", "from": 0, "to": 0,
+            "complete": true, "events": []
+        })
+    };
+    writeln!(push.stdin.take().unwrap(), "{response}").unwrap();
+    let mut trace = BufReader::new(push.stderr.take().unwrap()).lines();
+    let waiting = trace.any(|line| line.unwrap().contains("start=agent.finish-attach "));
+    #[cfg(unix)]
+    if matches!(order, AttachScenario::CancelDuringJoin) {
+        assert!(waiting);
+        assert!(support::terminate_and_wait(push, Duration::from_secs(5)));
+    }
+    if waiting && matches!(order, AttachScenario::Analysis) {
+        // Another workPath cannot take the same base while the first push
+        // finishes connecting. Its refusal must not disrupt that push.
+        let other = bench.beside("");
+        other.install_client();
+        let base = format!("File={}", root.join("dev").display());
+        let out = other
+            .command(&["--infobase", &base, "launch", "thin"])
+            .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &log)
+            .output()
+            .unwrap();
+        let busy: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(busy["error"]["code"], "infobase_busy", "{busy}");
+        assert!(
+            busy["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("'push'"),
+            "{busy}"
+        );
+        assert!(!log.exists());
+        assert_eq!(bench.sent("common disconnect-ib"), disconnects);
+        bench.release_held();
+    }
+    let terminal: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+    let result = &terminal["result"];
+    let success = push.wait().unwrap().success();
+    if !matches!(order, AttachScenario::Analysis | AttachScenario::Connection) {
+        assert!(!success, "{terminal}");
+        assert!(!bench.marks.join("held.release").exists());
+        assert_eq!(bench.sent("common connect-ib"), connects);
+        if matches!(order, AttachScenario::RefuseAnalysis) {
+            assert!(
+                result["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Invalid source history"),
+                "{terminal}"
+            );
+        } else {
+            assert_eq!(result["error"]["code"], "cancelled", "{terminal}");
+        }
+        // The push has released both locks, but the keeper is still busy.
+        let busy = launch();
+        assert_eq!(busy["ok"], false, "{busy}");
+        assert!(!log.exists());
+        assert_eq!(busy["error"]["code"], "infobase_busy", "{busy}");
+        assert_eq!(bench.sent("common disconnect-ib"), disconnects);
+        assert!(alive(pid));
+        bench.release_held();
+        assert!(wait_until(Duration::from_secs(5), || bench
+            .sent("common connect-ib")
+            == connects + 1));
+        return;
+    }
+    assert_eq!(
+        terminal["analyses"][0]["checked"],
+        json!({"epoch":"test","number":0}),
+        "{terminal}"
+    );
+    assert_eq!(result["data"]["provider_dispatched"], false, "{terminal}");
+    assert_eq!(result["data"]["steps"][0]["mode"], "skipped", "{terminal}");
+    assert!(success, "{terminal}");
+    let launched = launch();
+    assert_eq!(launched["ok"], true, "{order:?} {launched}");
+    if matches!(order, AttachScenario::Analysis) {
+        assert!(waiting, "push did not wait for the pending connection");
+    }
+    let ready = root.join(format!("dev/ready-{}", launched["data"]["pid"]));
+    assert!(wait_until(Duration::from_secs(5), || ready.exists()));
+    fs::remove_file(ready).unwrap();
+    assert_eq!(read_or_empty(&log).lines().count(), 1);
+    assert_eq!(bench.sent("common connect-ib"), connects + 1);
+    assert_eq!(bench.sent("common disconnect-ib"), disconnects + 1);
+    assert_eq!(bench.designer_pid(), pid);
+    assert!(alive(pid));
 }

@@ -327,7 +327,7 @@ fn run_build_branch(
             },
         )),
     };
-    // Агент, которого отправка не взяла, снимается здесь, до возврата из сценария.
+    // До передачи загрузчику ранним агентом владеет этот сценарий, затем AgentLoader.
     drop(early);
     let outcome = forget_new_owner_after_a_push(config, args, outcome);
     stamp_detection(
