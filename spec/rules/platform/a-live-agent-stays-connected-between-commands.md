@@ -1,6 +1,10 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS
 check:
+  - tests/cli_live_agent_portable.rs::a_single_use_agent_cannot_prepare_a_linked_launch_or_change_the_database
+  - tests/cli_live_agent_portable.rs::releasing_the_agent_invalidates_a_linked_launch
+  - src/platform/agent_keeper/server.rs::same_generation_does_not_restore_authority_after_another_command
+  - src/platform/agent_keeper/server.rs::a_notification_or_incomplete_apply_cannot_confirm_a_generation
   - tests/agent_keeper.rs::a_second_client_reuses_the_live_agent_without_a_new_launch
   - tests/cli_build_agent.rs::a_second_push_does_not_connect_the_live_agent_again
   - tests/cli_live_agent_portable.rs::a_second_command_takes_the_kept_connection_without_connect_ib
@@ -48,7 +52,7 @@ check:
 - когда базой займётся не он. Команда, выбравшая для операции другого исполнителя (пакетный
   Конфигуратор, `ibcmd`, разовый или подключённый агент), и команда, открывающая базу
   клиентом 1С (`test`, `launch`), сначала отключают от неё простаивающих живых агентов этой
-  базы. Свой живой агент отключает агентов этой базы с другим ключом. `infobase restore` и
+  базы, кроме связанного запуска ниже. Свой живой агент отключает агентов этой базы с другим ключом. `infobase restore` и
   пересоздание базы снимают простаивающих агентов, подключённых или нет. Остановка и
   перезапуск кластера раннера и его СУБД отключают агентов серверных баз. Так отключаются и
   обновление с реструктуризацией другим исполнителем, и `--sessions force`, и `reset`.
@@ -86,3 +90,12 @@ check:
 
 Тесты из `tests/cli_build_agent.rs` идут только на Unix, а тесты из
 `tests/cli_live_agent_portable.rs` в Job без права выхода пропускаются: их проверяет CI.
+
+## Связанный запуск
+
+Для `launch thin --after-push` на именованной файловой базе с одной основной
+конфигурацией и управляемым живым агентом сохранить непрерывное подключение.
+Сторож подтверждает применение и поколение на этом подключении. Держать сессию
+до выдачи ссылки, а при запуске повторно проверить поколение и подтверждение
+того же применения. При разрыве или потере подтверждения отказать до старта.
+Самостоятельный запуск сохраняет обычный порядок отключения.

@@ -28,6 +28,12 @@ fn ibcmd() -> PathBuf {
             .status()
             .expect("compile fake ibcmd");
         assert!(status.success());
+        let suffix = std::env::consts::EXE_SUFFIX;
+        fs::copy(
+            bin.join(format!("ibcmd{suffix}")),
+            bin.join(format!("1cv8c{suffix}")),
+        )
+        .expect("fake thin client");
         directory
     });
     directory
@@ -138,12 +144,26 @@ impl Project {
         args: &[&str],
         expected_requests: usize,
         success: bool,
-        mut reply: impl FnMut(&Value) -> Value,
+        reply: impl FnMut(&Value) -> Value,
     ) -> Value {
+        let (terminal, progress) = Self::stream(
+            self.command().args(args).arg("--source-history-stdio"),
+            expected_requests,
+            success,
+            reply,
+        );
+        assert!(progress.is_empty(), "unsolicited events: {progress:?}");
+        terminal
+    }
+
+    fn stream(
+        command: &mut Command,
+        expected_requests: usize,
+        success: bool,
+        mut reply: impl FnMut(&Value) -> Value,
+    ) -> (Value, Vec<Value>) {
         let mut guard = support::RunnerGuard(
-            self.command()
-                .args(args)
-                .arg("--source-history-stdio")
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -152,26 +172,36 @@ impl Project {
         let child = &mut guard.0;
         let mut stdin = child.stdin.take().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        for _ in 0..expected_requests {
-            let line = lines.next().expect("request").unwrap();
+        let mut progress = Vec::new();
+        let mut requests = 0;
+        let terminal = loop {
+            let line = lines.next().expect("history or progress frame").unwrap();
             let frame: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(frame["version"], 1);
+            if frame["version"] == 2 {
+                support::command_data::assert_progress_event_contract(&frame);
+                progress.push(frame);
+                continue;
+            }
+            assert_eq!(frame["version"], 1, "{frame}");
+            if frame["phase"] == "terminal" {
+                break frame;
+            }
             assert_eq!(frame["phase"], "request", "{frame}");
+            requests += 1;
+            assert!(requests <= expected_requests, "unexpected request: {frame}");
             assert!(frame["nonce"].as_str().is_some_and(|s| !s.is_empty()));
             assert!(frame["binding"].as_str().is_some_and(|s| !s.is_empty()));
             assert!(frame.get("position").is_some());
             writeln!(stdin, "{}", reply(&frame)).unwrap();
             stdin.flush().unwrap();
-        }
+        };
         drop(stdin);
-        let line = lines.next().expect("terminal").unwrap();
-        let terminal: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(terminal["version"], 1);
-        assert_eq!(terminal["phase"], "terminal", "{terminal}");
-        assert!(terminal["result"].is_object(), "{terminal}");
+        assert_eq!(requests, expected_requests, "{terminal}");
+        assert!(terminal["analyses"].is_array(), "{terminal}");
+        assert_eq!(terminal["result"]["ok"], success, "{terminal}");
         assert!(lines.next().is_none(), "extra stdout after terminal");
         assert_eq!(child.wait().unwrap().success(), success, "{terminal}");
-        terminal
+        (terminal, progress)
     }
 
     fn seed_index(&self) {
@@ -460,12 +490,12 @@ fn moving_and_removing_a_directory_replaces_its_whole_subtree() {
     assert_eq!(changed(&removed, "main"), 0);
 }
 
-#[test]
-fn history_does_not_replace_git_or_hide_its_refusals() {
+const GIT_IGNORE: &str = "/.local/\n/work/\n/ib/\n/calls.log\n/v8project.local.yaml\n";
+
+fn git_project() -> Project {
     let project = Project::new(&["main"]);
     let root = project.root.path();
-    let ignore = "/.local/\n/work/\n/ib/\n/calls.log\n/v8project.local.yaml\n";
-    fs::write(root.join(".gitignore"), ignore).unwrap();
+    fs::write(root.join(".gitignore"), GIT_IGNORE).unwrap();
     support::commit_sources(root);
     // The first pull used byte hashes. Establish the normal Git baseline.
     let pull = project
@@ -479,6 +509,13 @@ fn history_does_not_replace_git_or_hide_its_refusals() {
         String::from_utf8_lossy(&pull.stdout)
     );
     support::commit_sources(root);
+    project
+}
+
+#[test]
+fn history_does_not_replace_git_or_hide_its_refusals() {
+    let project = git_project();
+    let root = project.root.path();
     let empty = |request: &Value| history(request, 0, 0, json!([]));
     let git = project.exchange(&["status"], 1, true, |request| {
         project.edit();
@@ -486,11 +523,241 @@ fn history_does_not_replace_git_or_hide_its_refusals() {
     });
     assert_eq!(analysis(&git, "main")["mode"], "git");
     assert_eq!(changed(&git, "main"), 1);
-    fs::write(root.join(".gitignore"), format!("{ignore}*.bsl\n")).unwrap();
+    fs::write(root.join(".gitignore"), format!("{GIT_IGNORE}*.bsl\n")).unwrap();
     let hidden = project.exchange(&["status"], 1, false, empty);
     assert_eq!(
         hidden["result"]["error"]["code"],
         "source_set_ignored_by_git"
+    );
+}
+
+const PROJECT: &str = "--source-history-stdio=project";
+const EVENTS: [&str; 3] = ["--json-message", "--events", "-"];
+
+#[test]
+fn project_history_shares_a_cursor_across_bases_but_never_reuses_the_v1_binding() {
+    let project = Project::new(&["main"]);
+    let root = project.root.path();
+    fs::create_dir(root.join("qa")).unwrap();
+    fs::write(root.join("qa/1Cv8.1CD"), "qa").unwrap();
+    fs::write(
+        root.join("v8project.local.yaml"),
+        serde_yaml::to_string(&json!({"infobases": {
+            "origin": {"connection": format!("File={}", root.join("ib").display())},
+            "qa": {"connection": format!("File={}", root.join("qa").display())}
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(project
+        .command()
+        .args([
+            "--infobase",
+            "qa",
+            "--json-message",
+            "pull",
+            "main",
+            "--force"
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let legacy = project.exchange(&["--infobase", "origin", "status"], 1, true, |request| {
+        assert!(request["position"].is_null());
+        history(request, 0, 0, json!([]))
+    });
+    let old_binding = &analysis(&legacy, "main")["binding"];
+    let (seed, events) = Project::stream(
+        project
+            .command()
+            .args(["--infobase", "origin", "status", PROJECT]),
+        1,
+        true,
+        |request| {
+            assert_ne!(request["binding"], *old_binding);
+            assert!(request["position"].is_null());
+            history(request, 0, 0, json!([]))
+        },
+    );
+    assert!(events.is_empty());
+    let binding = &analysis(&seed, "main")["binding"];
+    assert_eq!(analysis(&seed, "main")["stored"], position(0));
+    project.edit();
+    let (qa, _) = Project::stream(
+        project
+            .command()
+            .args(["--infobase", "qa", "status", PROJECT]),
+        1,
+        true,
+        |request| {
+            assert_eq!(request["binding"], *binding);
+            edit_event(request)
+        },
+    );
+    assert_eq!(changed(&qa, "main"), 1);
+    assert_eq!(analysis(&qa, "main")["stored"], position(1));
+    project.exchange(&["--infobase", "origin", "status"], 1, true, |request| {
+        assert_eq!(request["binding"], *old_binding);
+        edit_event(request)
+    });
+}
+
+#[test]
+fn project_history_empty_interval_cannot_hide_a_disk_edit() {
+    let project = Project::new(&["main"]);
+    let (cold, _) = Project::stream(
+        project.command().args(["status", PROJECT]),
+        1,
+        true,
+        |request| {
+            assert!(request["position"].is_null());
+            history(request, 0, 0, json!([]))
+        },
+    );
+    assert_eq!(changed(&cold, "main"), 0);
+    project.edit();
+    let (edited, _) = Project::stream(
+        project.command().args(["status", PROJECT]),
+        1,
+        true,
+        |request| {
+            assert_eq!(request["position"], position(0));
+            history(request, 0, 0, json!([]))
+        },
+    );
+    assert_eq!(changed(&edited, "main"), 1);
+    let report = analysis(&edited, "main");
+    assert!(
+        matches!(report["mode"].as_str(), Some("scan" | "metadata")),
+        "{report}"
+    );
+    assert!(report["hashed"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn project_history_keeps_git_detection_and_ignore_refusals() {
+    let project = git_project();
+    let status = |success| {
+        Project::stream(
+            project.command().args(EVENTS).args(["status", PROJECT]),
+            1,
+            success,
+            |request| {
+                assert!(request["position"].is_null());
+                history(request, 0, 0, json!([]))
+            },
+        )
+        .0
+    };
+    let clean = status(true);
+    assert_eq!(changed(&clean, "main"), 0);
+    assert!(analysis(&clean, "main")["stored"].is_null());
+    project.edit();
+    let edited = status(true);
+    assert_eq!(analysis(&edited, "main")["mode"], "git");
+    assert_eq!(changed(&edited, "main"), 1);
+    fs::write(
+        project.root.path().join(".gitignore"),
+        format!("{GIT_IGNORE}*.bsl\n"),
+    )
+    .unwrap();
+    let hidden = status(false);
+    assert_eq!(
+        hidden["result"]["error"]["code"],
+        "source_set_ignored_by_git"
+    );
+}
+
+#[test]
+fn combined_push_stream_emits_v2_steps_and_one_v1_terminal_for_both_bindings() {
+    for flag in ["--source-history-stdio", PROJECT] {
+        let project = Project::new(&["main"]);
+        project.edit();
+        let (terminal, events) = Project::stream(
+            project.command().args(EVENTS).args(["push", flag, "main"]),
+            1,
+            true,
+            |request| {
+                assert_eq!(request["source_set"], "main");
+                history(request, 0, 0, json!([]))
+            },
+        );
+        assert_eq!(terminal["result"]["command"], "push");
+        assert!(
+            events
+                .iter()
+                .any(|e| e["event"] == "step" && e["phase"] == "load" && e["set"] == "main"),
+            "{events:?}"
+        );
+        assert!(events.iter().all(|e| e["command"] == "push"));
+        assert_eq!(terminal["analyses"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn combined_project_push_rejects_a_foreign_nonce_before_import() {
+    let project = Project::new(&["main"]);
+    project.edit();
+    let baseline = project.snapshot(".local/infobases/origin");
+    let (error, _) = Project::stream(
+        project
+            .command()
+            .args(EVENTS)
+            .args(["push", "main", PROJECT]),
+        1,
+        false,
+        |request| {
+            let mut reply = history(request, 0, 0, json!([]));
+            reply["nonce"] = json!("foreign");
+            reply
+        },
+    );
+    assert!(error["result"]["error"]["code"].is_string(), "{error}");
+    assert!(!fs::read_to_string(project.root.path().join("calls.log"))
+        .unwrap()
+        .contains("\"import\""));
+    assert!(project.snapshot(".local/infobases/origin") == baseline);
+    Project::stream(
+        project.command().args(["status", PROJECT]),
+        1,
+        true,
+        |request| {
+            assert!(request["position"].is_null());
+            history(request, 0, 0, json!([]))
+        },
+    );
+}
+
+#[test]
+fn combined_test_without_push_has_progress_but_no_history_exchange() {
+    let project = Project::new(&["main"]);
+    let report = project.root.path().join("fixture.xml");
+    fs::write(
+        &report,
+        r#"<testsuite name="Spec"><testcase name="pass"/></testsuite>"#,
+    )
+    .unwrap();
+    let (terminal, events) = Project::stream(
+        project
+            .command()
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", report)
+            .args(EVENTS)
+            .args(["test", PROJECT, "--no-push", "yaxunit", "all"]),
+        0,
+        true,
+        |_| panic!("--no-push must not ask for history"),
+    );
+    assert_eq!(terminal["analyses"], json!([]));
+    assert_eq!(
+        terminal["result"]["data"]["report"]["summary"]["passed"], 1,
+        "{terminal}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "step" && e["phase"] == "test"),
+        "{events:?}"
     );
 }
 

@@ -3,6 +3,8 @@ id: CTR.WIRE.PROGRESS-EVENTS
 version: 2
 artifact: docs/schemas/progress-event.schema.json
 check:
+  - tests/cli_source_history.rs::combined_push_stream_emits_v2_steps_and_one_v1_terminal_for_both_bindings
+  - tests/cli_source_history.rs::combined_test_without_push_has_progress_but_no_history_exchange
   - src/output/events.rs::generated_progress_event_schema_is_current
   - src/output/events.rs::every_progress_event_passes_the_schema_and_nothing_else_does
   - src/output/events.rs::a_stream_counts_its_steps_cancels_once_and_falls_silent_after_the_envelope
@@ -18,7 +20,8 @@ check:
 
 `--events -` вместе с `--json-message` превращает stdout в NDJSON: события хода, каждое
 отдельной строкой, сброшенной сразу, и последней строкой — итоговый конверт
-`CTR.WIRE.COMMAND-ENVELOPE`, тоже одной строкой. После конверта в stdout ничего не пишется.
+`CTR.WIRE.COMMAND-ENVELOPE`, тоже одной строкой. В режиме `--source-history-stdio` допускаются также запросы истории v1,
+а конверт передаётся внутри последнего кадра `terminal` v1. После итога в stdout ничего не пишется.
 Поток без конверта значит, что раннер упал, не ответив. Без ключа stdout прежний: один
 конверт с отступами.
 

@@ -146,6 +146,7 @@ fn load(db: &Database, binding: &str) -> Option<(Rows, Option<Position>)> {
 }
 
 pub(crate) struct ProjectIndex {
+    project: bool,
     pub query: Query,
     pub report: Analysis,
     path: Option<PathBuf>,
@@ -158,13 +159,23 @@ pub(crate) struct ProjectIndex {
 
 impl ProjectIndex {
     pub fn open(context: &SourceSetContext, work: &Path, eligible: bool, write: bool) -> Self {
-        let _time = timing::detail("index.read");
-        let (binding, reliable) = Self::binding(context, work);
-        let path = (eligible && reliable).then(|| work.join(format!("source-{binding}.redb")));
-        Self::load_index(context, binding, path, write)
+        Self::open_scoped(context, work, eligible, write, false)
     }
 
-    fn binding(context: &SourceSetContext, work: &Path) -> (String, bool) {
+    pub fn open_scoped(
+        context: &SourceSetContext,
+        work: &Path,
+        eligible: bool,
+        write: bool,
+        project: bool,
+    ) -> Self {
+        let _time = timing::detail("index.read");
+        let (binding, reliable) = Self::binding(context, work, project);
+        let path = (eligible && reliable).then(|| work.join(format!("source-{binding}.redb")));
+        Self::load_index(context, binding, path, write, project)
+    }
+
+    fn binding(context: &SourceSetContext, work: &Path, project: bool) -> (String, bool) {
         let root = context.path();
         let id = filesystem_object_identity(root)
             .ok()
@@ -174,12 +185,20 @@ impl ProjectIndex {
             "{:x}",
             Sha256::digest(
                 serde_json::to_vec(&(
-                    "v1",
+                    if project { "project-v1" } else { "v1" },
                     context.name(),
-                    context.storage_identity(),
-                    context
-                        .storage_path(work)
-                        .map(|p| snapshot_path_identity(&p)),
+                    if project {
+                        None
+                    } else {
+                        context.storage_identity()
+                    },
+                    if project {
+                        Some(snapshot_path_identity(work))
+                    } else {
+                        context
+                            .storage_path(work)
+                            .map(|p| snapshot_path_identity(&p))
+                    },
                     snapshot_path_identity(root),
                     canonical.as_deref().map(snapshot_path_identity),
                     &id,
@@ -197,6 +216,7 @@ impl ProjectIndex {
         binding: String,
         path: Option<PathBuf>,
         write: bool,
+        project: bool,
     ) -> Self {
         let db = path.as_ref().and_then(|p| database(p, write));
         let loaded = db.as_ref().and_then(|d| load(d, &binding));
@@ -204,6 +224,7 @@ impl ProjectIndex {
         let (rows, position) = loaded.unwrap_or_default();
         let source_set = context.name().to_owned();
         Self {
+            project,
             query: Query {
                 binding: binding.clone(),
                 source_set: source_set.clone(),
@@ -242,11 +263,14 @@ impl ProjectIndex {
             epoch: reply.epoch.clone(),
             number: reply.to,
         };
-        if self
-            .query
-            .position
-            .as_ref()
-            .is_some_and(|p| p.epoch == reply.epoch && p.number == reply.from)
+        // A project cursor is shared by several bases. It may record an
+        // observation, but does not prove the observer saw every write.
+        if !self.project
+            && self
+                .query
+                .position
+                .as_ref()
+                .is_some_and(|p| p.epoch == reply.epoch && p.number == reply.from)
         {
             self.changes = Some(touched(reply));
         }
@@ -312,7 +336,7 @@ impl ProjectIndex {
         // The client may have been waiting for several seconds. A directory
         // replaced since the request must not inherit the previous cursor.
         if let Some(work) = self.path.as_deref().and_then(Path::parent) {
-            if Self::binding(context, work).0 != self.query.binding {
+            if Self::binding(context, work, self.project).0 != self.query.binding {
                 let scan = scanner::scan_in_scope(root, excluded, stop, scope)?;
                 self.report.mode = Mode::Scan;
                 self.report.hashed = scan.files.len();

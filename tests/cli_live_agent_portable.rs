@@ -1405,3 +1405,95 @@ fn a_receipt_says_removed_when_the_last_holder_left_during_the_command() {
     assert_eq!(live(&payload)["kept"], false, "{payload}");
     assert_eq!(live(&payload)["reason"], "removed", "{payload}");
 }
+
+fn seed_for_linked_push(bench: &Bench) -> Value {
+    let root = bench.dir.path();
+    let mut config: Value =
+        serde_yaml::from_str(&fs::read_to_string(&bench.config_path).unwrap()).unwrap();
+    let ib = config.as_object_mut().unwrap().remove("infobase").unwrap();
+    config["providers"]["pull"] = json!("agent");
+    config["providers"]["push"] = json!("agent");
+    fs::write(&bench.config_path, config.to_string()).unwrap();
+    fs::write(
+        root.join("v8project.local.yaml"),
+        json!({"infobases":{"dev":ib}}).to_string(),
+    )
+    .unwrap();
+
+    let (code, seed) = bench.run(&["--infobase", "dev", "pull", "main", "--force"]);
+    assert_eq!(code, 0, "{seed}");
+
+    // A pull alone does not establish the first successful load by this owner.
+    let commands = bench.agent_commands();
+    let (code, first) = bench.run(&["--infobase", "dev", "push", "main", "--prepare-launch"]);
+    assert_ne!(code, 0, "{first}");
+    assert_eq!(first["error"]["code"], "non_fast_forward", "{first}");
+    assert!(first["data"].get("launch_receipt").is_none());
+    assert_eq!(bench.agent_commands(), commands);
+
+    let (code, prime) = bench.run(&["--infobase", "dev", "push", "main", "--full"]);
+    assert_eq!(code, 0, "{prime}");
+    assert_eq!(prime["data"]["steps"][0]["applied"], true, "{prime}");
+    fs::write(
+        root.join("project/configuration/Module.bsl"),
+        "Procedure Edited()\nEndProcedure\n",
+    )
+    .unwrap();
+    seed
+}
+
+#[test]
+fn a_single_use_agent_cannot_prepare_a_linked_launch_or_change_the_database() {
+    let bench = Bench::new("    live: false\n");
+    seed_for_linked_push(&bench);
+    let commands = bench.agent_commands();
+    let (code, refusal) = bench.run(&["--infobase", "dev", "push", "main", "--prepare-launch"]);
+    assert_ne!(code, 0, "{refusal}");
+    assert_eq!(refusal["error"]["code"], "non_fast_forward", "{refusal}");
+    assert!(refusal["data"].get("launch_receipt").is_none());
+    assert_eq!(bench.agent_commands(), commands);
+}
+
+/// Ссылка на применённую версию теряет силу после отключения от базы, даже если
+/// процесс агента жив и при следующем входе поколение не изменилось.
+#[test]
+fn releasing_the_agent_invalidates_a_linked_launch() {
+    let bench = Bench::new("    live: true\n");
+    let root = bench.dir.path();
+    let seed = seed_for_linked_push(&bench);
+    if in_a_closed_job(&seed) {
+        return;
+    }
+    let (code, push) = bench.run(&["--infobase", "dev", "push", "main", "--prepare-launch"]);
+    assert_eq!(code, 0, "{push}");
+    assert_eq!(push["data"]["steps"][0]["applied"], true, "{push}");
+    let id = push["data"]["launch_receipt"]
+        .as_str()
+        .expect("launch receipt");
+    assert!(!id.is_empty());
+    let pid = bench.designer_pid();
+    let (code, release) = bench.run(&["--infobase", "dev", "agent", "release"]);
+    assert_eq!(code, 0, "{release}");
+    assert_eq!(release["data"]["disconnected"], true, "{release}");
+    assert!(alive(pid));
+
+    static CLIENT: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    let client = compiled(&CLIENT, "fake_platform.rs", "1cv8c");
+    fs::copy(
+        client,
+        root.join("platform/8.3.27.2074/bin")
+            .join(client.file_name().unwrap()),
+    )
+    .unwrap();
+    let log = bench.marks.join("client.log");
+    let result = bench
+        .command(&["--infobase", "dev", "launch", "thin", "--after-push", id])
+        .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &log)
+        .output()
+        .unwrap();
+    let refused: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(!result.status.success(), "{refused}");
+    assert_eq!(refused["error"]["code"], "non_fast_forward", "{refused}");
+    assert!(!log.exists());
+    assert_eq!(bench.designer_pid(), pid);
+}

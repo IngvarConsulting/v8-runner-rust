@@ -297,8 +297,8 @@ pub struct AgentKeeperArgs {
 #[command(next_help_heading = "Command options")]
 pub struct StatusArgs {
     /// Request source history over stdin/stdout and emit a JSONL result
-    #[arg(long)]
-    pub source_history_stdio: bool,
+    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
+    pub source_history_stdio: Option<Option<String>>,
 
     /// Ask the platform: the configuration generation of every source-set, the extensions
     /// installed in the infobase, and the working copies that hold a file infobase
@@ -679,9 +679,12 @@ impl SourceSetArg {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct BuildArgs {
-    /// Request source history over stdin/stdout and emit a JSONL result
+    /// Issue a single-use receipt for a linked thin client launch (JSON only)
     #[arg(long)]
-    pub source_history_stdio: bool,
+    pub prepare_launch: bool,
+    /// Request source history over stdin/stdout and emit a JSONL result
+    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
+    pub source_history_stdio: Option<Option<String>>,
 
     /// Clear change cache and send everything anew
     #[arg(long = "full", alias = "full-rebuild")]
@@ -896,6 +899,9 @@ pub struct ExtensionActivateArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct TestArgs {
+    /// Request source history during test preparation and return a JSONL result
+    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
+    pub source_history_stdio: Option<Option<String>>,
     #[arg(long, global = true)]
     pub full: bool,
 
@@ -1325,6 +1331,9 @@ pub enum SyntaxTarget {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct LaunchArgs {
+    /// Launch only the application confirmed by this push receipt
+    #[arg(long, value_name = "ID")]
+    pub after_push: Option<String>,
     /// Launch mode; `web` opens infobase.web.url in the browser
     #[arg(value_name = "MODE", value_parser = ["designer", "thin", "thick", "ordinary", "mcp", "web"])]
     pub target: String,
@@ -1945,6 +1954,7 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
+                after_push: _,
             }) => {
                 assert_eq!(target, "ordinary");
                 assert_eq!(launch.common.c.as_deref(), Some("DoWork"));
@@ -1999,6 +2009,7 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
+                after_push: _,
             }) => {
                 assert_eq!(target, "designer");
                 assert_eq!(launch, DirectLaunchOptionsArgs::default());
@@ -2056,6 +2067,7 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
+                after_push: _,
             }) => {
                 assert_eq!(target, "mcp");
                 assert_eq!(launch, DirectLaunchOptionsArgs::default());

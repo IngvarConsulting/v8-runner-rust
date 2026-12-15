@@ -43,7 +43,7 @@ Useful global flags:
 - `--workdir <WORKDIR>` overrides `workPath`, including a value from `v8project.local.yaml`. On Windows, an existing file before `..` is refused before the directory is created, including in preview.
 - `--infobase <NAME|CONNECTION>` to work with another declared infobase or an ad hoc connection string; defaults to `origin`. An ad hoc string carries nothing the output masks: `Usr=`, `Pwd=`, `Wsn=`, `Wsp=`, `Wsppwd=`, `Password=`, `WspUser=`, `/N`, `/P`, `/WSN`, `/WSP`, `/UC`, `/AccessToken`, a user or password in a `ws=`/`/WS` address — anywhere in it, glued forms included (so `/Proxy` is refused as `/P`) — is refused with `invalid_argument`; declare the base with `user`/`password` under `infobases.<name>` in `v8project.local.yaml` and pass its name.
 - `--clean-before-execution` to clear logs before execution.
-- Use `--source-history-stdio` on `status` or `push` only with a trusted JSONL v1 client tracking external edits. Report gaps, retain events until `stored` advances, and check `terminal.result`. Preview never persists the index.
+- Use `--source-history-stdio` on `status`, `push` or `test` only with a trusted JSONL v1 client tracking external edits. Report gaps, retain events until `stored` advances, and check `terminal.result`. Preview never persists the index.
 - Use `-v` / `--verbose` to trace exchange steps on stderr alongside JSON. Read the final platform, client wait and remaining wall time separately. Nested steps overlap.
 - `--log-level <error|warn|info|debug|trace>` for diagnostics.
 - `--no-color` for plain text output.
@@ -355,6 +355,8 @@ v8-runner infobase create
   Every subcommand of this family, reads included, accepts `--dry-run`: reading the composition
   starts the platform, authenticates and leaves a journal trace, so it is an action. The preview names the
   target infobase, the account and the utility, and never echoes the connection string.
+- With `--source-history-stdio=project` the runner still checks Git or disk. With `--json-message --events -`, answer v1 history requests only, read v2 progress, then one v1 terminal frame.
+- For a single named file base and one main configuration, pass `data.launch_receipt` from a successful JSON `push main --prepare-launch` to `launch thin --after-push <id>` within five minutes. Never retry a lost result or fall back to an unconditional launch.
 - Need a 1C UI session: use `v8-runner launch designer`, `launch thin`, `launch thick`, or `launch ordinary`.
   Launch uses the configured infobase and client settings; no source-set is required.
 - To leave login to 1C for one launch, use `launch thin --interactive-login` (also

@@ -14,12 +14,17 @@ use crate::use_cases::context::{ExecutionContext, HistoryChannel};
 const MAX_FRAME: u64 = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) fn attach(context: ExecutionContext, presenter: &Presenter) -> ExecutionContext {
+pub(super) fn attach(
+    context: ExecutionContext,
+    presenter: &Presenter,
+    project: bool,
+) -> ExecutionContext {
     let Some(analyses) = presenter.source_history() else {
         return context;
     };
     let channel = StdioHistory {
         analyses,
+        project,
         enabled: Mutex::new(true),
     };
     context.with_source_history(Arc::new(channel))
@@ -27,6 +32,7 @@ pub(super) fn attach(context: ExecutionContext, presenter: &Presenter) -> Execut
 
 #[derive(Debug)]
 struct StdioHistory {
+    project: bool,
     analyses: Arc<Mutex<Vec<Analysis>>>,
     // Serialize requests and never consume a late answer for the next source set.
     enabled: Mutex<bool>,
@@ -45,6 +51,10 @@ struct Request<'a> {
 }
 
 impl HistoryChannel for StdioHistory {
+    fn project(&self) -> bool {
+        self.project
+    }
+
     fn request(
         &self,
         query: &Query,

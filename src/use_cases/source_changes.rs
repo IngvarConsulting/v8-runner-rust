@@ -87,11 +87,12 @@ pub(crate) fn analyze(
     let mut interrupted = || pending_interruption_error(execution, PLACE).is_some();
     let channel = execution.source_history();
     let command = execution.command();
+    let project = channel.is_some_and(|ch| ch.project());
     let write = !preview
         && (command == CommandName::Build || (command == CommandName::Status && channel.is_some()));
     let can_index = |context: &SourceSetContext| {
         designer
-            && matches!(command, CommandName::Build | CommandName::Status)
+            && (project || matches!(command, CommandName::Build | CommandName::Status))
             && context.persists_snapshot()
     };
     // Freeze each client's endpoint BEFORE Git or the filesystem observes
@@ -102,7 +103,8 @@ pub(crate) fn analyze(
             if interrupted() {
                 return Err(interruption(execution));
             }
-            let mut cache = ProjectIndex::open(context, work_path, can_index(context), write);
+            let mut cache =
+                ProjectIndex::open_scoped(context, work_path, can_index(context), write, project);
             if let Some(interval) = channel.request(&cache.query, &mut interrupted)? {
                 cache
                     .accept(interval)
@@ -126,7 +128,7 @@ pub(crate) fn analyze(
                 contexts,
                 work_path,
                 Ask::Status {
-                    optional_locks: !preview,
+                    optional_locks: !preview && !project,
                 },
                 &mut interrupted,
             );
