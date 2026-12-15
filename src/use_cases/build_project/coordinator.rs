@@ -74,9 +74,6 @@ pub(super) trait SourceSetLoader {
         step_index: usize,
         deferrals: &mut crate::use_cases::interruption::Deferrals,
     ) -> Result<(), AppError>;
-
-    /// Вызывается после последнего набора, и при отказе тоже.
-    fn finish(&mut self, _context: &ExecutionContext) {}
 }
 
 /// Пакетный Конфигуратор: процесс на каждую команду, утилита — `1cv8`.
@@ -243,8 +240,7 @@ pub(super) fn run_build_agent(
             *slot = loader.reserve_application(context);
         }
     }
-    loader.finish(context);
-    outcome
+    loader.finish(context, outcome)
 }
 
 /// Разбор изменений исполнителя: сделанный до выбора исполнителя (`build_project::push_size`)
