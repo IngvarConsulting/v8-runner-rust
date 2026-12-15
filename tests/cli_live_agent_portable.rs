@@ -1422,6 +1422,18 @@ fn seed_for_linked_push(bench: &Bench) -> Value {
 
     let (code, seed) = bench.run(&["--infobase", "dev", "pull", "main", "--force"]);
     assert_eq!(code, 0, "{seed}");
+
+    // A pull alone does not establish the first successful load by this owner.
+    let commands = bench.agent_commands();
+    let (code, first) = bench.run(&["--infobase", "dev", "push", "main", "--prepare-launch"]);
+    assert_ne!(code, 0, "{first}");
+    assert_eq!(first["error"]["code"], "non_fast_forward", "{first}");
+    assert!(first["data"].get("launch_receipt").is_none());
+    assert_eq!(bench.agent_commands(), commands);
+
+    let (code, prime) = bench.run(&["--infobase", "dev", "push", "main", "--full"]);
+    assert_eq!(code, 0, "{prime}");
+    assert_eq!(prime["data"]["steps"][0]["applied"], true, "{prime}");
     fs::write(
         root.join("project/configuration/Module.bsl"),
         "Procedure Edited()\nEndProcedure\n",
