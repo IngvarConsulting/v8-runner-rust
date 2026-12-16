@@ -1,8 +1,21 @@
 use crate::command_envelope::Envelope;
+use crate::domain::source_history::Analysis;
 use crate::domain::warning::Warning;
 use crate::output::text::{JsonPresenter, TextPresenter, TimelineItem, TimelineStatus};
 use serde::Serialize;
 use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Terminal<'a, T: Serialize> {
+    #[schemars(range(min = 1, max = 1))]
+    version: u32,
+    #[schemars(regex(pattern = "^terminal$"))]
+    phase: &'static str,
+    analyses: &'a [Analysis],
+    result: &'a Envelope<T>,
+}
 
 pub enum ColorMode {
     Enabled,
@@ -13,6 +26,7 @@ pub struct Presenter {
     format: String,
     text: TextPresenter,
     json: JsonPresenter,
+    history: Option<Arc<Mutex<Vec<Analysis>>>>,
     /// Предупреждения до ответа команды — загрузки конфига, замка базы, — которые
     /// JSON-конверт понесёт вместе с ответом. В тексте они печатаются сразу, своим узлом,
     /// и здесь не копятся. Их отмечает и граница команды, у которой ведущий только по
@@ -28,8 +42,18 @@ impl Presenter {
             format,
             text: TextPresenter { no_color },
             json: JsonPresenter,
+            history: None,
             leading_warnings: RefCell::default(),
         }
+    }
+
+    pub(crate) fn with_source_history(mut self, enabled: bool) -> Self {
+        self.history = enabled.then(Arc::default);
+        self
+    }
+
+    pub(crate) fn source_history(&self) -> Option<Arc<Mutex<Vec<Analysis>>>> {
+        self.history.clone()
     }
 
     pub fn is_json(&self) -> bool {
@@ -99,7 +123,7 @@ impl Presenter {
         }
         let leading = self.leading_warnings.borrow();
         if leading.is_empty() {
-            self.json.print(envelope);
+            self.emit(envelope);
             return;
         }
         // Ведущие предупреждения идут после предупреждений команды: команда говорит о
@@ -116,6 +140,25 @@ impl Presenter {
             error: envelope.error.clone(),
         };
         merged.follow_with(leading.iter());
-        self.json.print(&merged);
+        self.emit(&merged);
+    }
+
+    fn emit<T: Serialize>(&self, envelope: &Envelope<T>) {
+        let Some(history) = &self.history else {
+            return self.json.print(envelope);
+        };
+        let analyses = history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if JsonPresenter::write_frame(&Terminal {
+            version: 1,
+            phase: "terminal",
+            analyses: &analyses,
+            result: envelope,
+        })
+        .is_err()
+        {
+            eprintln!("Cannot write source history result");
+        }
     }
 }

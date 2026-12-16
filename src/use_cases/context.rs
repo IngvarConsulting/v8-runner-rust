@@ -4,6 +4,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::capability::SessionEndpoint;
+use crate::domain::source_history::{Analysis, Interval, Query};
 use crate::platform::process::{
     GateProbes, ProcessExecutionPolicy, ProcessInterruptionSafety, WorkGiven,
 };
@@ -403,6 +404,20 @@ impl Drop for OperatorInsistence {
     }
 }
 
+/// The caller may provide a confirmed interval for a source set and receive
+/// the outcome of each analysis. No channel means independent analysis.
+pub(crate) trait HistoryChannel: Send + Sync + std::fmt::Debug {
+    fn project(&self) -> bool {
+        false
+    }
+    fn request(
+        &self,
+        query: &Query,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Interval>, crate::support::error::AppError>;
+    fn record(&self, analysis: Analysis);
+}
+
 /// Per-invocation metadata passed into transport-neutral use cases.
 #[derive(Debug, Clone)]
 pub struct ExecutionContext {
@@ -424,6 +439,8 @@ pub struct ExecutionContext {
     session: std::sync::Arc<std::sync::Mutex<Option<SessionEndpoint>>>,
     /// Глобальные ключи командной строки, которые ведут к той же цели.
     command_line: CommandLineTarget,
+    pub(crate) prepare_launch: bool,
+    history: Option<std::sync::Arc<dyn HistoryChannel>>,
     full_pull: Option<std::sync::Arc<super::full_pull_publication::ExternalFullPull>>,
     /// Каким путём найдены изменения каждого набора; отмечает анализ, читает ответ `push`.
     /// Клоны контекста делят слот, как и `session`.
@@ -449,6 +466,8 @@ impl ExecutionContext {
             gate_probes: GateProbes::for_command(),
             session: std::sync::Arc::default(),
             command_line: CommandLineTarget::default(),
+            prepare_launch: false,
+            history: None,
             full_pull: None,
             detections: std::sync::Arc::default(),
             sessions: super::apply::sessions::SessionsGate::default(),
@@ -473,6 +492,18 @@ impl ExecutionContext {
     #[cfg(test)]
     pub fn mcp_http(command: CommandName) -> Self {
         Self::new(command, ExecutionTransport::McpHttp)
+    }
+
+    pub(crate) fn with_source_history(
+        mut self,
+        history: std::sync::Arc<dyn HistoryChannel>,
+    ) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    pub(crate) fn source_history(&self) -> Option<&dyn HistoryChannel> {
+        self.history.as_deref()
     }
 
     pub fn with_external_full_pull(
@@ -619,6 +650,15 @@ impl ExecutionContext {
             self.work.clone(),
         )
         .with_gate_probes(self.gate_probes.clone())
+    }
+
+    /// A launch check may run platform reads, but only creating the client
+    /// dispatches the launch. Keep cancellation and deadlines shared.
+    pub(crate) fn before_launch(&self) -> Self {
+        Self {
+            work: WorkGiven::for_command(),
+            ..self.clone()
+        }
     }
 
     /// Отметка работы исполнителя для этой команды: `provider_dispatched` ответа.

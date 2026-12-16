@@ -551,7 +551,15 @@ fn dump_ibcmd_incremental_json_success() {
     assert!(output.status.success());
     let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
     assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["requested_mode"], "INCREMENTAL");
+    assert_eq!(payload["data"]["mode"], "INCREMENTAL");
+    assert!(payload["data"].get("mode_reason").is_none());
     let calls = fs::read_to_string(calls_log).expect("calls");
+    assert_eq!(calls.matches("config export ").count(), 1, "{calls}");
+    assert!(
+        !calls.contains("export status") && !calls.contains("--force"),
+        "{calls}"
+    );
     assert!(
         calls.contains("--base=") && calls.contains("dump-info/main/ConfigDumpInfo.xml"),
         "{calls}"
@@ -594,6 +602,7 @@ fn dump_ibcmd_partial_json_success_uses_degraded_fallback() {
         .contains("IBCMD does not support object-scoped partial dump"));
     let calls = fs::read_to_string(calls_log).expect("calls");
     assert!(calls.contains("--base="), "{calls}");
+    assert!(calls.contains("export status"), "{calls}");
     assert_ibcmd_data_path(&calls, &work_path);
 }
 
@@ -1103,15 +1112,27 @@ fn a_pull_lays_the_dump_over_the_directory_and_force_brings_it_to_the_base() {
     );
 }
 
-/// Пообъектная перезапись спрашивает сторожа так же, как замена: незафиксированное в
-/// каталоге останавливает `pull` до выгрузки и называется поимённо. По годной копии описи
-/// до сторожа платформу спрашивают только о поколении (#683).
+/// По описи платформа сначала пишет в стадию. Конфликт назначения
+/// останавливает публикацию и сохраняет правку пользователя.
 #[test]
 fn an_incremental_pull_refuses_over_work_version_control_cannot_give_back() {
-    let (_dir, config_path, _binary, _work, base_path, calls_log) =
+    let (_dir, config_path, binary, _work, base_path, calls_log) =
         setup_project_with_a_version_file_in_a_repository();
+    write_script(
+        &binary,
+        &format!(
+            r#"printf '%s\n' "$*" >> "{}"
+case " $* " in
+  *" generation-id "*|*" export status "*) exit 0 ;;
+  *" config export "*) for target in "$@"; do :; done
+    mkdir -p "$target"
+    printf '<Configuration/>\n' > "$target/Configuration.xml" ;;
+esac"#,
+            calls_log.display()
+        ),
+    );
     fs::write(
-        base_path.join("main").join("hand-written.xml"),
+        base_path.join("main").join("Configuration.xml"),
         "written by hand\n",
     )
     .expect("hand-written");
@@ -1121,23 +1142,25 @@ fn an_incremental_pull_refuses_over_work_version_control_cannot_give_back() {
     assert_eq!(output.status.code(), Some(2), "{rendered}");
     let message = envelope["error"]["message"].as_str().expect("message");
     assert!(message.contains("refusing to overwrite"), "{message}");
-    assert!(message.contains("main/hand-written.xml"), "{message}");
+    assert!(message.contains("main/Configuration.xml"), "{message}");
     assert!(
         !message.contains("ran full"),
         "the version file is usable, so the dump is incremental: {message}"
     );
-    // По годной копии описи поколение сверяется раньше сторожа (#683): платформу спрашивают
-    // только о нём, выгрузки нет.
+    // Только после выгрузки в стадию известен состав записи.
     let calls = fs::read_to_string(&calls_log).unwrap_or_default();
     assert!(
         calls.contains("generation-id"),
         "the generation is asked: {calls}"
     );
     assert!(
-        calls.lines().all(|line| line.contains("generation-id")),
-        "only the generation reaches the platform: {calls}"
+        calls.contains("config export"),
+        "the platform prepares the stage: {calls}"
     );
-    assert!(base_path.join("main").join("hand-written.xml").is_file());
+    assert_eq!(
+        fs::read_to_string(base_path.join("main/Configuration.xml")).unwrap(),
+        "written by hand\n"
+    );
 }
 
 /// Выборка объектов тоже перезаписывает каталог на месте: незафиксированная правка
@@ -1226,6 +1249,38 @@ fn a_pull_preview_names_the_losses_and_touches_nothing() {
     }
     assert!(base_path.join("main").join("old.txt").is_file());
     assert!(!calls_log.exists(), "a preview must not start the platform");
+}
+
+#[test]
+fn a_pull_counts_every_loss_across_the_sample_boundary_without_git() {
+    for count in [0, 1, 20, 21] {
+        let (_dir, config, _, _, base, calls) = setup_project();
+        let dir = base.join("main");
+        fs::remove_file(dir.join("old.txt")).unwrap();
+        for i in 0..count {
+            fs::write(dir.join(format!("Hand{i:04}.xml")), "mine").unwrap();
+        }
+        for args in [&["--dry-run"][..], &["--force", "--dry-run"], &["--force"]] {
+            let (output, envelope, rendered) = pull_json(&config, args);
+            assert!(output.status.success(), "{rendered}");
+            if count == 0 {
+                assert!(envelope["data"].get("losses").is_none(), "{rendered}");
+            } else {
+                assert_eq!(envelope["data"]["losses"]["count"], count);
+                assert_eq!(losses_of(&envelope).len(), count.min(20));
+            }
+            if args.contains(&"--dry-run") {
+                assert!(!calls.exists());
+                for i in 0..count {
+                    assert_eq!(
+                        fs::read(dir.join(format!("Hand{i:04}.xml"))).unwrap(),
+                        b"mine"
+                    );
+                }
+            }
+        }
+        assert!(!dir.join("Hand0000.xml").exists());
+    }
 }
 
 /// Размер ответа не растёт с числом потерь: ответ называет счёт и первые двадцать имён —

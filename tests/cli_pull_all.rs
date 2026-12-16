@@ -39,6 +39,9 @@ if [ -n "$list" ]; then
 fi
 if [ -n "$target" ]; then
   mkdir -p "$target"
+  if [ -f "$(dirname "$0")/../../dump-hand-written" ]; then
+    echo platform > "$target/hand-written.xml"
+  fi
   printf '<Configuration/>\n' > "$target/Configuration.xml"
   printf '<ConfigDumpInfo version="2.17"/>\n' > "$target/ConfigDumpInfo.xml"
 fi
@@ -435,13 +438,70 @@ fn an_extension_named_like_another_set_is_refused_before_any_dump() {
     assert_eq!(project.project_text(), PROJECT);
 }
 
+#[test]
+fn an_unrelated_file_does_not_stop_pull_all() {
+    let project = Project::new(&["Old", "Новое"]);
+    let edit = project.root.join("exts/old/hand-written.xml");
+    fs::write(&edit, "by hand\n").unwrap();
+    let (output, envelope) = project.pull(&["--all"]);
+    assert_succeeded(&output, &envelope);
+    assert_eq!(pulled_sets(&envelope), ["main", "Old", "Новое"]);
+    assert_eq!(envelope["data"]["declared"][0]["name"], "Новое");
+    assert_eq!(fs::read(&edit).unwrap(), b"by hand\n");
+}
+
+#[test]
+fn pull_all_reports_exact_losses_for_the_main_set() {
+    for count in [0, 1, 20, 21, 3001] {
+        let project = Project::new(&[]);
+        let dir = project.root.join("src/cf");
+        for i in 0..count {
+            fs::write(dir.join(format!("Hand{i:04}.xml")), "mine").unwrap();
+        }
+        for args in [
+            &["--all", "--dry-run"][..],
+            &["--all", "--force", "--dry-run"],
+            &["--all", "--force"],
+        ] {
+            let (output, envelope) = project.pull(args);
+            assert_succeeded(&output, &envelope);
+            let set = &envelope["data"]["sets"][0];
+            if count == 0 {
+                assert!(set.get("losses").is_none(), "{set}");
+            } else {
+                assert_eq!(set["losses"]["count"], count);
+                let named = set["losses"]["named"].as_array().unwrap();
+                assert_eq!(named.len(), count.min(20));
+                for (i, name) in named.iter().enumerate() {
+                    assert_eq!(name, &format!("src/cf/Hand{i:04}.xml"));
+                }
+            }
+            if args.contains(&"--dry-run") {
+                assert!(project.calls().is_empty());
+                for i in 0..count {
+                    assert_eq!(
+                        fs::read(dir.join(format!("Hand{i:04}.xml"))).unwrap(),
+                        b"mine"
+                    );
+                }
+            }
+        }
+        assert!(!dir.join("Hand0000.xml").exists());
+    }
+}
+
 /// Отказ набора останавливает обход: ответ несёт выгруженное до него и отказавший набор, а
 /// расширение без набора не выгружено и не объявлено — объявление идёт только после
 /// выгрузки.
 #[test]
 fn a_refused_set_stops_the_walk_before_anything_is_declared() {
     let project = Project::new(&["Old", "Новое"]);
-    fs::write(project.root.join("exts/old/hand-written.xml"), "by hand\n").expect("work");
+    let edit = project.root.join("exts/old/hand-written.xml");
+    fs::write(&edit, "by hand\n").expect("work");
+    // Угроза реальна, только если выгрузка тоже пишет этот путь.
+    fs::write(project.root.join("dump-hand-written"), "").unwrap();
+    let descriptor = project.root.join("exts/old/Configuration.xml");
+    let before = fs::read(&descriptor).unwrap();
 
     let (output, envelope) = project.pull(&["--all"]);
 
@@ -453,6 +513,8 @@ fn a_refused_set_stops_the_walk_before_anything_is_declared() {
     let message = envelope["error"]["message"].as_str().expect("message");
     assert!(message.contains("hand-written.xml"), "{message}");
     assert!(message.contains("pull Old --force"), "{message}");
+    assert_eq!(fs::read(&edit).unwrap(), b"by hand\n");
+    assert_eq!(fs::read(descriptor).unwrap(), before);
     assert_eq!(project.project_text(), PROJECT);
     assert!(!project.root.join("src/ext").exists(), "{envelope}");
 }

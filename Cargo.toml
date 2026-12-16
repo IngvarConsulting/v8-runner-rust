@@ -1,6 +1,6 @@
 [package]
 name = "v8-runner"
-version = "0.19.14"
+version = "0.19.15"
 edition = "2021"
 # Тот же компилятор, которым собираются выпуск и CI. Издание 2021 и Cargo.lock версии 4
 # требуют куда меньшего, так что это не техническое ограничение, а обещание: ниже этой
@@ -33,7 +33,7 @@ quick-xml = { version = "0.36", features = ["serialize"] }
 tempfile = "3"
 camino = { version = "1", features = ["serde1"] }
 chrono = { version = "0.4", features = ["serde"] }
-libc = "0.2"
+libc = "0.2.191"
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
 getrandom = "0.4"

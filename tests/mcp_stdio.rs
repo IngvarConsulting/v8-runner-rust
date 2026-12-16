@@ -1561,6 +1561,51 @@ async fn mcp_stdio_dump_config_partial_designer_preserves_partial_mode() {
 }
 
 #[tokio::test]
+async fn mcp_stdio_dump_config_by_changes_skips_the_ibcmd_forecast() {
+    let (dir, config_path, calls_log) = setup_ibcmd_dump_project(None);
+    support::memory::remember_version_file(
+        dir.path(),
+        "origin",
+        support::memory::Base::File(&dir.path().join("ib")),
+        &support::memory::Set::configuration("main", &dir.path().join("project/main")),
+        r#"<ConfigDumpInfo version="2.17"/>"#,
+    );
+    let transport = TokioChildProcess::new(
+        tokio::process::Command::new(v8_runner_binary()).configure(|cmd| {
+            cmd.arg("--config")
+                .arg(config_path.as_os_str())
+                .arg("mcp")
+                .arg("serve")
+                .arg("stdio");
+        }),
+    )
+    .expect("spawn stdio transport");
+
+    let client = ().serve(transport).await.expect("connect rmcp client");
+    let response = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dump_config").with_arguments(
+            serde_json::from_value(json!({"mode": "INCREMENTAL"})).expect("arguments"),
+        ))
+        .await
+        .expect("call tool");
+
+    assert_eq!(response.is_error, Some(false));
+    let payload = response.structured_content.expect("structured payload");
+    assert_envelope_success(&payload, "pull");
+    assert_eq!(payload["data"]["requested_mode"], "INCREMENTAL");
+    assert_eq!(payload["data"]["mode"], "INCREMENTAL");
+    assert!(payload["data"].get("mode_reason").is_none());
+    let calls = fs::read_to_string(calls_log).expect("ibcmd calls");
+    assert_eq!(calls.matches("config export ").count(), 1, "{calls}");
+    assert!(
+        calls.contains("--base=") && !calls.contains("export status"),
+        "{calls}"
+    );
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
 async fn mcp_stdio_dump_config_partial_ibcmd_returns_degraded_success() {
     let (_dir, config_path, calls_log) = setup_ibcmd_dump_project(None);
     let transport = TokioChildProcess::new(

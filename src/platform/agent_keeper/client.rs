@@ -271,7 +271,7 @@ enum Take<'a> {
     Hold(&'a Holder),
     /// Подключить взятого агента к базе без сессии команды: сессию команда откроет позже,
     /// [`KeeperClient::begin_session`], и возьмёт это подключение (#644).
-    Attach,
+    Attach(&'a CancellationToken),
     /// Взять агента как есть, без подключения к базе: подключит его сессия команды (#653).
     Unattached,
 }
@@ -400,7 +400,8 @@ impl KeeperClient {
     /// [`EarlySession::Later`] — подключённый к базе без сессии (`push` откроет её сам,
     /// [`Self::begin_session`], когда разбор найдёт работу), [`EarlySession::AfterRecordCheck`] —
     /// без подключения и без сессии: подключит сессия, открытая после сверки поколения.
-    /// Ожидание кончают оба сигнала `wait`; подъём работой команды не считается.
+    /// После отправки Attach ждём ответа даже при завершении разбора. Отказ подготовки
+    /// или отмена команды останавливают и это ожидание через `stop_attach` (#872).
     pub fn start_early(
         key: &str,
         launch: &KeeperLaunch,
@@ -408,13 +409,14 @@ impl KeeperClient {
         limit: u8,
         wait: &EarlyWait<'_>,
         session: EarlySession,
+        stop_attach: &CancellationToken,
     ) -> Result<Self, KeeperStartError> {
         let mut client = Self::prepare(key, launch, credentials)?;
         // Агента поднимают без подключения к базе в обоих случаях: подключает его сессия
         // команды или `attach`, и отказ подключения отвечает одинаково для свежего и взятого.
         let take = match session {
             EarlySession::Now => Take::Session,
-            EarlySession::Later => Take::Attach,
+            EarlySession::Later => Take::Attach(stop_attach),
             EarlySession::AfterRecordCheck => Take::Unattached,
         };
         client.obtain(
@@ -692,8 +694,8 @@ impl KeeperClient {
                 self.begin(stop)?;
                 Ok(Vec::new())
             }
-            Take::Attach => {
-                self.connect_infobase(stop)?;
+            Take::Attach(stop_attach) => {
+                self.connect_infobase(stop, stop_attach)?;
                 Ok(Vec::new())
             }
             Take::Unattached => Ok(Vec::new()),
@@ -939,9 +941,12 @@ impl KeeperClient {
         Ok(())
     }
 
-    /// Подключает агента к базе без сессии команды (`attach`, #644). `stop` прекращает ожидание:
-    /// сторож доводит подключение сам, и агент остаётся подключённым.
-    fn connect_infobase(&mut self, stop: &CancellationToken) -> Result<(), KeeperStartError> {
+    /// Подключает агента к базе без сессии команды (`attach`, #644).
+    fn connect_infobase(
+        &mut self,
+        stop_start: &CancellationToken,
+        stop_attach: &CancellationToken,
+    ) -> Result<(), KeeperStartError> {
         let request = Request::Attach {
             credentials: self.digest.clone(),
         };
@@ -950,12 +955,17 @@ impl KeeperClient {
         let answer = self.runtime.block_on(async {
             let stream = connect_within(&channel, keeper, QUERY_PATIENCE).await?;
             let mut stream = BufReader::new(stream);
+            // Сторож продолжает переданный Attach и после закрытия канала. До отправки
+            // можно передумать, после неё успешный push должен дождаться ответа.
+            if stop_start.is_cancelled() {
+                return Err(cancelled_waiting());
+            }
             write_line(stream.get_mut(), &request)
                 .await
                 .map_err(|source| unreachable_at(&channel, source))?;
             tokio::select! {
                 answer = read_line::<_, Frame>(&mut stream) => Ok(answer),
-                () = stop.cancelled() => Err(cancelled_waiting()),
+                () = stop_attach.cancelled() => Err(cancelled_waiting()),
             }
         })?;
         match answer {
@@ -1075,7 +1085,10 @@ impl KeeperClient {
                 });
             }
         }
+        let timing =
+            crate::support::timing::platform(|| crate::platform::agent::operation(command).0);
         let outcome = self.exchange_run(command, policy, on_batch);
+        drop(timing);
         // Критическую команду ни отмена, ни срок не прерывают: сторож доводит её до исхода, а
         // команда называет отложенное прерывание, как с разовым агентом.
         if policy.is_critical() {

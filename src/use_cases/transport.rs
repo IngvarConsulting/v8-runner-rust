@@ -174,6 +174,9 @@ fn acquire(
     command: CommandName,
     base: BaseAccess,
 ) -> Result<(CommandLocks, InfobaseLock, Vec<BoundaryNote>), BoundaryRefusal> {
+    let keep = command == CommandName::Launch
+        && base == BaseAccess::ReadsWithMemory
+        && super::linked_launch::agent_scope(config);
     let workspace_lock =
         acquire_workspace_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
             phase: InfobaseTransferPhase::WorkspaceLock,
@@ -210,11 +213,20 @@ fn acquire(
         _local: local_lock,
         _workspace: workspace_lock,
     };
-    let infobase_lock =
-        acquire_infobase_lock(config, command.as_str(), base).map_err(|error| BoundaryRefusal {
-            phase: InfobaseTransferPhase::InfobaseLock,
-            error: error.into(),
-        })?;
+    let lock_base = || {
+        #[cfg(target_os = "macos")]
+        if matches!(
+            command,
+            CommandName::StandaloneStart | CommandName::StandaloneRestart
+        ) {
+            return super::infobase_lock::lock_standalone_start(config, command.as_str());
+        }
+        acquire_infobase_lock(config, command.as_str(), base)
+    };
+    let infobase_lock = lock_base().map_err(|error| BoundaryRefusal {
+        phase: InfobaseTransferPhase::InfobaseLock,
+        error: error.into(),
+    })?;
     if !matches!(base, BaseAccess::Untouched | BaseAccess::CreatesNewFile) {
         // `infobase create` снимает простаивающих агентов сам, после своих проверок и перед
         // тем, как тронуть базу (`INV.USE-CASES.RECREATE-REFUSES-A-BUSY-BASE-BEFORE-REMOVING`);
@@ -224,7 +236,11 @@ fn acquire(
         crate::use_cases::infobase_lock::settle_live_agents(
             config,
             command.as_str(),
-            live_agents_at_the_boundary(command),
+            if keep {
+                crate::use_cases::infobase_lock::LiveAgents::Keep
+            } else {
+                live_agents_at_the_boundary(command)
+            },
         )
         .map(|_| ())
         .map_err(|error| BoundaryRefusal {

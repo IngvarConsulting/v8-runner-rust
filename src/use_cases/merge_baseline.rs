@@ -145,6 +145,7 @@ pub(super) fn prepare(
     generation: &str,
     version: Option<File>,
 ) -> Result<MergeBaselineReceipt, AppError> {
+    let _timing = crate::support::timing::detail("baseline.prepare");
     if !valid_token(generation) || provider != Provider::Ibcmd {
         return Err(AppError::Validation(
             "the snapshot provider cannot confirm the working configuration generation".into(),
@@ -250,6 +251,11 @@ pub(crate) fn accept(
     id: Uuid,
     check_only: bool,
 ) -> Result<MergeBaselineResult, AppError> {
+    let _timing = crate::support::timing::detail(if check_only {
+        "baseline.check"
+    } else {
+        "baseline.accept"
+    });
     let recorded = exchange_guard::recorded_generation(set);
     let requested_id = id.to_string();
     if let Some((record, proof)) = recorded.as_ref().and_then(|record| {

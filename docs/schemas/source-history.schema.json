@@ -1,0 +1,1199 @@
+{
+  "$defs": {
+    "Analysis": {
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "type": "string"
+        },
+        "checked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hashed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "reused": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_set": {
+          "type": "string"
+        },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "binding",
+        "source_set",
+        "mode",
+        "hashed",
+        "reused",
+        "checked",
+        "stored"
+      ],
+      "type": "object"
+    },
+    "ApplicationCode": {
+      "description": "Устойчивый код приложения платформы.",
+      "oneOf": [
+        {
+          "const": "Designer",
+          "description": "Конфигуратор.",
+          "type": "string"
+        },
+        {
+          "const": "1CV8C",
+          "description": "Тонкий клиент.",
+          "type": "string"
+        },
+        {
+          "const": "1CV8",
+          "description": "Толстый клиент.",
+          "type": "string"
+        },
+        {
+          "const": "BackgroundJob",
+          "description": "Фоновое задание.",
+          "type": "string"
+        },
+        {
+          "const": "WebClient",
+          "description": "Веб-клиент.",
+          "type": "string"
+        },
+        {
+          "const": "COMConnection",
+          "description": "Внешнее соединение.",
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactKind": {
+      "description": "Stable artifact classification for runner/package outputs.",
+      "oneOf": [
+        {
+          "enum": [
+            "run_directory",
+            "config",
+            "package",
+            "report",
+            "runner_log",
+            "platform_log",
+            "sentinel"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "other": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "other"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to a single retained artifact.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ArtifactKind"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ArtifactSet": {
+      "additionalProperties": false,
+      "description": "A retained artifact collection for a single execution.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "root_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CodedWarning": {
+      "description": "Предупреждение с машинным кодом. Поле `message` равно строке, которая стоит в `warnings`\nтого же ответа; остальные поля — свои у каждого кода.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Команда записи идёт на файловой базе, которую держит другая живая рабочая копия\n(`INV.USE-CASES.A-WRITE-ON-A-BASE-OF-ANOTHER-COPY-RUNS-WITH-A-WARNING`).",
+          "properties": {
+            "address": {
+              "description": "Адрес базы без учётных данных, как `address` у `status`: `file:<каталог>`.",
+              "type": "string"
+            },
+            "code": {
+              "const": "infobase_of_another_copy",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Имя базы в местном слое; `null` — база пришла строкой соединения. Поле есть всегда.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owners": {
+              "description": "Живые копии-владельцы, кроме этой, — та же запись, что `holders.owners` у\n`status`.",
+              "items": {
+                "$ref": "#/$defs/HolderStatus"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "name",
+            "address",
+            "owners"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Designer exports in an empty infobase and may substitute configuration reference types.",
+          "properties": {
+            "code": {
+              "const": "external_reference_types_may_change",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DownloadReason": {
+      "enum": [
+        "release_not_found",
+        "asset_not_found",
+        "download_unavailable",
+        "checksum_mismatch"
+      ],
+      "type": "string"
+    },
+    "Envelope": {
+      "additionalProperties": false,
+      "description": "Shared machine-readable command payload for CLI JSON and MCP structured content.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "data": true,
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvelopeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepResult"
+          },
+          "type": "array"
+        },
+        "warning_details": {
+          "description": "Предупреждения из `warnings`, у которых есть машинный код, — в том же порядке и с тем же\nтекстом в `message`. Поля нет, когда таких предупреждений нет. Пишет его только\n`follow_with`; типом это не закреплено — держат тесты превью, прогона, MCP и внешней\nвыгрузки.",
+          "items": {
+            "$ref": "#/$defs/CodedWarning"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok",
+        "command",
+        "duration_ms",
+        "data",
+        "warnings",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "EnvelopeError": {
+      "additionalProperties": false,
+      "description": "Structured business error metadata carried by machine-readable command envelopes.",
+      "properties": {
+        "base_generation": {
+          "description": "Поколение конфигурации базы; заполняется отказом `non_fast_forward`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "download_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DownloadReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Confirmed reason for a pinned tool download failure."
+        },
+        "kind": {
+          "$ref": "#/$defs/ErrorKind"
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentLayer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Слой окружения, который отказал; заполняется отказом `environment_unavailable`, когда\nслой определён. Без поля слой не определён."
+        },
+        "local_generation": {
+          "description": "Поколение, записанное после прошлого обмена; заполняется тем же отказом.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NextStep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Шаг, которым вызывающий выходит из отказа. Проза остаётся человеку."
+        },
+        "platform_release": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlatformReleaseRefusal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Формат исходников и опись установок; заполняется отказом `platform_release_missing`."
+        },
+        "sessions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InfobaseSessions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Кто держит базу; заполняется отказами `infobase_sessions` и `infobase_designer_busy`."
+        }
+      },
+      "required": [
+        "code",
+        "kind",
+        "message"
+      ],
+      "type": "object"
+    },
+    "EnvironmentLayer": {
+      "description": "Какой слой окружения отказал у `environment_unavailable`. Набор закрыт и едет в отказе\nполем `layer` (`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`): по нему потребитель\nрешает, не читая прозы. Отказ, слой которого не определён, поля не несёт.",
+      "oneOf": [
+        {
+          "const": "infobase_user",
+          "description": "Агент отверг вход с учётными данными пользователя базы. Так же отвечает агент без\nлицензии платформы (замер 8.5.4.1878).",
+          "type": "string"
+        },
+        {
+          "const": "agent_endpoint",
+          "description": "Точка входа агента не ответила, SSH-рукопожатие не прошло или ключ хоста не тот.",
+          "type": "string"
+        },
+        {
+          "const": "agent_start",
+          "description": "Агент не поднялся: запуск, порт, срок подъёма, хранитель живого агента.",
+          "type": "string"
+        },
+        {
+          "const": "platform",
+          "description": "Утилиты платформы нет, она не той версии или не выбрана.",
+          "type": "string"
+        }
+      ]
+    },
+    "ErrorCode": {
+      "description": "Код отказа — та же причина подробнее. Набор закрыт вместе с родом.",
+      "oneOf": [
+        {
+          "enum": [
+            "capability_unavailable",
+            "environment_unavailable",
+            "infobase_not_found",
+            "connection_failed",
+            "credentials_rejected",
+            "debug_server_external_unavailable",
+            "debug_server_external_target_unverified",
+            "workspace_busy",
+            "invalid_output",
+            "cancelled",
+            "timed_out",
+            "invalid_argument",
+            "unsupported_value",
+            "runtime_failure",
+            "platform_failure",
+            "target_exists"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "subject",
+          "description": "Предмет не тот, и другим он не станет.",
+          "type": "string"
+        },
+        {
+          "const": "target",
+          "description": "Не для этой цели.",
+          "type": "string"
+        },
+        {
+          "const": "soon",
+          "description": "Пока не умеет.",
+          "type": "string"
+        },
+        {
+          "const": "platform_release_missing",
+          "description": "Пара к роду `environment`: при `tools.platform.version: sources` выпуска, который пишет\nформат исходников, среди установок нет.",
+          "type": "string"
+        },
+        {
+          "const": "infobase_busy",
+          "description": "Файловую базу держит другая команда; как `workspace_busy`, можно повторить.",
+          "type": "string"
+        },
+        {
+          "const": "infobase_sessions",
+          "description": "Применению нужен монопольный доступ, а базу держат чужие сеансы; кто — в `sessions`.",
+          "type": "string"
+        },
+        {
+          "const": "infobase_designer_busy",
+          "description": "Файловую базу держит чужой Конфигуратор; его раннер не закрывает.",
+          "type": "string"
+        },
+        {
+          "const": "agent_command_abandoned",
+          "description": "Род `platform`: второй сигнал бросил ожидание команды чужого агента, и она, возможно,\nещё идёт.",
+          "type": "string"
+        },
+        {
+          "const": "non_fast_forward",
+          "description": "Пара к роду `non_fast_forward`: база ушла вперёд записанного поколения.",
+          "type": "string"
+        },
+        {
+          "const": "untracked_base",
+          "description": "Пара к роду `untracked_base`: памяти о базе нет.",
+          "type": "string"
+        },
+        {
+          "const": "agent_limit",
+          "description": "`agent hold`: живых агентов уже `live-max`, и снять некого.",
+          "type": "string"
+        },
+        {
+          "const": "live_agent_off",
+          "description": "`agent hold` при `tools.designer_agent.live: false`.",
+          "type": "string"
+        },
+        {
+          "const": "live_agent_job",
+          "description": "`agent hold` в Job, из которого сторож не может выйти.",
+          "type": "string"
+        },
+        {
+          "const": "source_set_ignored_by_git",
+          "description": "Правило игнорирования git прячет файл набора; род `validation`.",
+          "type": "string"
+        },
+        {
+          "const": "work_path_on_another_volume",
+          "description": "Каталог набора и `workPath` на разных томах: выгрузка не начинается; род `validation`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ErrorKind": {
+      "description": "Род отказа. Набор закрыт: новый род приходит вместе с версией конверта, а не молча.",
+      "oneOf": [
+        {
+          "enum": [
+            "capability",
+            "environment",
+            "workspace",
+            "invalid_output",
+            "interruption",
+            "validation",
+            "runtime",
+            "platform"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "non_fast_forward",
+          "description": "Отправка в базу, ушедшую вперёд записанного поколения.",
+          "type": "string"
+        },
+        {
+          "const": "untracked_base",
+          "description": "Отправка в базу, о которой у рабочей копии нет памяти.",
+          "type": "string"
+        }
+      ]
+    },
+    "Event": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ExecutionError": {
+      "additionalProperties": false,
+      "description": "Structured execution error that can point to related artifacts.",
+      "properties": {
+        "artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "details": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "message": {
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ExecutionStepKind": {
+      "description": "Stable pipeline vocabulary for significant execution blocks.",
+      "enum": [
+        "validation",
+        "resolve_target",
+        "prepare_workspace",
+        "platform_command",
+        "parse_output",
+        "publish",
+        "cleanup",
+        "diagnostics",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ExecutionStepStatus": {
+      "description": "Richer step status beyond the legacy boolean `ok`.",
+      "enum": [
+        "succeeded",
+        "failed",
+        "skipped",
+        "degraded"
+      ],
+      "type": "string"
+    },
+    "HolderStatus": {
+      "additionalProperties": false,
+      "description": "Копия из метки владельца.",
+      "properties": {
+        "host": {
+          "description": "Имя хоста на момент записи.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "description": "Каталог проекта копии.",
+          "type": "string"
+        },
+        "since": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "this_copy": {
+          "description": "Это та копия, из которой спрашивают.",
+          "type": "boolean"
+        },
+        "this_machine": {
+          "description": "Копия записана с этой машины: хеш идентификатора машины в метке — хеш этой.\n`false` — другая машина или машина, которая не называет ни идентификатора, ни имени\nхоста. У `this_copy: true` всегда `true`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "project",
+        "since",
+        "this_copy",
+        "this_machine"
+      ],
+      "type": "object"
+    },
+    "InfobaseSessions": {
+      "additionalProperties": false,
+      "description": "Кто держит базу — поле `error.sessions` отказов `infobase_sessions` и\n`infobase_designer_busy`.",
+      "properties": {
+        "base": {
+          "description": "Строка соединения базы без учётных данных.",
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/SessionsEvidence",
+          "description": "Откуда известно, что базу держат сеансы."
+        },
+        "executor_error": {
+          "description": "Отказ исполнителя как он есть, когда признак — список сервера (`evidence: server_list`):\nбаза занята, но отказ мог быть и по другой причине. У `executor` — `null`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from_this_machine": {
+          "description": "Среди сеансов есть сеанс с этой машины.",
+          "type": "boolean"
+        },
+        "list": {
+          "description": "Сеансы, как их назвала платформа; `null` — список не получен или не разобран целиком.",
+          "items": {
+            "$ref": "#/$defs/SessionEntry"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "lock": {
+          "$ref": "#/$defs/SessionLock",
+          "description": "Блокировка начала сеансов, которая уже стоит у базы."
+        },
+        "terminable": {
+          "description": "Может ли раннер завершить сеансы этой базы для этой команды (`--sessions force`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "base",
+        "from_this_machine",
+        "terminable",
+        "lock",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "InstalledComponents": {
+      "additionalProperties": false,
+      "description": "Какие компоненты есть в установке.",
+      "properties": {
+        "designer": {
+          "description": "Конфигуратор и толстый клиент (`1cv8`).",
+          "type": "boolean"
+        },
+        "ibcmd": {
+          "description": "Автономный сервер (`ibcmd`).",
+          "type": "boolean"
+        },
+        "thin_client": {
+          "description": "Тонкий клиент (`1cv8c`).",
+          "type": "boolean"
+        },
+        "web_extension": {
+          "description": "Расширение веб-сервера (`webinst`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "designer",
+        "thin_client",
+        "ibcmd",
+        "web_extension"
+      ],
+      "type": "object"
+    },
+    "Mode": {
+      "enum": [
+        "git",
+        "scan",
+        "metadata",
+        "history",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "NextStep": {
+      "additionalProperties": false,
+      "description": "Шаг, которым вызывающий выходит из отказа: команда, при нужде набор исходников и ключи.\n\nПоле отвечает машине; человеку остаётся текст сообщения, и он не сокращается.",
+      "properties": {
+        "command": {
+          "description": "Имя команды словаря, как его печатает конверт: `launch web`, `pull`, `init`.",
+          "type": "string"
+        },
+        "keys": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Ключи команды со значениями: `--mode` → `combine`.",
+          "type": "object"
+        },
+        "source_set": {
+          "description": "Набор исходников, когда шаг относится к одному набору.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "PlatformInstallation": {
+      "additionalProperties": false,
+      "description": "Установка платформы: версия, каталог и состав.",
+      "properties": {
+        "components": {
+          "$ref": "#/$defs/InstalledComponents"
+        },
+        "root": {
+          "description": "Каталог версии.",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "root",
+        "components"
+      ],
+      "type": "object"
+    },
+    "PlatformReleaseRefusal": {
+      "additionalProperties": false,
+      "description": "Отказ `platform_release_missing`: при `tools.platform.version: sources` выпуска, который\nпишет формат исходников, среди установок нет. Установки — те, по которым решён отказ.",
+      "properties": {
+        "installations": {
+          "description": "Установки, среди которых выпуска не нашлось, новейшие первыми.",
+          "items": {
+            "$ref": "#/$defs/PlatformInstallation"
+          },
+          "type": "array"
+        },
+        "source_format": {
+          "$ref": "#/$defs/SourceFormatInfo",
+          "description": "Формат исходников основного набора и выпуск, который его пишет; `release` — `null`,\nесли раннер такого выпуска не знает, `version` — `null`, если формат не прочитан."
+        }
+      },
+      "required": [
+        "source_format",
+        "installations"
+      ],
+      "type": "object"
+    },
+    "Position": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "number"
+      ],
+      "type": "object"
+    },
+    "Reply": {
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "type": "array"
+        },
+        "from": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "phase": {
+          "pattern": "^history$",
+          "type": "string"
+        },
+        "to": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "phase",
+        "nonce",
+        "binding",
+        "epoch",
+        "from",
+        "to",
+        "complete",
+        "events"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "phase": {
+          "pattern": "^request$",
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_set": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "phase",
+        "nonce",
+        "binding",
+        "source_set",
+        "position"
+      ],
+      "type": "object"
+    },
+    "SessionEntry": {
+      "additionalProperties": false,
+      "description": "Один сеанс из списка платформы.",
+      "properties": {
+        "application": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplicationCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Устойчивый код приложения; `null` — название не из таблицы известных."
+        },
+        "application_title": {
+          "description": "Название приложения, как его написала платформа.",
+          "type": "string"
+        },
+        "computer": {
+          "description": "Компьютер сеанса.",
+          "type": "string"
+        },
+        "excluded": {
+          "description": "Сеанс не завершается через `sessions terminate --all`.",
+          "type": "boolean"
+        },
+        "from_this_machine": {
+          "type": "boolean"
+        },
+        "id": {
+          "description": "UUID сеанса, когда его сообщил сервер.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "description": "Номер сеанса у платформы.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "started": {
+          "description": "Начало сеанса, местное время базы: `ГГГГ-ММ-ДДTчч:мм:сс`.",
+          "type": "string"
+        },
+        "user": {
+          "description": "Пользователь; текст платформы у файловой базы его не называет.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "computer",
+        "application_title",
+        "started",
+        "from_this_machine",
+        "excluded"
+      ],
+      "type": "object"
+    },
+    "SessionLock": {
+      "additionalProperties": false,
+      "description": "Блокировка начала сеансов базы.",
+      "properties": {
+        "message": {
+          "description": "Сообщение блокировки, если раннер его знает.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SessionLockState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "SessionLockState": {
+      "description": "Чья блокировка начала сеансов стоит у базы.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Блокировки нет.",
+          "type": "string"
+        },
+        {
+          "const": "own",
+          "description": "Блокировка раннера.",
+          "type": "string"
+        },
+        {
+          "const": "foreign",
+          "description": "Чужая блокировка; раннер её не трогает.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Узнать нельзя.",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionsEvidence": {
+      "description": "Источник признака «базу держат сеансы».",
+      "oneOf": [
+        {
+          "const": "executor",
+          "description": "Улика исполнителя или состояния базы: `error-type` агента, его вопрос, блокировка файлов\nфайловой базы, отказ СУБД из-за подключений, у пересоздания — сеансы в `rac`: другой\nпричины отказа нет. Отказ — точно из-за сеансов.",
+          "type": "string"
+        },
+        {
+          "const": "server_list",
+          "description": "Улики исполнителя нет, а собственный список сервера (`rac session list`, `ibcmd session\nlist`) называет чужие живые сеансы: база занята, но причина отказа может быть другой.",
+          "type": "string"
+        }
+      ]
+    },
+    "SourceFormatInfo": {
+      "additionalProperties": false,
+      "description": "Формат исходников проекта.",
+      "properties": {
+        "file": {
+          "description": "Прочитанный `Configuration.xml`.",
+          "type": "string"
+        },
+        "release": {
+          "description": "Выпуск платформы, который пишет этот формат; `null`, если раннер такого не знает.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "Версия формата; `null`, если файл есть, а версии в его корне нет.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "StepResult": {
+      "additionalProperties": false,
+      "description": "A transport-neutral execution step shared by CLI envelopes and use-case payloads.",
+      "properties": {
+        "artifacts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diagnostics": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/ExecutionError"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/ExecutionStepKind"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ExecutionStepStatus"
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "ok",
+        "status",
+        "kind",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "Terminal": {
+      "additionalProperties": false,
+      "properties": {
+        "analyses": {
+          "items": {
+            "$ref": "#/$defs/Analysis"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "pattern": "^terminal$",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/Envelope"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "phase",
+        "analyses",
+        "result"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/source-history.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Request"
+    },
+    {
+      "$ref": "#/$defs/Reply"
+    },
+    {
+      "$ref": "#/$defs/Terminal"
+    }
+  ],
+  "title": "v8-runner source history v1"
+}

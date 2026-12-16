@@ -151,6 +151,38 @@ impl AgentLoader {
         Ok((handle, wait.clone()))
     }
 
+    pub(super) fn finish(
+        self,
+        context: &ExecutionContext,
+        outcome: UseCaseResult<BuildResult>,
+    ) -> UseCaseResult<BuildResult> {
+        if let Some((handle, wait)) = self.session {
+            handle.finish(context, &wait);
+        }
+        let mut result = outcome?;
+        if let Some(early) = self.early {
+            let started = Instant::now();
+            early.finish_unused_push();
+            result.duration_ms += started.elapsed().as_millis() as u64;
+            if let Some(error) = crate::use_cases::interruption::pending_interruption_error(
+                context,
+                "while waiting for the early agent connection",
+            ) {
+                result.ok = false;
+                return Err(BuildExecutionFailure::with_payload(error, result));
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn reserve_application(
+        &mut self,
+        context: &ExecutionContext,
+    ) -> Option<Box<AppliedSession>> {
+        let (handle, _) = self.session.take()?;
+        Some(AppliedSession::reserve(context, handle))
+    }
+
     pub(super) fn opening_refusal(
         &self,
         context: &ExecutionContext,
@@ -360,12 +392,6 @@ impl SourceSetLoader for AgentLoader {
             &apply_subject(source_set),
             deferrals,
         )
-    }
-
-    fn finish(&mut self, context: &ExecutionContext) {
-        if let Some((handle, wait)) = self.session.take() {
-            handle.finish(context, &wait);
-        }
     }
 }
 

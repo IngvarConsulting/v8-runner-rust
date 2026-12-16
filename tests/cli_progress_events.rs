@@ -30,6 +30,28 @@ struct Harness {
     target: PathBuf,
 }
 
+#[test]
+fn verbose_agent_timing_keeps_events_parseable_and_secrets_private() {
+    let harness = harness();
+    let output = run(
+        &harness.config_path,
+        &["-v", "--json-message", "--events", "-", "pull", "--force"],
+    );
+    assert!(output.status.success(), "{}", shown(&output));
+    let trace = String::from_utf8(output.stderr).unwrap();
+    assert!(trace.contains("[verbose] end=agent.export "));
+    assert!(!trace.contains(AGENT_PASSWORD));
+    assert!(!trace.contains('\x1b'));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(lines.len() > 1);
+    assert_eq!(lines.last().unwrap()["ok"], true);
+    assert!(!stdout.contains("[verbose]"));
+}
+
 fn harness() -> Harness {
     harness_with(|_, _| {})
 }
