@@ -747,11 +747,27 @@ fn mode_label(target: LaunchTargetRequest) -> &'static str {
     }
 }
 
-/// `launch web`: открыть объявленный клиентский адрес в браузере.
-///
-/// Без `infobase.web.url` — типизированный отказ: адрес появляется после публикации
-/// или задаётся вручную, выводить его раннер не берётся. Доступность адреса не
-/// проверяется: раннер не пингует публикацию и не чинит её.
+fn standalone_web_address(
+    configured: Option<&str>,
+    status: &crate::domain::standalone::StandaloneResult,
+    debugging: bool,
+) -> Result<String, AppError> {
+    if debugging && (!status.ready || status.debug_url.is_none()) {
+        return Err(AppError::environment(
+            "the standalone web client is not ready for debugging: run `standalone start --debug` or `standalone restart --debug`",
+        ));
+    }
+    configured
+        .or_else(|| status.http.as_deref().filter(|_| status.http_ready))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AppError::environment(
+                "the built-in web client is not ready: check `standalone status` and the ibsrv log",
+            )
+        })
+}
+
+/// Для встроенной публикации без явного адреса берём проверенный URL текущего сервера.
 fn execute_web(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -764,21 +780,18 @@ fn execute_web(
     } else {
         None
     };
+    let configured = client_address::web_address(config);
     let address = match managed_url {
         Some(url) => url,
-        None if debugger.is_some()
+        None if (debugger.is_some() || configured.is_err())
             && crate::use_cases::managed_stand::standalone_publishes_its_own_web_client(config) =>
         {
-            let status = crate::use_cases::managed_stand::standalone_web_status(context, config)
-                .map_err(UseCaseFailure::without_payload)?;
-            let computed = status.http.filter(|_| status.ready && status.debug_url.is_some()).ok_or_else(|| {
-                UseCaseFailure::without_payload(AppError::environment("the standalone web client is not ready for debugging: run `standalone start --debug` or `standalone restart --debug`"))
-            })?;
-            client_address::web_address(config)
-                .map(str::to_owned)
-                .unwrap_or(computed)
+            let status = crate::use_cases::managed_stand::standalone_status(context, config)
+                .map_err(|failure| UseCaseFailure::without_payload(failure.error))?;
+            standalone_web_address(configured.ok(), &status, debugger.is_some())
+                .map_err(UseCaseFailure::without_payload)?
         }
-        None => client_address::web_address(config)
+        None => configured
             .map_err(UseCaseFailure::without_payload)?
             .to_owned(),
     };
@@ -1148,6 +1161,34 @@ mod tests {
             mcp: Default::default(),
             tests: TestsConfig::default(),
         }
+    }
+
+    #[test]
+    fn standalone_web_launch_uses_the_probed_address_without_requiring_debug() {
+        let mut status: crate::domain::standalone::StandaloneResult =
+            serde_json::from_value(serde_json::json!({
+                "ok": true, "infobase": "origin", "state": "started_by_this_copy",
+                "action": "reported", "ready": true, "duration_ms": 0,
+                "http": "http://127.0.0.1:24302/"
+            }))
+            .unwrap();
+        let external = "https://example.org/demo";
+        assert!(super::standalone_web_address(None, &status, false).is_err());
+        assert_eq!(
+            super::standalone_web_address(Some(external), &status, false).unwrap(),
+            external
+        );
+        status.http_ready = true;
+        assert_eq!(
+            super::standalone_web_address(None, &status, false).unwrap(),
+            "http://127.0.0.1:24302/"
+        );
+        assert!(super::standalone_web_address(None, &status, true).is_err());
+        status.debug_url = Some("http://127.0.0.1:24319".to_owned());
+        assert_eq!(
+            super::standalone_web_address(Some(external), &status, true).unwrap(),
+            external
+        );
     }
 
     #[test]

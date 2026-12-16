@@ -40,7 +40,7 @@ impl SocketInfo {
             && self.i32_at(SOCKET_FAMILY) == libc::AF_INET
     }
 
-    fn listens_on(&self, port: u16) -> bool {
+    fn listens_on(&self, port: u16, allow_wildcard: bool) -> bool {
         let options = i32::from(u16::from_ne_bytes(
             self.0[SOCKET_OPTIONS..][..2]
                 .try_into()
@@ -48,7 +48,8 @@ impl SocketInfo {
         ));
         self.i32_at(TCP_STATE) == TSI_S_LISTEN
             && options & libc::SO_REUSEPORT == 0
-            && self.0[TCP_LOCAL_IP4..][..4] == Ipv4Addr::LOCALHOST.octets()
+            && (self.0[TCP_LOCAL_IP4..][..4] == Ipv4Addr::LOCALHOST.octets()
+                || allow_wildcard && self.0[TCP_LOCAL_IP4..][..4] == Ipv4Addr::UNSPECIFIED.octets())
             && self.i32_at(TCP_LOCAL_PORT) == i32::from(port.to_be())
     }
 
@@ -70,7 +71,12 @@ impl SocketInfo {
 }
 
 pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
-    find_generation(pid, |info| info.listens_on(port)).is_some()
+    find_generation(pid, |info| info.listens_on(port, false)).is_some()
+}
+
+/// The direct gate may listen on all interfaces. HTTP and RDBG require exact loopback.
+pub(crate) fn owns_port(pid: u32, port: u16) -> bool {
+    find_generation(pid, |info| info.listens_on(port, true)).is_some()
 }
 
 /// The server side of one live TCP connection to an IPv4 loopback client.
@@ -156,6 +162,7 @@ mod tests {
         assert!(!listens_on(1, port));
         let wildcard = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
         assert!(!listens_on(pid, wildcard.local_addr().unwrap().port()));
+        assert!(owns_port(pid, wildcard.local_addr().unwrap().port()));
         drop(listener);
         assert!(!listens_on(pid, port));
     }

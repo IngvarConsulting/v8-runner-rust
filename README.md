@@ -108,6 +108,7 @@ Mac на Intel не поддерживается с 0.17.2: соберите и�
 | Образ базы | `infobase dump`, `infobase restore` | Сохраняет базу с данными в `.dt` и загружает из него |
 | Стенд | `dbms`, `standalone`, `cluster`, `web`, `agent`, `publish` | PostgreSQL, автономный сервер, кластер и агент Конфигуратора раннера, веб-публикация |
 | Прямой запуск | `launch <designer\|thin\|thick\|ordinary>` | `--debug <url>` подключает клиент к серверу отладки. `--interactive-login` оставляет вход штатному клиенту 1С без сохранённых в профиле реквизитов |
+| Веб-клиент существующей файловой базы на Mac | `standalone start`, затем `standalone status` | Для `standalone.managed` возьмите адрес `http` при `http_ready: true`. Прямой шлюз слушает все интерфейсы |
 | Веб-клиент с отладкой | `web publish --prepare-debug`, затем `launch web --web-debug` | Между подготовкой и открытием браузера IDE подключает отладчик к серверу HTTP-отладки |
 | Отладка | `debug-server start`, `debug-server status`, `debug-server stop` | Готовит `dbgs` выбранной ИБ, сообщает область отладки и управляет арендой собственного процесса. |
 

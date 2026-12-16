@@ -76,6 +76,11 @@
         "null"
       ]
     },
+    "http_ready": {
+      "default": false,
+      "description": "Встроенный HTTP-сервер ответил страницей веб-клиента.",
+      "type": "boolean"
+    },
     "infobase": {
       "type": "string"
     },
