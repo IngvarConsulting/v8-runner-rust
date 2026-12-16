@@ -59,13 +59,9 @@ MCP DTO в одном слое.
 
 ## `source-set` и change detection
 
-**План и текущая версия.** Подтверждённая история изменений
-[Unica #3671](https://github.com/IngvarConsulting/unica/issues/3671)
-и повторное использование хеша по надёжным признакам файла
-([#571](https://github.com/IngvarConsulting/v8-runner-rust/issues/571),
-[#447](https://github.com/IngvarConsulting/v8-runner-rust/issues/447))
-ещё не доступны. Сейчас раннер сам ищет изменения через Git или читает файлы.
-[Спецификация](../specs/003-sync-cost/spec.md) описывает приёмку для обоих режимов.
+При выборе источника изменений важна [полнота истории](../spec/rules/use-cases/source-analysis-uses-confirmed-history.md).
+Условия [переиспользования хеша](../spec/rules/use-cases/a-file-hash-can-be-reused-with-trusted-metadata.md)
+защищают от пропуска изменений. О работе клиента см. [протокол](source-history.md).
 
 `source-set` — минимальная единица оркестрации.
 

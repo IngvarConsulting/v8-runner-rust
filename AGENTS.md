@@ -34,7 +34,7 @@ Read next when the task reaches it:
 | You need why something was chosen | Git history — it explains and does not bind. The removed decisions are at `4639a92~1:spec/arch/decisions/`; `DEC.<date>.<NAME>` is the file `<date>-<name>.md` in lower case |
 | The fork's migration history or a `quarantine/*` branch | [`docs/provenance/upstream-migration/README.md`](docs/provenance/upstream-migration/README.md) — those branches are a locked record; never delete them |
 | A skill this file requires is not available | Its source in the [development guide](.specify/memory/development.md#4-скиллы), section 4 |
-| These routes themselves change | Update the [development guide](.specify/memory/development.md) in the same change and keep the [entry point](AI_DEV.md) current |
+| These routes themselves change | Update the [development guide](.specify/memory/development.md) in the same change |
 
 A document written for agents that no route reaches is useless: link it from a route or
 remove it. Knowledge every agent needs goes into a routed file, not into personal memory.
@@ -44,6 +44,36 @@ remove it. Knowledge every agent needs goes into a routed file, not into persona
 For new non-trivial tasks in Codex, follow the [project constitution](.specify/memory/constitution.md)
 and the [Spec Kit steps](.specify/memory/development.md#spec-kit). Simple cosmetic edits and existing work
 need no migration. Other agents keep their current workflow.
+
+An implementation request covers the whole cycle. Run the project skills in sequence
+(specify → plan → tasks → implement), including applicable checks and independent reviews.
+Treat reports as progress. Never ask whether to advance, test, review, or fix in-scope findings.
+Stop at the requested deliverable for research, planning or review only. Publication and
+extra scope still need their own authority. Skip optional improvements outside the task.
+
+**Owner decisions.** Before asking, check the request, prior answers in this chat, issue,
+rules, public docs, tests and observed behavior. Resolve omissions from evidence.
+Choose implementation details within existing responsibilities and guarantees yourself,
+including files, private names, decomposition, test cases and corrective work. A strict
+review class alone does not imply a new decision. Use clarify only for remaining ambiguity.
+Ask the owner before a new product choice or unclear acceptance, a new architectural
+decision (including ownership, dependencies and invariants), a rule change or exception,
+or a process change. Describe concrete consequences, options and a recommendation.
+Group related choices where permitted. Ask once per unresolved decision, using a single
+channel. In non-interactive runs put the question only in the final response.
+In chat, do not repeat a pending question in progress or closing messages. Reopen it
+only if material facts change, clarification is required or a stricter gate mandates it.
+Never infer consent from silence, a task file,
+a different chat or a reviewer. Preserve stricter host rules including reference behavior,
+personal approval, interproject contract gates and external actions.
+
+**Progress.** Return an incomplete check to its responsible author or reviewer. Diagnose
+and retry fixable failures. Block only dependent work unless a gate covers the whole task.
+On pause record verified progress, decisions with sources, blockers and next steps in
+tasks.md (or the current document before tasks exist). On resume match the goal and issue
+against the actual spec and working tree. Do not select by branch or latest number alone.
+Resolve the path yourself. If multiple goals still fit, ask about the intended outcome.
+Resume the first unmet dependency without regenerating completed work.
 
 After reading the sources above and following the issue branch rule when applicable,
 use one local directory under `specs/` per task. Write the outcome, acceptance criteria and
@@ -56,6 +86,16 @@ Follow Constitution-only. Keep task files out of Git and available through deliv
 review. Before removing the working copy, preserve lasting requirements, acceptance
 criteria and rationale in the project sources named in the constitution. Never link
 from tracked documents to local task files.
+
+Treat changes to this process, its checks and Spec Kit upgrades as separate owner-approved
+work. Recheck the generated skills and run the acceptance scenarios in the development
+guide before delivery. Keep local evidence private. CI checks consistency only.
+
+Before any authorized push, verify the destination and outgoing files. From a full clone
+with the exact outgoing tip checked out, run
+`python3 scripts/test/check_spec_kit.py --outgoing-base <published-base>` for each tip.
+Use the destination's published base, never a local unpublished ancestor. Stop on failure.
+Inspect intermediate commits too. CI after upload cannot prevent disclosure.
 
 GitHub Issues remains the backlog. When working from an issue, link it and preserve
 its agreed criteria. Spec Kit templates do not override the review gate, authorize publication

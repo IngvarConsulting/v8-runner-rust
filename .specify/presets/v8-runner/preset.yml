@@ -1,0 +1,51 @@
+schema_version: "1.0"
+preset:
+  id: "v8-runner"
+  name: "v8-runner"
+  version: "1.0.0"
+  description: "Codex task lifecycle for v8-runner"
+  author: "v8-runner"
+requires:
+  speckit_version: "==1.5.1"
+provides:
+  templates:
+    - type: command
+      name: speckit.specify
+      file: commands/speckit.specify.md
+      description: "Create a local specification or resume the matching v8-runner task."
+      strategy: replace
+    - type: command
+      name: speckit.clarify
+      file: commands/speckit.clarify.md
+      description: "Resolve requirements from evidence and isolate owner decisions."
+      strategy: replace
+    - type: command
+      name: speckit.plan
+      file: commands/speckit.plan.md
+      description: "Plan the approved outcome and required checks."
+      strategy: replace
+    - type: command
+      name: speckit.tasks
+      file: commands/speckit.tasks.md
+      description: "Build an executable checklist including acceptance and review."
+      strategy: replace
+    - type: command
+      name: speckit.implement
+      file: commands/speckit.implement.md
+      description: "Execute, test and review the requested v8-runner change."
+      strategy: replace
+    - type: command
+      name: speckit.checklist
+      file: commands/speckit.checklist.md
+      description: "Check requirements against evidence and record unresolved items."
+      strategy: replace
+    - type: command
+      name: speckit.analyze
+      file: commands/speckit.analyze.md
+      description: "Check consistency and coverage of the selected task."
+      strategy: replace
+    - type: command
+      name: speckit.converge
+      file: commands/speckit.converge.md
+      description: "Compare implemented work to the approved scope and identify gaps."
+      strategy: replace

@@ -1089,7 +1089,6 @@ const NAME_MENTIONS: &[&str] = &[
     "docs",
     "SKILL",
     "AGENTS.md",
-    "AI_DEV.md",
     ".specify/memory/development.md",
     ".specify/memory/constitution.md",
     "README.md",

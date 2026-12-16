@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "presets": {
+    "v8-runner": {
+      "version": "1.0.0",
+      "source": "local",
+      "manifest_hash": "sha256:9a0c1758df0001d3483d421854d4f8a017a4b4f029769fe955ca0f3e4ad1b3f9",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "codex": [
+          "speckit.specify",
+          "speckit.clarify",
+          "speckit.plan",
+          "speckit.tasks",
+          "speckit.implement",
+          "speckit.checklist",
+          "speckit.analyze",
+          "speckit.converge"
+        ]
+      },
+      "registered_skills": {
+        "codex": [
+          "speckit-specify",
+          "speckit-clarify",
+          "speckit-plan",
+          "speckit-tasks",
+          "speckit-implement",
+          "speckit-checklist",
+          "speckit-analyze",
+          "speckit-converge"
+        ]
+      },
+      "installed_at": "2026-12-16T20:46:52.663696+00:00"
+    }
+  }
+}

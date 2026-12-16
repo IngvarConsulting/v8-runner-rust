@@ -3947,7 +3947,6 @@ fn every_top_level_module_is_a_block_of_the_module_map() {
 /// к ним — каждый файл `.specify/memory/arc42/`.
 const AGENT_ROUTE_DOCUMENTS: &[&str] = &[
     "AGENTS.md",
-    "AI_DEV.md",
     ".specify/memory/constitution.md",
     ".specify/memory/development.md",
     "README.md",
