@@ -200,6 +200,7 @@ fn acquire(
             | BaseAccess::Creates
             | BaseAccess::CreatesNewFile
             | BaseAccess::ReadsWithMemory
+            | BaseAccess::ScopedPush
     ) {
         acquire_memory_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
             phase: InfobaseTransferPhase::WorkspaceLock,
@@ -227,7 +228,9 @@ fn acquire(
         crate::use_cases::infobase_lock::settle_live_agents(
             config,
             command.as_str(),
-            if keep {
+            if base == BaseAccess::ScopedPush {
+                crate::use_cases::infobase_lock::LiveAgents::RequireDetached
+            } else if keep {
                 crate::use_cases::infobase_lock::LiveAgents::Keep
             } else {
                 live_agents_at_the_boundary(command)

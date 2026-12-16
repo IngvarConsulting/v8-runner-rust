@@ -101,10 +101,14 @@ impl Registry {
     /// the whole machine) is not one of this account's keepers. A busy keeper still counts. On
     /// Unix a socket counts while it accepts a connection.
     pub fn channels(&self) -> Vec<ListedChannel> {
+        self.list_channels(false).unwrap_or_default()
+    }
+
+    pub(crate) fn list_channels(&self, _strict: bool) -> std::io::Result<Vec<ListedChannel>> {
         #[cfg(windows)]
         {
             let prefix = format!("{KEEPER_PIPE_PREFIX}{}-", self.scope);
-            pipe_names()
+            Ok(pipe_names(_strict)?
                 .into_iter()
                 .filter_map(|name| {
                     let key = name.strip_prefix(&prefix)?.to_owned();
@@ -112,15 +116,15 @@ impl Registry {
                     (is_key(&key) && pipe_owner(&channel) != PipeOwner::Foreign)
                         .then_some(ListedChannel { channel, key })
                 })
-                .collect()
+                .collect())
         }
         #[cfg(unix)]
         {
-            sockets_in(&self.keepers_dir())
+            Ok(sockets_in(&self.keepers_dir()))
         }
         #[cfg(not(any(unix, windows)))]
         {
-            Vec::new()
+            Ok(Vec::new())
         }
     }
 
@@ -132,7 +136,10 @@ impl Registry {
         #[cfg(windows)]
         {
             let name = channel.trim_start_matches(r"\\.\pipe\");
-            pipe_names().iter().any(|listed| listed == name)
+            pipe_names(false)
+                .unwrap_or_default()
+                .iter()
+                .any(|listed| listed == name)
         }
         #[cfg(unix)]
         {
@@ -245,17 +252,28 @@ pub fn is_key(key: &str) -> bool {
 
 /// Names of the Windows named pipes that exist now, without the `\\.\pipe\` prefix.
 #[cfg(windows)]
-fn pipe_names() -> Vec<String> {
-    match std::fs::read_dir(r"\\.\pipe\") {
-        Ok(entries) => entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect(),
+fn pipe_names(strict: bool) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(r"\\.\pipe\") {
+        Ok(entries) => entries,
+        Err(error) if strict => return Err(error),
         Err(error) => {
             tracing::warn!(%error, "the named pipes of this machine cannot be listed");
-            Vec::new()
+            return Ok(Vec::new());
+        }
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                if let Ok(name) = entry.file_name().into_string() {
+                    names.push(name)
+                }
+            }
+            Err(error) if strict => return Err(error),
+            Err(_) => {}
         }
     }
+    Ok(names)
 }
 
 /// Sockets in `dir` whose keeper answers.
@@ -488,6 +506,25 @@ mod tests {
             let lower = Registry::at(PathBuf::from(r"c:\users\u\appdata\local\v8-runner"));
             assert_eq!(upper.scope, lower.scope);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_silent_channel_is_not_evidence_of_an_empty_registry() {
+        let state = tempfile::tempdir().unwrap();
+        let registry = Registry::at(state.path().to_path_buf());
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _listener = runtime.block_on(async {
+            crate::platform::agent_keeper::bind_for_test(&registry.channel(&key)).unwrap()
+        });
+        assert!(registry.has_channel(&key));
+        assert!(
+            crate::platform::agent_keeper::client::query_keepers(&registry, "test", true).is_err()
+        );
     }
 
     /// A keeper's channel is listed while it exists and gone with it; on Windows it is found by

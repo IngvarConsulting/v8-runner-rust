@@ -22,7 +22,26 @@ pub enum ColorMode {
     Disabled,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+#[schemars(rename = "{T}",transform=scope_schema)]
+pub(crate) struct Scoped<T> {
+    #[serde(flatten)]
+    pub data: T,
+    #[serde(flatten)]
+    pub scope: Option<crate::domain::build::ScopeOutcome>,
+}
+
+// A reason is present exactly for a pre-mutation outcome. Other commands
+// still send the original unadorned payload.
+fn scope_schema(schema: &mut schemars::Schema) {
+    use serde_json::json;
+    schema.insert("if".into(),json!({"required":["scope_outcome"],"properties":{"scope_outcome":{"const":"no_write"}},"additionalProperties":true}));
+    schema.insert("then".into(), json!({"required":["scope_reason"]}));
+    schema.insert("else".into(), json!({"not":{"required":["scope_reason"]}}));
+}
+
 pub struct Presenter {
+    scope: Option<Arc<Mutex<crate::domain::build::ScopeOutcome>>>,
     format: String,
     text: TextPresenter,
     json: JsonPresenter,
@@ -43,6 +62,7 @@ impl Presenter {
             text: TextPresenter { no_color },
             json: JsonPresenter,
             history: None,
+            scope: None,
             leading_warnings: RefCell::default(),
         }
     }
@@ -143,7 +163,40 @@ impl Presenter {
         self.emit(&merged);
     }
 
+    pub(crate) fn start_scope(&mut self) -> Arc<Mutex<crate::domain::build::ScopeOutcome>> {
+        use crate::domain::build::{ScopeOutcome, ScopeReason};
+        let status = Arc::new(Mutex::new(ScopeOutcome::no_write(ScopeReason::Mode)));
+        self.scope = Some(status.clone());
+        status
+    }
+
+    pub(crate) fn has_leading_warnings(&self) -> bool {
+        !self.leading_warnings.borrow().is_empty()
+    }
+
     fn emit<T: Serialize>(&self, envelope: &Envelope<T>) {
+        if let Some(status) = &self.scope {
+            let scope = *status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return self.write(&Envelope {
+                ok: envelope.ok,
+                command: envelope.command.clone(),
+                duration_ms: envelope.duration_ms,
+                data: Scoped {
+                    data: &envelope.data,
+                    scope: Some(scope),
+                },
+                warnings: envelope.warnings.clone(),
+                warning_details: envelope.warning_details.clone(),
+                steps: envelope.steps.clone(),
+                error: envelope.error.clone(),
+            });
+        }
+        self.write(envelope);
+    }
+
+    fn write<T: Serialize>(&self, envelope: &Envelope<T>) {
         let Some(history) = &self.history else {
             return self.json.print(envelope);
         };

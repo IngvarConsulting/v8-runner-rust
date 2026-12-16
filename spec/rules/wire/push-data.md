@@ -1,8 +1,13 @@
 ---
 id: CTR.WIRE.PUSH-DATA
-version: 8
+version: 9
 artifact: docs/schemas/command-data/push.schema.json
 check:
+  - tests/cli_linked_launch.rs::guarded_push_pins_yaml_and_database_until_the_provider_opens_them
+  - tests/cli_linked_launch.rs::guarded_push_requires_specific_permission_for_a_previous_load
+  - tests/cli_linked_launch.rs::guarded_push_never_reports_no_write_on_a_late_failure
+  - tests/cli_linked_launch.rs::guarded_push_checks_the_final_plan_and_even_a_completed_merge
+  - tests/cli_linked_launch.rs::guarded_push_consumes_scope_before_history_and_keeps_the_route_pinned
   - tests/cli_linked_launch.rs::simultaneous_attempts_with_one_receipt_start_one_client
   - tests/cli_linked_launch.rs::moving_a_receipt_to_another_attempt_cannot_authorize_launch
   - src/use_cases/linked_launch.rs::a_stale_build_record_cannot_confirm_another_application
@@ -87,3 +92,15 @@ check:
 раннер исключает повтор и до запуска подтверждает применение. Редактирование
 исходников после загрузки не меняет уже применённую версию. При отказе нельзя
 автоматически повторять запись или переходить к безусловному запуску.
+
+## Явная область связанной загрузки
+
+Только по `--require-scope-stdin` сверять [кадр push_scope v1](../../../docs/CAPABILITIES.md#допуск-связанной-загрузки)
+до обмена историей. Удерживать проверенные слои, пути и объекты до конца команды.
+Сверять владельца, память без слияния, поколение, исполнителя и разрешение
+на фактическое действие. Отказывать до изменения ИБ при предупреждении подготовки,
+смене цели и выходе за область. Не выдавать ссылку после предупреждения.
+Только до начала изменения допустим `scope_outcome=no_write` с обязательным
+`scope_reason`. При подтверждённом применении сохранять `known_effect`,
+при неопределённом итоге — `unknown`. Отсутствие ссылки не доказывает отказ до записи.
+Обычные вызовы и MCP сохраняют прежний ответ.

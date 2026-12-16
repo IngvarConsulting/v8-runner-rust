@@ -1,5 +1,6 @@
 //! Single-use handoff between the existing push and launch commands.
 //! Both callers hold the workspace and file-base locks. Only the ID leaves the runner.
+pub(crate) mod scope;
 use super::{
     agent_session::GenerationRecord,
     build_project::confirm_current_sources,
@@ -94,7 +95,19 @@ pub(crate) fn agent_scope(config: &AppConfig) -> bool {
 
 impl Target {
     pub(crate) fn check(config: &AppConfig, requested: Option<&str>) -> Result<Self, AppError> {
+        Self::check_bound(config, requested, None)
+    }
+
+    pub(crate) fn check_bound(
+        config: &AppConfig,
+        requested: Option<&str>,
+        scope: Option<&scope::PushScope>,
+    ) -> Result<Self, AppError> {
+        use crate::domain::build::ScopeReason;
         let db = infobase_owner::file_infobase_dir(config).ok_or_else(refuse)?;
+        if let Some(scope) = scope {
+            scope.reason(ScopeReason::Owner)
+        }
         let owners = infobase_owner::holders(config)
             .and_then(|h| h.owners)
             .ok_or_else(refuse)?;
@@ -118,6 +131,9 @@ impl Target {
             || exchange_guard::new_owner_since(config).is_some()
         {
             return Err(refuse());
+        }
+        if let Some(scope) = scope {
+            scope.reason(ScopeReason::Generation)
         }
         let record = exchange_guard::recorded_generation(set).ok_or_else(refuse)?;
         if record.tool != config.selected_provider(Operation::Build)
@@ -197,6 +213,9 @@ impl Target {
         result: &BuildResult,
         reserved: Option<Box<super::agent_session::AppliedSession>>,
     ) -> Result<String, AppError> {
+        if ctx.push_scope.as_ref().is_some_and(|s| s.warned()) {
+            return Err(refuse());
+        }
         let [step] = result.steps.as_slice() else {
             return Err(refuse());
         };

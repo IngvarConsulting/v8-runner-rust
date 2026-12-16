@@ -30,6 +30,8 @@ pub enum BaseAccess {
     ReadsWithLock,
     /// Read while also locking the selected infobase's local exchange memory.
     ReadsWithMemory,
+    /// A linked push that must also reject uncertain live-agent status.
+    ScopedPush,
     /// Создаёт, меняет или заменяет базу либо работает в ней: без замка отказывает.
     Writes,
     /// Takes writer locks, but records ownership only after a new file base is created.
@@ -65,7 +67,10 @@ pub(crate) fn acquire_infobase_lock(
 ) -> Result<InfobaseLock, AppError> {
     let writes = match access {
         BaseAccess::Untouched => return Ok(InfobaseLock::default()),
-        BaseAccess::Reads | BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory => false,
+        BaseAccess::Reads
+        | BaseAccess::ReadsWithLock
+        | BaseAccess::ReadsWithMemory
+        | BaseAccess::ScopedPush => false,
         BaseAccess::Writes | BaseAccess::Creates | BaseAccess::CreatesNewFile => true,
     };
     let connection = config.v8_connection();
@@ -79,7 +84,7 @@ pub(crate) fn acquire_infobase_lock(
     let Some(base_dir) = base_dir else {
         if matches!(
             access,
-            BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory
+            BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory | BaseAccess::ScopedPush
         ) {
             return Err(AppError::Validation(format!(
                 "{command_name} requires a file infobase lock"
@@ -93,7 +98,7 @@ pub(crate) fn acquire_infobase_lock(
     if !writes && base_dir.parent().is_some_and(|parent| !parent.exists()) {
         if matches!(
             access,
-            BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory
+            BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory | BaseAccess::ScopedPush
         ) {
             return Err(AppError::Runtime(format!(
                 "cannot start {command_name}: the parent directory of '{}' is missing and cannot hold the required infobase lock",
@@ -144,7 +149,7 @@ pub(crate) fn acquire_infobase_lock(
     let beside = base_dir.parent().unwrap_or(&base_dir).display().to_string();
     if matches!(
         access,
-        BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory
+        BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory | BaseAccess::ScopedPush
     ) {
         return Err(AppError::Runtime(format!(
             "cannot start {command_name}: the required infobase lock cannot be taken next to '{beside}': {error}"
@@ -180,10 +185,20 @@ pub(crate) fn settle_live_agents(
     let mut removed = Vec::new();
     // Реестр учётной записи не назван — живых агентов не найти.
     let Some(registry) = crate::platform::live_registry::Registry::of_account().ok() else {
+        if agents == LiveAgents::RequireDetached {
+            return Err(AppError::Validation(
+                "Cannot verify live agent status".into(),
+            ));
+        }
         return Ok(removed);
     };
     let infobase = crate::use_cases::agent_session::canonical_infobase(config);
-    let found = crate::platform::agent_keeper::client::keepers_of(&registry, &infobase);
+    let found = if agents == LiveAgents::RequireDetached {
+        crate::platform::agent_keeper::client::query_keepers(&registry, &infobase, true)
+            .map_err(|_| AppError::Validation("Cannot verify live agent status".into()))?
+    } else {
+        crate::platform::agent_keeper::client::keepers_of(&registry, &infobase)
+    };
     use crate::platform::agent_keeper::client::Stopped;
     let busy = |agent_pid: Option<u32>, command: Option<&str>, holders: &[Holder]| {
         AppError::InfobaseBusy(format!(
@@ -196,6 +211,14 @@ pub(crate) fn settle_live_agents(
             Ok(status) if status.holds_the_infobase() => {
                 return Err(busy(status.agent_pid, status.command(), &status.holders));
             }
+            Ok(status) if agents == LiveAgents::RequireDetached && status.attached => {
+                return Err(busy(status.agent_pid, status.command(), &status.holders))
+            }
+            Err(_) if agents == LiveAgents::RequireDetached => {
+                return Err(AppError::Validation(
+                    "Cannot verify live agent status".into(),
+                ))
+            }
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(key = %keeper.key, %error, "a live agent of this infobase did not answer its status");
@@ -203,7 +226,7 @@ pub(crate) fn settle_live_agents(
         }
     }
     match agents {
-        LiveAgents::Keep => return Ok(removed),
+        LiveAgents::Keep | LiveAgents::RequireDetached => return Ok(removed),
         LiveAgents::Disconnect => {
             disconnect_attached(found, None, Some(&busy))?;
             return Ok(removed);
@@ -242,6 +265,8 @@ pub(crate) fn settle_live_agents(
 pub(crate) enum LiveAgents {
     /// Оставляет: исполнителя выберет сценарий и отключит их сам, если это не агент.
     Keep,
+    /// Direct scoped push cannot proceed through an uncertain connection.
+    RequireDetached,
     /// Отключает от базы: команда открывает её клиентом 1С, не выбирая исполнителя.
     Disconnect,
     /// Снимает: база пересоздаётся или восстанавливается.

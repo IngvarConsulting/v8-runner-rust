@@ -583,6 +583,18 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
             std::thread::sleep(Duration::from_millis(10));
         }
     } else if ibcmd_config_args(args, "import").is_some() {
+        if std::env::var_os("V8_RUNNER_FAKE_SCOPE_PROBE").is_some() {
+            // Deterministic adversary at the provider boundary, before opening the database.
+            for entry in [db.join("1Cv8.1CD"),db.clone(),root.join("main"),root.join("v8project.yaml"),root.join("v8project.local.yaml")] {
+                let replacement=entry.with_extension("moved");
+                if fs::rename(&entry,&replacement).is_ok(){
+                    fs::rename(&replacement,&entry).unwrap();
+                    panic!("protected object could be moved");
+                }
+            }
+            fs::OpenOptions::new().read(true).write(true).open(db.join("1Cv8.1CD")).unwrap();
+            fs::write(root.join("scope-checked"),b"ok").unwrap();
+        }
         let dir = option("--base-dir").unwrap_or_else(|| Path::new(args.last().unwrap()));
         if option("--base-dir").is_some() {
             assert!(args.iter().any(|p| Path::new(p).ends_with("Module.bsl")));
@@ -594,6 +606,10 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
         fs::write(db.join("version"), (version + 1).to_string()).unwrap();
     } else if ibcmd_config_args(args, "apply").is_some() {
         fs::copy(loaded, applied).unwrap();
+        if std::env::var_os("V8_RUNNER_FAKE_SCOPE_LOST").is_some(){std::process::exit(1)}
+        if std::env::var_os("V8_RUNNER_FAKE_SCOPE_LATE").is_some(){
+            fs::remove_file(root.join(".dev.v8-runner.owners.json")).unwrap();
+        }
     } else if ibcmd_config_args(args, "generation-id").is_some() {
         if let Ok(value) = fs::read_to_string(db.join("version")) {
             println!("{:040x}", value.parse::<u64>().unwrap());

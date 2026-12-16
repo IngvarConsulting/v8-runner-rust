@@ -136,10 +136,14 @@ impl KeeperHome {
 
     /// Дом сторожа 0.17.0–0.17.3 ключа `key` в каталоге состояния, если он там есть.
     pub fn legacy(registry: &Registry, key: &str) -> Option<Self> {
+        Self::legacy_candidate(registry, key).filter(|home| home.paths.root().is_dir())
+    }
+
+    fn legacy_candidate(registry: &Registry, key: &str) -> Option<Self> {
         let key = checked_key(key).ok()?;
         let live = legacy_agents_path(registry.state()).join(&key);
         let paths = ServicePaths::under(&live, LEGACY_SERVICE);
-        paths.root().is_dir().then(|| Self {
+        Some(Self {
             registry: registry.clone(),
             key,
             live,

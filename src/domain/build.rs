@@ -50,3 +50,55 @@ pub enum BuildMode {
     Partial { file_count: usize },
     Skipped,
 }
+
+/// Evidence about infobase mutation, independent of read-only provider calls.
+#[derive(Debug, Clone, Copy, Serialize, schemars::JsonSchema, PartialEq, Eq)]
+pub(crate) struct ScopeOutcome {
+    scope_outcome: Mutation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ScopeReason")]
+    scope_reason: Option<ScopeReason>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, schemars::JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Mutation {
+    NoWrite,
+    KnownEffect,
+    Unknown,
+}
+
+impl ScopeOutcome {
+    pub(crate) fn no_write(reason: ScopeReason) -> Self {
+        Self {
+            scope_outcome: Mutation::NoWrite,
+            scope_reason: Some(reason),
+        }
+    }
+    pub(crate) fn before_write(self) -> bool {
+        self.scope_outcome == Mutation::NoWrite
+    }
+    pub(crate) const UNKNOWN: Self = Self {
+        scope_outcome: Mutation::Unknown,
+        scope_reason: None,
+    };
+    pub(crate) const APPLIED: Self = Self {
+        scope_outcome: Mutation::KnownEffect,
+        scope_reason: None,
+    };
+}
+
+#[derive(Debug, Clone, Copy, Serialize, schemars::JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ScopeReason {
+    ConfigChanged,
+    TargetChanged,
+    Owner,
+    Provider,
+    Mode,
+    Generation,
+    Warning,
+    Unsupported,
+    Cancelled,
+    CleanSkip,
+}

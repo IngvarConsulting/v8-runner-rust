@@ -1,16 +1,70 @@
 {
+  "$defs": {
+    "Mutation": {
+      "enum": [
+        "no_write",
+        "known_effect",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ScopeReason": {
+      "enum": [
+        "config_changed",
+        "target_changed",
+        "owner",
+        "provider",
+        "mode",
+        "generation",
+        "warning",
+        "unsupported",
+        "cancelled",
+        "clean_skip"
+      ],
+      "type": "string"
+    }
+  },
   "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/refusal.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "`data` отказа, случившегося до того, как команда начала работу.\n\nПредмета у такого ответа нет — платформа не запускалась, план не строился, — поэтому\nформа несёт только текст отказа. Машинная часть причины живёт в `error` конверта.",
+  "else": {
+    "not": {
+      "required": [
+        "scope_reason"
+      ]
+    }
+  },
+  "if": {
+    "additionalProperties": true,
+    "properties": {
+      "scope_outcome": {
+        "const": "no_write"
+      }
+    },
+    "required": [
+      "scope_outcome"
+    ]
+  },
   "properties": {
     "message": {
       "type": "string"
+    },
+    "scope_outcome": {
+      "$ref": "#/$defs/Mutation"
+    },
+    "scope_reason": {
+      "$ref": "#/$defs/ScopeReason"
     }
   },
   "required": [
     "message"
   ],
+  "then": {
+    "required": [
+      "scope_reason"
+    ]
+  },
   "title": "RefusalData",
   "type": "object"
 }

@@ -1528,26 +1528,82 @@ fn account_keepers(registry: &Registry) -> Vec<String> {
 /// Сторожа 0.17.0–0.17.3 с живой записью в каталоге состояния: свой процесс по записи или
 /// запуск, который ведёт живой раннер. Только читает.
 fn legacy_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
+    discover_legacy(registry, false).unwrap_or_default()
+}
+
+fn require_direct_directory(path: &std::path::Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata)
+            if !crate::support::path::is_indirect_entry(&metadata) && metadata.is_dir() =>
+        {
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+        Ok(_) => Err(incomplete_discovery()),
+    }
+}
+
+fn discover_legacy(
+    registry: &Registry,
+    strict: bool,
+) -> std::io::Result<Vec<(KeeperHome, ServiceRecord)>> {
     let machine = machine_fingerprint();
-    let Ok(dirs) = std::fs::read_dir(legacy_agents_path(registry.state())) else {
-        return Vec::new();
+    let legacy = legacy_agents_path(registry.state());
+    if strict && !require_direct_directory(&legacy)? {
+        return Ok(Vec::new());
+    }
+    let dirs = match std::fs::read_dir(&legacy) {
+        Ok(dirs) => dirs,
+        Err(error) if strict && error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        Err(_) => return Ok(Vec::new()),
     };
-    dirs.flatten()
-        .filter(|dir| dir.path().is_dir())
-        .filter_map(|dir| {
-            let key = dir.file_name().to_str()?.to_owned();
-            let home = KeeperHome::legacy(registry, &key)?;
-            match observe_service(
-                home.paths(),
-                machine.as_deref(),
-                &process_facts,
-                &|record| adopt_recorded_pid(record, &process_facts, machine.as_deref()),
-            ) {
-                Observed::Own(record) | Observed::Starting(record) => Some((home, record)),
-                Observed::Nothing | Observed::Stale => None,
+    let mut found = Vec::new();
+    for dir in dirs {
+        let dir = match dir {
+            Ok(dir) => dir,
+            Err(error) if strict => return Err(error),
+            Err(_) => continue,
+        };
+        let Some(key) = dir.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let home = if strict {
+            let Some(home) = KeeperHome::legacy_candidate(registry, &key) else {
+                continue;
+            };
+            // Neither redirects nor denied metadata reads prove absence.
+            if !require_direct_directory(&dir.path())?
+                || !require_direct_directory(home.paths().root())?
+            {
+                continue;
             }
-        })
-        .collect()
+            home
+        } else {
+            if !dir.path().is_dir() {
+                continue;
+            }
+            let Some(home) = KeeperHome::legacy(registry, &key) else {
+                continue;
+            };
+            home
+        };
+        match observe_service(
+            home.paths(),
+            machine.as_deref(),
+            &process_facts,
+            &|record| adopt_recorded_pid(record, &process_facts, machine.as_deref()),
+        ) {
+            Observed::Own(record) | Observed::Starting(record) => found.push((home, record)),
+            Observed::Nothing if strict => return Err(incomplete_discovery()),
+            Observed::Nothing | Observed::Stale => {}
+        }
+    }
+    Ok(found)
+}
+
+fn incomplete_discovery() -> std::io::Error {
+    std::io::Error::other("Cannot verify the live agent registry")
 }
 
 /// Живые сторожа учётной записи и их записи: по каналам — каждый называет свой дом
@@ -1555,14 +1611,18 @@ fn legacy_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
 /// 0.17.0–0.17.3 — по записям в каталоге состояния. Сторож без записи (ещё пишет её или его дом
 /// убрали) и не ответивший не идут.
 fn live_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
+    discover_keys(registry, false).unwrap_or_else(|_| legacy_keys(registry))
+}
+
+fn discover_keys(
+    registry: &Registry,
+    strict: bool,
+) -> std::io::Result<Vec<(KeeperHome, ServiceRecord)>> {
     let machine = machine_fingerprint();
-    let Ok(runtime) = runtime() else {
-        return legacy_keys(registry);
-    };
-    let mut found: Vec<(KeeperHome, ServiceRecord)> = registry
-        .channels()
-        .into_iter()
-        .filter_map(|listed| {
+    let runtime = runtime()?;
+    let mut found = Vec::new();
+    for listed in registry.list_channels(strict)? {
+        let observed = (|| {
             let answer = runtime.block_on(whereabouts(&listed.channel)).ok()?;
             if !crate::platform::live_registry::is_key(&answer.key)
                 || !answer.key.starts_with(&listed.key)
@@ -1579,10 +1639,15 @@ fn live_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
                 Observed::Own(record) if record.pid == Some(answer.pid) => Some((home, record)),
                 _ => None,
             }
-        })
-        .collect();
-    found.extend(legacy_keys(registry));
-    found
+        })();
+        match observed {
+            Some(entry) => found.push(entry),
+            None if strict => return Err(incomplete_discovery()),
+            None => {}
+        }
+    }
+    found.extend(discover_legacy(registry, strict)?);
+    Ok(found)
 }
 
 /// Живые сторожа учётной записи с каналом, которому можно задать вопрос, и их записи.
@@ -1605,24 +1670,54 @@ pub fn keepers_of(
     registry: &Registry,
     infobase: &str,
 ) -> Vec<(LiveKeeper, Result<KeeperStatus, AgentError>)> {
-    let _account = match registry.lock() {
-        Ok(account) => account,
-        Err(error) => {
-            tracing::warn!(%error, "the live agent registry cannot be read");
-            return Vec::new();
-        }
+    query_keepers(registry, infobase, false).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the live agent registry cannot be read");
+        Vec::new()
+    })
+}
+
+type KeeperQuery = (LiveKeeper, Result<KeeperStatus, AgentError>);
+
+/// Keep ordinary best-effort discovery separate from evidence of absence.
+/// The account lock covers enumeration and all status requests together.
+pub(crate) fn query_keepers(
+    registry: &Registry,
+    infobase: &str,
+    strict: bool,
+) -> std::io::Result<Vec<KeeperQuery>> {
+    let _account = registry.lock()?;
+    let records = if strict {
+        discover_keys(registry, true)?
+    } else {
+        live_keys(registry)
     };
-    live_keys(registry)
-        .into_iter()
-        .filter_map(|(home, record)| {
-            record.agent.filter(|agent| agent.infobase == infobase)?;
-            let keeper = record.pid?;
-            let key = home.key().to_owned();
-            let client = KeeperClient::detached(home, keeper).ok()?;
-            let status = client.status();
-            Some((LiveKeeper { key, client }, status))
-        })
-        .collect()
+    let mut found = Vec::new();
+    for (home, record) in records {
+        let Some(agent) = record.agent else {
+            if strict {
+                return Err(incomplete_discovery());
+            }
+            continue;
+        };
+        if agent.infobase != infobase {
+            continue;
+        }
+        let Some(pid) = record.pid else {
+            if strict {
+                return Err(incomplete_discovery());
+            }
+            continue;
+        };
+        let key = home.key().to_owned();
+        let client = match KeeperClient::detached(home, pid) {
+            Ok(client) => client,
+            Err(error) if strict => return Err(error),
+            Err(_) => continue,
+        };
+        let status = client.status();
+        found.push((LiveKeeper { key, client }, status));
+    }
+    Ok(found)
 }
 
 /// [`keepers_of`] для подсказок и превью: без каналов сторожей и без каталога сторожей прежней

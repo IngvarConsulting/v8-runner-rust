@@ -99,6 +99,9 @@ pub(crate) fn execute_for_launch(
         outcome.and_then(
             |result| match target.issue(context, config, &result, reserved) {
                 Ok(id) => {
+                    if let Some(scope) = &context.push_scope {
+                        scope.reason(crate::domain::build::ScopeReason::CleanSkip);
+                    }
                     *ticket = Some(id);
                     Ok(result)
                 }
@@ -291,14 +294,29 @@ fn run_build_branch(
     let fallback = plan
         .first()
         .unwrap_or_else(|| config.selected_provider(Operation::Build));
-    let select = if purpose == BuildPurpose::TestPreparation && args.dry_run {
+    let select = if context.push_scope.is_some()
+        || (purpose == BuildPurpose::TestPreparation && args.dry_run)
+    {
         crate::use_cases::provider_selection::locate_from
     } else {
         crate::use_cases::provider_selection::select_from
     };
     let (provider, receipt) = match select(config, &mut utilities, Operation::Build, plan) {
-        Ok(selected) => (selected.provider, selected.receipt),
-        Err((_error, receipt)) => (fallback, receipt),
+        Ok(selected) => {
+            if let Some(scope) = &context.push_scope {
+                scope
+                    .select(&utilities, &selected)
+                    .map_err(refused_before_work)?;
+            }
+            (selected.provider, selected.receipt)
+        }
+        Err((error, receipt)) => {
+            if let Some(scope) = &context.push_scope {
+                scope.reason(crate::domain::build::ScopeReason::Provider);
+                return Err(refused_before_work(error));
+            }
+            (fallback, receipt)
+        }
     };
     if context.prepare_launch && provider != config.selected_provider(Operation::Build) {
         return Err(refused_before_work(super::linked_launch::refuse()));
@@ -329,7 +347,7 @@ fn run_build_branch(
     };
     // До передачи загрузчику ранним агентом владеет этот сценарий, затем AgentLoader.
     drop(early);
-    let outcome = forget_new_owner_after_a_push(config, args, outcome);
+    let outcome = forget_new_owner_after_a_push(config, args, outcome, context);
     stamp_detection(
         crate::use_cases::provider_selection::attach(outcome, &receipt),
         context,
@@ -491,6 +509,7 @@ fn forget_new_owner_after_a_push(
     config: &AppConfig,
     args: &BuildArgs,
     outcome: UseCaseResult<BuildResult>,
+    context: &ExecutionContext,
 ) -> UseCaseResult<BuildResult> {
     let Ok(result) = &outcome else {
         return outcome;
@@ -507,6 +526,9 @@ fn forget_new_owner_after_a_push(
         .into_iter()
         .flatten()
         {
+            if let Some(scope) = &context.push_scope {
+                scope.warn()
+            }
             tracing::warn!("{warning}");
         }
     }
@@ -1086,6 +1108,9 @@ fn execute_source_set_step_ibcmd(
         load_context,
         crate::platform::locator::platform_version_of(UtilityType::Ibcmd, binary).as_ref(),
     )?;
+    if let Some(scope) = &context.push_scope {
+        scope.before_import(config, partial_paths, format_notice.is_some())?;
+    }
     collecting_deferrals(|deferrals| {
         if let Some(error) = interruption_before_safe_point(
             context,
@@ -1124,6 +1149,9 @@ fn execute_source_set_step_ibcmd(
                 "[ibcmd] Загрузка изменений в базу",
                 TimelineStageStatus::Running,
             );
+            if let Some(scope) = &context.push_scope {
+                scope.begin()
+            }
             import_dsl
                 .config_import_partial(load_context.path(), &rel_paths, extension)
                 .map_err(map_ibcmd_error)?
@@ -1158,6 +1186,9 @@ fn execute_source_set_step_ibcmd(
         // Без применения память исходников фиксирует координатор — только вместе с записью
         // поколения `applied: false` (`remember_unapplied`).
         if apply.applied() {
+            if let Some(scope) = &context.push_scope {
+                scope.applied()
+            }
             commit_step_state(source_set, commit_context, &config.work_path, commit)?;
         }
         Ok(apply)
