@@ -302,9 +302,14 @@ pub fn lock_info(answer: &str, id: &str) -> Option<LockInfo> {
         message: field(&block, "denied-message")?
             .trim_matches('"')
             .to_owned(),
-        code: field(&block, "permission-code")?
-            .trim_matches('"')
-            .to_owned(),
+        code: {
+            let value = field(&block, "permission-code")?;
+            value
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .unwrap_or(value)
+                .to_owned()
+        },
         scheduled: ["denied-from", "denied-to"].into_iter().any(|key| {
             field(&block, key).is_some_and(|value| {
                 !matches!(

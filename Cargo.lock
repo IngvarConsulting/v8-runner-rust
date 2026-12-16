@@ -3502,6 +3502,7 @@ dependencies = [
 name = "v8-runner"
 version = "0.19.14"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "assert_cmd",
  "axum",
