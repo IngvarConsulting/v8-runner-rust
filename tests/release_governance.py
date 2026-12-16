@@ -108,6 +108,22 @@ class ReleaseGovernanceTest(unittest.TestCase):
                 jobs[current].append(line)
         return {name: "\n".join(lines) for name, lines in jobs.items()}
 
+    def test_release_builds_each_target_with_cargo_without_an_external_installer(self) -> None:
+        # The Windows image lacks unzip, which the cargo-make installer required.
+        build = self._release_jobs()["build"]
+        self.assertCountEqual(
+            re.findall(r"^ +target: (\S+)$", build, re.M),
+            ["x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"],
+        )
+        self.assertNotIn("cargo-make", build)
+        self.assertNotIn("make_task", build)
+        self.assertIn(
+            "      - name: Build release binary\n"
+            "        shell: bash\n"
+            '        run: cargo build --release --locked --bin "$BIN_NAME" --target "${{ matrix.target }}"',
+            build,
+        )
+
     def test_only_the_publish_job_publishes(self) -> None:
         """Шаги публикации живут в своей работе и никуда не съезжают.
 

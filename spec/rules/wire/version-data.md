@@ -18,6 +18,6 @@ check:
 ```json
 {
   "name": "v8-runner",
-  "version": "0.19.15"
+  "version": "0.19.16"
 }
 ```
