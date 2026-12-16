@@ -50,6 +50,7 @@ pub struct PreparedStateUpdate {
 pub enum ChangeSource<'v, 'h> {
     /// Every file is read; the reason is named when the caller knows why git is not asked.
     Scan(Option<ScanReason>),
+    Indexed(ScanReason, &'v mut super::project_index::ProjectIndex),
     /// Git names the files and their blob ids.
     Git(GitSource<'v, 'h>),
 }
@@ -244,7 +245,12 @@ fn analyze_snapshot(
 ) -> Found {
     // A memory of another hasher compares with nothing: the set loads whole (#575).
     let other_kind = |kind: HashKind| !snapshot.entries.is_empty() && snapshot.hash_kind != kind;
+    let mut index = None;
     let reason = match source {
+        ChangeSource::Indexed(reason, cache) => {
+            index = Some(cache);
+            Some(reason)
+        }
         ChangeSource::Scan(reason) => reason,
         ChangeSource::Git(mut git) => {
             let runner_dirs = runner_dirs_below(context, work_path);
@@ -325,7 +331,7 @@ fn analyze_snapshot(
             detection,
         };
     }
-    let mut found = scan_snapshot(context, work_path, snapshot, interrupted);
+    let mut found = scan_snapshot(context, work_path, snapshot, index, interrupted);
     found.detection = detection;
     found
 }
@@ -624,10 +630,15 @@ fn scan_snapshot(
     context: &SourceSetContext,
     work_path: &Path,
     snapshot: &StorageSnapshot,
+    index: Option<&mut super::project_index::ProjectIndex>,
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Found {
     let excluded = runner_dirs(context, work_path);
-    let scan = match scan_sources(context, context.path(), &excluded, interrupted) {
+    let result = match index {
+        Some(cache) => cache.scan(context, &excluded, interrupted),
+        None => scan_sources(context, context.path(), &excluded, interrupted),
+    };
+    let scan = match result {
         Ok(scan) => scan,
         Err(ScanError::Interrupted) => return Found::early(Err(ChangeDetectionError::Interrupted)),
         Err(error) => {
@@ -1285,6 +1296,30 @@ pub enum DumpFact {
     Unlisted,
 }
 
+/// Decide the mode alone. A partial walk cannot be used to update a set's memory.
+pub(crate) fn dump_fact_without_memory(
+    context: &SourceSetContext,
+    work_path: &Path,
+    start: DumpStart,
+    transfer: Option<&DumpTransfers>,
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Result<DumpFact, ChangeDetectionError> {
+    let full = scanner::all_files_since(
+        context.path(),
+        &runner_dirs(context, work_path),
+        &mut || interrupted(),
+        dump_listing_scope(context),
+        start.started_ns,
+        |path| transfer.and_then(|files| files.staged_times.get(path).copied()),
+    )
+    .map_err(|error| map_scan_error(context, error))?;
+    Ok(if full {
+        DumpFact::RewroteAll
+    } else {
+        DumpFact::Partly
+    })
+}
+
 /// Lists the set's tree after a dump: the set's walk scope, `workPath` and service directories
 /// excluded, links never followed. `ConfigDumpInfo.xml` is out of the scope.
 pub fn list_after_dump(
@@ -1363,6 +1398,192 @@ pub fn files_of_dropped_elements(
         })
         .map(|file| file.path)
         .collect())
+}
+
+/// Содержимое стадии до публикации. Время файла не служит доказательством,
+/// что именно его записала платформа. Удаление и запись одного пути дают запись.
+#[derive(Debug, Default)]
+pub(crate) struct DumpTransfers {
+    written: HashMap<String, StoredFileState>,
+    // Только для оставленных на месте файлов. Память хранит фактическое
+    // время оригинала, а режим отвечает о том, что выгрузила платформа.
+    staged_times: HashMap<PathBuf, u64>,
+    git: Option<HashMap<String, String>>,
+    removed: Vec<String>,
+}
+
+impl DumpTransfers {
+    pub(crate) fn record(
+        &mut self,
+        relative: &Path,
+        staged: Option<&Path>,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), ScanError> {
+        let key = relative.to_string_lossy().replace('\\', "/");
+        if let Some(path) = staged {
+            let input = scanner::HashInput::open(path);
+            let time = match &input {
+                Ok(file) => file.modified(),
+                // Как и прежде, отличаем недоступность метаданных от отказа чтения.
+                Err(_) => std::fs::metadata(path).and_then(|m| m.modified()),
+            }
+            .map_err(|source| ScanError::Meta {
+                path: path.to_owned(),
+                source,
+            })?;
+            let mtime_ns = mtime_nanos(time, path).map_err(|source| ScanError::Mtime {
+                path: path.to_owned(),
+                source,
+            })?;
+            if interrupted() {
+                return Err(ScanError::Interrupted);
+            }
+            let hash = input?.hash(&mut || interrupted())?;
+            self.written.insert(key, StoredFileState { mtime_ns, hash });
+        } else {
+            self.removed.push(key);
+        }
+        Ok(())
+    }
+
+    /// Используем хеши исходных байтов, без фильтров Git. Вызывающий
+    /// сверяет идентичность и время изменения файла до и после проверки.
+    pub(crate) fn keep_if_matching(&mut self, relative: &Path, hash: &str) -> bool {
+        let key = relative.to_string_lossy().replace('\\', "/");
+        let Some(file) = self.written.get(&key).filter(|f| f.hash == hash) else {
+            return false;
+        };
+        self.staged_times.insert(relative.to_owned(), file.mtime_ns);
+        true
+    }
+
+    /// Сверяем результат до подтверждения описи, пока ещё есть резерв. После
+    /// этого ни удаление, ни возврат старых байтов не меняют снимка выгрузки.
+    /// Для оставленных оригиналов первая сверка после перемещений уже открыла
+    /// файл. Используем этот штамп как начало проверки Git до чтения байтов.
+    pub(crate) fn seal(
+        &mut self,
+        directory: &Path,
+        blobs: Option<(&str, &mut BlobHasher<'_>)>,
+        checked: HashMap<&Path, crate::support::path::FileStamp>,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let verify_bytes = |files: &mut HashMap<String, StoredFileState>| {
+            for (key, staged) in files {
+                let path = directory.join(key);
+                let actual =
+                    scanner::hash_file(&path, &mut || interrupted()).map_err(|e| e.to_string())?;
+                if actual != staged.hash {
+                    return Err(format!("'{}' changed during publication", path.display()));
+                }
+                if self.staged_times.contains_key(Path::new(key)) {
+                    let modified = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .map_err(|e| format!("'{}': {e}", path.display()))?;
+                    staged.mtime_ns = mtime_nanos(modified, &path).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        };
+        let Some((root, hash)) = blobs.filter(|_| !self.written.is_empty()) else {
+            return verify_bytes(&mut self.written);
+        };
+        let keys: Vec<_> = self.written.keys().cloned().collect();
+        let names: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                if root.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{root}/{key}")
+                }
+            })
+            .collect();
+        // Git читает файлы по имени. Если во время чтения файл заменили
+        // или переписали и вернули исходные байты, сырого хеша недостаточно.
+        let stamp = |key: &Path| {
+            let path = directory.join(key);
+            crate::support::path::file_stamp(&path)
+                .map_err(|error| format!("'{}': {error}", path.display()))
+        };
+        let mut before = checked;
+        for key in &keys {
+            let path = Path::new(key);
+            if let std::collections::hash_map::Entry::Vacant(slot) = before.entry(path) {
+                slot.insert(stamp(path)?);
+            }
+        }
+        let ids = hash(&names, &mut || interrupted()).map_err(|err| match err {
+            BlobHashError::Interrupted => "interrupted".to_owned(),
+            BlobHashError::Failed(reason) => reason,
+        })?;
+        if ids.len() != keys.len() {
+            return Err("incomplete Git response".to_owned());
+        }
+        verify_bytes(&mut self.written)?;
+        for (key, original) in before {
+            if stamp(key)? != original {
+                return Err(format!(
+                    "'{}' changed while Git was reading it",
+                    directory.join(key).display()
+                ));
+            }
+        }
+        self.git = Some(keys.into_iter().zip(ids).collect());
+        Ok(())
+    }
+
+    pub(crate) fn observe(
+        mut self,
+        context: &SourceSetContext,
+        work_path: &Path,
+        start: DumpStart,
+    ) -> Result<DumpWrites, ChangeDetectionError> {
+        let writes = |rows| DumpWrites {
+            rows,
+            started_ns: start.started_ns,
+        };
+        let Some(path) = context.storage_path(work_path) else {
+            return Ok(writes(None));
+        };
+        let Some(summary) = load_bound_summary(context, &HashStorage::new(path))? else {
+            return Ok(writes(None));
+        };
+        let scope = ScanScope::for_context(context);
+        let aliases = scanner::RootServiceAliases::for_scope(context.path(), scope);
+        let excluded = runner_dirs_below(context, work_path);
+        let selected = |key: &str| {
+            scanner::is_push_source_rel_path(key, scope, aliases)
+                && !in_runner_dir(key, &excluded, cfg!(windows))
+        };
+        self.written.retain(|key, _| selected(key));
+        self.removed.retain(|key| selected(key));
+        if self.written.is_empty() && self.removed.is_empty() {
+            return Ok(writes(None));
+        }
+        let hash_kind = summary.hash_kind;
+        if hash_kind == HashKind::GitBlob && !self.written.is_empty() {
+            let Some(mut git) = self.git else {
+                return Ok(writes(None));
+            };
+            for (key, file) in &mut self.written {
+                let Some(id) = git.remove(key) else {
+                    return Ok(writes(None));
+                };
+                file.hash = id;
+                file.mtime_ns = 0;
+            }
+        }
+        let upserts = self.written;
+        Ok(writes(Some((
+            summary,
+            StorageDelta {
+                upserts,
+                removals: self.removed,
+                hash_kind,
+            },
+        ))))
+    }
 }
 
 /// What an incremental dump wrote into the tree, found and hashed but not yet remembered.
@@ -2007,6 +2228,146 @@ mod tests {
             Ok(AnalysisOutcome::NoChanges)
         ));
     }
+
+    #[test]
+    fn a_staged_file_keeps_its_first_time_and_read_errors_leave_no_record() {
+        use super::{DumpTransfers, ScanError};
+        use std::path::Path;
+
+        let dir = tempdir().unwrap();
+        let relative = Path::new("module");
+        let path = dir.path().join(relative);
+        let mut transfer = DumpTransfers::default();
+        assert!(matches!(
+            transfer.record(relative, Some(&path), &|| true),
+            Err(ScanError::Meta { .. })
+        ));
+        // Метаданные каталога доступны, но прочитать его как файл нельзя.
+        assert!(matches!(
+            transfer.record(relative, Some(dir.path()), &|| false),
+            Err(ScanError::Read { .. })
+        ));
+        std::fs::write(&path, "stage").unwrap();
+        assert!(matches!(
+            transfer.record(relative, Some(&path), &|| true),
+            Err(ScanError::Interrupted)
+        ));
+        assert!(transfer.written.is_empty());
+
+        // После открытия подменяем имя. Время и байты берём с открытого файла.
+        let saved = dir.path().join("saved");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let expected = super::scanner::hash_file(&path, &mut || false).unwrap();
+        transfer
+            .record(relative, Some(&path), &|| {
+                if !saved.exists() {
+                    std::fs::rename(&path, &saved).unwrap();
+                    std::fs::write(&path, "other").unwrap();
+                    File::options()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(modified - std::time::Duration::from_secs(3600))
+                        .unwrap();
+                }
+                false
+            })
+            .unwrap();
+        let row = &transfer.written["module"];
+        assert_eq!(row.mtime_ns, super::mtime_nanos(modified, &saved).unwrap());
+        assert_eq!(row.hash, expected);
+    }
+
+    #[test]
+    fn a_kept_file_replaced_before_git_cannot_reset_the_checked_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let relative = std::path::Path::new("nested/Module.bsl");
+        let path = dir.path().join(relative);
+        std::fs::create_dir(dir.path().join("nested")).unwrap();
+        std::fs::write(&path, "platform").unwrap();
+        let mut transfer = super::DumpTransfers::default();
+        transfer.record(relative, Some(&path), &|| false).unwrap();
+        let checked = crate::support::path::file_stamp(&path).unwrap();
+        // Редактор заменил файл после проверки соседа, но до запуска Git.
+        std::fs::rename(&path, dir.path().join("old")).unwrap();
+        std::fs::write(&path, "platform").unwrap();
+        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| Ok(vec!["id".to_owned()]);
+        let err = transfer
+            .seal(
+                dir.path(),
+                Some(("", &mut hash)),
+                [(relative, checked)].into(),
+                &|| false,
+            )
+            .unwrap_err();
+        assert!(err.contains("Module.bsl"), "{err}");
+        assert!(transfer.git.is_none());
+    }
+
+    #[test]
+    fn a_git_id_from_a_transient_replacement_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Module.bsl");
+        std::fs::write(&path, "platform").unwrap();
+        let mut transfer = super::DumpTransfers::default();
+        transfer
+            .record(std::path::Path::new("Module.bsl"), Some(&path), &|| false)
+            .unwrap();
+        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| {
+            std::fs::rename(&path, dir.path().join("old")).unwrap();
+            std::fs::write(&path, "temporary").unwrap();
+            let id = crate::change_detection::scanner::hash_file(&path, &mut || false).unwrap();
+            std::fs::write(&path, "platform").unwrap();
+            Ok(vec![id])
+        };
+        let err = transfer
+            .seal(
+                dir.path(),
+                Some(("", &mut hash)),
+                Default::default(),
+                &|| false,
+            )
+            .unwrap_err();
+        assert!(err.contains("Module.bsl"), "{err}");
+        assert_eq!(std::fs::read(path).unwrap(), b"platform");
+    }
+
+    #[test]
+    fn restoring_the_staged_bytes_after_git_read_an_edit_rejects_the_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Module.bsl");
+        let staged = dir.path().join("saved");
+        std::fs::write(&staged, "platform").unwrap();
+        let mut transfer = super::DumpTransfers::default();
+        transfer
+            .record(std::path::Path::new("Module.bsl"), Some(&staged), &|| false)
+            .unwrap();
+        std::fs::write(&path, "edit").unwrap();
+        let hashed = std::cell::Cell::new(false);
+        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| {
+            let id = crate::change_detection::scanner::hash_file(&path, &mut || false).unwrap();
+            hashed.set(true);
+            Ok(vec![id])
+        };
+        let restore = || {
+            if hashed.replace(false) {
+                std::fs::rename(&staged, &path).unwrap();
+            }
+            false
+        };
+        let err = transfer
+            .seal(
+                dir.path(),
+                Some(("", &mut hash)),
+                Default::default(),
+                &restore,
+            )
+            .unwrap_err();
+        assert!(err.contains("Module.bsl"), "{err}");
+        assert_eq!(std::fs::read(path).unwrap(), b"platform");
+        assert!(transfer.git.is_none());
+    }
+
     /// An edit saved after the dump ended stays a change, not a write of the platform (#170).
     #[test]
     fn an_edit_after_the_dump_ended_stays_a_change() {

@@ -74,6 +74,12 @@ pub(crate) use linux_listener::{debug_connection_generation, debug_loopback_owne
 
 #[cfg(target_os = "macos")]
 mod macos_listener;
+#[cfg(target_os = "macos")]
+mod macos_process;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_listener::owns_port as listens_on;
+#[cfg(target_os = "macos")]
+pub(super) use macos_process::with_args as with_process_args;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos_listener::{
@@ -81,7 +87,7 @@ pub(crate) use macos_listener::{
     listens_on as macos_debug_loopback_owner,
 };
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn listens_on(_pid: u32, _port: u16) -> bool {
     false
 }
@@ -171,13 +177,17 @@ pub fn processes(images: &[&str]) -> Option<Vec<ProcessRow>> {
     {
         linux_processes(images)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_process::processes(images)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         windows_processes(images, || false)
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn windows_processes(images: &[&str], cancelled: impl Fn() -> bool) -> Option<Vec<ProcessRow>> {
     use std::io::Read as _;
 
@@ -237,7 +247,10 @@ fn windows_processes(images: &[&str], cancelled: impl Fn() -> bool) -> Option<Ve
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 pub(crate) enum ProcessInspectionError {
     #[error("process inventory unavailable")]
     Inventory,
@@ -248,7 +261,7 @@ pub(crate) enum ProcessInspectionError {
 #[derive(Clone, Copy)]
 pub(super) enum ArgumentScope {
     Filesystem,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     ManagedFilesystem,
     #[cfg(target_os = "linux")]
     Network,
@@ -302,7 +315,11 @@ pub(super) fn first_process_with_arguments(
     {
         linux_process_with_arguments(Path::new("/proc"), image, _scope, cancelled, matches)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_process::first(image, cancelled, matches)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = (image, cancelled, matches);
         Ok(None)
@@ -686,7 +703,7 @@ fn linux_processes(images: &[&str]) -> Option<Vec<ProcessRow>> {
 }
 
 /// Разбор строк `pid родитель командная строка`.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
 fn process_rows(listing: &str) -> Vec<ProcessRow> {
     listing
         .lines()
@@ -1881,7 +1898,12 @@ mod imp {
             .map(|(_, pid)| pid)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    pub fn listening_pid(port: u16) -> Option<u32> {
+        super::macos_process::listening_pid(port)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn listening_pid(_port: u16) -> Option<u32> {
         None
     }

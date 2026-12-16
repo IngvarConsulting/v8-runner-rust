@@ -1,6 +1,9 @@
 ---
 id: INV.USE-CASES.THE-DUMP-MODE-IS-FORECAST-IN-THE-SAME-COMMAND
 check:
+  - src/use_cases/dump_config/overlay.rs::an_old_unix_name_cannot_borrow_another_files_stage_time
+  - src/use_cases/dump_config/overlay.rs::matching_files_keep_their_identity_and_update_the_snapshot
+  - src/use_cases/dump_config.rs::only_a_dump_without_a_memory_watch_stops_at_the_first_old_file
   - src/use_cases/dump_config.rs::the_designer_asks_no_forecast
   - tests/cli_dump_agent.rs::the_agent_asks_no_forecast
   - src/use_cases/dump_config.rs::a_dump_that_rewrote_every_file_is_full_by_fact
@@ -25,7 +28,11 @@ check:
   - src/use_cases/dump_config/landing.rs::a_failed_removal_names_what_is_left
   - tests/cli_pull_memory.rs::a_file_removed_by_a_pull_by_changes_is_forgotten
   - src/platform/dump_forecast.rs::the_export_status_is_read_by_its_measured_keys
-  - src/use_cases/dump_config.rs::an_ibcmd_full_forecast_dumps_through_the_stage_without_sync
+  - src/use_cases/dump_config.rs::an_ibcmd_dump_by_changes_exports_once_without_a_forecast
+  - src/use_cases/dump_config.rs::an_ibcmd_export_error_does_not_retry_or_publish
+  - src/use_cases/dump_config.rs::an_ibcmd_refusal_to_export_by_changes_falls_back_to_a_full_export
+  - tests/cli_dump.rs::dump_ibcmd_incremental_json_success
+  - tests/mcp_stdio.rs::mcp_stdio_dump_config_by_changes_skips_the_ibcmd_forecast
   - src/use_cases/dump_config.rs::an_ibcmd_partial_dump_follows_a_full_forecast_too
   - src/use_cases/dump_config.rs::a_dump_without_a_version_file_asks_for_no_forecast
   - tests/cli_push_generation.rs::a_designer_pull_with_an_unchanged_generation_dumps_nothing
@@ -40,6 +47,8 @@ check:
 факту. Перед выгрузкой по копии описи он отмечает её начало по часам файловой системы
 каталога, куда выгрузка ляжет (у EDT — зеркала Конфигуратора), а после успешной выгрузки в стадию и
 переноса написанного в каталог перечисляет этот каталог в области обхода набора, не читая файлов.
+Для оставленного на месте файла с подтверждённым совпадением байтов раннер берёт
+время изменения из стадии. Для остальных файлов он берёт время в каталоге набора.
 Если в области есть хоть один файл и каждый переписан (время изменения не раньше начала),
 ответ — `FULL` с причиной `platform_rewrote_all`; иначе — `INCREMENTAL`. `ConfigDumpInfo.xml`
 в область не входит: в каталог набора опись не попадает. Так платформа поступает и при
@@ -47,10 +56,10 @@ check:
 `Configuration.xml` ([замер](../../../references/1c/confirmed-runtime-measurements.md)).
 Посторонний файл в каталоге набора, который платформа не трогает, оставляет режим
 `INCREMENTAL`. На файловой системе с грубой отметкой времени (FAT, 2 с) правка, сделанная перед
-самой выгрузкой, может сойти за переписанную — ошибка в сторону `FULL`. Перечень, который
-раннер и так делает, чтобы запомнить записанное
-(`INV.USE-CASES.A-PULL-BY-CHANGES-RECORDS-WHAT-IT-WROTE`), отвечает и о режиме; второго
-обхода нет. Перечень или отметка начала, которые не удались, дают режим `UNKNOWN` с причиной `unknown`; отмена во
+самой выгрузкой, может сойти за переписанную — ошибка в сторону `FULL`.
+Если для памяти не нужен полный перечень, режим `INCREMENTAL` устанавливается при первом
+старом файле. При необходимости полного перечня он же отвечает о режиме.
+Ошибка до определения режима или неудачная отметка начала дают `UNKNOWN` с причиной `unknown`. Отмена во
 время перечня, как и неудачная выгрузка, — режим плана. Выборка объектов и полная выгрузка
 поверх каталога (`OverDirectory::Whole`) перечня не делают.
 
@@ -73,15 +82,21 @@ check:
 удалений не перечисляется. Удаление не выходит за область обхода набора; файл, который удалить
 не удалось, выгрузка называет отказом.
 
-`ibcmd` прогноз по-прежнему спрашивает (`config export status`) в той же команде и под тем
-же замком: по нему он выбирает путь. Прогноз «полная» (`modified: all`) отвечает `FULL` с
-причиной `platform_forecast` и выгружает полностью
-(`INV.USE-CASES.AN-IBCMD-FULL-DUMP-LANDS-OVER-THE-DIRECTORY-THROUGH-A-STAGE`) — так же и
-выборка `ibcmd`, которая идёт по копии описи; без копии выборка `ibcmd` полная с причиной
-`version_file`. Прогноз, которого нет в замеренном словаре, или
-отказ прогноза дают режим `UNKNOWN` с причиной `unknown`, а не «инкрементальный»; выгрузка
-при этом идёт как просили. Ответ обещает режим по прогнозу и не больше: базу между прогнозом и
-выгрузкой может изменить тот, кого замок раннера не держит.
+Обычная выгрузка `ibcmd` с годной копией описи сразу выполняет `config export --base`
+в пустую стадию. Успех означает `INCREMENTAL` без `mode_reason`. Отдельного прогноза нет.
+При требовании полной выгрузки (код −1, на Unix 255) раннер проверяет отмену, очищает
+выходной каталог стадии и выгружает полностью. Ответ в этом случае — `FULL` с прежней
+причиной `platform_forecast`. Остальные отказы экспорта остаются отказами.
+При повторе раннер ищет удаления, сопоставляя прежнюю опись с новой.
+Границы защиты исходников, сверка
+поколений и момент записи описи сохраняются.
+
+Для выборки объектов `ibcmd` по копии описи остаётся прогноз `config export status` в той
+же команде под тем же замком. `modified: all` сразу ведёт к полной выгрузке с причиной
+`platform_forecast`. В остальных случаях раннер пробует `--base` с тем же переходом к полной
+выгрузке по требованию платформы. При успешном `--base` распознанный прогноз изменений
+даёт `INCREMENTAL`, отказ прогноза или ответ вне словаря — `UNKNOWN` с причиной `unknown`.
+Без годной копии описи выборка полная с причиной `version_file`.
 
 Выгрузка, которую раннер пропускает по неизменному поколению, ни прогноза, ни перечня не
 делает. Без годной копии описи или с чужой выгрузка полная по

@@ -69,6 +69,7 @@ pub(crate) mod interruption;
 pub mod launch_app;
 /// Shared launch key policy for Enterprise-backed use cases.
 mod launch_keys;
+pub(crate) mod linked_launch;
 /// `agent hold`, `release`, `stop` и `status`: живой агент Конфигуратора по запросу.
 pub mod live_agent;
 /// Load packaged artifacts into infobase.

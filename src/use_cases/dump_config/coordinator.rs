@@ -5,7 +5,7 @@ use crate::domain::progress::ProgressPhase;
 use crate::platform::locator::{UtilityLocation, UtilityVersion};
 use crate::use_cases::agent_session::EarlyAgent;
 use crate::use_cases::destruction_guard::{
-    discard_note, guard_replacement, losses_in, preview_note, Destruction, DestructionConsent,
+    discard_note, guard_replacement, preview_note, pull_losses, Destruction, DestructionConsent,
     GuardStop, Losses, WaysOut,
 };
 use crate::use_cases::version_file::RunnerVersionFile;
@@ -345,7 +345,7 @@ fn run_dump_selected(
         let losses = match (how, &resolved.consent) {
             (_, DestructionConsent::AskFirst(_))
             | (Destruction::Replace, DestructionConsent::Granted) => {
-                losses_in(&resolved.target_path, regenerated)
+                pull_losses(context, &resolved.target_path, regenerated).map_err(refused)?
             }
             // Перезапись с согласием уничтоженным ничего не называет — как и сама
             // выгрузка ниже; каталог раннера спрашивать не о чем.
@@ -358,7 +358,9 @@ fn run_dump_selected(
             &resolved.consent,
             &losses,
             how,
-            if super::by_version_file(context, &plan, partial_objects.as_deref()) {
+            if records_transfer(config, &resolved, &plan) {
+                GuardStop::BeforeOverlay
+            } else if super::by_version_file(context, &plan, partial_objects.as_deref()) {
                 GuardStop::AfterTheGeneration
             } else {
                 GuardStop::BeforeThePlatform
@@ -573,18 +575,21 @@ fn run_dump_selected(
         } else {
             // Начало выгрузки по изменившемуся отмечается в каталоге, куда она ляжет: по нему
             // память узнаёт записанное, а Конфигуратор, который прогноза не спрашивает, — свой
-            // режим по факту; `ibcmd` режим называет прогнозом. Без поколения до выгрузки
+            // режим по факту. Без поколения до выгрузки
             // записанное не запоминается: список дерева до неё не нужен.
             let inventory = SourceSetInventory::new(config);
             let mark = mark_start(context, &resolved, &plan, partial_objects);
             let fact_mark = mark.as_ref().filter(|_| provider == Provider::Designer);
-            let watch = generation_before.as_ref().and_then(|_| {
-                dump_watch(
-                    config,
-                    inventory.designer_context(&resolved.source_set_name),
-                    marked_start(mark.as_ref()),
-                )
-            });
+            let watch = generation_before
+                .as_ref()
+                .filter(|_| !records_transfer(config, &resolved, &plan))
+                .and_then(|_| {
+                    dump_watch(
+                        config,
+                        inventory.designer_context(&resolved.source_set_name),
+                        marked_start(mark.as_ref()),
+                    )
+                });
             let result = match (config.format, &plan, provider, partial_objects, edt_binary) {
                 (_, _, other, _, _) if location.is_none() && other != Provider::Agent => Err(
                     crate::use_cases::unimplemented_provider(Operation::Dump, other),
@@ -614,6 +619,7 @@ fn run_dump_selected(
                         binary.as_path(),
                         utilities.runner_for(UtilityType::Ibcmd),
                         how,
+                        requested,
                         version_file.as_ref(),
                     )
                 }
@@ -778,13 +784,13 @@ fn run_dump_selected(
                 let asks_after = set.is_some_and(|set| {
                     crate::use_cases::exchange_guard::generation_after_dump_decides(
                         set,
-                        watch.is_some(),
+                        watch.is_some() || notes.transfer.is_some(),
                     )
                 });
                 let (generation_after, observed) = observe_dump_writes_while(
                     set,
                     &config.work_path,
-                    fact_mark,
+                    fact_mark.map(|start| (start, notes.transfer.as_ref())),
                     watch.as_ref(),
                     None,
                     &|| crate::use_cases::interruption::interruption_pending(context),
@@ -808,7 +814,7 @@ fn run_dump_selected(
                 );
                 let note = set.and_then(|set| {
                     merge_optional_messages(
-                        crate::use_cases::exchange_guard::record_after_dump(
+                        notes.remember_generation(
                             config,
                             set,
                             provider,
@@ -818,7 +824,14 @@ fn run_dump_selected(
                         remember_dump_writes(
                             set,
                             &config.work_path,
-                            observed.writes,
+                            observed.writes.or_else(|| {
+                                notes.transferred_writes(
+                                    set,
+                                    &config.work_path,
+                                    mark.as_ref(),
+                                    context,
+                                )
+                            }),
                             generation_before.as_deref(),
                             generation_after.as_deref(),
                         ),
@@ -966,6 +979,20 @@ pub(super) fn generation_then_guard(
         return Err(interrupted);
     }
     let started = std::time::Instant::now();
+    // Только у выгрузки по описи в рабочей копии известны все назначения
+    // и есть возможность сверить их с индексом после подготовки стадии.
+    if records_transfer(config, resolved, plan)
+        && matches!(
+            crate::platform::git::placement_of(&resolved.platform_target_path, &mut || {
+                crate::use_cases::interruption::interruption_pending(context)
+            }),
+            Ok(crate::platform::git::Placement::Inside { .. }
+                | crate::platform::git::Placement::Submodule { .. })
+        )
+    {
+        return Ok(GenerationDecision::Dump);
+    }
+    ensure_interruption_clear(context, "while locating the Git working tree")?;
     let guarded = ask_the_guard(context, config, resolved, plan);
     debug!(
         source_set = %resolved.source_set_name,

@@ -1,6 +1,10 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-STARTS-WHILE-THE-COMMAND-PREPARES
 check:
+  - tests/cli_live_agent_portable.rs::skipped_push_finishes_its_attach_before_launch
+  - tests/cli_live_agent_portable.rs::skipped_push_keeps_an_already_finished_attach_until_launch
+  - tests/cli_live_agent_portable.rs::cancellation_interrupts_the_wait_for_a_skipped_push_connection
+  - tests/cli_live_agent_portable.rs::refused_analysis_does_not_wait_for_an_early_attach
   - tests/agent_keeper.rs::an_agent_started_idle_connects_only_when_a_session_begins
   - tests/cli_build_agent.rs::a_push_with_nothing_to_load_leaves_the_early_agent_connected_without_work
   - tests/agent_keeper.rs::an_attach_connects_without_a_session_and_the_session_takes_it
@@ -28,7 +32,9 @@ check:
 отказы, сторож замены каталога, выбор копии описи, перечень дерева, разбор изменений — ведут
 тем временем. Выгрузку по изменившемуся по годной копии описи сторож спрашивает уже в сессии,
 после вопроса о поколении (`INV.USE-CASES.AN-UNCHANGED-GENERATION-IS-NOT-DUMPED`). Первая
-рабочая команда платформе ждёт конца подготовки. Агента поднимают без подключения к базе: `pull` сразу открывает сессию, и агент подключается ею; `push` подключает
+рабочая команда платформе ждёт конца подготовки. Для обычного `pull` через стадию
+[сверка перед переносом](../use-cases/a-pull-protects-the-paths-it-changes.md) в рабочей копии Git
+выполняется после работы платформы. Агента поднимают без подключения к базе: `pull` сразу открывает сессию, и агент подключается ею; `push` подключает
 его к базе без сессии команды, пока идёт разбор, а сессию открывает, только когда разбор нашёл
 работу (`INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK`); без работы агент остаётся
 подключённым. Исключение — `push`, у выбранного набора которого поколение до загрузки спросит
@@ -51,6 +57,11 @@ check:
 выгрузка расширения агента заранее не поднимают; отправка, формат которой новее платформы,
 тоже: она отказывает до запуска платформы
 (`INV.USE-CASES.A-LOAD-FROM-A-NEWER-FORMAT-IS-REFUSED-BEFORE-THE-PLATFORM-STARTS`).
+
+Если работы нет, `push` перед успешным ответом дожидается ответа сторожа на свой уже
+отправленный запрос подключения. Замок базы остаётся у команды до конца ожидания.
+Следующий самостоятельный `launch thin` может сразу отключить свободного агента и открыть
+клиент. Если запрос ещё не отправлен, ждать подъёма агента ради пропуска не нужно.
 
 Отказ подготовки, выбор другого исполнителя и отмена отвечают тем же, что и без раннего
 подъёма: команда перестаёт ждать агента, закрывает открытую сессию, а поднятый агент живёт по

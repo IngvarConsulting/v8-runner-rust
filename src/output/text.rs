@@ -439,6 +439,15 @@ fn bracketed_prefix(value: &str) -> Option<(&str, &str)> {
 pub struct JsonPresenter;
 
 impl JsonPresenter {
+    pub(crate) fn write_frame<T: Serialize>(frame: &T) -> std::io::Result<()> {
+        use std::io::Write as _;
+
+        let encoded = serde_json::to_string(frame).map_err(std::io::Error::other)?;
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "{}", response_json(&encoded))?;
+        output.flush()
+    }
+
     /// Конверт ответа. При `--events -` — одной строкой, последней в потоке событий
     /// (`CTR.WIRE.PROGRESS-EVENTS`); иначе — с отступами, как прежде.
     pub fn print<T: Serialize>(&self, envelope: &Envelope<T>) {

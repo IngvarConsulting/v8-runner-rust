@@ -15,6 +15,7 @@ fn generation_gate<'a>(
 ) -> GenerationGate<'a> {
     let gate = GenerationGate::new(context, config, mode);
     match purpose {
+        BuildPurpose::Push if context.prepare_launch => gate.require_confirmed_match(),
         BuildPurpose::Push => gate,
         BuildPurpose::TestPreparation => gate.require_confirmed_match(),
     }
@@ -73,9 +74,6 @@ pub(super) trait SourceSetLoader {
         step_index: usize,
         deferrals: &mut crate::use_cases::interruption::Deferrals,
     ) -> Result<(), AppError>;
-
-    /// Вызывается после последнего набора, и при отказе тоже.
-    fn finish(&mut self, _context: &ExecutionContext) {}
 }
 
 /// Пакетный Конфигуратор: процесс на каждую команду, утилита — `1cv8`.
@@ -229,11 +227,20 @@ pub(super) fn run_build_agent(
     analysis: Option<AnalysisByName>,
     early: Option<crate::use_cases::agent_session::EarlyAgent>,
     purpose: BuildPurpose,
+    reserved: Option<&mut Option<Box<AppliedSession>>>,
 ) -> Result<BuildResult, BuildExecutionFailure> {
     let mut loader = super::agent::AgentLoader::new(config, early);
     let outcome = run_build_with(context, config, args, analysis, &mut loader, purpose);
-    loader.finish(context);
-    outcome
+    if let (Some(slot), Ok(result)) = (reserved, &outcome) {
+        // A tool extension needs its own executor and adds another step.
+        // Such a result cannot be linked to a single configuration.
+        if tool_extension::client_mcp_extension(config).is_none()
+            && matches!(result.steps.as_slice(), [step] if result.ok && step.ok && step.applied)
+        {
+            *slot = loader.reserve_application(context);
+        }
+    }
+    loader.finish(context, outcome)
 }
 
 /// Разбор изменений исполнителя: сделанный до выбора исполнителя (`build_project::push_size`)
@@ -2183,7 +2190,7 @@ fn skip_or_apply_unapplied(
             })?;
         if record.applied {
             let started = Instant::now();
-            if confirm_current_test_sources(context, config, set, &record)? {
+            if confirm_current_sources(context, config, set, &record)? {
                 push_build_step(
                     steps,
                     name,
@@ -2269,7 +2276,7 @@ fn skip_or_apply_unapplied(
 /// Check the tracked generation around the platform saves. Equal saves
 /// confirm the current applied target, while differing saves require proof
 /// from an explicit apply before launching tests.
-fn confirm_current_test_sources(
+pub(crate) fn confirm_current_sources(
     context: &ExecutionContext,
     config: &AppConfig,
     set: &SourceSetContext,

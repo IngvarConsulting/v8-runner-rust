@@ -439,9 +439,10 @@ fn every_scenario_is_dispatched_under_the_workspace_lock() {
         unused.is_empty(),
         "an exemption names a scenario no adapter reaches any more: {unused:?}"
     );
-    // Проверка и принятие baseline делят один новый вызов под замком.
+    // Проверка и принятие baseline делят один вызов. Для связанной пары под
+    // замком есть два отдельных входа, execute_for_launch и execute_linked.
     assert_eq!(
-        report.accepted, 41,
+        report.accepted, 43,
         "the number of locked dispatches changed: update it when a command is added or removed, \
          or find the dispatch that moved out of the guard's sight"
     );
@@ -6892,9 +6893,12 @@ fn the_session_stamp_guard_rejects_each_real_entry_without_its_stamp() {
             checked.push(entry);
         }
     }
+    assert!(checked
+        .iter()
+        .any(|entry| entry == "crate::use_cases::build_project::execute_for_launch"));
     assert_eq!(
         checked.len(),
-        15,
+        16,
         "the stamped entry surface changed: {checked:?}"
     );
 }

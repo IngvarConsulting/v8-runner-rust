@@ -52,6 +52,7 @@ mod all;
 mod coordinator;
 pub(crate) mod helpers;
 mod landing;
+mod overlay;
 
 pub use self::all::execute_all;
 
@@ -324,6 +325,12 @@ struct DumpObservation {
     writes: Option<Result<DumpWrites, ChangeDetectionError>>,
 }
 
+/// Отметка начала и состав защищённого переноса, если он есть.
+type FactMark<'a> = (
+    &'a StartMark,
+    Option<&'a crate::change_detection::analyzer::DumpTransfers>,
+);
+
 /// Режим по факту — у выгрузки с отметкой `fact_mark` — и то, что выгрузка по изменившемуся
 /// записала в каталог, найденное и прохешированное, пока платформа отвечала про поколение
 /// после выгрузки (#571). Каталог перечисляется один раз, обход читает только файлы и память,
@@ -332,7 +339,7 @@ struct DumpObservation {
 fn observe_dump_writes_while<T>(
     set: Option<&SourceSetContext>,
     work_path: &Path,
-    fact_mark: Option<&StartMark>,
+    fact_mark: Option<FactMark<'_>>,
     watch: Option<&DumpWatch>,
     hashing: Option<DumpHashing>,
     interrupted: &(dyn Fn() -> bool + Sync),
@@ -358,44 +365,59 @@ fn observe_dump_writes_while<T>(
 fn observe_dump(
     set: &SourceSetContext,
     work_path: &Path,
-    fact_mark: Option<&StartMark>,
+    fact_mark: Option<FactMark<'_>>,
     watch: Option<&DumpWatch>,
     hashing: Option<DumpHashing>,
     interrupted: &(dyn Fn() -> bool + Sync),
 ) -> DumpObservation {
+    use crate::change_detection::analyzer::dump_fact_without_memory;
+
+    // Отмена во время перечня оставляет режим плана. Ошибка чтения даёт UNKNOWN.
+    let mode = |result: Result<DumpFact, &ChangeDetectionError>| match result {
+        Ok(fact) => Some(fact),
+        Err(ChangeDetectionError::Interrupted) => None,
+        Err(_) if interrupted() => None,
+        Err(_) => Some(DumpFact::Unlisted),
+    };
+    let Some(watch) = watch else {
+        let fact = fact_mark.and_then(|(mark, transfer)| match mark {
+            Ok(start) => {
+                let result =
+                    dump_fact_without_memory(set, work_path, *start, transfer, interrupted);
+                mode(result.as_ref().copied())
+            }
+            Err(_) => Some(DumpFact::Unlisted),
+        });
+        return DumpObservation { fact, writes: None };
+    };
+
     // Конец выгрузки по часам файловой системы набора, тем же, что отметили её начало: файл,
     // изменённый позже, правили уже после платформы (#170). Не отмечен — граница не ставится.
-    let ended = watch.and_then(|_| {
-        mark_dump_start(set.path())
-            .map_err(|error| {
-                tracing::debug!(
-                    source_set = %set.name(),
-                    %error,
-                    "the dump end was not marked; edits after it are not told from its writes"
-                );
-            })
-            .ok()
-    });
+    let ended = mark_dump_start(set.path())
+        .map_err(|error| {
+            tracing::debug!(
+                source_set = %set.name(),
+                %error,
+                "the dump end was not marked; edits after it are not told from its writes"
+            );
+        })
+        .ok();
     let list = || list_after_dump(set, work_path, interrupted);
-    let (listed, hashing) = match (watch, hashing) {
-        (Some(_), None) => {
+    let (listed, hashing) = match hashing {
+        None => {
             let (hashing, listed) = beside("dump-lister", list, || DumpHashing::of(set));
-            (listed, Some(hashing))
+            (listed, hashing)
         }
-        (_, hashing) => (list(), hashing),
+        Some(hashing) => (list(), hashing),
     };
-    let fact = fact_mark.and_then(|mark| match (mark, &listed) {
-        (Ok(start), Ok(listing)) => Some(listing.fact(*start)),
-        // Отмена во время перечня оставляет режим плана.
-        (Ok(_), Err(_)) if interrupted() => None,
-        (Err(_), _) | (Ok(_), Err(_)) => Some(DumpFact::Unlisted),
+    let fact = fact_mark.and_then(|(mark, _)| match mark {
+        Ok(start) => mode(listed.as_ref().map(|listing| listing.fact(*start))),
+        Err(_) => Some(DumpFact::Unlisted),
     });
     let started = std::time::Instant::now();
-    let writes = watch.zip(hashing).map(|(watch, hashing)| {
-        listed.and_then(|listing| {
-            hashing.with(|blobs| {
-                observe_dump_writes(set, work_path, watch, ended, listing, blobs, interrupted)
-            })
+    let writes = listed.and_then(|listing| {
+        hashing.with(|blobs| {
+            observe_dump_writes(set, work_path, watch, ended, listing, blobs, interrupted)
         })
     });
     debug!(
@@ -403,7 +425,10 @@ fn observe_dump(
         elapsed_ms = started.elapsed().as_millis() as u64,
         "the dump writes were observed"
     );
-    DumpObservation { fact, writes }
+    DumpObservation {
+        fact,
+        writes: Some(writes),
+    }
 }
 
 /// Выгрузка по изменившемуся над базой, которую во время неё не правили, записывает в память
@@ -440,6 +465,9 @@ fn remember_dump_writes(
 /// Что выгрузка сообщает сверх ответа платформы.
 #[derive(Debug, Default)]
 struct DumpNotes {
+    /// Без отметки неизвестных удалений новое поколение разрешило бы ложный пропуск.
+    removal_marker_failed: bool,
+    transfer: Option<crate::change_detection::analyzer::DumpTransfers>,
     /// Предупреждения и оговорки для ответа.
     message: Option<String>,
     /// Что публикация уничтожила по согласию.
@@ -452,15 +480,62 @@ struct DumpNotes {
 /// (`INV.USE-CASES.THE-DUMP-MODE-IS-FORECAST-IN-THE-SAME-COMMAND`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModeEvidence {
-    /// Прогноз `ibcmd` перед выгрузкой.
-    Forecast(DumpForecast),
+    /// Прогноз для выборки объектов либо требование `ibcmd` повторить выгрузку полностью.
+    Ibcmd(DumpForecast),
     /// Что выгрузка Конфигуратора или агента с `-update` сделала с каталогом.
     Fact(DumpFact),
     /// Выборка `ibcmd` без годной копии описи раннера прошла полной выгрузкой.
     WithoutCopy,
 }
 
+fn protected_overlay(
+    config: &AppConfig,
+    resolved: &ResolvedDumpTarget,
+    how: &OverDirectory,
+) -> bool {
+    config.format == SourceFormat::Designer
+        && matches!(how, OverDirectory::ByVersionFile)
+        && matches!(resolved.consent, DestructionConsent::AskFirst(_))
+}
+
+fn records_transfer(config: &AppConfig, resolved: &ResolvedDumpTarget, plan: &DumpPlan) -> bool {
+    matches!(plan, DumpPlan::OverDirectory(how) if protected_overlay(config, resolved, how))
+}
+
 impl DumpNotes {
+    /// При разных поколениях нужно назвать правку базы и записать прежнее
+    /// поколение для защиты следующего push даже при сбое отметки удалений.
+    fn remember_generation(
+        &self,
+        config: &AppConfig,
+        set: &SourceSetContext,
+        provider: crate::domain::capability::Provider,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Option<String> {
+        if self.removal_marker_failed && before == after {
+            return None;
+        }
+        crate::use_cases::exchange_guard::record_after_dump(config, set, provider, before, after)
+    }
+
+    fn transferred_writes(
+        &mut self,
+        set: &SourceSetContext,
+        work_path: &Path,
+        mark: Option<&StartMark>,
+        context: &ExecutionContext,
+    ) -> Option<Result<DumpWrites, ChangeDetectionError>> {
+        if interruption::interruption_pending(context) {
+            return None;
+        }
+        Some(
+            self.transfer
+                .take()?
+                .observe(set, work_path, marked_start(mark)?),
+        )
+    }
+
     fn message(message: Option<String>) -> Self {
         Self {
             message,
@@ -756,6 +831,8 @@ fn publish_full_dump(
             ),
             dump_publication_warning(context.command(), published.deferred_interruption),
         ),
+        transfer: None,
+        removal_marker_failed: false,
         discarded: published.discarded,
         evidence: None,
     })
@@ -878,12 +955,9 @@ impl DumpPlan {
         }
     }
 
-    /// Случившийся режим для ответа и почему он не тот, что просили. Прогноз есть только у
-    /// выгрузки `ibcmd` по изменившемуся (и у её выборки, которая идёт ею): «полная» — полная
-    /// по прогнозу, нераспознанный — «неизвестен», изменившееся — по изменившемуся. Факт есть
-    /// у выгрузки Конфигуратора и агента с `-update`: переписан каждый файл — полная, не
-    /// перечислен каталог — «неизвестен», иначе — по изменившемуся. Ни того ни другого —
-    /// режим плана.
+    /// Обычный `ibcmd` при успешном `--base` сохраняет режим плана. Требование полной
+    /// выгрузки меняет его на FULL. Выборка объектов учитывает также прогноз `ibcmd`.
+    /// Конфигуратор и агент судят о режиме по файлам после `-update`.
     pub(super) fn reported(
         &self,
         evidence: Option<ModeEvidence>,
@@ -899,7 +973,7 @@ impl DumpPlan {
             (_, Some(ModeEvidence::WithoutCopy)) => {
                 (ReportedDumpMode::Full, Some(DumpModeReason::VersionFile))
             }
-            (_, Some(ModeEvidence::Forecast(DumpForecast::Full))) => (
+            (_, Some(ModeEvidence::Ibcmd(DumpForecast::Full))) => (
                 ReportedDumpMode::Full,
                 Some(DumpModeReason::PlatformForecast),
             ),
@@ -910,14 +984,14 @@ impl DumpPlan {
             (
                 _,
                 Some(
-                    ModeEvidence::Forecast(DumpForecast::Unknown)
+                    ModeEvidence::Ibcmd(DumpForecast::Unknown)
                     | ModeEvidence::Fact(DumpFact::Unlisted),
                 ),
             ) => (ReportedDumpMode::Unknown, Some(DumpModeReason::Unknown)),
             (
                 _,
                 Some(
-                    ModeEvidence::Forecast(DumpForecast::Changes)
+                    ModeEvidence::Ibcmd(DumpForecast::Changes)
                     | ModeEvidence::Fact(DumpFact::Partly),
                 ),
             ) => (ReportedDumpMode::Incremental, None),
@@ -1038,10 +1112,10 @@ fn run_dump_over_directory_designer(
             ensure_platform_success("dump", resolved, &dump_result)?;
             Ok(dump_result)
         })?;
-    Ok((dump_result, DumpNotes::message(message)))
+    Ok((dump_result, message))
 }
 
-/// Прогноз `ibcmd` перед выгрузкой по изменившемуся: `config export status` по копии описи
+/// Прогноз `ibcmd` для выборки объектов: `config export status` по копии описи
 /// раннера `description`. Отказ и ответ вне словаря — «неизвестен».
 fn forecast_ibcmd(
     context: &ExecutionContext,
@@ -1121,12 +1195,13 @@ fn run_full_dump_designer(
     Ok((dump_result, notes))
 }
 
-/// Выгрузка `ibcmd` поверх каталога набора через стадию ([`landing::dump_over_directory`]):
-/// в непустой каталог `config export` не пишет (замер #403). По копии описи раннера — прогноз
-/// (`config export status --base`), затем только изменённое (`config export --base`); прогноз
-/// «полная» или отказ «Требуется экспортировать конфигурацию полностью» (замер #646) — полная
-/// выгрузка в стадию. Без годной копии — сразу полная
+/// Выгрузка `ibcmd` поверх каталога набора через стадию ([`landing::dump_over_directory`]).
+/// Обычная выгрузка с описью сразу пробует `config export --base`. Только выборка
+/// запрашивает прогноз. Если платформа требует полную выгрузку (#646), повторяем её
+/// в чистой стадии, сохраняя исходную опись для проверки удалений в landing.
+/// Без годной копии описи сразу выгружаем полностью
 /// (`INV.USE-CASES.AN-IBCMD-FULL-DUMP-LANDS-OVER-THE-DIRECTORY-THROUGH-A-STAGE`).
+#[allow(clippy::too_many_arguments)]
 fn run_dump_over_directory_ibcmd(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -1134,6 +1209,7 @@ fn run_dump_over_directory_ibcmd(
     binary: &Path,
     runner: &dyn ProcessRunner,
     how: &OverDirectory,
+    requested: DumpMode,
     version: Option<&super::version_file::RunnerVersionFile>,
 ) -> DumpRun {
     debug!(
@@ -1175,11 +1251,16 @@ fn run_dump_over_directory_ibcmd(
             let Some(description) = into.description else {
                 return full_into(into.output).map(|result| (result, None));
             };
-            let forecast = forecast_ibcmd(context, resolved, &dsl, description)?;
-            let evidence = Some(ModeEvidence::Forecast(forecast));
-            if forecast == DumpForecast::Full {
-                return full_into(into.output).map(|result| (result, evidence));
-            }
+            let evidence = if requested == DumpMode::Partial {
+                let forecast = forecast_ibcmd(context, resolved, &dsl, description)?;
+                let evidence = Some(ModeEvidence::Ibcmd(forecast));
+                if forecast == DumpForecast::Full {
+                    return full_into(into.output).map(|result| (result, evidence));
+                }
+                evidence
+            } else {
+                None
+            };
             log_live_stage(
                 ProgressPhase::Dump,
                 Some(resolved.source_set_name.as_str()),
@@ -1191,7 +1272,7 @@ fn run_dump_over_directory_ibcmd(
                 .map_err(map_ibcmd_error)?;
             if crate::platform::ibcmd::asks_for_a_full_export(&result.process) {
                 ensure_interruption_clear(context, "before the full dump the platform asked for")?;
-                let evidence = Some(ModeEvidence::Forecast(DumpForecast::Full));
+                let evidence = Some(ModeEvidence::Ibcmd(DumpForecast::Full));
                 let refused = result.process.stderr.trim().to_owned();
                 return full_into(into.output)
                     .map(|result| (result, evidence))
@@ -1214,7 +1295,7 @@ fn run_dump_over_directory_ibcmd(
         dump_result,
         DumpNotes {
             evidence,
-            ..DumpNotes::message(message)
+            ..message
         },
     ))
 }
@@ -1333,7 +1414,16 @@ fn run_partial_dump_ibcmd(
         Some(Ok(None)) | None => OverDirectory::Whole(WholeReason::Missing),
     };
     let whole = matches!(how, OverDirectory::Whole(_));
-    match run_dump_over_directory_ibcmd(context, config, resolved, binary, runner, &how, version) {
+    match run_dump_over_directory_ibcmd(
+        context,
+        config,
+        resolved,
+        binary,
+        runner,
+        &how,
+        DumpMode::Partial,
+        version,
+    ) {
         Ok((dump_result, notes)) => Ok((
             dump_result,
             DumpNotes {
@@ -1486,6 +1576,7 @@ fn run_incremental_dump_edt_ibcmd(
         binary,
         runner,
         &OverDirectory::ByVersionFile,
+        DumpMode::Incremental,
         version,
     )?;
     let evidence = dump_notes.evidence;
@@ -1674,6 +1765,8 @@ fn finalize_edt_dump(
                 publish_phase.cleanup_warning,
                 dump_publication_warning(context.command(), publish_phase.deferred_interruption),
             ),
+            transfer: None,
+            removal_marker_failed: false,
             discarded: publish_phase.discarded,
             evidence: None,
         }
@@ -5426,7 +5519,7 @@ exit 0"#,
         let ((), observed) = super::observe_dump_writes_while(
             Some(&set),
             &dir.path().join("work"),
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             None,
             None,
             &|| false,
@@ -5435,6 +5528,77 @@ exit 0"#,
         assert!(observed.writes.is_none());
         super::DumpPlan::OverDirectory(super::OverDirectory::ByVersionFile)
             .reported(observed.fact.map(super::ModeEvidence::Fact))
+    }
+
+    #[test]
+    fn a_transfer_records_only_the_staged_bytes_and_confirmed_deletions() {
+        use crate::change_detection::analyzer::{
+            mark_dump_start, rescan_and_commit_full, DumpTransfers,
+        };
+        use crate::change_detection::hash_storage::HashStorage;
+        use crate::change_detection::scanner::{hash_file, METADATA_READS};
+        let dir = tempdir().expect("tempdir");
+        let (set, root, work) = remembered_set(dir.path());
+        let deleted = root.join("Gone.xml");
+        fs::write(&deleted, "old").unwrap();
+        rescan_and_commit_full(&set, &work).unwrap();
+        let storage = HashStorage::new(set.storage_path(&work).unwrap());
+        let before = storage.load_snapshot().unwrap();
+        let start = mark_dump_start(&root).unwrap();
+        let target = root.join("Module.bsl");
+        fs::write(&target, "platform").unwrap();
+        let hash = hash_file(&target, &mut || false).unwrap();
+        let mut transfer = DumpTransfers::default();
+        transfer
+            .record(Path::new("Module.bsl"), Some(&target), &|| false)
+            .unwrap();
+        transfer
+            .record(Path::new("Gone.xml"), None, &|| false)
+            .unwrap();
+        fs::remove_file(&deleted).unwrap();
+        fs::write(root.join("Kept.bsl"), "unrelated").unwrap();
+        fs::write(&target, "late edit").unwrap();
+        METADATA_READS.set(0);
+        let writes = transfer.observe(&set, &work, start).unwrap();
+        writes.commit(&set, &work).unwrap();
+        assert_eq!(METADATA_READS.get(), 0);
+        let after = storage.load_snapshot().unwrap();
+        assert_eq!(after.entries["Module.bsl"].hash, hash);
+        assert_eq!(
+            after.entries["Kept.bsl"].hash,
+            before.entries["Kept.bsl"].hash
+        );
+        assert!(!after.entries.contains_key("Gone.xml"));
+    }
+
+    /// Все файлы в корне старше выгрузки, поэтому порядок выдачи каталога не важен.
+    /// Вызов на текущем потоке позволяет посчитать чтения метаданных корня.
+    #[test]
+    fn only_a_dump_without_a_memory_watch_stops_at_the_first_old_file() {
+        use crate::change_detection::analyzer::{mark_dump_start, watch_before_dump};
+        use crate::change_detection::scanner::METADATA_READS;
+
+        let dir = tempdir().expect("tempdir");
+        let (set, root, work) = remembered_set(dir.path());
+        let names = ["Kept.bsl", "A.bsl", "B.bsl", "C.bsl"];
+        a_tree_before_the_dump(&root, &names);
+        let start = mark_dump_start(&root).expect("start");
+        let watch = watch_before_dump(&set, &work, start).expect("watch");
+        for (watch, expected) in [(None, 1), (Some(&watch), names.len())] {
+            let hashing = watch.map(|_| super::DumpHashing::of(&set));
+            METADATA_READS.set(0);
+            let observed = super::observe_dump(
+                &set,
+                &work,
+                Some((&Ok(start), None)),
+                watch,
+                hashing,
+                &|| false,
+            );
+            assert_eq!(METADATA_READS.get(), expected);
+            assert_eq!(observed.fact, Some(super::DumpFact::Partly));
+            assert_eq!(observed.writes.is_some(), watch.is_some());
+        }
     }
 
     /// Выгрузка, переписавшая часть файлов, — по изменившемуся.
@@ -5491,7 +5655,7 @@ exit 0"#,
             super::observe_dump_writes_while(
                 Some(&set),
                 &dir.path().join("work"),
-                Some(&mark),
+                Some((&mark, None)),
                 None,
                 None,
                 &|| interrupted,
@@ -5560,7 +5724,7 @@ exit 0"#,
         let (answer, observed) = super::observe_dump_writes_while(
             Some(&set),
             &work,
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             Some(&watch),
             None,
             &|| false,
@@ -5613,7 +5777,7 @@ exit 0"#,
         let (answer, observed) = super::observe_dump_writes_while(
             Some(&set),
             &work,
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             Some(&watch),
             None,
             &|| false,
@@ -5666,11 +5830,9 @@ exit 0"#,
             .contains("-getChanges"));
     }
 
-    /// `ibcmd` предсказал полную выгрузку: `--sync` её не сделает (#424), поэтому выгрузка
-    /// идёт через промежуточный каталог, и ответ называет причину.
+    /// Даже если прогноз сообщил бы о полной выгрузке, обычный pull сразу пробует --base.
     #[test]
-    fn an_ibcmd_full_forecast_dumps_through_the_stage_without_sync() {
-        use crate::domain::dump::DumpModeReason;
+    fn an_ibcmd_dump_by_changes_exports_once_without_a_forecast() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
         let script = dir.path().join("ibcmd");
@@ -5691,14 +5853,14 @@ exit 0"#,
 
         let result = run_dump(&config, &incremental_main()).expect("dump");
 
-        assert_eq!(result.mode, ReportedDumpMode::Full);
-        assert_eq!(result.mode_reason, Some(DumpModeReason::PlatformForecast));
+        assert_eq!(result.requested_mode, DumpMode::Incremental);
+        assert_eq!(result.mode, ReportedDumpMode::Incremental);
+        assert_eq!(result.mode_reason, None);
         let calls = fs::read_to_string(calls).expect("calls");
-        let forecast = calls
-            .lines()
-            .find(|call| call.contains(" export status "))
-            .expect("forecast call");
-        assert!(!forecast.contains("--threads"), "{forecast}");
+        assert_eq!(calls.matches(" config export ").count(), 1, "{calls}");
+        assert!(calls.contains("--base="), "{calls}");
+        assert!(!calls.contains(" export status "), "{calls}");
+        assert!(!calls.contains("--force"), "{calls}");
         assert!(!calls.contains("--sync"), "{calls}");
         assert!(
             calls.contains(
@@ -5717,42 +5879,117 @@ exit 0"#,
         );
     }
 
-    /// Выборка `ibcmd` идёт `--sync` и тоже спрашивает прогноз: после удаления объекта она
-    /// уходит в промежуточный каталог, а не падает на `--sync` (#424).
+    /// Выборка объектов сохраняет прогноз и сразу идёт в чистую стадию при «полной».
     #[test]
     fn an_ibcmd_partial_dump_follows_a_full_forecast_too() {
+        use crate::domain::dump::DumpModeReason;
+        for (answer, mode, reason) in [
+            (
+                "modified: all\n",
+                ReportedDumpMode::Full,
+                DumpModeReason::PlatformForecast,
+            ),
+            (
+                "unrecognized\n",
+                ReportedDumpMode::Unknown,
+                DumpModeReason::Unknown,
+            ),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            let base = dir.path().join("base");
+            let script = dir.path().join("ibcmd");
+            let calls = dir.path().join("calls.log");
+            let script = DumpFixture {
+                staged: true,
+                forecast: Some(answer),
+                ..DumpFixture::default()
+            }
+            .install(&script, &calls);
+            let config = build_config_with_builder(
+                &base,
+                &dir.path().join("work"),
+                &script,
+                crate::domain::capability::ibcmd_for_every_choice(),
+            );
+            project_with_a_version_file(&config);
+
+            let result = run_dump(
+                &config,
+                &DumpArgs {
+                    mode: DumpModeRequest::Partial,
+                    objects: vec!["Catalog.Items".to_owned()],
+                    ..incremental_main()
+                },
+            )
+            .expect("dump");
+
+            assert_eq!(result.requested_mode, DumpMode::Partial);
+            assert_eq!(result.mode, mode);
+            assert_eq!(result.mode_reason, Some(reason));
+            let calls = fs::read_to_string(calls).expect("calls");
+            let mut exports = calls
+                .lines()
+                .filter(|call| call.contains(" config export "));
+            let forecast = exports.next().expect("forecast");
+            assert!(
+                forecast.contains(" export status ") && forecast.contains("--base="),
+                "{calls}"
+            );
+            assert!(!forecast.contains("--threads"), "{forecast}");
+            let dump = exports.next().expect("staged export");
+            assert_eq!(
+                dump.contains("--force"),
+                mode == ReportedDumpMode::Full,
+                "{calls}"
+            );
+            assert_eq!(
+                dump.contains("--base="),
+                mode != ReportedDumpMode::Full,
+                "{calls}"
+            );
+            assert!(!dump.contains(" export status "), "{calls}");
+            assert!(exports.next().is_none(), "{calls}");
+            assert!(!calls.contains("--sync"), "{calls}");
+        }
+    }
+
+    #[test]
+    fn an_ibcmd_export_error_does_not_retry_or_publish() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
-        let script = dir.path().join("ibcmd");
         let calls = dir.path().join("calls.log");
         let script = DumpFixture {
             staged: true,
-            forecast: Some("modified: all\n"),
+            refusal: Some((17, "--base=")),
             ..DumpFixture::default()
         }
-        .install(&script, &calls);
+        .install(&dir.path().join("ibcmd"), &calls);
         let config = build_config_with_builder(
             &base,
             &dir.path().join("work"),
             &script,
             crate::domain::capability::ibcmd_for_every_choice(),
         );
-        project_with_a_version_file(&config);
+        create_source_tree(&base);
+        let old = r#"<ConfigDumpInfo version="2.20"/>"#;
+        let copy = seed_runner_copy(&config, "main", old);
+        commit_sources(&base);
 
-        let result = run_dump(
-            &config,
-            &DumpArgs {
-                mode: DumpModeRequest::Partial,
-                objects: vec!["Catalog.Items".to_owned()],
-                ..incremental_main()
-            },
-        )
-        .expect("dump");
-
-        assert_eq!(result.requested_mode, DumpMode::Partial);
-        assert_eq!(result.mode, ReportedDumpMode::Full);
+        let failure = run_dump(&config, &incremental_main()).expect_err("export refused");
+        assert!(
+            failure.error.message().contains("exit code 17"),
+            "{failure:?}"
+        );
         let calls = fs::read_to_string(calls).expect("calls");
-        assert!(!calls.contains("--sync"), "{calls}");
+        assert_eq!(calls.matches(" config export ").count(), 1, "{calls}");
+        assert!(
+            !calls.contains(" export status ") && !calls.contains("--force"),
+            "{calls}"
+        );
+        assert_eq!(fs::read_to_string(copy).expect("old description"), old);
+        assert!(!base.join("main/unfinished.xml").exists());
+        assert!(!base.join("main/Configuration.xml").exists());
+        assert_eq!(stage_leftovers(&base), 0);
     }
 
     /// Выгрузка `ibcmd` по копии описи отказывает кодом `-1` («Требуется экспортировать
@@ -5784,6 +6021,8 @@ exit 0"#,
         assert_eq!(result.mode, ReportedDumpMode::Full);
         assert_eq!(result.mode_reason, Some(DumpModeReason::PlatformForecast));
         let calls = fs::read_to_string(calls).expect("calls");
+        assert!(!calls.contains(" export status "), "{calls}");
+        assert!(!base.join("main/unfinished.xml").exists());
         let staged_exports: Vec<_> = calls
             .lines()
             .filter(|call| call.contains(" config export ") && call.contains(".dump-stage-"))
@@ -7123,7 +7362,7 @@ exit 0"#,
         let (answer, observed) = super::observe_dump_writes_while(
             Some(&set),
             &work,
-            Some(&Ok(start)),
+            Some((&Ok(start), None)),
             Some(&watch),
             None,
             &|| false,
@@ -7172,7 +7411,7 @@ exit 0"#,
             let (answer, observed) = super::observe_dump_writes_while(
                 Some(&set),
                 &work,
-                Some(&Ok(start)),
+                Some((&Ok(start), None)),
                 Some(&watch),
                 None,
                 &|| false,

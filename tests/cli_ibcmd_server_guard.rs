@@ -1,4 +1,4 @@
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,35 +24,40 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn with_file_base() -> Self {
         let root = tempdir().expect("temporary project");
-        let platform = root.path().join("platform");
-        fs::create_dir(&platform).expect("platform dir");
         let base = root.path().join("file base");
         fs::create_dir(&base).expect("file base");
         fs::write(base.join("1Cv8.1CD"), "database marker").expect("marker");
-        let ibcmd = compile_fixture("fake_extension_ibcmd.rs", "ibcmd", &platform);
-        compile_fixture("fake_platform.rs", "1cv8", &platform);
         let ibsrv = compile_fixture("fake_ibsrv.rs", "ibsrv", root.path());
-        let source = root.path().join("src");
-        fs::create_dir(&source).expect("source dir");
-        fs::write(source.join("Configuration.xml"), "<Configuration/>").expect("configuration");
         let config = root.path().join("v8project.yaml");
-        fs::write(
-            &config,
-            format!(
-                "format: DESIGNER\nproviders:\n  download: ibcmd\n  infobase.create: ibcmd\ninfobase:\n  connection: 'File={}'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  platform:\n    path: '{}'\n",
-                base.display(),
-                ibcmd.display(),
-            ),
-        )
-        .expect("config");
         Self {
             root,
             config,
             base,
             ibsrv,
         }
+    }
+
+    fn new() -> Self {
+        let fixture = Self::with_file_base();
+        let platform = fixture.root.path().join("platform");
+        fs::create_dir(&platform).expect("platform dir");
+        let ibcmd = compile_fixture("fake_extension_ibcmd.rs", "ibcmd", &platform);
+        compile_fixture("fake_platform.rs", "1cv8", &platform);
+        let source = fixture.root.path().join("src");
+        fs::create_dir(&source).expect("source dir");
+        fs::write(source.join("Configuration.xml"), "<Configuration/>").expect("configuration");
+        fs::write(
+            &fixture.config,
+            format!(
+                "format: DESIGNER\nproviders:\n  download: ibcmd\n  infobase.create: ibcmd\ninfobase:\n  connection: 'File={}'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  platform:\n    path: '{}'\n",
+                fixture.base.display(),
+                ibcmd.display(),
+            ),
+        )
+        .expect("config");
+        fixture
     }
 
     fn serve(&self, base: &Path) -> Server {
@@ -69,6 +74,7 @@ impl Fixture {
     fn run(&self, args: &[&str]) -> (std::process::ExitStatus, Value) {
         let output = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
             .current_dir(self.root.path())
+            .env("V8_RUNNER_STATE_DIR", self.root.path().join("state"))
             .env("V8R_FAKE_DESIGNER_DIR", self.root.path())
             .env(
                 "V8_RUNNER_FAKE_PLATFORM_CALLS",
@@ -121,7 +127,7 @@ fn a_running_ibsrv_blocks_direct_download_and_extension_inventory() {
     let alias = fixture.root.path().join("alias with spaces");
     #[cfg(windows)]
     junction::create(&fixture.base, &alias).expect("base junction");
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&fixture.base, &alias).expect("base symlink");
     let mut server = fixture.serve(&alias);
 
@@ -212,4 +218,91 @@ fn an_ibsrv_over_the_same_data_file_under_another_directory_blocks_download() {
     );
     assert!(!fixture.calls().exists());
     assert!(!fixture.root.path().join("probe.cf").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_standalone_start_respects_an_inode_lock_through_another_directory() {
+    let fixture = managed_fixture();
+    let alias = fixture.root.path().join("elsewhere");
+    fs::create_dir(&alias).unwrap();
+    let file = alias.join("1Cv8.1CD");
+    fs::hard_link(fixture.base.join("1Cv8.1CD"), &file).unwrap();
+    let held = fs::File::open(&file).unwrap();
+    held.try_lock().unwrap();
+    let (status, plan) = fixture.run(&["standalone", "start", "--dry-run"]);
+    assert!(status.success(), "{plan}");
+    for op in ["start", "restart"] {
+        let (status, answer) = fixture.run(&["standalone", op]);
+        assert!(!status.success(), "{answer}");
+        assert_eq!(answer["error"]["code"], "infobase_busy", "{answer}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn managed_fixture() -> Fixture {
+    let fixture = Fixture::with_file_base();
+    fs::write(
+        &fixture.config,
+        format!(
+            "workPath: work\nformat: DESIGNER\nsource-set: []\ntools:\n  platform:\n    path: '{}'\n",
+            fixture.ibsrv.display()
+        ),
+    )
+    .expect("isolated project");
+    fs::write(
+        fixture.root.path().join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    standalone:\n      managed:\n        name: demo\n        db-path: file base\n",
+    )
+    .expect("managed file target");
+
+    fixture
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_foreign_server_blocks_managed_starts_through_file_aliases() {
+    // SAFETY: geteuid has no arguments or side effects.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    let fixture = managed_fixture();
+    let alias = fixture.root.path().join("Ссылка на базу");
+    std::os::unix::fs::symlink(&fixture.base, &alias).expect("base symlink");
+    let other = fixture.root.path().join("other directory");
+    fs::create_dir(&other).expect("alias directory");
+    fs::hard_link(fixture.base.join("1Cv8.1CD"), other.join("1Cv8.1CD")).expect("data file alias");
+
+    for path in [&fixture.base, &alias, &other] {
+        let mut server = fixture.serve(path);
+        let pid = server.0.id();
+        let (status, report) = fixture.run(&["standalone", "status"]);
+        assert!(status.success(), "{report}");
+        assert_eq!(report["data"]["state"], "foreign", "{report}");
+        assert_eq!(report["data"]["occupant_pid"], pid, "{report}");
+
+        std::thread::scope(|scope| {
+            let start = scope.spawn(|| fixture.run(&["--workdir", "other", "standalone", "start"]));
+            let second = fixture.run(&["standalone", "start"]);
+            let attempts = [start.join().unwrap(), second];
+            for (status, answer) in &attempts {
+                assert!(!status.success(), "{answer}");
+                assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
+            }
+            // Only the call that got the localPath lock has to inspect the server.
+            assert!(
+                attempts
+                    .iter()
+                    .any(|(_, answer)| answer["data"]["occupant_pid"] == pid),
+                "{attempts:?}"
+            );
+        });
+
+        let (status, answer) = fixture.run(&["standalone", "stop"]);
+        assert!(status.success(), "{answer}");
+        assert_eq!(answer["data"]["action"], "nothing_to_stop", "{answer}");
+        assert_eq!(answer["data"]["occupant_pid"], pid, "{answer}");
+        assert!(server.0.try_wait().expect("server status").is_none());
+    }
 }

@@ -58,6 +58,7 @@ pub mod reset;
 pub mod runner;
 /// Чужие сеансы базы у применения конфигурации.
 pub mod sessions;
+pub(crate) mod source_history;
 /// Source set domain models.
 pub mod source_set;
 /// Ответ команд `standalone`.

@@ -127,6 +127,10 @@ pub enum ConfigValidationError {
     #[error("the standalone server of this infobase is running: an infobase is not created under its server; run `standalone stop` first")]
     ManagedServerIsRunning,
 
+    #[cfg(target_os = "macos")]
+    #[error("cannot confirm that ibsrv pid {0} serves the configured file and name; check standalone.managed or run `standalone stop` before changing the target")]
+    ManagedTargetMismatch(u32),
+
     #[error("infobase.standalone.managed is not declared for this infobase: the standalone commands start only a server the runner owns")]
     StandaloneNotManaged,
 

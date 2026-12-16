@@ -7,6 +7,8 @@ check:
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/mcp_stdio.rs::mcp_stdio_tools_answer_in_the_forms_of_their_commands
   - tests/cli_dump.rs::a_pull_answer_does_not_grow_with_the_losses
+  - tests/cli_dump.rs::dump_ibcmd_incremental_json_success
+  - tests/mcp_stdio.rs::mcp_stdio_dump_config_by_changes_skips_the_ibcmd_forecast
   - tests/contract_receipt.rs::a_file_base_picks_the_executor_by_the_size_of_the_operation
 ---
 
@@ -18,6 +20,12 @@ check:
 нормализует и вызывающий обязан видеть результат нормализации.
 
 Инструмент MCP `dump_config` отвечает этой же формой.
+
+При обычной выгрузке `ibcmd` по описи успех `export --base` даёт `INCREMENTAL` без
+`mode_reason`. Если платформа потребовала полный экспорт, его успех даёт `FULL` с
+`platform_forecast`. Значение сохраняется и при полном прогнозе выборки объектов.
+Только у выборки `ibcmd` остаётся `UNKNOWN` из-за недоступного или незнакомого прогноза.
+[Определение режима](../use-cases/the-dump-mode-is-forecast-in-the-same-command.md).
 
 Размер ответа не растёт с числом файлов в каталоге набора: потери он называет счётом и
 первыми именами, а не каждым путём.
