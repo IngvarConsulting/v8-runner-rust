@@ -2301,7 +2301,7 @@ pub fn write_service_host_key(path: &Path) -> std::io::Result<()> {
     getrandom::fill(&mut seed).map_err(std::io::Error::other)?;
     let (_, text) =
         ed25519_key(&seed, "v8-runner managed server").map_err(std::io::Error::other)?;
-    crate::support::fs::write_file_atomically(path, |file| file.write_all(text.as_bytes()))
+    crate::support::fs::create_file_once(path, |file| file.write_all(text.as_bytes())).map(|_| ())
 }
 
 /// Отпечаток ключа хоста в виде, который принимает `standalone.host-fingerprint`.

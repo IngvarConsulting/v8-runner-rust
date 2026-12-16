@@ -43,6 +43,8 @@ pub enum BaseAccess {
 /// Замок базы, взятый командой, или предупреждение, что команда чтения идёт без него.
 #[derive(Debug, Default)]
 pub(crate) struct InfobaseLock {
+    #[cfg(target_os = "macos")]
+    _standalone_file: Option<std::fs::File>,
     _guard: Option<CommandLockGuard>,
     warning: Option<String>,
 }
@@ -52,6 +54,67 @@ impl InfobaseLock {
     pub(crate) fn warning(&self) -> Option<&str> {
         self.warning.as_deref()
     }
+}
+
+/// A managed file target does not have a File= connection. Take the same sibling
+/// lock as direct commands, even when two projects spell the directory differently.
+#[cfg(target_os = "macos")]
+pub(crate) fn lock_standalone_start(
+    config: &AppConfig,
+    command: &str,
+) -> Result<InfobaseLock, AppError> {
+    let Some(base) = config
+        .infobase
+        .standalone
+        .as_ref()
+        .and_then(|server| server.managed.as_ref())
+        .and_then(|managed| managed.db_path.as_ref())
+    else {
+        return Ok(InfobaseLock::default());
+    };
+    let base = match std::fs::canonicalize(base) {
+        Ok(base) => base,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(InfobaseLock::default()),
+        Err(error) => {
+            return Err(AppError::Runtime(format!(
+                "cannot identify the standalone infobase: {error}"
+            )))
+        }
+    };
+    let data = base.join(crate::platform::file_base_hold::DATABASE_FILE);
+    let mut lock = lock_directory(config, command, BaseAccess::ReadsWithLock, false, base)?;
+    // Two different directories can share a hard-linked data file. This advisory
+    // lock serializes runner launches by inode without writing to that file.
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&data)
+        .and_then(|file| Ok((file.metadata()?, file)))
+    {
+        Ok((metadata, file)) if metadata.is_file() => file,
+        Ok(_) => {
+            return Err(AppError::Validation(
+                "1Cv8.1CD must be a regular file".into(),
+            ))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(lock),
+        Err(error) => {
+            return Err(AppError::Runtime(format!(
+                "cannot inspect the standalone file: {error}"
+            )))
+        }
+    };
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => AppError::InfobaseBusy(format!(
+            "cannot run {command}: another command holds the standalone file"
+        )),
+        std::fs::TryLockError::Error(error) => {
+            AppError::Runtime(format!("cannot lock the standalone file: {error}"))
+        }
+    })?;
+    lock._standalone_file = Some(file);
+    Ok(lock)
 }
 
 /// Берёт замок файловой базы команды, если команда её открывает.
@@ -92,6 +155,16 @@ pub(crate) fn acquire_infobase_lock(
         }
         return Ok(InfobaseLock::default());
     };
+    lock_directory(config, command_name, access, writes, base_dir)
+}
+
+fn lock_directory(
+    config: &AppConfig,
+    command_name: &str,
+    access: BaseAccess,
+    writes: bool,
+    base_dir: PathBuf,
+) -> Result<InfobaseLock, AppError> {
     // Чтение каталогов не создаёт: нет родителя — нет и базы, беречь нечего, и отказ о
     // несуществующей базе остаётся за сценарием и платформой. Команда записи родителя
     // создаёт: `infobase create` заводит базу там, где её ещё нет.
@@ -124,7 +197,7 @@ pub(crate) fn acquire_infobase_lock(
             Ok(guard) => {
                 return Ok(InfobaseLock {
                     _guard: Some(guard),
-                    warning: None,
+                    ..InfobaseLock::default()
                 })
             }
             Err(error)
@@ -162,11 +235,11 @@ pub(crate) fn acquire_infobase_lock(
         )));
     }
     Ok(InfobaseLock {
-        _guard: None,
         warning: Some(format!(
             "infobase lock was not taken next to '{beside}': {error}; {command_name} reads the infobase '{}' without it, and another command may change the infobase meanwhile",
             base_dir.display()
         )),
+        ..InfobaseLock::default()
     })
 }
 

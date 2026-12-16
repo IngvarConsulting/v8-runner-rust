@@ -34,5 +34,5 @@ check:
 
 `dbgs` выходит вместе с `ibsrv`; `standalone stop` и `restart` дожидаются его конца и называют его pid в
 `stopped_debug_pid`. `dbgs` упавшего сервера следующий `start` дожидается или гасит по записи, не считая его порт
-занятым чужим процессом. PostgreSQL шага `restart` не трогает. Управляемый автономный сервер есть только на Windows
+занятым чужим процессом. PostgreSQL шага `restart` не трогает. Доступные системы и типы баз определяет правило запуска служб
 (`INV.CLI.MANAGED-SERVICES-RUN-ON-WINDOWS-AND-LINUX`).

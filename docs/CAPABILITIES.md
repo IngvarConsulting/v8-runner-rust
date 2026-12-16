@@ -42,8 +42,8 @@ CLI help, доверяйте текущему коду и затем синхр�
 | `check` | `format=DESIGNER` или `format=EDT`; у автономного сервера — `designer` по прямому шлюзу | Designer checks для `DESIGNER`, EDT `validate` для `EDT` |
 | `infobase check` | Конфигуратор с прямым адресом файловой или клиент-серверной ИБ | Подтверждает вход без выгрузки. В JSON `command: "infobase.check"`, при успехе `data.platform_version` |
 | `infobase restore` | цепочка `agent` → `designer`, с `--create` и на платформе ниже 8.3.27 агент пропускается; у файловой базы `ibcmd` только по `providers.infobase.restore`; у автономного сервера (`infobase.standalone`) — только `designer` по прямому шлюзу (`/RestoreIB`, только `--replace`; при открытых сеансах платформа отказывает, ключа их завершения у `/RestoreIB` нет) | Загрузка полной ИБ из DT; обязателен `--create` или `--replace`; у `agent` DT подкладывается в каталог агента жёсткой ссылкой или копией, `infobase-tools restore-ib`, после чего агент сам завершает сеанс и рвёт соединение — это не ошибка |
-| `launch` | Не зависит от `format`; у автономного сервера `thick` и `ordinary` отказывают | Прямой запуск 1C utility по позиционному mode; клиент идёт по `infobase.connection`, а без неё — по `infobase.web.url`; `launch web` открывает `infobase.web.url` в браузере, а `launch thin --via web` — тонким клиентом по тому же адресу |
-| `debug-server` | Файловая база — свой `dbgs` раннера (замерен на Windows, macOS arm64 и Linux для `start`, `status` и `stop`); кластер раннера с `cluster start --debug` — сервер отладки кластера (Windows, Linux), автономный сервер раннера с `standalone start --debug` — его `dbgs` (Windows); чужой кластер или автономный сервер — отказ `target` | `start` отдаёт адрес готового сервера отладки и сеанс, `stop <session>` гасит только свой `dbgs`; без замка `workPath` ([подробности](#debug-server)) |
+| `launch` | Не зависит от `format`; у автономного сервера `thick` и `ordinary` отказывают | Прямой запуск 1C utility по позиционному mode; клиент идёт по `infobase.connection`, а без неё — по `infobase.web.url`; `launch web` открывает в браузере `infobase.web.url` или проверенный адрес встроенной публикации управляемого `ibsrv`, а `launch thin --via web` — тонким клиентом по явно указанному `infobase.web.url` |
+| `debug-server` | Файловая база — свой `dbgs` раннера (замерен на Windows, macOS arm64 и Linux для `start`, `status` и `stop`); кластер раннера с `cluster start --debug` — сервер отладки кластера (Windows, Linux), чужой кластер и автономный сервер эта команда не обслуживает. Для управляемого автономного сервера используйте `standalone start --debug` либо `standalone restart --debug` и поле `debug_url` | `start` отдаёт адрес готового сервера отладки и сеанс, `stop <session>` гасит только свой `dbgs`; без замка `workPath` ([подробности](#debug-server)) |
 | `publish` | Файловая и кластерная база, провайдер только `webinst` | Публикует базу на веб-сервере из `infobase.web`; `--delete` снимает публикацию; `--dry-run` показывает команду `webinst` со всеми параметрами и замаскированным паролем в `-connstr`; у `infobase.web.managed` публикует именованную файловую ИБ или базу кластера раннера в частный Apache: `server`, `dir`, `conf` и `url` раннер вычисляет сам, `webinst` выбирает из настроенного выпуска платформы и сверяет с выпуском работающего кластера, если он используется ([`web`](#web)) |
 | `status` | CLI-only; без `--deep` платформа не нужна | Состояние пары «каталог ↔ база» по памяти под `localPath`. `--all` охватывает каждую объявленную базу. `--deep` спрашивает поколение исполнителем `push`, состав расширений исполнителем `extensions list` и называет копии из метки владельца. Квитанция `data.provider` относится к чтению поколения. Для имён из пакетного Конфигуратора активность имеет значение `null` |
 | `platforms` | CLI-only; платформа не запускается | Установленные платформы с составом (`installations`), `tools.platform` проекта, формат исходников и выбор раннера по каждой утилите — `designer`, `thin_client`, `ibcmd` — с причиной `chosen_by` (`version`, `source_format`, `newest`); расхождение формата с выбранной платформой, а при `tools.platform.version: sources` отказ выпуска — в `warnings` ([форма](../spec/rules/wire/platforms-data.md)) |
@@ -269,7 +269,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 | `interruption` | `cancelled`, `timed_out` | 4 |
 | `non_fast_forward`, `untracked_base` | одноимённые коды | 3 |
 
-На Windows и Linux прямой `ibcmd` к файловой базе получает `infobase_busy` до запуска
+На Windows, Linux и macOS прямой `ibcmd` к файловой базе получает `infobase_busy` до запуска
 утилиты, если найден работающий локальный `ibsrv` с абсолютным `--db-path` или
 `--database-path` к тому же каталогу или файлу данных базы. Ответ называет PID, сервер остаётся работать.
 Проверка охватывает вложенные шаги, в том числе опись расширений перед `upload .cfe`.
@@ -873,9 +873,16 @@ v8-runner standalone stop [--dry-run]
 v8-runner standalone restart [--dry-run] [--debug | --no-debug]
 ```
 
-- Поднимают `ibsrv` базы из `standalone.managed` на Windows и Linux без системной службы. На Linux запускайте
+- Поднимают `ibsrv` базы из `standalone.managed` на Windows, Linux и macOS без системной службы. На Linux и macOS запускайте
   от обычного пользователя. Адрес, SSH-шлюз и HTTP называет `status`,
   остальные команды берут их из записи и работают с базой как с обычным автономным сервером.
+- На macOS поддерживаются файловые базы. Укажите в локальном слое
+  `infobases.origin.standalone.managed: { name: demo, db-path: .local/ib }` вместо файлового подключения.
+  Для существующей базы сразу выполните `standalone start`. Регламентные задания на macOS отключены.
+  HTTP, SSH и монитор слушают `127.0.0.1`. Прямой шлюз доступен по сети, поэтому ограничьте доступ к тестовой базе.
+- У `start`, `restart` и `status` поле `ready` показывает готовность прямого шлюза. Открывайте
+  `http` при `http_ready: true`. Если страница ещё недоступна, проверьте `standalone status` и журнал.
+  Без явного `web.url` обычный `launch web` использует этот же проверенный адрес.
 - Цикл: `infobase create` (файловая база в `db-path`, до запуска сервера) → `standalone start` → `push` → `test` →
   `standalone stop`. Без сервера рабочая команда отказывает и называет `standalone start`.
 - Порты и ключ хоста SSH-шлюза закреплены от запуска к запуску. Прямой шлюз слушает все интерфейсы.
@@ -884,7 +891,7 @@ v8-runner standalone restart [--dry-run] [--debug | --no-debug]
   поднялся; чужой процесс остаётся работать. Ответ называет новые `connection`, `gate` и `http`, прямой порт прежнего
   блока в `previous_port`, а `warnings` — порт и pid занявшего или порт PostgreSQL. Ключ и отпечаток шлюза
   прежние. Чужой `ibsrv` над той же базой и конфликт порта без доступного списка процессов дают
-  `workspace_busy`. На Linux запуск также отказывает с `environment_unavailable`, если при поиске чужого
+  `workspace_busy`. На Linux и macOS запуск также отказывает с `environment_unavailable`, если при поиске чужого
   `ibsrv` нельзя проверить процессы или установить, обслуживает ли найденный сервер эту файловую базу.
   Тот же код возвращается, если свободного блока нет.
 - Адрес стенда живёт только в его состоянии под `localPath`: `v8project*.yaml` раннер не правит. Адрес берут из ответа
@@ -1719,7 +1726,7 @@ v8-runner check --project <PROJECT>... [--dry-run]
 ([#692](https://github.com/IngvarConsulting/v8-runner-rust/issues/692)).
 Счёт потерь остаётся точным. В отчёте показано до 20 имён
 ([план #233](https://github.com/IngvarConsulting/v8-runner-rust/issues/233),
-[критерии](../specs/003-sync-cost/spec.md)). Ниже описана текущая версия.
+[проверки подсчёта](../spec/rules/use-cases/pull-stops-counting-losses-when-decided.md)). Ниже описана текущая версия.
 
 ```bash
 v8-runner pull [<SET>] [--extension <EXTENSION>] [--object <TYPE:NAME>...] [--dry-run] [--force]
@@ -2698,6 +2705,7 @@ v8-runner mcp serve http
 общего `workPath`. История не заменяет проверку через Git или файловую систему.
 Память применённой версии остаётся раздельной для каждой ИБ.
 
+Подробности обмена приведены в [описании протокола](source-history.md).
 Клиент читает stdout построчно. На каждый [запрос v1](schemas/source-history.schema.json)
 он отвечает в stdin с теми же привязкой и nonce. При сомнениях в полноте укажите
 `complete: false`. У переноса укажите оба пути. Без подготовки, в частности при

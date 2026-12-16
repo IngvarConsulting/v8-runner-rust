@@ -49,6 +49,20 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+
+      - name: Check Spec Kit process and private task files
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "$PR_BASE" ]]; then
+            git cat-file -e "$PR_BASE^{commit}" || git fetch --no-tags --depth=1 origin "$PR_BASE"
+            python3 scripts/test/check_spec_kit.py --base "$PR_BASE"
+          else
+            python3 scripts/test/check_spec_kit.py
+          fi
 
       - name: Test Windows installer (PowerShell 5.1)
         if: matrix.os == 'windows-latest'

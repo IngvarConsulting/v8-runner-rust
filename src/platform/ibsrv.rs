@@ -36,10 +36,23 @@ impl ServerPorts {
         }
     }
 
+    /// A recovered process can predate the final write of its pins. The record
+    /// already has the port that this particular process was launched with.
+    pub(crate) fn from_record(port: u16) -> Option<Self> {
+        (port != 0 && port.checked_add(4 + DIRECT_RANGE_WIDTH).is_some())
+            .then(|| Self::from_first(port))
+    }
+
     pub fn all(self) -> impl Iterator<Item = u16> {
         [self.direct, self.ssh, self.http]
             .into_iter()
             .chain(self.range_start..self.range_start + DIRECT_RANGE_WIDTH)
+            .chain(self.monitor())
+    }
+
+    /// На macOS у каждого экземпляра свой порт монитора за портом отладки.
+    fn monitor(self) -> Option<u16> {
+        cfg!(target_os = "macos").then(|| self.debug().saturating_add(1))
     }
 
     /// Порт сервера отладки стенда (`standalone start --debug`): следом за диапазоном прямых
@@ -69,9 +82,48 @@ impl ServerPorts {
         format!("127.0.0.1:{}", self.ssh)
     }
 
-    pub fn http_url(self, name: &str) -> String {
-        format!("http://127.0.0.1:{}/{name}", self.http)
+    pub fn http_url(self) -> String {
+        web_client_url(self.http)
     }
+}
+
+fn web_client_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/")
+}
+
+/// Проверяем страницу встроенного веб-клиента. Адрес принадлежит локальному
+/// серверу, поэтому запрос не идёт через прокси и не следует перенаправлениям.
+pub(crate) fn web_client_ready(port: u16) -> bool {
+    use std::io::Read;
+
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return false;
+    };
+    let Ok(response) = client
+        .get(web_client_url(port))
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+    else {
+        return false;
+    };
+    let html = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"));
+    if response.status() != reqwest::StatusCode::OK || !html {
+        return false;
+    }
+    let mut prefix = Vec::new();
+    response.take(8192).read_to_end(&mut prefix).is_ok()
+        && prefix
+            .windows(5)
+            .any(|tag| tag.eq_ignore_ascii_case(b"<html"))
 }
 
 /// Где база сервера.
@@ -105,7 +157,7 @@ pub(crate) enum FileServerCheckError {
 #[derive(Clone, Copy)]
 enum FilePathEvidence {
     ExplicitAbsolute,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     RequireUnambiguous,
 }
 
@@ -117,7 +169,7 @@ pub(super) fn file_server_pid(
     find_file_server(base, cancellation, FilePathEvidence::ExplicitAbsolute)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn managed_file_server_pid(
     base: &Path,
     cancellation: &tokio_util::sync::CancellationToken,
@@ -132,7 +184,7 @@ fn find_file_server(
 ) -> Result<Option<u32>, FileServerCheckError> {
     use crate::platform::file_base_hold::DATABASE_FILE;
 
-    if !cfg!(any(windows, target_os = "linux")) {
+    if !cfg!(any(windows, target_os = "linux", target_os = "macos")) {
         return Ok(None);
     }
     let Some(directory) = identity_if_present(base).map_err(FileServerCheckError::Target)? else {
@@ -143,7 +195,7 @@ fn find_file_server(
         "ibsrv",
         match evidence {
             FilePathEvidence::ExplicitAbsolute => super::service::ArgumentScope::Filesystem,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             FilePathEvidence::RequireUnambiguous => {
                 super::service::ArgumentScope::ManagedFilesystem
             }
@@ -153,7 +205,7 @@ fn find_file_server(
             let Some(path) = explicit_file_base(arguments) else {
                 return match evidence {
                     FilePathEvidence::ExplicitAbsolute => Some(false),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     FilePathEvidence::RequireUnambiguous => {
                         // A relative or repeated argument can still denote this file base.
                         let has_file_argument = arguments.iter().skip(1).any(|argument| {
@@ -196,6 +248,17 @@ fn identity_if_present(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn matches_file_server(pid: u32, base: &Path, name: &str) -> bool {
+    super::service::with_process_args(pid, |args| {
+        let path = explicit_file_base(args)?;
+        let target = identity_if_present(base).ok()??;
+        let running = identity_if_present(path).ok()??;
+        let alias = format!("--name={name}");
+        Some(target == running && args.contains(&OsStr::new(&alias)))
+    }) == Some(true)
 }
 
 fn explicit_file_base<'a>(argv: &[&'a OsStr]) -> Option<&'a Path> {
@@ -290,6 +353,8 @@ pub fn start_server(
     }
     args.extend([
         format!("--name={name}"),
+        "--http-base=/".to_owned(),
+        "--http-address=127.0.0.1".to_owned(),
         format!("--http-port={}", ports.http),
         format!("--direct-regport={}", ports.direct),
         format!(
@@ -298,9 +363,18 @@ pub fn start_server(
             ports.range_start + DIRECT_RANGE_WIDTH - 1
         ),
         "--enable-ssh-gate".to_owned(),
+        "--ssh-address=127.0.0.1".to_owned(),
         format!("--ssh-port={}", ports.ssh),
         format!("--ssh-host-key={}", host_key.display()),
     ]);
+    if let Some(port) = ports.monitor() {
+        args.extend([
+            "--monitor-address=127.0.0.1".to_owned(),
+            format!("--monitor-port={port}"),
+        ]);
+    }
+    #[cfg(target_os = "macos")]
+    args.push("--schedule-jobs=deny".to_owned());
     // Свой сервер отладки `ibsrv` (`--debug-port`) внешнему отладчику протокола `rdbg` отвечает
     // 406; цели он регистрирует на внешнем `dbgs` по адресу `--debug-server-url` (замер #759).
     if let Some(url) = debugger {
@@ -491,6 +565,45 @@ mod tests {
     }
 
     #[test]
+    fn web_client_readiness_requires_html_at_the_publication_root() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for (status, mime, body, expected) in [
+            (
+                "200 OK",
+                "text/html; charset=UTF-8",
+                "<!doctype html><HTML></HTML>",
+                true,
+            ),
+            ("200 OK", "application/json", "<html>", false),
+            ("200 OK", "text/html", "", false),
+            ("404 Not Found", "text/html", "<html>", false),
+            ("302 Found", "text/html", "<html>", false),
+        ] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = BufReader::new(&stream).lines();
+                assert_eq!(request.next().unwrap().unwrap(), "GET / HTTP/1.1");
+                for line in request {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nLocation: /other\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ).unwrap();
+            });
+            assert_eq!(web_client_ready(port), expected, "{status} {mime}");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     fn the_ports_of_a_block_do_not_overlap_and_name_the_addresses() {
         let ports = ServerPorts::from_first(24000);
         let all: Vec<u16> = ports.all().collect();
@@ -500,6 +613,9 @@ mod tests {
         assert_eq!(unique.len(), all.len());
         assert_eq!(ports.connection("demo"), "Srvr=127.0.0.1:24000;Ref=demo");
         assert_eq!(ports.gate(), "127.0.0.1:24001");
+        assert_eq!(ports.http_url(), "http://127.0.0.1:24002/");
+        #[cfg(target_os = "macos")]
+        assert!(ports.used(false).any(|port| port == 24020));
     }
 
     #[test]
@@ -515,6 +631,19 @@ mod tests {
             Path::new("log"),
         );
         assert!(request.args.contains(&"--enable-ssh-gate".to_owned()));
+        assert!(request.args.contains(&"--http-base=/".to_owned()));
+        assert!(request
+            .args
+            .contains(&"--http-address=127.0.0.1".to_owned()));
+        assert!(request.args.contains(&"--ssh-address=127.0.0.1".to_owned()));
+        #[cfg(target_os = "macos")]
+        for option in [
+            "--monitor-address=127.0.0.1",
+            "--monitor-port=24020",
+            "--schedule-jobs=deny",
+        ] {
+            assert!(request.args.iter().any(|value| value == option), "{option}");
+        }
         assert!(request.args.contains(&"--direct-regport=24000".to_owned()));
         assert!(request
             .args

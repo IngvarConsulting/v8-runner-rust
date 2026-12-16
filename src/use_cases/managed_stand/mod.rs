@@ -58,6 +58,20 @@ const SERVERS: [(StandService, &str); 2] = [
 /// Что о машине и её процессах нужно сценарию. Подменяется в тестах.
 pub(crate) trait ServiceHost {
     fn supported(&self) -> bool;
+    fn supports_standalone(&self, _file: bool) -> bool {
+        self.supported()
+    }
+    fn verify_standalone_target(
+        &self,
+        _pid: u32,
+        _file: Option<&Path>,
+        _name: &str,
+    ) -> Result<(), UseCaseError> {
+        Ok(())
+    }
+    fn standalone_http_ready(&self, _pid: u32, _port: u16) -> bool {
+        false
+    }
     /// Службы стенда не запускаются от root: единственное место, где раннер спрашивает
     /// систему о своих правах.
     fn can_start_as_current_user(&self) -> bool {
@@ -160,6 +174,7 @@ pub(crate) trait ServiceHost {
 struct System {
     /// `dbms`, `cluster` и `web`.
     services: bool,
+    file_standalone: bool,
     /// `webinst` публикует только от root (замер #610).
     webinst_needs_root: bool,
     /// Работает ли раннер от root: службы стенда от root не запускаются.
@@ -169,16 +184,24 @@ struct System {
 impl System {
     const WINDOWS: Self = Self {
         services: true,
+        file_standalone: true,
         webinst_needs_root: false,
         privileged: never_privileged,
     };
     const LINUX: Self = Self {
         services: true,
+        file_standalone: true,
         webinst_needs_root: true,
         privileged: effective_root,
     };
+    const MACOS: Self = Self {
+        file_standalone: true,
+        privileged: effective_root,
+        ..Self::OTHER
+    };
     const OTHER: Self = Self {
         services: false,
+        file_standalone: false,
         webinst_needs_root: false,
         privileged: never_privileged,
     };
@@ -190,12 +213,12 @@ fn never_privileged() -> bool {
 
 /// Единственный вопрос раннера к системе о своих правах.
 fn effective_root() -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         // SAFETY: geteuid takes no arguments, cannot fail and has no side effects.
         unsafe { libc::geteuid() == 0 }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         false
     }
@@ -212,6 +235,8 @@ impl RealHost {
             System::WINDOWS
         } else if cfg!(target_os = "linux") {
             System::LINUX
+        } else if cfg!(target_os = "macos") {
+            System::MACOS
         } else {
             System::OTHER
         },
@@ -225,6 +250,30 @@ impl ServiceHost for RealHost {
 
     fn supported(&self) -> bool {
         self.system.services
+    }
+    fn supports_standalone(&self, file: bool) -> bool {
+        if file {
+            self.system.file_standalone
+        } else {
+            self.system.services
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn verify_standalone_target(
+        &self,
+        pid: u32,
+        file: Option<&Path>,
+        name: &str,
+    ) -> Result<(), UseCaseError> {
+        if !file.is_some_and(|path| crate::platform::ibsrv::matches_file_server(pid, path, name)) {
+            return Err(environment(format!("cannot confirm that ibsrv pid {pid} serves the configured file and name; check standalone.managed or stop the previous server")));
+        }
+        Ok(())
+    }
+    fn standalone_http_ready(&self, pid: u32, port: u16) -> bool {
+        self.debug_loopback_owner(pid, port)
+            && crate::platform::ibsrv::web_client_ready(port)
+            && self.debug_loopback_owner(pid, port)
     }
     fn can_start_as_current_user(&self) -> bool {
         !(self.system.privileged)()
@@ -248,29 +297,34 @@ impl ServiceHost for RealHost {
     fn can_confirm_owned_debug_endpoint(&self) -> bool {
         true
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn find_standalone_server(
         &self,
         file: Option<&std::path::Path>,
-        keys: &[String],
+        _keys: &[String],
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> Result<Option<u32>, UseCaseError> {
         use crate::platform::ibsrv;
         match file {
             Some(path) => ibsrv::managed_file_server_pid(path, cancellation)
                 .map_err(|error| environment(error.to_string())),
-            None => ibsrv::database_server_pid(keys, cancellation).map_err(environment),
+            #[cfg(target_os = "linux")]
+            None => ibsrv::database_server_pid(_keys, cancellation).map_err(environment),
+            #[cfg(target_os = "macos")]
+            None => Err(environment(
+                "on macOS standalone requires a managed file infobase",
+            )),
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn standalone_requires_exit_evidence(&self) -> bool {
         true
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn standalone_ready(&self, pid: u32, port: u16) -> bool {
         service::listens_on(pid, port) && self.port_answers(port) && service::listens_on(pid, port)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn standalone_debugger_ready(&self, pid: u32, port: u16) -> bool {
         self.debug_loopback_owner(pid, port)
             && self.debug_rdbg_answers(pid, port) == Some(true)
@@ -1747,20 +1801,6 @@ pub(crate) fn standalone_publishes_its_own_web_client(config: &AppConfig) -> boo
             .web
             .as_ref()
             .is_none_or(|web| web.dir.is_none())
-}
-
-pub(crate) fn standalone_web_status(
-    context: &ExecutionContext,
-    config: &AppConfig,
-) -> Result<crate::domain::standalone::StandaloneResult, UseCaseError> {
-    let mut status = standalone_status(context, config).map_err(|failure| failure.error)?;
-    // The managed ibsrv sets no --http-base. Its built-in page is served at /.
-    status.http = status.http.as_deref().and_then(|address| {
-        let mut url = url::Url::parse(address).ok()?;
-        url.set_path("/");
-        Some(url.into())
-    });
-    Ok(status)
 }
 
 fn locate_ibsrv(config: &AppConfig) -> Result<PathBuf, UseCaseError> {

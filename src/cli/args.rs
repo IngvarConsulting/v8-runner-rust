@@ -95,9 +95,8 @@ pub enum Command {
     Cluster(ClusterArgs),
     /// Manage the private Apache of a declared cluster
     Web(WebArgs),
-    /// Start and stop the 1C debug server a debugger attaches to: the runner's own dbgs for a
-    /// file infobase, the debug server of the managed cluster or of the managed standalone server
-    /// for its infobase
+    /// Manage debugging for a file infobase or a managed cluster. For managed ibsrv,
+    /// use standalone start --debug and read debug_url from standalone status
     #[command(name = "debug-server")]
     DebugServer(DebugServerArgs),
     /// Download YaXUnit, Vanessa Automation, and client MCP tool assets
@@ -488,8 +487,8 @@ pub enum DebugServerCommandArgs {
 /// Сервер отладки стенда: включить, снять или оставить как закреплено.
 #[derive(Args, Debug, Clone, Copy)]
 pub struct DebugArgs {
-    /// Start the server with a 1C debug server on the loopback (the cluster: Windows and Linux;
-    /// the standalone server: Windows); it stays on for later starts until --no-debug
+    /// Enable a local 1C debug server for this and later starts until --no-debug.
+    /// Windows and Linux support both services. macOS supports standalone file infobases.
     #[arg(long, conflicts_with = "no_debug")]
     pub debug: bool,
     /// Start the server without a debug server
@@ -1339,7 +1338,7 @@ pub struct LaunchArgs {
     /// Launch only the application confirmed by this push receipt
     #[arg(long, value_name = "ID")]
     pub after_push: Option<String>,
-    /// Launch mode; `web` opens infobase.web.url in the browser
+    /// Launch mode. `web` opens infobase.web.url or the managed standalone web client
     #[arg(value_name = "MODE", value_parser = ["designer", "thin", "thick", "ordinary", "mcp", "web"])]
     pub target: String,
 
