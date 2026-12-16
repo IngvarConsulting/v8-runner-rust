@@ -1211,11 +1211,12 @@ fn a_second_pull_before_a_commit_with_an_unchanged_generation_is_up_to_date() {
     assert_eq!(tree(&project.sources), before, "the tree is left as it was");
 }
 
-/// Поколение изменилось — выгрузка будет писать, и сторож по-прежнему отказывает над
-/// незакоммиченной правкой до выгрузки; дерево не тронуто (#683).
+/// Поколение изменилось: сначала получаем состав выгрузки в стадию. Правка
+/// затронутого файла останавливает перенос до изменения рабочего дерева.
 #[test]
 fn an_uncommitted_edit_with_a_changed_generation_is_refused_by_the_guard() {
     let project = pulled_and_edited_without_a_commit();
+    fs::write(project.sources.join("Configuration.xml"), "local edit").expect("conflict");
     project.base_generation(SECOND);
     let before = tree(&project.sources);
 
@@ -1231,7 +1232,7 @@ fn an_uncommitted_edit_with_a_changed_generation_is_refused_by_the_guard() {
         project.calls()
     );
     assert!(
-        !project.calls().contains("/DumpConfigToFiles"),
+        project.calls().contains("/DumpConfigToFiles"),
         "{}",
         project.calls()
     );

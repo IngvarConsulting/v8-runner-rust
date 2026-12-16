@@ -775,7 +775,12 @@ impl<'a> DesignerDsl<'a> {
                 }
             }
         }
-        let process = self
+        let timing = crate::support::timing::platform(|| {
+            // Credentials and the log path precede the verb. Never search their values.
+            let prefix = self.base_args_with_log(log_file);
+            designer_operation(args.strip_prefix(prefix.as_slice()).unwrap_or_default())
+        });
+        let mut process = self
             .runner
             .run_with_policy(
                 &ProcessRequest {
@@ -789,7 +794,9 @@ impl<'a> DesignerDsl<'a> {
                 },
                 policy,
             )
-            .map_err(DesignerError::Spawn);
+            .map_err(DesignerError::Spawn)?;
+        drop(timing);
+
         let (platform_log_path, platform_log, platform_log_read_error) =
             if let Some(path) = log_file {
                 match crate::support::fs::read_platform_log(path) {
@@ -807,7 +814,6 @@ impl<'a> DesignerDsl<'a> {
                 (None, None, None)
             };
 
-        let mut process = process?;
         if let Some(code) = self.connection.maintenance_code() {
             process.stdout = mask_text(&process.stdout, &[code]);
             process.stderr = mask_text(&process.stderr, &[code]);
@@ -840,6 +846,40 @@ pub(crate) fn restore_creation_platform_cause(
     let log = result.platform_log.as_deref()?;
     let log = log.strip_prefix('\u{feff}').unwrap_or(log).trim();
     (log == LICENSE_UNAVAILABLE).then_some(CreatePlatformCause::PlatformLicenseUnavailable)
+}
+
+fn designer_operation(args: &[String]) -> &'static str {
+    match args.first().map(String::as_str) {
+        Some("/GetConfigGenerationID") => "designer.generation",
+        Some("/DumpConfigToFiles") => match (
+            args.get(2).map(String::as_str),
+            args.get(3).map(String::as_str),
+        ) {
+            (Some("-configDumpInfoOnly"), _) => "designer.inventory",
+            (Some("-update"), Some("-getChanges")) => "designer.forecast",
+            _ => "designer.export",
+        },
+        Some("/LoadConfigFromFiles") => "designer.import",
+        Some("/UpdateDBCfg") => "designer.apply",
+        _ => "designer.command",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn verbose_designer_distinguishes_inventory_forecast_and_export() {
+    for (tail, label) in [
+        (vec!["-configDumpInfoOnly"], "designer.inventory"),
+        (vec!["-update", "-getChanges", "file"], "designer.forecast"),
+        (vec!["-Extension", "-configDumpInfoOnly"], "designer.export"),
+    ] {
+        let args: Vec<_> = ["/DumpConfigToFiles", "dir"]
+            .into_iter()
+            .chain(tail)
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(designer_operation(&args), label);
+    }
 }
 
 #[cfg(test)]

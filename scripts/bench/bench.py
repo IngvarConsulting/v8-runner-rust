@@ -88,6 +88,12 @@ def remove_own_stand(work):
 
 # ---- setup --------------------------------------------------------------------------------
 
+def project_recipe(stand):
+    return ("workPath: .build\nformat: DESIGNER\nsource-set:\n"
+            f"  - name: {stand.source_set}\n    type: CONFIGURATION\n    path: {stand.source_path}\n"
+            f"tools:\n  platform:\n    version: {stand.platform}\n")
+
+
 def setup(stand, runner_exe, owner_text, recreate):
     if not stand.created:
         raise SystemExit(f"stand {stand.name!r} is an existing stand ({stand.project}); the script does not create it")
@@ -129,9 +135,7 @@ def setup(stand, runner_exe, owner_text, recreate):
             stand, ["/ManageCfgSupport", "-disableSupport", "-force", "/UpdateDBCfg", "-Dynamic-"], out))
     os.makedirs(stand.project, exist_ok=True)
     with open(stand.config, "w", encoding="utf-8") as f:
-        f.write("workPath: .build\nformat: DESIGNER\nsource-set:\n"
-                f"  - name: {stand.source_set}\n    type: CONFIGURATION\n    path: {stand.source_path}\n"
-                f"tools:\n  platform:\n    version: {stand.platform}\n")
+        f.write(project_recipe(stand))
     with open(os.path.join(stand.project, "v8project.local.yaml"), "w", encoding="utf-8") as f:
         f.write(f"infobases:\n  origin:\n    connection: 'File={stand.infobase}'\n")
         if stand.user:

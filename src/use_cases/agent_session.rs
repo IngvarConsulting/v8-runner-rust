@@ -37,7 +37,7 @@ use crate::support::error::{AppError, EnvironmentLayer};
 use crate::support::fs::copy_dir_recursively;
 use crate::support::temp::platform_logs_dir;
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
-use crate::use_cases::interruption::{CommandFailure, Deferrals};
+use crate::use_cases::interruption::{pending_interruption_error, CommandFailure, Deferrals};
 
 /// Открытая точка входа и учётные данные, которые ход её команд не показывает.
 pub(crate) struct AgentHandle {
@@ -227,7 +227,7 @@ impl AgentHandle {
         wait: &WaitPolicy,
     ) -> Result<AgentReply, AgentError> {
         let secrets: Vec<&str> = self.secrets.iter().map(String::as_str).collect();
-        let progress_phase = crate::use_cases::progress::agent_command_phase(command);
+        let progress_phase = crate::platform::agent::operation(command).1;
         let mut progress = |batch: &[AgentMessage]| {
             crate::use_cases::progress::log_agent_messages(batch, &secrets, progress_phase)
         };
@@ -405,6 +405,7 @@ pub(crate) fn transcript_log(config: &AppConfig, name: &str) -> Result<PathBuf, 
 pub(crate) struct EarlyAgent {
     key: String,
     stop: tokio_util::sync::CancellationToken,
+    stop_start: tokio_util::sync::CancellationToken,
     started: Option<std::thread::JoinHandle<Result<KeeperClient, KeeperStartError>>>,
 }
 
@@ -436,10 +437,13 @@ impl EarlyAgent {
         let infobase = canonical_infobase(config);
         let command = context.command().as_str();
         let cancel = context.cancellation();
-        // Отмена команды останавливает и ожидание: `stop` — её дочерний знак.
+        // Отмена команды и отказ подготовки останавливают оба ожидания. Успешный
+        // пропуск останавливает только подъём, пока Attach ещё не передан.
         let stop = cancel.child_token();
         let thread_key = key.clone();
-        let thread_stop = stop.clone();
+        let stop_start = stop.child_token();
+        let thread_start = stop_start.clone();
+        let stop_attach = stop.clone();
         let span = tracing::Span::current();
         let started = std::thread::Builder::new()
             .name("live-agent-start".to_owned())
@@ -461,9 +465,10 @@ impl EarlyAgent {
                         limit,
                         &EarlyWait {
                             cancel: &cancel,
-                            stop: &thread_stop,
+                            stop: &thread_start,
                         },
                         session,
+                        &stop_attach,
                     )
                 })
             })
@@ -471,6 +476,7 @@ impl EarlyAgent {
         Some(Self {
             key,
             stop,
+            stop_start,
             started: Some(started),
         })
     }
@@ -481,12 +487,25 @@ impl EarlyAgent {
         if self.key != key {
             return None;
         }
+        self.join()
+    }
+
+    fn join(&mut self) -> Option<Result<KeeperClient, KeeperStartError>> {
         let started = self.started.take()?;
         Some(
             started
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
         )
+    }
+
+    /// Успешная отправка не открыла сессию. Остановить подъём, но довести свой
+    /// начатый Attach под замком базы. Само подключение остаётся сторожу (#872).
+    pub(crate) fn finish_unused_push(mut self) {
+        self.stop_start.cancel();
+        let _timing = crate::support::timing::detail("agent.finish-attach");
+        // От подключения без работы итог отправки не зависит.
+        let _ = self.join();
     }
 
     /// Команда выбрала другого исполнителя: агент отпускается до его работы. Ожидание не
@@ -561,6 +580,11 @@ pub(crate) fn connect(
         point: open_handle(context, config, utilities, v8, transcript_log, wait, early)?,
         secrets: progress_secrets(config),
     };
+    if context.prepare_launch && !matches!(handle.point, AgentPoint::Live(_)) {
+        // A one-shot fallback cannot attest application across two CLI processes.
+        handle.finish(context, wait);
+        return Err(super::linked_launch::refuse());
+    }
     context.note_session(handle.endpoint());
     match &handle.point {
         AgentPoint::Live(live) => context.note_live(live.receipt.clone()),
@@ -2236,6 +2260,93 @@ impl GenerationLedger {
     }
 }
 
+/// Reserve the keeper session from the generation read through ticket
+/// publication or process dispatch, including all early returns.
+pub(crate) struct AppliedSession {
+    context: ExecutionContext,
+    handle: Option<AgentHandle>,
+    pub(crate) id: String,
+}
+
+impl Drop for AppliedSession {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.finish(&self.context, &wait_policy(&self.context));
+        }
+    }
+}
+
+pub(crate) fn applied_session(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    expected: &str,
+) -> Result<Option<Box<AppliedSession>>, AppError> {
+    let mut utilities = PlatformUtilities::from_config(config);
+    let binary = utilities.locate(UtilityType::V8)?.path;
+    if !live_agent_is_up(config, &binary) {
+        return Ok(None);
+    }
+    let wait = wait_policy(context);
+    let handle = connect(
+        context,
+        config,
+        &mut utilities,
+        Some(&binary),
+        transcript_log(config, "confirm-application")?,
+        &wait,
+        None,
+    )?;
+    let mut guard = AppliedSession::reserve(context, handle);
+    let Some(handle) = guard.handle.as_mut() else {
+        return Ok(None);
+    };
+    if !matches!(handle.point, AgentPoint::Live(_))
+        || generation_id(handle, None, &wait)? != expected
+        || !guard.confirm(expected)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(guard))
+}
+
+impl AppliedSession {
+    pub(super) fn reserve(context: &ExecutionContext, handle: AgentHandle) -> Box<Self> {
+        Box::new(Self {
+            context: context.clone(),
+            handle: Some(handle),
+            id: String::new(),
+        })
+    }
+
+    // Always read after generation-id. A healed attachment cannot inherit
+    // application evidence, even if the generation and PID happen to match.
+    pub(super) fn confirm(&mut self, expected: &str) -> Result<bool, AppError> {
+        let Some(AgentPoint::Live(live)) = self.handle.as_ref().map(|h| &h.point) else {
+            return Ok(false);
+        };
+        let status = live.client.status().map_err(AppError::from)?;
+        if let Some(error) =
+            pending_interruption_error(&self.context, "after checking the agent session")
+        {
+            return Err(error);
+        }
+        let Some((token, id)) = status.application else {
+            return Ok(false);
+        };
+        if !status.connected
+            || !status.attached
+            || status.closing
+            || status.busy.is_some()
+            || token != expected
+            || id.is_empty()
+        {
+            return Ok(false);
+        }
+        self.id = id;
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Сторож другой сборки той же версии раннера говорит другим протоколом: его ключ другой, и
@@ -2303,6 +2414,7 @@ mod tests {
         });
         let early = EarlyAgent {
             key: "key".to_owned(),
+            stop_start: stop.child_token(),
             stop,
             started: Some(started),
         };
@@ -2356,6 +2468,7 @@ mod tests {
         });
         let early = EarlyAgent {
             key: "one".to_owned(),
+            stop_start: tokio_util::sync::CancellationToken::new(),
             stop: tokio_util::sync::CancellationToken::new(),
             started: Some(started),
         };
@@ -2387,6 +2500,7 @@ mod tests {
     fn keeper_status(closing: bool) -> crate::platform::agent_keeper::protocol::KeeperStatus {
         crate::platform::agent_keeper::protocol::KeeperStatus {
             keeper_pid: 1,
+            application: None,
             agent_pid: Some(2),
             fingerprint: None,
             busy: None,

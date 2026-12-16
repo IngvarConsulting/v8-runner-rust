@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.AN-UNCHANGED-GENERATION-IS-NOT-DUMPED
 check:
+  - tests/cli_pull_memory.rs::an_unreadable_description_forces_a_retry_even_if_the_marker_cannot_be_written
+  - src/use_cases/exchange_guard.rs::an_unchanged_generation_cannot_hide_unresolved_removals
   - tests/cli_dump_agent.rs::an_unchanged_generation_skips_an_incremental_dump
   - tests/cli_push_generation.rs::a_designer_pull_with_an_unchanged_generation_dumps_nothing
   - tests/cli_push_generation.rs::an_ibcmd_pull_with_an_unchanged_generation_dumps_nothing
@@ -21,8 +23,12 @@ check:
 Поколение сверяется раньше сторожа незакоммиченной работы
 (`INV.USE-CASES.REPLACING-A-USER-DIRECTORY-ASKS-FIRST`), одинаково у всех исполнителей:
 неизменившееся поколение отвечает `up_to_date` и дерево не трогает, даже если в каталоге
-набора есть незакоммиченное. Изменилось поколение или его нет — выгрузка будет писать, и
-сторож спрашивается до неё, как прежде. Лишнего чтения поколения ради этого нет.
+набора есть незакоммиченное. Исключение — отметка неизвестных удалений. Пока опись
+не записана успешно, следующая выгрузка повторяется с прежней описью даже при совпавшем
+поколении. При сбое записи отметки раннер не подтверждает совпавшее поколение.
+Если за время выгрузки базу изменили, сохраняется [защита следующей отправки](a-base-changed-during-a-dump-is-named-and-not-remembered.md).
+Для выгрузки через стадию момент проверки определяет
+[правило защиты путей](a-pull-protects-the-paths-it-changes.md).
 
 Полная выгрузка и выборка объектов по поколению не пропускаются: полная получает дерево, и
 оно становится хеш-памятью базы, а журнал поколения не подтверждает, что локальные файлы

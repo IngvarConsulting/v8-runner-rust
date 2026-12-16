@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.STANDALONE-START-DATA
-version: 3
+version: 4
 artifact: docs/schemas/command-data/standalone-start.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
@@ -21,6 +21,10 @@ check:
 Адрес сервера живёт только в состоянии стенда: `v8project*.yaml` раннер не правит, адрес у `origin` не пишет. Берите его
 из ответа `start` или `status` и не кешируйте.
 
+**Что изменила версия 4.** `ready` по-прежнему описывает прямой шлюз.
+`http_ready` подтверждает страницу веб-клиента на порту своего процесса. Адрес `http` указывает
+корень публикации `/`. У предпросмотра и после остановки `http_ready` ложно.
+
 **Что изменила версия 3.** Появились `debug_url` — адрес своего `dbgs` сервера, поднятого с `--debug`, и `stopped_debug_pid` — `dbgs`, погашенный `restart` вместе с сервером.
 
 ## Пример
@@ -34,8 +38,9 @@ check:
   "pid": 48213,
   "connection": "Srvr=127.0.0.1:24641;Ref=demo",
   "gate": "127.0.0.1:24642",
-  "http": "http://127.0.0.1:24643/demo",
+  "http": "http://127.0.0.1:24643/",
   "ready": true,
+  "http_ready": true,
   "duration_ms": 14200
 }
 ```

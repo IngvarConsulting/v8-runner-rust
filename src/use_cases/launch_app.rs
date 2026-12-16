@@ -43,13 +43,26 @@ pub fn execute(
     config: &AppConfig,
     args: &LaunchArgs,
 ) -> UseCaseResult<LaunchResult> {
-    stamp_dispatch(run_launch(context, config, args), context.work())
+    stamp_dispatch(run_launch(context, config, args, None), context.work())
+}
+
+pub(crate) fn execute_linked(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    args: &LaunchArgs,
+    receipt: &str,
+) -> UseCaseResult<LaunchResult> {
+    stamp_dispatch(
+        run_launch(context, config, args, Some(receipt)),
+        context.work(),
+    )
 }
 
 fn run_launch(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &LaunchArgs,
+    receipt: Option<&str>,
 ) -> UseCaseResult<LaunchResult> {
     debug!(
         command = context.command().as_str(),
@@ -203,6 +216,28 @@ fn run_launch(
         request
     };
 
+    let application = if let Some(id) = receipt {
+        if via != LaunchVia::Connection
+            || !matches!(
+                args.target,
+                LaunchTargetRequest::Enterprise(EnterpriseLaunchTarget::ThinClient)
+            )
+            || !launch.raw_args.is_empty()
+            || !additional_launch_keys.is_empty()
+        {
+            return Err(UseCaseFailure::without_payload(AppError::Validation(
+                "linked launch requires a direct thin client without raw overrides".into(),
+            )));
+        }
+        if !args.dry_run {
+            super::linked_launch::consume(context, config, id)
+                .map_err(UseCaseFailure::without_payload)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     if args.dry_run {
         let connection = config.v8_connection();
         let secrets: Vec<&str> = connection.password.as_deref().into_iter().collect();
@@ -251,6 +286,7 @@ fn run_launch(
                 Some(context.work()),
             )
             .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
+        drop(application);
         let pid = managed.pid();
         // Чем кончилось ожидание уже запущенного клиента. Прерванное ожидание отвечает
         // формой `launch`, и выхода у клиента в нём нет — ни кода, ни истёкшего срока.
@@ -337,6 +373,7 @@ fn run_launch(
                 Some(context.work()),
             )
             .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
+        drop(application);
         let pid = managed.pid();
         let binary = managed.binary().clone();
         let mut result = LaunchResult {
@@ -404,6 +441,7 @@ fn run_launch(
     let spawned = runner
         .spawn(&process_request, context.work())
         .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
+    drop(application);
 
     Ok(LaunchResult {
         ok: true,
@@ -709,11 +747,27 @@ fn mode_label(target: LaunchTargetRequest) -> &'static str {
     }
 }
 
-/// `launch web`: открыть объявленный клиентский адрес в браузере.
-///
-/// Без `infobase.web.url` — типизированный отказ: адрес появляется после публикации
-/// или задаётся вручную, выводить его раннер не берётся. Доступность адреса не
-/// проверяется: раннер не пингует публикацию и не чинит её.
+fn standalone_web_address(
+    configured: Option<&str>,
+    status: &crate::domain::standalone::StandaloneResult,
+    debugging: bool,
+) -> Result<String, AppError> {
+    if debugging && (!status.ready || status.debug_url.is_none()) {
+        return Err(AppError::environment(
+            "the standalone web client is not ready for debugging: run `standalone start --debug` or `standalone restart --debug`",
+        ));
+    }
+    configured
+        .or_else(|| status.http.as_deref().filter(|_| status.http_ready))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AppError::environment(
+                "the built-in web client is not ready: check `standalone status` and the ibsrv log",
+            )
+        })
+}
+
+/// Для встроенной публикации без явного адреса берём проверенный URL текущего сервера.
 fn execute_web(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -726,21 +780,18 @@ fn execute_web(
     } else {
         None
     };
+    let configured = client_address::web_address(config);
     let address = match managed_url {
         Some(url) => url,
-        None if debugger.is_some()
+        None if (debugger.is_some() || configured.is_err())
             && crate::use_cases::managed_stand::standalone_publishes_its_own_web_client(config) =>
         {
-            let status = crate::use_cases::managed_stand::standalone_web_status(context, config)
-                .map_err(UseCaseFailure::without_payload)?;
-            let computed = status.http.filter(|_| status.ready && status.debug_url.is_some()).ok_or_else(|| {
-                UseCaseFailure::without_payload(AppError::environment("the standalone web client is not ready for debugging: run `standalone start --debug` or `standalone restart --debug`"))
-            })?;
-            client_address::web_address(config)
-                .map(str::to_owned)
-                .unwrap_or(computed)
+            let status = crate::use_cases::managed_stand::standalone_status(context, config)
+                .map_err(|failure| UseCaseFailure::without_payload(failure.error))?;
+            standalone_web_address(configured.ok(), &status, debugger.is_some())
+                .map_err(UseCaseFailure::without_payload)?
         }
-        None => client_address::web_address(config)
+        None => configured
             .map_err(UseCaseFailure::without_payload)?
             .to_owned(),
     };
@@ -1110,6 +1161,34 @@ mod tests {
             mcp: Default::default(),
             tests: TestsConfig::default(),
         }
+    }
+
+    #[test]
+    fn standalone_web_launch_uses_the_probed_address_without_requiring_debug() {
+        let mut status: crate::domain::standalone::StandaloneResult =
+            serde_json::from_value(serde_json::json!({
+                "ok": true, "infobase": "origin", "state": "started_by_this_copy",
+                "action": "reported", "ready": true, "duration_ms": 0,
+                "http": "http://127.0.0.1:24302/"
+            }))
+            .unwrap();
+        let external = "https://example.org/demo";
+        assert!(super::standalone_web_address(None, &status, false).is_err());
+        assert_eq!(
+            super::standalone_web_address(Some(external), &status, false).unwrap(),
+            external
+        );
+        status.http_ready = true;
+        assert_eq!(
+            super::standalone_web_address(None, &status, false).unwrap(),
+            "http://127.0.0.1:24302/"
+        );
+        assert!(super::standalone_web_address(None, &status, true).is_err());
+        status.debug_url = Some("http://127.0.0.1:24319".to_owned());
+        assert_eq!(
+            super::standalone_web_address(Some(external), &status, true).unwrap(),
+            external
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.STANDALONE-STOP-DATA
-version: 3
+version: 4
 artifact: docs/schemas/command-data/standalone-stop.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
@@ -18,6 +18,10 @@ check:
 `stopped_pid` — остановленный `ibsrv`, `stopped_dbms_pid` — PostgreSQL, поднятый шагом сервера и остановленный
 вместе с ним; текстовый вывод называет его строкой `PostgreSQL stopped`.
 
+**Что изменила версия 4.** `ready` по-прежнему описывает прямой шлюз.
+`http_ready` подтверждает страницу веб-клиента на порту своего процесса. Адрес `http` указывает
+корень публикации `/`. У предпросмотра и после остановки `http_ready` ложно.
+
 **Что изменила версия 3.** Появилось `stopped_debug_pid` — `dbgs`, погашенный вместе с сервером.
 
 ## Пример
@@ -29,6 +33,7 @@ check:
   "state": "not_running",
   "action": "stopped",
   "ready": false,
+  "http_ready": false,
   "stopped_pid": 48213,
   "stopped_dbms_pid": 15604,
   "duration_ms": 2100

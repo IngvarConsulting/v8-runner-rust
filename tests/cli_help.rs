@@ -25,6 +25,33 @@ fn root_help_splits_commands_and_global_options() {
     assert!(stdout.contains("Print application version"));
     assert!(stdout.contains("Send configured source-sets to the infobase"));
     assert!(stdout.contains("--json-message"));
+    assert!(stdout.contains("-v, --verbose"));
+}
+
+#[test]
+fn verbose_is_opt_in_and_summarizes_early_refusals() {
+    for flag in ["", "--verbose", "-v"] {
+        let mut cmd = v8_runner_command();
+        if !flag.is_empty() {
+            cmd.arg(flag);
+        }
+        let result = cmd.args(["--json-message", "version"]).output().unwrap();
+        assert!(result.status.success());
+        let reply: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(reply["ok"], true);
+        let trace = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(trace.contains("[verbose]"), !flag.is_empty());
+        if !flag.is_empty() {
+            assert!(trace.contains("platform_ms=0 client_wait_ms=0 runner_other_ms="));
+        }
+    }
+    let rejected = v8_runner_command()
+        .args(["-v", "--json-message", "--dry-run", "version"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let trace = String::from_utf8(rejected.stderr).unwrap();
+    assert_eq!(trace.matches("[verbose] total_ms=").count(), 1);
 }
 
 fn help(path: &[String], flag: &str) -> String {

@@ -31,6 +31,10 @@ pub struct Cli {
     )]
     pub events: Option<String>,
 
+    /// Report timed exchange steps and command totals on stderr
+    #[arg(short = 'v', long, global = true, help_heading = "Global options")]
+    pub verbose: bool,
+
     /// Log level
     #[arg(long, global = true, default_value = "info",
           value_parser = ["error", "warn", "info", "debug", "trace"],
@@ -91,9 +95,8 @@ pub enum Command {
     Cluster(ClusterArgs),
     /// Manage the private Apache of a declared cluster
     Web(WebArgs),
-    /// Start and stop the 1C debug server a debugger attaches to: the runner's own dbgs for a
-    /// file infobase, the debug server of the managed cluster or of the managed standalone server
-    /// for its infobase
+    /// Manage debugging for a file infobase or a managed cluster. For managed ibsrv,
+    /// use standalone start --debug and read debug_url from standalone status
     #[command(name = "debug-server")]
     DebugServer(DebugServerArgs),
     /// Download YaXUnit, Vanessa Automation, and client MCP tool assets
@@ -292,6 +295,10 @@ pub struct AgentKeeperArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct StatusArgs {
+    /// Request source history over stdin/stdout and emit a JSONL result
+    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
+    pub source_history_stdio: Option<Option<String>>,
+
     /// Ask the platform: the configuration generation of every source-set, the extensions
     /// installed in the infobase, and the working copies that hold a file infobase
     #[arg(long, conflicts_with = "all")]
@@ -480,8 +487,8 @@ pub enum DebugServerCommandArgs {
 /// Сервер отладки стенда: включить, снять или оставить как закреплено.
 #[derive(Args, Debug, Clone, Copy)]
 pub struct DebugArgs {
-    /// Start the server with a 1C debug server on the loopback (the cluster: Windows and Linux;
-    /// the standalone server: Windows); it stays on for later starts until --no-debug
+    /// Enable a local 1C debug server for this and later starts until --no-debug.
+    /// Windows and Linux support both services. macOS supports standalone file infobases.
     #[arg(long, conflicts_with = "no_debug")]
     pub debug: bool,
     /// Start the server without a debug server
@@ -671,6 +678,13 @@ impl SourceSetArg {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct BuildArgs {
+    /// Issue a single-use receipt for a linked thin client launch (JSON only)
+    #[arg(long)]
+    pub prepare_launch: bool,
+    /// Request source history over stdin/stdout and emit a JSONL result
+    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
+    pub source_history_stdio: Option<Option<String>>,
+
     /// Clear change cache and send everything anew
     #[arg(long = "full", alias = "full-rebuild")]
     pub full_rebuild: bool,
@@ -884,6 +898,9 @@ pub struct ExtensionActivateArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct TestArgs {
+    /// Request source history during test preparation and return a JSONL result
+    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
+    pub source_history_stdio: Option<Option<String>>,
     #[arg(long, global = true)]
     pub full: bool,
 
@@ -1000,7 +1017,7 @@ pub enum TestScope {
 #[derive(Args, Debug)]
 #[command(
     next_help_heading = "Command options",
-    after_help = "Without keys: incremental dump - changed objects are written over the source tree; in a Designer-format project nothing else in it is touched.\nWith --object: partial dump of the named objects only.\nWith --force: full dump that replaces the source tree with the infobase state; uncommitted changes and untracked files there are discarded, and the answer names them.\nEDT-format project: every dump replaces the whole project directory, with or without keys.\nWithout --force, in any format, uncommitted work there makes the dump refuse before the dump, and so does a source directory outside git that holds files: commit or stash it and repeat, or run the full replacement the refusal names: `pull <SET> --force` for the same set with the same global options and without --object (it discards that work). An incremental pull whose configuration generation is unchanged answers up_to_date and touches nothing. --dry-run names what would be lost.\nWith --all: every configuration and extension set in turn, each as `pull <SET>` (with --force, each one replaced); the infobase is asked which extensions it has, and each one without a set is declared in v8project.yaml as src/ext/<Name> once it has been pulled there (relative to basePath); the project with the new sets is validated before the first dump. --dry-run reads nothing from the infobase: it previews the configuration set, names the extension sets that would be pulled if installed and the src/ext/<Name> template."
+    after_help = "Without keys: incremental dump - changed objects are written over the source tree; in a Designer-format project nothing else in it is touched.\nWith --object: partial dump of the named objects only.\nWith --force: full dump that replaces the source tree with the infobase state; uncommitted changes and untracked files there are discarded, and the answer names them.\nEDT-format project: every dump replaces the whole project directory, with or without keys.\nWithout --force, a full or partial dump checks the directory first. In an EDT-format project uncommitted work there makes the dump refuse. In a Designer-format Git working tree, an incremental pull by the version file stages changes first and refuses before transfer if a destination conflicts. Outside git, a nonempty directory is refused. If refused, commit or stash it and repeat, or run the full replacement the refusal names: `pull <SET> --force` for the same set with the same global options and without --object (it discards that work). An unchanged generation answers up_to_date unless removals remain unresolved. --dry-run names potential losses across the directory.\nWith --all: every configuration and extension set in turn, each as `pull <SET>` (with --force, each one replaced); the infobase is asked which extensions it has, and each one without a set is declared in v8project.yaml as src/ext/<Name> once it has been pulled there (relative to basePath); the project with the new sets is validated before the first dump. --dry-run reads nothing from the infobase: it previews the configuration set, names the extension sets that would be pulled if installed and the src/ext/<Name> template."
 )]
 pub struct DumpArgs {
     /// Let a caller authorize the executor and publish a full dump through versioned JSONL stdin/stdout.
@@ -1313,7 +1330,10 @@ pub enum SyntaxTarget {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct LaunchArgs {
-    /// Launch mode; `web` opens infobase.web.url in the browser
+    /// Launch only the application confirmed by this push receipt
+    #[arg(long, value_name = "ID")]
+    pub after_push: Option<String>,
+    /// Launch mode. `web` opens infobase.web.url or the managed standalone web client
     #[arg(value_name = "MODE", value_parser = ["designer", "thin", "thick", "ordinary", "mcp", "web"])]
     pub target: String,
 
@@ -1933,6 +1953,7 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
+                after_push: _,
             }) => {
                 assert_eq!(target, "ordinary");
                 assert_eq!(launch.common.c.as_deref(), Some("DoWork"));
@@ -1987,6 +2008,7 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
+                after_push: _,
             }) => {
                 assert_eq!(target, "designer");
                 assert_eq!(launch, DirectLaunchOptionsArgs::default());
@@ -2044,6 +2066,7 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
+                after_push: _,
             }) => {
                 assert_eq!(target, "mcp");
                 assert_eq!(launch, DirectLaunchOptionsArgs::default());

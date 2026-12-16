@@ -52,10 +52,10 @@ fn run_publish(
     if let Some(ide_url) = request.prepare_debug.as_ref().filter(|_| {
         crate::use_cases::managed_stand::standalone_publishes_its_own_web_client(config)
     }) {
-        let status = crate::use_cases::managed_stand::standalone_web_status(context, config)
-            .map_err(UseCaseFailure::without_payload)?;
+        let status = crate::use_cases::managed_stand::standalone_status(context, config)
+            .map_err(|failure| UseCaseFailure::without_payload(failure.error))?;
         let mut web = config.infobase.web.clone().unwrap_or_default();
-        web.url = web.url.or(status.http.filter(|_| status.ready));
+        web.url = web.url.or(status.http.filter(|_| status.http_ready));
         web.debugger_url = status
             .debug_url
             .as_deref()
@@ -417,9 +417,12 @@ fn prepare_web_debug(
         .as_deref()
         .is_none_or(|url| crate::platform::browser::with_http_debug(url, debugger).is_err())
     {
-        return Err(unavailable(
-            "declare infobase.web.url for the browser".to_owned(),
-        ));
+        return Err(unavailable(if standalone && web.url.is_none() {
+            "the built-in web client is not ready: check `standalone status` and the ibsrv log"
+                .to_owned()
+        } else {
+            "declare infobase.web.url for the browser".to_owned()
+        }));
     }
     if dry_run {
         return Ok(result(
