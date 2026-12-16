@@ -27,6 +27,9 @@ pub struct StandaloneResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_path: Option<PathBuf>,
     pub ready: bool,
+    /// Встроенный HTTP-сервер ответил страницей веб-клиента.
+    #[serde(default)]
+    pub http_ready: bool,
     /// Запись была, но процесса из неё уже нет.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale_record: bool,

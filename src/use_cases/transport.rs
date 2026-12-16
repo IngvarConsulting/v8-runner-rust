@@ -213,11 +213,20 @@ fn acquire(
         _local: local_lock,
         _workspace: workspace_lock,
     };
-    let infobase_lock =
-        acquire_infobase_lock(config, command.as_str(), base).map_err(|error| BoundaryRefusal {
-            phase: InfobaseTransferPhase::InfobaseLock,
-            error: error.into(),
-        })?;
+    let lock_base = || {
+        #[cfg(target_os = "macos")]
+        if matches!(
+            command,
+            CommandName::StandaloneStart | CommandName::StandaloneRestart
+        ) {
+            return super::infobase_lock::lock_standalone_start(config, command.as_str());
+        }
+        acquire_infobase_lock(config, command.as_str(), base)
+    };
+    let infobase_lock = lock_base().map_err(|error| BoundaryRefusal {
+        phase: InfobaseTransferPhase::InfobaseLock,
+        error: error.into(),
+    })?;
     if !matches!(base, BaseAccess::Untouched | BaseAccess::CreatesNewFile) {
         // `infobase create` снимает простаивающих агентов сам, после своих проверок и перед
         // тем, как тронуть базу (`INV.USE-CASES.RECREATE-REFUSES-A-BUSY-BASE-BEFORE-REMOVING`);

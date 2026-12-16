@@ -1766,7 +1766,14 @@ fn project_managed_standalone(
         }
     }
     if let Some(running) = running {
-        config.infobase.connection = running.ports.connection(&managed.reference(&infobase_name));
+        let reference = managed.reference(&infobase_name);
+        #[cfg(target_os = "macos")]
+        if !managed.db_path.as_deref().is_some_and(|path| {
+            crate::platform::ibsrv::matches_file_server(running.pid, path, &reference)
+        }) {
+            return Err(ConfigValidationError::ManagedTargetMismatch(running.pid).into());
+        }
+        config.infobase.connection = running.ports.connection(&reference);
         if let Some(standalone) = config.infobase.standalone.as_mut() {
             standalone.gate = Some(running.ports.gate());
             standalone.host_fingerprint = running.host_fingerprint;
@@ -3699,7 +3706,7 @@ source-set:
         assert!(standalone.exchange.is_some());
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn infobase_create_is_refused_under_the_running_server() {
         use crate::platform::ibsrv::ServerPorts;
@@ -3734,6 +3741,16 @@ source-set:
             },
         )
         .unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let refused =
+                super::project_managed_standalone(&mut config, &super::ConfigValidationMode::Full)
+                    .unwrap_err();
+            assert!(matches!(refused, super::ConfigLoadError::ValidationError(
+                super::ConfigValidationError::ManagedTargetMismatch(id)) if id == pid));
+            assert!(config.infobase.connection.is_empty());
+            assert!(config.infobase.standalone.as_ref().unwrap().gate.is_none());
+        }
         let refused = super::project_managed_standalone(
             &mut config,
             &super::ConfigValidationMode::InfobaseCreate { preview: false },

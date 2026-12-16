@@ -453,6 +453,8 @@ pub fn stand_machine_fingerprint() -> Option<String> {
 /// Сервер, который поднял раннер этой копии, как его видят остальные команды.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningServer {
+    #[cfg(target_os = "macos")]
+    pub pid: u32,
     pub ports: ServerPorts,
     pub host_fingerprint: Option<String>,
 }
@@ -525,11 +527,13 @@ pub fn running_standalone(local: &LocalDir, infobase: &str) -> Option<RunningSer
     let observed = observe_service(&paths, machine.as_deref(), &process_facts, &|record| {
         adopt_recorded_pid(record, &process_facts, machine.as_deref())
     });
-    let Observed::Own(_) = observed else {
+    let Observed::Own(record) = observed else {
         return None;
     };
     Some(RunningServer {
-        ports: read_json(&paths.pins())?,
+        #[cfg(target_os = "macos")]
+        pid: record.pid?,
+        ports: ServerPorts::from_record(record.port)?,
         host_fingerprint: host_key_fingerprint(&paths.host_key()),
     })
 }

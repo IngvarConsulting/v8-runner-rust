@@ -2229,6 +2229,17 @@ fn standalone_text(
         ("direct gate", result.connection.clone()),
         ("ssh gate", result.gate.clone()),
         ("http", result.http.clone()),
+        (
+            "web client",
+            (result.action != ServiceAction::Planned && result.http.is_some()).then(|| {
+                if result.http_ready {
+                    "ready"
+                } else {
+                    "not ready"
+                }
+                .to_owned()
+            }),
+        ),
         ("debug server", result.debug_url.clone()),
         (
             "data",
@@ -8373,6 +8384,7 @@ mod tests {
             data_dir: None,
             log_path: None,
             ready: false,
+            http_ready: false,
             stale_record: false,
             occupant_pid: None,
             stopped_pid: Some(8576),

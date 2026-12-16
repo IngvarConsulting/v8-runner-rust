@@ -34,12 +34,9 @@ use crate::use_cases::interruption::interruption_before_safe_point;
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind, UseCaseFailure, UseCaseResult};
 
 /// Образ сервера в перечне процессов.
-pub(super) const IBSRV_IMAGE: &str = if cfg!(target_os = "linux") {
-    "ibsrv"
-} else {
-    "ibsrv.exe"
-};
+pub(super) const IBSRV_IMAGE: &str = if cfg!(unix) { "ibsrv" } else { "ibsrv.exe" };
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
+const HTTP_START_TIMEOUT: Duration = Duration::from_secs(10);
 const SOFT_STOP_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(200);
 
@@ -213,9 +210,12 @@ impl Server<'_> {
         }
     }
 
-    /// Чужой `ibsrv` над этой же базой: ключи запуска, которые её называют.
-    fn foreign_server(&self) -> Option<u32> {
-        self.checked_foreign_server().ok().flatten()
+    fn verify_target(&self, record: &ServiceRecord) -> Result<(), UseCaseError> {
+        let pid = record
+            .pid
+            .ok_or_else(|| environment("the recorded server has no pid"))?;
+        self.host
+            .verify_standalone_target(pid, self.db_path(), &self.declared.name)
     }
 
     /// Отказ: базу обслуживает чужой `ibsrv`.
@@ -317,6 +317,7 @@ impl Server<'_> {
             data_dir: None,
             log_path: None,
             ready: false,
+            http_ready: false,
             stale_record: false,
             occupant_pid: None,
             stopped_pid: None,
@@ -329,12 +330,33 @@ impl Server<'_> {
         }
     }
 
-    fn describe(&self, mut result: StandaloneResult, pid: Option<u32>) -> StandaloneResult {
+    fn web_ready(&self, record: &ServiceRecord, pid: u32, port: u16) -> bool {
+        self.identifies_process(record, pid)
+            && self.host.standalone_http_ready(pid, port)
+            && self.identifies_process(record, pid)
+    }
+
+    fn running(&self, record: &ServiceRecord, action: ServiceAction) -> StandaloneResult {
+        let mut result = self.result(ServiceState::StartedByThisCopy, action);
+        let ports = ServerPorts::from_record(record.port);
+        if let Some(pid) = record.pid {
+            result.ready = self.direct_gate_ready(record, pid);
+            result.http_ready = ports.is_some_and(|ports| self.web_ready(record, pid, ports.http));
+        }
+        self.describe(result, record.pid, ports)
+    }
+
+    fn describe(
+        &self,
+        mut result: StandaloneResult,
+        pid: Option<u32>,
+        ports: Option<ServerPorts>,
+    ) -> StandaloneResult {
         result.pid = pid;
-        if let Some(ports) = self.pins() {
+        if let Some(ports) = ports {
             result.connection = Some(ports.connection(&self.declared.name));
             result.gate = Some(ports.gate());
-            result.http = Some(ports.http_url(&self.declared.name));
+            result.http = Some(ports.http_url());
         }
         result.data_dir = Some(self.paths.data());
         result.log_path = Some(self.paths.log());
@@ -425,9 +447,11 @@ impl Server<'_> {
     }
 
     fn admit_start(&self) -> Result<(), UseCaseError> {
-        if !self.host.supported() || !self.host.can_start_as_current_user() {
+        if !self.host.supports_standalone(self.db_path().is_some())
+            || !self.host.can_start_as_current_user()
+        {
             return Err(environment(
-                "the runner starts ibsrv on Windows and on Linux as an ordinary user",
+                "the runner starts ibsrv on Windows, or as an ordinary user on Linux and on macOS (file infobases only)",
             ));
         }
         Ok(())
@@ -441,17 +465,11 @@ impl Server<'_> {
         };
         let stale = match self.observe() {
             Observed::Own(record) => {
+                self.verify_target(&record)?;
                 self.refuse_another_debug()?;
                 // Запись упавшего раннера становится рабочей: её читают остальные команды.
                 self.write_record(&record)?;
-                let mut result = self.result(
-                    ServiceState::StartedByThisCopy,
-                    ServiceAction::AlreadyRunning,
-                );
-                result.ready = record
-                    .pid
-                    .is_some_and(|pid| self.direct_gate_ready(&record, pid));
-                return Ok(self.describe(result, record.pid));
+                return Ok(self.running(&record, ServiceAction::AlreadyRunning));
             }
             Observed::Starting(_) => {
                 return Err(being_started("the server", &self.declared.infobase))
@@ -653,7 +671,7 @@ impl Server<'_> {
             self.stop_process(&record);
             return Err(error);
         }
-        self.await_ready(&record)?;
+        let http_ready = self.await_ready(&record, ports.http)?;
         if debug {
             if let Some(error) =
                 interruption_before_safe_point(self.context, "starting the debug server of ibsrv")
@@ -675,13 +693,21 @@ impl Server<'_> {
         }
         let mut result = self.result(ServiceState::StartedByThisCopy, ServiceAction::Started);
         result.ready = true;
-        Ok(self.describe(result, record.pid))
+        result.http_ready = http_ready;
+        Ok(self.describe(result, record.pid, Some(ports)))
     }
 
     /// Значения для ключей `ibsrv`. У управляемой СУБД они из её записи, и БД должна уже быть.
     fn server_storage(&self, stand: Option<&Stand<'_>>) -> Result<OwnedStorage, UseCaseError> {
         match &self.declared.storage {
-            Storage::File(path) => Ok(OwnedStorage::File(path.clone())),
+            Storage::File(path) => {
+                #[cfg(target_os = "macos")]
+                let path = std::fs::canonicalize(path)
+                    .map_err(|error| io_failure("cannot identify", path, &error))?;
+                #[cfg(not(target_os = "macos"))]
+                let path = path.clone();
+                Ok(OwnedStorage::File(path))
+            }
             Storage::Dbms(database) => {
                 let access = database.access(stand)?;
                 if let (Database::Managed { name }, Some(stand)) = (database, stand) {
@@ -697,7 +723,9 @@ impl Server<'_> {
         }
     }
 
-    fn await_ready(&self, record: &ServiceRecord) -> Result<(), UseCaseError> {
+    fn await_ready(&self, record: &ServiceRecord, http: u16) -> Result<bool, UseCaseError> {
+        // The direct gate accepts connections before ibsrv has published its web client.
+        let mut http_deadline = None;
         let deadline = Instant::now() + self.host.patience(READY_TIMEOUT);
         let pid = record.pid.expect("a started server has a pid");
         loop {
@@ -706,7 +734,15 @@ impl Server<'_> {
                 return Err(error.into());
             }
             if self.direct_gate_ready(record, pid) {
-                return Ok(());
+                let until = http_deadline.get_or_insert_with(|| {
+                    deadline.min(Instant::now() + self.host.patience(HTTP_START_TIMEOUT))
+                });
+                if self.web_ready(record, pid, http) {
+                    return Ok(true);
+                }
+                if Instant::now() >= *until && self.direct_gate_ready(record, pid) {
+                    return Ok(false);
+                }
             }
             if self.process_ended(record, pid) {
                 self.forget_record();
@@ -734,16 +770,24 @@ impl Server<'_> {
     fn plan(&self) -> StandaloneResult {
         let mut result = self.result(ServiceState::NotRunning, ServiceAction::Planned);
         let mut pid = None;
+        let mut ports = self.pins();
         match self.observe() {
             Observed::Own(record) => {
                 result.state = ServiceState::StartedByThisCopy;
                 pid = record.pid;
+                ports = self
+                    .verify_target(&record)
+                    .ok()
+                    .and_then(|_| ServerPorts::from_record(record.port));
             }
-            Observed::Starting(_) => result.state = ServiceState::Starting,
+            Observed::Starting(record) => {
+                ports = ServerPorts::from_record(record.port);
+                result.state = ServiceState::Starting;
+            }
             Observed::Stale => result.stale_record = true,
             Observed::Nothing => {}
         }
-        self.describe(result, pid)
+        self.describe(result, pid, ports)
     }
 
     /// Мягко, с проверкой конца процесса; затем принудительно. Запись снимает только подтверждённый
@@ -816,12 +860,12 @@ impl Server<'_> {
             }
             Observed::Nothing => {
                 self.verify_no_record(&self.paths, "ibsrv")?;
-                return Ok(self.nothing_to_stop(false));
+                return self.nothing_to_stop(false);
             }
             Observed::Stale => {
                 self.verify_stale_record(&self.paths, "ibsrv")?;
                 self.forget_record();
-                return Ok(self.nothing_to_stop(true));
+                return self.nothing_to_stop(true);
             }
         };
         if !self.stop_process(&record) {
@@ -838,40 +882,40 @@ impl Server<'_> {
         Ok(result)
     }
 
-    fn nothing_to_stop(&self, stale: bool) -> StandaloneResult {
+    fn nothing_to_stop(&self, stale: bool) -> Result<StandaloneResult, UseCaseError> {
         let mut result = self.result(ServiceState::NotRunning, ServiceAction::NothingToStop);
         result.stale_record = stale;
-        self.name_occupant(&mut result);
-        result
+        self.name_occupant(result)
     }
 
-    fn name_occupant(&self, result: &mut StandaloneResult) {
-        let by_port = self.pins().and_then(|ports| self.occupant(ports));
-        if let Some(pid) = by_port.or_else(|| self.foreign_server()) {
+    fn name_occupant(
+        &self,
+        mut result: StandaloneResult,
+    ) -> Result<StandaloneResult, UseCaseError> {
+        if let Some(pid) = self
+            .checked_foreign_server()?
+            .or_else(|| self.pins().and_then(|ports| self.occupant(ports)))
+        {
             result.state = ServiceState::Foreign;
             result.occupant_pid = Some(pid);
         }
+        Ok(result)
     }
 
-    fn status(&self, observed: Observed) -> StandaloneResult {
+    fn status(&self, observed: Observed) -> Result<StandaloneResult, UseCaseError> {
         match observed {
             Observed::Own(record) => {
-                let mut result =
-                    self.result(ServiceState::StartedByThisCopy, ServiceAction::Reported);
-                result.ready = record
-                    .pid
-                    .is_some_and(|pid| self.direct_gate_ready(&record, pid));
-                self.describe(result, record.pid)
+                self.verify_target(&record)?;
+                Ok(self.running(&record, ServiceAction::Reported))
             }
             Observed::Starting(record) => {
                 let result = self.result(ServiceState::Starting, ServiceAction::Reported);
-                self.describe(result, record.pid)
+                Ok(self.describe(result, record.pid, None))
             }
             observed => {
                 let mut result = self.result(ServiceState::NotRunning, ServiceAction::Reported);
                 result.stale_record = matches!(observed, Observed::Stale);
-                self.name_occupant(&mut result);
-                result
+                self.name_occupant(result)
             }
         }
     }
@@ -881,6 +925,21 @@ impl Server<'_> {
             return Ok(self.plan());
         }
         self.admit_start()?;
+        if let Observed::Own(record) = self.observe() {
+            self.verify_target(&record)?;
+            if self
+                .db_path()
+                .is_some_and(|path| !path.join("1Cv8.1CD").is_file())
+            {
+                return Err(validation(
+                    "cannot restart without the configured file infobase",
+                ));
+            }
+            let program = (self.locate)()?;
+            if self.wanted_debug() {
+                self.debugger_program(&program)?;
+            }
+        }
         // СУБД не трогает: перезапускаются только сервер и его `dbgs`.
         let debugger = self.running_debugger();
         let stopped = self.stop_server(false)?;
@@ -1081,7 +1140,15 @@ impl Server<'_> {
     }
 
     fn failed(&self) -> StandaloneResult {
-        let mut result = self.status(self.observe());
+        let observed = self.observe();
+        let mut result = self.status(observed.clone()).unwrap_or_else(|_| {
+            let mut result = self.result(ServiceState::NotRunning, ServiceAction::Reported);
+            if let Observed::Own(record) = observed {
+                result.state = ServiceState::StartedByThisCopy;
+                result.pid = record.pid;
+            }
+            result
+        });
         result.ok = false;
         result.log_path = Some(self.paths.log());
         result
@@ -1113,7 +1180,7 @@ pub(super) fn run_standalone(
                 Observed::Nothing => server.verify_no_record(&server.paths, "ibsrv"),
                 _ => Ok(()),
             };
-            checked.map(|()| server.status(observed))
+            checked.and_then(|()| server.status(observed))
         }
         StandaloneCommand::Stop => server.stop(dry_run),
         StandaloneCommand::Restart { .. } => server.restart(dry_run),
@@ -1463,6 +1530,8 @@ mod tests {
         spawned: Cell<u32>,
         exits_at_once: Cell<bool>,
         never_ready: Cell<bool>,
+        web_answers: Cell<bool>,
+        web_probes: Cell<u32>,
         ignores_soft_stop: Cell<bool>,
         /// `ibsrv`, которого не снять ничем.
         immortal: Cell<bool>,
@@ -1600,6 +1669,11 @@ mod tests {
                 return None;
             }
             self.processes.borrow().get(&pid).cloned()
+        }
+        fn standalone_http_ready(&self, pid: u32, _port: u16) -> bool {
+            assert_eq!(pid, PID);
+            self.web_probes.set(self.web_probes.get() + 1);
+            self.web_answers.get()
         }
         fn standalone_requires_exit_evidence(&self) -> bool {
             self.require_exit_evidence.get()
@@ -2180,7 +2254,7 @@ mod tests {
             );
             assert_eq!(moved.connection, Some(new.connection("demo")));
             assert_eq!(moved.gate, Some(new.gate()));
-            assert_eq!(moved.http, Some(new.http_url("demo")));
+            assert_eq!(moved.http, Some(new.http_url()));
             assert_ne!(moved.connection, first.connection);
             assert_eq!(
                 key,
@@ -2491,6 +2565,43 @@ mod tests {
     }
 
     #[test]
+    fn web_readiness_is_independent_and_plans_never_probe_http() {
+        let setup = setup();
+        let host = Host::default();
+        let start = setup.run(ServiceCommand::Start, false, &host).unwrap();
+        assert!(start.ready && !start.http_ready);
+        let probes = host.web_probes.get();
+        host.web_answers.set(true);
+        for action in [
+            ServiceCommand::Start,
+            ServiceCommand::Restart,
+            ServiceCommand::Stop,
+        ] {
+            let plan = setup.run(action, true, &host).unwrap();
+            assert!(!plan.http_ready);
+            assert_eq!(host.web_probes.get(), probes);
+        }
+        let status = setup.run(ServiceCommand::Status, false, &host).unwrap();
+        assert!(status.http_ready);
+        assert_eq!(status.http, Some(pinned_debug(&setup).ports.http_url()));
+        assert_eq!(host.spawned.get(), 1);
+    }
+
+    #[test]
+    fn macos_admits_only_an_unprivileged_file_standalone() {
+        let mac = super::super::RealHost {
+            system: super::super::System {
+                privileged: || false,
+                ..super::super::System::MACOS
+            },
+        };
+        assert!(!mac.supported());
+        assert!(mac.supports_standalone(true));
+        assert!(!mac.supports_standalone(false));
+        assert!(mac.can_start_as_current_user());
+    }
+
+    #[test]
     fn linux_standalone_start_admits_an_ordinary_user() {
         let setup = setup();
         let witness = Host::default();
@@ -2602,8 +2713,18 @@ mod tests {
         record.state = RecordState::Starting;
         record.starter = Some((900, 5));
         write_json(&setup.paths().record(), &record).unwrap();
+        // A crash before publishing a moved port block leaves the old pins behind.
+        let mut old: StandalonePins = read_json(&setup.paths().pins()).unwrap();
+        old.ports = ServerPorts::from_first(record.port + 100);
+        write_json(&setup.paths().pins(), &old).unwrap();
+        let expected = ServerPorts::from_first(record.port);
+        for preview in [true, false] {
+            let status = setup.run(ServiceCommand::Start, preview, &host).unwrap();
+            assert_eq!(status.http, Some(expected.http_url()));
+        }
         let again = setup.run(ServiceCommand::Start, false, &host).unwrap();
         assert_eq!(again.action, ServiceAction::AlreadyRunning);
+        assert_eq!(again.gate, Some(expected.gate()));
         let written: ServiceRecord = read_json(&setup.paths().record()).unwrap();
         assert_eq!(written.state, RecordState::Running);
         assert_eq!(host.spawned.get(), 1);
