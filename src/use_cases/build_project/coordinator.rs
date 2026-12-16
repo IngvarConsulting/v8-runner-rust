@@ -2454,7 +2454,6 @@ fn ibcmd_unapplied_op(
         UnappliedOp::Apply(deferrals) => {
             if let Some(scope) = &context.push_scope {
                 scope.recheck_pending(config)?;
-                scope.begin()
             }
             crate::use_cases::apply::act::apply(
                 context,

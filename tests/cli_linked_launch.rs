@@ -451,6 +451,20 @@ mod scoped {
     }
 
     #[test]
+    fn guarded_push_reports_no_write_when_windows_rejects_the_import_command_line() {
+        let p = Project::with_name("origin");
+        // Each path is short, but their combined length exceeds CreateProcessW's limit.
+        let prefix = "x".repeat(90);
+        for i in 0..350 {
+            fs::write(p.0.path().join(format!("main/{prefix}{i}.bsl")), APPLIED).unwrap();
+        }
+        let mut frame = p.frame();
+        frame["max_files"] = json!(351);
+        p.denied(&frame.to_string(), "provider");
+        assert!(p.calls().contains("generation-id"));
+    }
+
+    #[test]
     fn guarded_push_requires_specific_permission_for_a_previous_load() {
         let p = Project::with_name("origin");
         assert_eq!(p.run("origin", &["push", "main", "--no-apply"])["ok"], true);

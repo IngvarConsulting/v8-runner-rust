@@ -17,7 +17,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 #[derive(Deserialize)]
@@ -132,12 +132,19 @@ impl Pins {
     }
 }
 
+struct Binding {
+    identity: String,
+    record: GenerationRecord,
+    binary: Option<PathBuf>,
+}
+
 pub(crate) struct PushScope {
     _pins: Pins,
     allowed: Vec<Action>,
     max_files: usize,
-    baseline: OnceLock<(String, GenerationRecord)>,
-    binary: OnceLock<PathBuf>,
+    // Shared only by clones of this command. Bind the target once, then select
+    // its executable once. Never hold the lock across a filesystem check.
+    binding: Mutex<Option<Binding>>,
     status: Arc<Mutex<ScopeOutcome>>,
     late_warning: std::sync::atomic::AtomicBool,
 }
@@ -247,8 +254,7 @@ impl PushScope {
                 _pins: pins,
                 allowed: frame.allowed,
                 max_files: frame.max_files,
-                baseline: OnceLock::new(),
-                binary: OnceLock::new(),
+                binding: Mutex::default(),
                 status,
                 late_warning: false.into(),
             },
@@ -274,18 +280,26 @@ impl PushScope {
         if target.record.merge_baseline.is_some() {
             return Err(refused());
         }
-        self.baseline
-            .set((target.identity.clone(), target.record.clone()))
-            .map_err(|_| refused())
-    }
-
-    fn verify(&self, config: &AppConfig) -> Result<&GenerationRecord, AppError> {
-        let (identity, record) = self.baseline.get().ok_or_else(refused)?;
-        let current = Target::check(config, Some("main")).map_err(|_| refused())?;
-        if identity != &current.identity || record != &current.record {
+        let mut binding = self.binding.lock().map_err(|_| refused())?;
+        if binding.is_some() {
             return Err(refused());
         }
-        Ok(record)
+        *binding = Some(Binding {
+            identity: target.identity.clone(),
+            record: target.record.clone(),
+            binary: None,
+        });
+        Ok(())
+    }
+
+    fn verify(&self, config: &AppConfig) -> Result<GenerationRecord, AppError> {
+        let current = Target::check(config, Some("main")).map_err(|_| refused())?;
+        let binding = self.binding.lock().map_err(|_| refused())?;
+        let bound = binding.as_ref().ok_or_else(refused)?;
+        if bound.identity != current.identity || bound.record != current.record {
+            return Err(refused());
+        }
+        Ok(current.record)
     }
 
     pub(crate) fn select(
@@ -303,9 +317,14 @@ impl PushScope {
             self.reason(Reason::Warning);
             return Err(refused());
         }
-        self.binary
-            .set(location.path.clone())
-            .map_err(|_| refused())?;
+        {
+            let mut binding = self.binding.lock().map_err(|_| refused())?;
+            let bound = binding.as_mut().ok_or_else(refused)?;
+            if bound.binary.is_some() {
+                return Err(refused());
+            }
+            bound.binary = Some(location.path.clone());
+        }
         self.reason(Reason::Generation);
         Ok(())
     }
@@ -313,7 +332,12 @@ impl PushScope {
     /// One resolved executable for generation, import and confirmation. A
     /// scoped push never disconnects an existing agent on behalf of ibcmd.
     pub(crate) fn binary(&self) -> Result<PathBuf, AppError> {
-        self.binary.get().cloned().ok_or_else(refused)
+        self.binding
+            .lock()
+            .map_err(|_| refused())?
+            .as_ref()
+            .and_then(|bound| bound.binary.clone())
+            .ok_or_else(refused)
     }
 
     fn require_detached(&self, c: &AppConfig) -> Result<(), AppError> {
@@ -334,7 +358,7 @@ impl PushScope {
         self.require_detached(c)?;
         let actual = self.verify(c)?;
         let action = match pending {
-            Some(record) if !record.applied && actual == record => Action::ApplyPending,
+            Some(record) if !record.applied && &actual == record => Action::ApplyPending,
             None if actual.applied => Action::Skip,
             _ => return Err(refused()),
         };
@@ -378,8 +402,26 @@ impl PushScope {
         Ok(())
     }
 
-    pub(crate) fn begin(&self) {
-        *self.outcome() = ScopeOutcome::UNKNOWN
+    /// Generation reads may already have dispatched work. Only the result of
+    /// the mutating call can prove that its process never started.
+    pub(crate) fn note_mutation(&self, error: Option<&AppError>) {
+        use crate::{platform::process::ProcessError, support::error::CancelledAt};
+        match error {
+            Some(e) if e.cancellation() == Some(CancelledAt::Boundary) => {
+                self.reason(Reason::Cancelled);
+            }
+            Some(e)
+                if e.file_access_was_refused()
+                    || matches!(
+                        e,
+                        AppError::SourceLoadNotStarted(_)
+                            | AppError::PlatformProcess(ProcessError::SpawnFailed { .. })
+                    ) =>
+            {
+                self.reason(Reason::Provider);
+            }
+            _ => *self.outcome() = ScopeOutcome::UNKNOWN,
+        }
     }
     pub(crate) fn applied(&self) {
         *self.outcome() = ScopeOutcome::APPLIED
@@ -390,5 +432,35 @@ impl PushScope {
     }
     pub(crate) fn warned(&self) -> bool {
         self.late_warning.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::use_cases::{
+        context::{CommandName, ExecutionContext},
+        interruption::interruption_before_safe_point,
+    };
+
+    #[test]
+    fn cancellation_before_apply_preserves_the_effect_of_an_earlier_import() {
+        let context = ExecutionContext::cli(CommandName::Build);
+        context.work().mark_work_given(); // generation read
+        context.cancellation().cancel();
+        let cancelled = interruption_before_safe_point(&context, "ibcmd apply").unwrap();
+        let scope = PushScope {
+            _pins: Pins::default(),
+            allowed: vec![Action::ApplyPending],
+            max_files: 0,
+            binding: Mutex::default(),
+            status: Arc::new(Mutex::new(ScopeOutcome::no_write(Reason::Generation))),
+            late_warning: false.into(),
+        };
+        scope.note_mutation(Some(&cancelled));
+        assert_eq!(*scope.outcome(), ScopeOutcome::no_write(Reason::Cancelled));
+        scope.note_mutation(None); // import completed, apply has not started
+        scope.note_mutation(Some(&cancelled));
+        assert_eq!(*scope.outcome(), ScopeOutcome::UNKNOWN);
     }
 }

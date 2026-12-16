@@ -388,7 +388,11 @@ fn run(
                 InterruptionSafetyClass::CriticalNonAbortable,
             )?
             .config_apply(subject.extension, sessions)
-            .map_err(AppError::from)?;
+            .map_err(AppError::from);
+            if let Some(scope) = &context.push_scope {
+                scope.note_mutation(result.as_ref().err());
+            }
+            let result = result?;
             deferrals.note_result("apply", &result);
             ensure_succeeded("apply", subject.kind.as_str(), subject.name, &result)
                 .map_err(Refused::from)

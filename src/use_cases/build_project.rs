@@ -1149,12 +1149,13 @@ fn execute_source_set_step_ibcmd(
                 "[ibcmd] Загрузка изменений в базу",
                 TimelineStageStatus::Running,
             );
-            if let Some(scope) = &context.push_scope {
-                scope.begin()
-            }
-            import_dsl
+            let result = import_dsl
                 .config_import_partial(load_context.path(), &rel_paths, extension)
-                .map_err(map_ibcmd_error)?
+                .map_err(map_ibcmd_error);
+            if let Some(scope) = &context.push_scope {
+                scope.note_mutation(result.as_ref().err());
+            }
+            result?
         } else {
             log_timeline_stage(
                 &source_set.name,
