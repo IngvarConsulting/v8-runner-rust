@@ -7,7 +7,123 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+#[cfg(windows)]
+use std::time::Duration;
+
+/// One reader owns the pipe. Reading only bytes already buffered in the OS makes
+/// it possible to finish at a fixed boundary even if a descendant keeps writing.
+pub(super) struct PipeSnapshot<R> {
+    pipe: R,
+    finished: Arc<AtomicBool>,
+    remaining: Option<usize>,
+}
+
+impl<R> PipeSnapshot<R> {
+    pub(super) fn new(pipe: R, finished: Arc<AtomicBool>) -> Self {
+        Self {
+            pipe,
+            finished,
+            remaining: None,
+        }
+    }
+}
+
+trait ProcessPipe: Read {
+    fn ready_bytes(&self, finished: bool) -> std::io::Result<(usize, bool)>;
+}
+
+#[cfg(unix)]
+impl<R: Read + std::os::fd::AsFd> ProcessPipe for R {
+    fn ready_bytes(&self, finished: bool) -> std::io::Result<(usize, bool)> {
+        use std::os::fd::AsRawFd;
+        let fd = self.as_fd().as_raw_fd();
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut bytes: libc::c_int = 0;
+        // SAFETY: fd is borrowed from the pipe and both buffers are live and writable.
+        unsafe {
+            let ready = libc::poll(&raw mut poll, 1, if finished { 0 } else { 20 });
+            if ready == 0 {
+                return Ok((0, false));
+            }
+            if ready < 0 || libc::ioctl(fd, libc::FIONREAD, &raw mut bytes) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok((bytes as usize, poll.revents & libc::POLLHUP != 0))
+    }
+}
+
+#[cfg(windows)]
+impl<R: Read + std::os::windows::io::AsHandle> ProcessPipe for R {
+    fn ready_bytes(&self, finished: bool) -> std::io::Result<(usize, bool)> {
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED};
+        use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+        let mut bytes = 0;
+        // SAFETY: the pipe stays alive and only bytes available is written.
+        let ok = unsafe {
+            PeekNamedPipe(
+                self.as_handle().as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &raw mut bytes,
+                null_mut(),
+            )
+        };
+        if ok != 0 {
+            if bytes == 0 && !finished {
+                std::thread::park_timeout(Duration::from_millis(20));
+            }
+            return Ok((bytes as usize, false));
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) => Ok((0, true)),
+            _ => Err(error),
+        }
+    }
+}
+
+impl<R: ProcessPipe> Read for PipeSnapshot<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let count = loop {
+            if let Some(remaining) = self.remaining {
+                break remaining.min(buffer.len());
+            }
+            let finished = self.finished.load(Ordering::Acquire);
+            let (available, eof) = match self.pipe.ready_bytes(finished) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if finished {
+                self.remaining = Some(available);
+            }
+            if finished || available > 0 || eof {
+                break available.min(buffer.len());
+            }
+        };
+        if count == 0 {
+            return Ok(0);
+        }
+        let read = self.pipe.read(&mut buffer[..count])?;
+        if let Some(remaining) = &mut self.remaining {
+            *remaining -= read;
+        }
+        Ok(read)
+    }
+}
 
 /// Сколько первых байт потока раннер держит в памяти.
 const RETAINED_HEAD: usize = 56 << 20;

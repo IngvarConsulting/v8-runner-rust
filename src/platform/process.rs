@@ -1597,10 +1597,22 @@ fn wait_for_output(
     };
     let (stdout_question, stderr_question) = (watched(&question), watched(&question));
     let sensitive_input = input.is_some();
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    struct FinishCapture(Arc<AtomicBool>);
+    impl Drop for FinishCapture {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let finish = FinishCapture(Arc::new(AtomicBool::new(false)));
     let stdout = BeforeInput {
-        stream: stdout,
+        stream: capture::PipeSnapshot::new(stdout, Arc::clone(&finish.0)),
         gate: input.and_then(|input| begin_input(&mut spawned.child, input)),
     };
+    let stderr = capture::PipeSnapshot::new(stderr, Arc::clone(&finish.0));
     let stdout_reader =
         std::thread::spawn(move || capture::read_stream(stdout, stdout_question.as_ref()));
     let stderr_reader =
@@ -1618,11 +1630,7 @@ fn wait_for_output(
                     source,
                 })?
         {
-            // Известный предел: потоки чтения присоединяются после выхода процесса. Внук,
-            // переживший родителя и держащий трубу, задержит присоединение, и прерывание в
-            // это время не наблюдается: цикл уже вышел. Группу снимают только пути
-            // прерывания выше — `Interruptible` и `GracefulThenKill`, — а обычный выход её
-            // не трогает.
+            drop(finish);
             let stdout = stdout_reader.join();
             let stderr = stderr_reader.join();
             let checked =
@@ -1677,6 +1685,7 @@ fn wait_for_output(
             );
             terminate_child_group(&mut spawned);
             confirm_interrupted_exit(&mut spawned, rendered_command)?;
+            drop(finish);
             let _ = stdout_reader.join();
             let _ = stderr_reader.join();
             return Err(ProcessError::RepeatedQuestion {
@@ -1694,6 +1703,7 @@ fn wait_for_output(
                     policy,
                     ProcessInterruptionReason::Cancelled,
                 )? {
+                    drop(finish);
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
                     return Err(error);
@@ -1707,6 +1717,7 @@ fn wait_for_output(
                         policy,
                         ProcessInterruptionReason::TimedOut,
                     )? {
+                        drop(finish);
                         let _ = stdout_reader.join();
                         let _ = stderr_reader.join();
                         return Err(error);
@@ -2249,6 +2260,130 @@ mod tests {
 
     fn gave_work(policy: &ProcessExecutionPolicy) -> bool {
         policy.work.as_ref().is_some_and(WorkGiven::given)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn captured_parent_exit_does_not_wait_for_descendant() {
+        use super::{wait_for_output, ChildHandle, SpawnedChild};
+        use std::process::Stdio;
+
+        const ROLE: &str = "V8_RUNNER_CAPTURE_PARENT_EXIT_TEST";
+        const RELEASE: &str = "V8_RUNNER_CAPTURE_PARENT_EXIT_RELEASE";
+        let exe = std::env::current_exe().unwrap();
+        let name = "platform::process::tests::captured_parent_exit_does_not_wait_for_descendant";
+        if let Ok(role) = std::env::var(ROLE) {
+            let release = PathBuf::from(std::env::var_os(RELEASE).unwrap());
+            if role == "descendant" {
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                while !release.exists() && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                std::process::exit(0);
+            }
+            let mut descendant = std::process::Command::new(exe);
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut descendant, 0);
+            let _descendant = descendant
+                .args(["--exact", name, "--nocapture"])
+                .env(ROLE, "descendant")
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            println!("stdout before parent exit");
+            eprintln!("stderr before parent exit");
+            std::process::exit(0);
+        }
+
+        let dir = tempdir().unwrap();
+        let release = dir.path().join("release");
+        let mut command = std::process::Command::new(exe);
+        command.args(["--exact", name, "--nocapture"]);
+        command.env(ROLE, "parent").env(RELEASE, &release);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = command.spawn().unwrap();
+        let spawned = SpawnedChild {
+            child: ChildHandle::Standard(child),
+            io_mode: ProcessIoMode::Captured,
+        };
+        let start = std::time::Instant::now();
+        let captured = wait_for_output(spawned, name, &ProcessExecutionPolicy::default(), None);
+        fs::write(release, "").unwrap();
+        let captured = captured.unwrap();
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(captured
+            .stdout
+            .finish()
+            .decode()
+            .contains("stdout before parent exit"));
+        assert!(captured
+            .stderr
+            .finish()
+            .decode()
+            .contains("stderr before parent exit"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn captured_prompt_sends_input_only_after_the_matching_line() {
+        use super::{wait_for_output, CapturedInput, ChildHandle, SpawnedChild};
+        use std::process::Stdio;
+
+        const PROMPT: &str = "credentials:";
+        const NAME: &str =
+            "platform::process::tests::captured_prompt_sends_input_only_after_the_matching_line";
+        #[cfg(windows)]
+        let dir = tempdir().unwrap();
+        for (prompts, expected) in [
+            (&[PROMPT][..], "received:requested"),
+            (&["other:"][..], "received:\n"),
+        ] {
+            #[cfg(unix)]
+            let mut command = {
+                let mut command = std::process::Command::new("/bin/sh");
+                command.args([
+                    "-c",
+                    "echo credentials:; IFS= read -r value; printf 'received:%s\\n' \"$value\"",
+                ]);
+                command
+            };
+            #[cfg(windows)]
+            let mut command = {
+                let script = dir.path().join("prompt.cmd");
+                fs::write(&script, "@echo off\r\nset \"value=\"\r\necho credentials:\r\nset /p value=\r\necho received:%value%\r\n").unwrap();
+                let mut command = std::process::Command::new("cmd.exe");
+                command
+                    .current_dir(dir.path())
+                    .args(["/d", "/c", "prompt.cmd"]);
+                command
+            };
+            let child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let spawned = SpawnedChild {
+                child: ChildHandle::Standard(child),
+                io_mode: ProcessIoMode::CapturedWithInput,
+            };
+            let policy = ProcessExecutionPolicy {
+                timeout: Some(Duration::from_secs(4)),
+                ..ProcessExecutionPolicy::default()
+            };
+            let output = wait_for_output(
+                spawned,
+                NAME,
+                &policy,
+                Some(CapturedInput::AfterStdoutLine {
+                    bytes: b"requested\n",
+                    prompts,
+                }),
+            )
+            .unwrap();
+            let stdout = output.stdout.finish().decode().replace("\r\n", "\n");
+            assert!(stdout.contains(expected), "{stdout:?}");
+        }
     }
 
     #[cfg(any(unix, windows))]
