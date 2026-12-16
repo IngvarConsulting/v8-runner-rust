@@ -45,6 +45,20 @@ impl Project {
         Self::with_name("dev")
     }
     fn with_name(primary: &str) -> Self {
+        // Windows TEMP can contain a short name or different casing. A scope
+        // frame and the working directory must use the same physical spelling.
+        #[cfg(windows)]
+        let project = {
+            let parent = std::env::temp_dir().canonicalize().expect("physical TEMP");
+            let parent = parent.to_str().expect("Unicode TEMP");
+            let dir = match parent.strip_prefix(r"\\?\UNC\") {
+                Some(share) => PathBuf::from(format!(r"\\{share}")),
+                None => PathBuf::from(parent.trim_start_matches(r"\\?\")),
+            };
+            assert!(dir.is_absolute(), "TEMP must be absolute");
+            Self(tempfile::tempdir_in(dir).expect("project"))
+        };
+        #[cfg(not(windows))]
         let project = Self(support::temp_workspace());
         let root = project.0.path();
         fs::create_dir(root.join("main")).unwrap();
