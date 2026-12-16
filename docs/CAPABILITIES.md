@@ -1726,7 +1726,7 @@ v8-runner check --project <PROJECT>... [--dry-run]
 ([#692](https://github.com/IngvarConsulting/v8-runner-rust/issues/692)).
 Счёт потерь остаётся точным. В отчёте показано до 20 имён
 ([план #233](https://github.com/IngvarConsulting/v8-runner-rust/issues/233),
-[критерии](../specs/003-sync-cost/spec.md)). Ниже описана текущая версия.
+[проверки подсчёта](../spec/rules/use-cases/pull-stops-counting-losses-when-decided.md)). Ниже описана текущая версия.
 
 ```bash
 v8-runner pull [<SET>] [--extension <EXTENSION>] [--object <TYPE:NAME>...] [--dry-run] [--force]
@@ -2705,6 +2705,7 @@ v8-runner mcp serve http
 общего `workPath`. История не заменяет проверку через Git или файловую систему.
 Память применённой версии остаётся раздельной для каждой ИБ.
 
+Подробности обмена приведены в [описании протокола](source-history.md).
 Клиент читает stdout построчно. На каждый [запрос v1](schemas/source-history.schema.json)
 он отвечает в stdin с теми же привязкой и nonce. При сомнениях в полноте укажите
 `complete: false`. У переноса укажите оба пути. Без подготовки, в частности при
