@@ -16,9 +16,206 @@ use crate::support::error::AppError;
 use crate::use_cases::context::InterruptionSafetyClass;
 use crate::use_cases::interruption::collecting_deferrals;
 
+pub(crate) fn maintenance_code(context: &super::ExecutionContext) -> Option<std::ffi::OsString> {
+    use crate::use_cases::context::{CommandName, ExecutionTransport};
+    if context.transport() == ExecutionTransport::Cli
+        && matches!(
+            context.command(),
+            CommandName::SessionsDeny
+                | CommandName::SessionsAllow
+                | CommandName::InfobaseConfigurationExport
+                | CommandName::InfobaseDump
+                | CommandName::InfobaseRestore
+        )
+    {
+        std::env::var_os(crate::platform::secrets::MAINTENANCE_CODE_ENV)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn verify_transfer_code(
+    context: &super::ExecutionContext,
+    config: &super::AppConfig,
+    code: &str,
+) -> Result<MaintenanceTransfer, AppError> {
+    if code.is_empty() || code.chars().any(|ch| ch.is_control() || ch == '"') || code != code.trim()
+    {
+        return Err(AppError::Validation(
+            "invalid maintenance code format".to_owned(),
+        ));
+    }
+    let runner = crate::platform::process::ProcessExecutor;
+    let backend = Backend::open(context, config, &runner, &Request::Allow)?;
+    let Endpoint::Cluster { admin, base } = &backend.endpoint else {
+        return Err(AppError::environment(
+            "maintenance transfers require a cluster infobase",
+        ));
+    };
+    let connection = config.v8_connection();
+    if connection
+        .user
+        .as_deref()
+        .is_none_or(|user| user.trim().is_empty())
+    {
+        return Err(AppError::environment(BASE_CREDENTIALS));
+    }
+    let target = InfobaseTarget {
+        cluster: admin.cluster(),
+        id: base,
+        cluster_auth: cluster_auth(config),
+        infobase_auth: Credentials {
+            user: connection.user.as_deref(),
+            password: connection.password.as_deref(),
+        },
+    };
+    let path = config
+        .local_dir()
+        .path()
+        .join("maintenance")
+        .join(format!("{}-{base}.json", admin.cluster()));
+    if !path.try_exists().map_err(state_error)? {
+        return Err(foreign_lock());
+    }
+    let guard = lock_maintenance_operation(&path)?;
+    let intent = Intent::read(&path)?
+        .filter(|intent| !intent.allowing && intent.window.automated())
+        .ok_or_else(foreign_lock)?;
+    if field_hash(intent.window.token(), code) != intent.code_hash {
+        return Err(foreign_lock());
+    }
+    let policy = context.process_policy(
+        InterruptionSafetyClass::GracefulThenKill,
+        Some(super::TIMEOUT),
+    );
+    let command = rac::infobase_info(admin.rac(), admin.address(), &target);
+    let result = rac::probe_infobases(&runner, &command, &policy)?;
+    if result.outcome().is_err() {
+        return Err(AppError::Platform(
+            "RAC could not confirm the maintenance window".to_owned(),
+        ));
+    }
+    let lock = rac::lock_info(&result.stdout, base).ok_or_else(foreign_lock)?;
+    if !intent.owns(&lock) {
+        return Err(foreign_lock());
+    }
+    let pending = path.with_extension("restore-pending");
+    ensure_no_pending_restore(&pending)?;
+    Ok(MaintenanceTransfer {
+        _guard: guard,
+        pending,
+    })
+}
+
+pub(crate) struct MaintenanceTransfer {
+    _guard: crate::support::fs::AdvisoryLockGuard,
+    pending: std::path::PathBuf,
+}
+
+impl MaintenanceTransfer {
+    pub(crate) fn start_restore(&self) -> Result<(), AppError> {
+        crate::support::fs::create_file_once(&self.pending, |file| {
+            std::io::Write::write_all(
+                file,
+                b"Designer restore completion has not been confirmed.\n",
+            )
+        })
+        .map_err(state_error)?
+        .then_some(())
+        .ok_or_else(pending_restore)
+    }
+
+    pub(crate) fn clear_restore_marker(&self, warnings: &mut Vec<String>) {
+        if remove_intent(&self.pending).is_err() {
+            warnings.push("Could not clear the restore recovery record. Verify the maintenance window before allowing sessions.".to_owned());
+        }
+    }
+}
+
+fn pending_restore() -> AppError {
+    AppError::environment("a previous Designer restore may still be running; verify its outcome before releasing the maintenance window")
+}
+
+fn ensure_no_pending_restore(path: &Path) -> Result<(), AppError> {
+    if path.try_exists().map_err(state_error)? {
+        return Err(pending_restore());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn losing_the_transfer_guard_keeps_restore_recovery_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("window.json");
+    let pending = path.with_extension("restore-pending");
+    let transfer = MaintenanceTransfer {
+        _guard: lock_maintenance_operation(&path).unwrap(),
+        pending: pending.clone(),
+    };
+    transfer.start_restore().unwrap();
+    assert!(lock_maintenance_operation(&path).is_err());
+    drop(transfer);
+    let transfer = MaintenanceTransfer {
+        _guard: lock_maintenance_operation(&path).unwrap(),
+        pending: pending.clone(),
+    };
+    assert!(ensure_no_pending_restore(&pending).is_err());
+    let mut warnings = Vec::new();
+    transfer.clear_restore_marker(&mut warnings);
+    assert!(warnings.is_empty());
+    assert!(ensure_no_pending_restore(&pending).is_ok());
+    std::fs::create_dir(&pending).unwrap();
+    transfer.clear_restore_marker(&mut warnings);
+    assert_eq!(warnings.len(), 1);
+    assert!(ensure_no_pending_restore(&pending).is_err());
+}
+
+fn lock_maintenance_operation(
+    path: &Path,
+) -> Result<crate::support::fs::AdvisoryLockGuard, AppError> {
+    crate::support::fs::try_acquire_advisory_lock(&path.with_extension("operation.lock")).map_err(
+        |error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                AppError::environment("another command is using this maintenance window")
+            } else {
+                state_error(error)
+            }
+        },
+    )
+}
+
+// A pre-transfer reader requires the top-level "token" field. It must
+// reject new windows before it can ignore the pending restore marker.
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+enum Window {
+    Local {
+        #[serde(alias = "token")]
+        local_token: String,
+    },
+    Automated {
+        owner_token: String,
+    },
+}
+
+impl Window {
+    fn token(&self) -> &str {
+        match self {
+            Self::Local { local_token } => local_token,
+            Self::Automated { owner_token } => owner_token,
+        }
+    }
+
+    fn automated(&self) -> bool {
+        matches!(self, Self::Automated { .. })
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Intent {
-    token: String,
+    #[serde(flatten)]
+    window: Window,
     changed_jobs: bool,
     previous_jobs: bool,
     message_hash: String,
@@ -28,18 +225,19 @@ struct Intent {
 
 impl Intent {
     fn owns(&self, lock: &LockInfo) -> bool {
-        lock.marker == self.token
+        lock.sessions_denied
+            && lock.marker == self.window.token()
             && !lock.scheduled
-            && field_hash(&self.token, &lock.message) == self.message_hash
-            && field_hash(&self.token, &lock.code) == self.code_hash
-            && (!self.changed_jobs || lock.jobs_denied)
+            && field_hash(self.window.token(), &lock.message) == self.message_hash
+            && field_hash(self.window.token(), &lock.code) == self.code_hash
+            && lock.jobs_denied == (self.previous_jobs || self.changed_jobs)
     }
 
     fn read(path: &Path) -> Result<Option<Self>, AppError> {
         match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice::<Self>(&bytes)
                 .ok()
-                .filter(|saved| Uuid::parse_str(&saved.token).is_ok())
+                .filter(|saved| Uuid::parse_str(saved.window.token()).is_ok())
                 .map(Some)
                 .ok_or_else(|| {
                     AppError::Runtime("the maintenance recovery record is invalid".to_owned())
@@ -66,6 +264,48 @@ impl Intent {
             serde_json::to_writer(file, self).map_err(io::Error::other)
         })
         .map_err(state_error)
+    }
+}
+
+#[test]
+fn legacy_readers_cannot_open_a_transfer_window() {
+    // The previous allow requires this field before checking ownership.
+    #[derive(Deserialize)]
+    struct Legacy {
+        token: String,
+    }
+    let token = Uuid::new_v4().to_string();
+    let legacy = serde_json::json!({
+        "token": token, "previous_jobs": true, "changed_jobs": false,
+        "allowing": false, "message_hash": "", "code_hash": ""
+    });
+    assert_eq!(
+        serde_json::from_value::<Legacy>(legacy.clone())
+            .unwrap()
+            .token,
+        token
+    );
+    let mut malformed = legacy.clone();
+    malformed["token"] = serde_json::json!({"owner_token": token});
+    assert!(serde_json::from_value::<Intent>(malformed).is_err());
+    let mut intent: Intent = serde_json::from_value(legacy).unwrap();
+    assert!(!intent.window.automated());
+    assert_eq!(intent.window.token(), token);
+    for window in [
+        Window::Local {
+            local_token: token.clone(),
+        },
+        Window::Automated {
+            owner_token: token.clone(),
+        },
+    ] {
+        intent.window = window;
+        let mut saved = serde_json::to_value(&intent).unwrap();
+        assert!(serde_json::from_value::<Legacy>(saved.clone()).is_err());
+        let decoded: Intent = serde_json::from_value(saved.clone()).unwrap();
+        assert!(decoded.window == intent.window);
+        saved["token"] = serde_json::json!(token);
+        assert!(serde_json::from_value::<Intent>(saved).is_err());
     }
 }
 
@@ -105,6 +345,21 @@ impl Backend<'_> {
         &self,
         operation: Request<'_>,
     ) -> Result<SessionsLockResult, AppError> {
+        let owner_code = maintenance_code(self.context)
+            .map(|code| {
+                code.into_string()
+                    .ok()
+                    .filter(|code| !code.is_empty())
+                    .ok_or_else(|| {
+                        AppError::Validation("invalid maintenance code in environment".to_owned())
+                    })
+            })
+            .transpose()?;
+        if owner_code.is_some() && matches!(operation, Request::Deny { code: Some(_), .. }) {
+            return Err(AppError::Validation(
+                "use either --code or V8TR_MAINTENANCE_CODE".to_owned(),
+            ));
+        }
         let Endpoint::Cluster { admin, base } = &self.endpoint else {
             unreachable!("maintenance only accepts a cluster endpoint");
         };
@@ -172,6 +427,12 @@ impl Backend<'_> {
             })
         };
         let ((observed, changed), warnings) = collecting_deferrals(|deferrals| {
+            let local = self.config.local_dir();
+            let directory = local.path().join("maintenance");
+            let path = directory.join(format!("{}-{base}.json", admin.cluster()));
+            local.prepare().map_err(state_error)?;
+            let _guard = lock_maintenance_operation(&path)?;
+            ensure_no_pending_restore(&path.with_extension("restore-pending"))?;
             let before = read(false)?;
             let mut update = |change: LockUpdate<'_>| {
                 // On allow RAC can echo the code being removed.
@@ -194,16 +455,27 @@ impl Backend<'_> {
                 let hint = cluster_auth.user.is_none().then_some(CLUSTER_CREDENTIALS);
                 checked_output(self.config, result, "rac infobase update", hint, code)
             };
-            let local = self.config.local_dir();
-            let directory = local.path().join("maintenance");
-            let path = directory.join(format!("{}-{base}.json", admin.cluster()));
             let mut existing = Intent::read(&path)?;
+            if let Some(intent) = &existing {
+                if intent.window.automated() != owner_code.is_some()
+                    || owner_code.as_deref().is_some_and(|code| {
+                        field_hash(intent.window.token(), code) != intent.code_hash
+                    })
+                {
+                    return Err(foreign_lock());
+                }
+            }
             let owned = existing.as_ref().filter(|intent| intent.owns(&before));
             if before.sessions_denied && owned.is_none() {
                 return Err(foreign_lock());
             }
             Ok(match operation {
-                Request::Deny { .. } if before.sessions_denied => (before, false),
+                Request::Deny { code, .. } if before.sessions_denied => {
+                    if code.is_some_and(|supplied| supplied != before.code) {
+                        return Err(foreign_lock());
+                    }
+                    (before, false)
+                }
                 Request::Allow if !before.sessions_denied && before.marker.is_empty() => {
                     if existing.as_ref().is_some_and(|intent| {
                         intent.allowing && intent.previous_jobs == before.jobs_denied
@@ -229,11 +501,12 @@ impl Backend<'_> {
                         remove_intent(&path)?;
                         existing = None;
                     }
-                    let token = existing
-                        .as_ref()
-                        .map_or_else(|| Uuid::new_v4().to_string(), |intent| intent.token.clone());
+                    let token = existing.as_ref().map_or_else(
+                        || Uuid::new_v4().to_string(),
+                        |intent| intent.window.token().to_owned(),
+                    );
                     let message = message.unwrap_or_default();
-                    let code = code.unwrap_or_default();
+                    let code = code.or(owner_code.as_deref()).unwrap_or_default();
                     for (option, value) in [("--message", message), ("--code", code)] {
                         if value.chars().any(char::is_control)
                             || value.contains('"')
@@ -247,13 +520,18 @@ impl Backend<'_> {
                     let intent = Intent {
                         message_hash: field_hash(&token, message),
                         code_hash: field_hash(&token, code),
-                        token,
+                        window: if owner_code.is_some() {
+                            Window::Automated { owner_token: token }
+                        } else {
+                            Window::Local { local_token: token }
+                        },
                         changed_jobs: jobs && !before.jobs_denied,
                         previous_jobs: before.jobs_denied,
                         allowing: false,
                     };
                     if let Some(previous) = existing {
                         if previous.allowing
+                            || previous.window != intent.window
                             || previous.previous_jobs != intent.previous_jobs
                             || previous.changed_jobs != intent.changed_jobs
                             || previous.message_hash != intent.message_hash
@@ -262,8 +540,6 @@ impl Backend<'_> {
                             return Err(AppError::environment("a prior maintenance update has an unconfirmed outcome; retry with its original settings or inspect the cluster state"));
                         }
                     } else {
-                        local.prepare().map_err(state_error)?;
-                        std::fs::create_dir_all(&directory).map_err(state_error)?;
                         intent.stage(&path)?;
                     }
                     let current = read(false)?;
@@ -273,15 +549,12 @@ impl Backend<'_> {
                     update(LockUpdate {
                         sessions_denied: true,
                         jobs_denied: intent.changed_jobs.then_some(true),
-                        marker: &intent.token,
+                        marker: intent.window.token(),
                         message,
                         permission_code: code,
                     })?;
                     let after = read(true)?;
-                    if !after.sessions_denied
-                        || !intent.owns(&after)
-                        || after.jobs_denied != (jobs || before.jobs_denied)
-                    {
+                    if !intent.owns(&after) {
                         return Err(AppError::Platform(
                             "the cluster did not confirm the intended maintenance lock".to_owned(),
                         ));

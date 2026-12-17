@@ -522,6 +522,7 @@ impl Copy<'_> {
             Some(&restorer.binary),
             self.snapshot,
             mode,
+            &mut Vec::new(),
         )
         .map_err(|failure| failure.into_error(INFOBASE_CREATE))
     }
