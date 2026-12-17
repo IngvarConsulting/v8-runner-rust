@@ -2,7 +2,6 @@
 id: INV.WIRE.A-RESPONSE-NAMES-A-PATH-WITHOUT-THE-VERBATIM-PREFIX
 check:
   - tests/cli_infobase_cross_platform.rs::a_download_answers_with_an_ordinary_path
-  - tests/cli_infobase_cross_platform.rs::an_owner_warning_names_the_copies_with_ordinary_paths
   - tests/cli_external_full_pull.rs::accepted_external_full_pull_remembers_the_original_source_for_the_next_push
   - src/mcp/server.rs::an_mcp_answer_names_paths_without_the_verbatim_prefix
   - src/support/path.rs::a_response_on_windows_names_paths_without_the_verbatim_prefix
@@ -20,8 +19,7 @@ check:
 написания у него нет. Вне Windows ответ не меняется: там такая запись — допустимое имя файла.
 
 Канонический путь внутри раннера сохраняет приставку, потому что на его тексте стоят
-идентичность цели, имена замков и привязка хеш-памяти. По той же причине её сохраняют метка
-владельца базы и файлы замков: это не ответ.
+идентичность цели, имена замков и привязка хеш-памяти. По той же причине её сохраняют и файлы замков.
 
 Операнды публикации остаются как есть: `target_path` и `stage_path` кадра `ready`
 ([форма](full-pull-publication.md)). Вызывающий публикует по этим путям, а без приставки путь

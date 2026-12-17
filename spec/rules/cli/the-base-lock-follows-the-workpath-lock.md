@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.THE-BASE-LOCK-FOLLOWS-THE-WORKPATH-LOCK
 check:
+  - tests/architecture_guardrails.rs::the_file_base_lock_is_taken_at_the_command_boundary
   - tests/cli_infobase_lock.rs::a_busy_work_path_is_refused_before_the_base_lock
   - src/use_cases/transport.rs::dispatch_with_workspace_lock_stops_before_run_when_workspace_is_busy
   - src/use_cases/transport.rs::a_held_base_stops_the_dispatch_after_the_workspace_lock

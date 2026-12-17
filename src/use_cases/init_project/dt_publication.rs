@@ -524,7 +524,7 @@ fn publication_error(path: &Path, error: io::Error) -> AppError {
 
 fn installed_permissions_error(target: &Path, error: io::Error) -> AppError {
     AppError::Runtime(format!(
-        "DT was installed at '{}' but its destination permissions could not be applied: {error}; ownership and exchange memory were left unchanged",
+        "DT was installed at '{}' but its destination permissions could not be applied: {error}; exchange memory was left unchanged",
         target.display()
     ))
 }

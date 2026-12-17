@@ -454,7 +454,6 @@ mod schema_tests {
     /// Объект каждого кода закрыт: новое поле — новая версия конверта.
     #[test]
     fn every_warning_code_is_named_by_the_schema_and_by_a_producer() {
-        use crate::domain::status::HolderStatus;
         let schema = generated_envelope_schema();
         let variants = schema
             .pointer("/$defs/CodedWarning/oneOf")
@@ -478,23 +477,7 @@ mod schema_tests {
 
         // Каждый производитель — по примеру: код на проводе берётся из сериализации, а не из
         // таблицы, которую можно забыть поправить.
-        let produced = [
-            CodedWarning::InfobaseOfAnotherCopy {
-                message: "push writes the infobase '/srv/ib' of another working copy".to_owned(),
-                name: Some("origin".to_owned()),
-                address: "file:/srv/ib".to_owned(),
-                owners: vec![HolderStatus {
-                    project: "/home/dev/other".into(),
-                    host: Some("dev-box".to_owned()),
-                    since: chrono::DateTime::parse_from_rfc3339("2026-10-01T09:00:00Z")
-                        .expect("since")
-                        .to_utc(),
-                    this_copy: false,
-                    this_machine: true,
-                }],
-            },
-            CodedWarning::external_reference_types_may_change(),
-        ];
+        let produced = [CodedWarning::external_reference_types_may_change()];
         let produced_codes: Vec<String> = produced
             .iter()
             .map(|warning| {
@@ -516,16 +499,6 @@ mod schema_tests {
         );
         let validator = jsonschema::validator_for(&schema).expect("schema");
         assert!(validator.is_valid(&value), "{value}");
-        // Строка соединения базу не называет: `name: null`, и поле при этом есть.
-        let mut ad_hoc = value.clone();
-        ad_hoc["warning_details"][0]["name"] = serde_json::Value::Null;
-        assert!(validator.is_valid(&ad_hoc), "{ad_hoc}");
-        let mut unnamed = value.clone();
-        unnamed["warning_details"][0]
-            .as_object_mut()
-            .expect("detail")
-            .remove("name");
-        assert!(!validator.is_valid(&unnamed), "{unnamed}");
         // Без предупреждения с кодом поля нет — прежний конверт не меняется.
         let plain =
             serde_json::to_value(Envelope::ok("push", 1, serde_json::json!({}))).expect("envelope");

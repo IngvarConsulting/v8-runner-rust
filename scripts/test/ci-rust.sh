@@ -23,7 +23,6 @@ case "$CI_SCOPE" in
         cargo test --locked --test cli_tools_download tools_download_cache_only_
         cargo test --locked --bin v8-runner 'support::fs::tests::'
         cargo test --locked --bin v8-runner 'config::loader::tests::declared_infobases_'
-        cargo test --locked --bin v8-runner 'use_cases::infobase_owner::tests::'
         windows_contract_tests=(
           "a_closed_job_keeps_the_agent_one_shot"
           "a_ctrl_break_from_another_process_group_cancels_like_ctrl_c"

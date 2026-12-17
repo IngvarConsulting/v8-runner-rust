@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.INFOBASE-CREATE-FOLLOWS-THE-TARGET-KIND
 check:
+  - tests/cli_infobase_recreate.rs::recreate_ignores_obsolete_markers
   - tests/cli_init.rs::a_file_base_is_created_by_ibcmd_with_the_main_configuration_and_remembers_it
   - tests/cli_init.rs::init_designer_creates_infobase_and_skips_edt_workspace
   - tests/cli_init.rs::a_cluster_base_is_created_by_the_designer_with_the_client_server_string
@@ -13,7 +14,6 @@ check:
   - tests/cli_init.rs::init_edt_imports_projects_in_configuration_then_extension_order
   - tests/cli_init.rs::a_file_base_of_an_edt_project_is_assembled_by_ibcmd_from_its_sources
   - tests/cli_push_generation.rs::a_base_created_by_the_runner_takes_the_first_push
-  - tests/cli_infobase_owner.rs::infobase_create_records_the_created_base_for_this_copy
   - src/use_cases/init_project.rs::a_cancellation_deferred_by_the_creation_leaves_an_empty_remembered_base
   - tests/cli_infobase_recreate.rs::create_refuses_an_existing_base_with_the_recreate_advice_and_recreate_creates_a_missing_one
   - tests/cli_infobase_recreate.rs::a_recreate_preview_names_what_it_would_remove_and_touches_nothing
@@ -32,7 +32,7 @@ check:
   - src/use_cases/init_project/dt_publication.rs::published_guard_pins_both_new_and_existing_target_markers_until_drop
   - src/use_cases/init_project/dt_publication.rs::staged_dt_inherits_the_same_dacl_as_fresh_creation_in_both_targets
   - src/use_cases/init_project/dt_publication.rs::mismatched_integrity_policy_refuses_before_moving_the_staged_tree
-  - tests/cli_infobase_recreate.rs::new_file_base_modes_refuse_an_existing_base_and_keep_its_owner
+  - tests/cli_infobase_recreate.rs::new_file_base_modes_refuse_an_existing_base_and_leave_old_files_alone
   - tests/cli_infobase_recreate.rs::invalid_new_file_base_arguments_are_refused_before_platform
   - tests/cli_infobase_recreate.rs::file_creation_refuses_a_target_in_its_own_memory_before_platform
   - tests/cli_infobase_recreate.rs::partial_file_creation_clears_old_memory_without_claiming_ownership
@@ -67,13 +67,11 @@ check:
 Для формата EDT команда создаёт ещё и рабочую область. Созданная база сразу записывается в
 память: у файловой — набор, из которого она собрана, и первая отправка досылает остальное;
 у базы в кластере, которую Конфигуратор создаёт пустой, и у файловой, чью сборку остановили
-после создания, — только то, что база есть, и первая отправка полная. Созданную файловую
-базу команда записывает в метку за своей копией. Существующая файловая база — отказ на тех
-же правах, что у подъёма из снимка с созданием, и отказ советует `--recreate`.
+после создания, — только то, что база есть, и первая отправка полная. Если файловая база уже существует, команда отказывает и советует --recreate.
 
 `infobase create --recreate [--from X]` заменяет существующую базу этой копии: откладывает
 прежнюю, создаёт новую обычным порядком и удаляет отложенное, а при неудаче возвращает его.
-Ответ начинается шагом `infobase recreate` и несёт поле `removed`. Превью называет, чья база,
+Ответ начинается шагом «infobase recreate» и несёт поле removed. Превью называет,
 что было бы удалено и каких живых агентов раннер снял бы, и ничего не пишет. Что убирается и
 когда команда отказывает, говорят `INV.USE-CASES.RECREATE-REMOVES-ONLY-THE-PLATFORM-FILES-OF-THE-BASE`,
 `INV.USE-CASES.RECREATE-REFUSES-A-BUSY-BASE-BEFORE-REMOVING`,
@@ -112,13 +110,12 @@ check:
 папке. Раннер не меняет права существующей папки и её соседних файлов. Если не удаётся
 сопоставить владельца, группу или обязательную метку целостности, перенос не начинается.
 При сбое применения прав после переноса раннер сообщает, что ИБ установлена, и
-сохраняет прежнюю метку владельца и память.
+сохраняет прежнюю память.
 
-До публикации отказ или подтверждённая отмена оставляет итоговую цель, её владельца
-и память в прежнем состоянии. После подтверждённого совпадения опубликованной ИБ с выбранной целью раннер учитывает
-владение и очищает прежнюю память под удерживаемыми дескрипторами каталога и `1Cv8.1CD`.
+До публикации отказ или подтверждённая отмена оставляет итоговую цель и память в прежнем состоянии.
+После подтверждения цели раннер очищает прежнюю память под удерживаемыми дескрипторами каталога и 1Cv8.1CD.
 Если публикация состоялась, а привязка не подтверждена, ответ предупреждает об этом и
-оставляет метку и память прежними. При неподтверждённом исходе переноса ответ называет
+оставляет память прежней. При неподтверждённом исходе переноса ответ называет
 цель и сохранённую стадию. Если отмена приходит во время публикации, она откладывается
 до её завершения или отката. При невозможности полной уборки или подтверждения состояния
 цели ответ называет известные остатки и сообщает, требуется ли проверка перед повтором.

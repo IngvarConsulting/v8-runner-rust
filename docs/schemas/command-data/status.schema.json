@@ -183,72 +183,6 @@
         }
       ]
     },
-    "HolderStatus": {
-      "additionalProperties": false,
-      "description": "Копия из метки владельца.",
-      "properties": {
-        "host": {
-          "description": "Имя хоста на момент записи.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "project": {
-          "description": "Каталог проекта копии.",
-          "type": "string"
-        },
-        "since": {
-          "format": "date-time",
-          "type": "string"
-        },
-        "this_copy": {
-          "description": "Это та копия, из которой спрашивают.",
-          "type": "boolean"
-        },
-        "this_machine": {
-          "description": "Копия записана с этой машины: хеш идентификатора машины в метке — хеш этой.\n`false` — другая машина или машина, которая не называет ни идентификатора, ни имени\nхоста. У `this_copy: true` всегда `true`.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "project",
-        "since",
-        "this_copy",
-        "this_machine"
-      ],
-      "type": "object"
-    },
-    "HoldersStatus": {
-      "additionalProperties": false,
-      "description": "Копии, которые держат файловую базу.",
-      "properties": {
-        "marker": {
-          "description": "Файл метки рядом с каталогом базы.",
-          "type": "string"
-        },
-        "owners": {
-          "description": "Живые копии из метки — эта и другие, которых команда записи не сменила бы как\nушедших; `null` — метку не прочитать или `working-copy` местного слоя не проходит\nпроверку, причина в `reason`. Пустой список — базу никто не держит.",
-          "items": {
-            "$ref": "#/$defs/HolderStatus"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "reason": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "marker"
-      ],
-      "type": "object"
-    },
     "InfobaseStatus": {
       "additionalProperties": false,
       "description": "Состояние одной базы.",
@@ -271,29 +205,11 @@
           ],
           "description": "Состав расширений базы рядом с наборами проекта; только у `--deep`."
         },
-        "holders": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HoldersStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Живые копии, которые держат файловую базу, по её метке; только у файловой базы.\nЧитается без платформы, с `--deep` и без него."
-        },
         "kind": {
           "$ref": "#/$defs/TargetKind"
         },
         "name": {
           "description": "Имя базы в местном слое; `null` — база пришла строкой соединения в `--infobase`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "new_owner_since": {
-          "description": "Копия взяла базу без метки или сменила ушедшего владельца и с тех пор не отправляла\nв неё: когда. `null` — признака нет.",
           "type": [
             "string",
             "null"

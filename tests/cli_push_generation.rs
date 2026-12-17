@@ -336,10 +336,6 @@ fn a_push_into_a_base_that_moved_ahead_is_refused_before_the_load() {
     let message = payload["error"]["message"].as_str().expect("message");
     assert!(message.contains("push main --force`"), "{message}");
     assert!(
-        !message.contains("another working copy"),
-        "a file base is protected by its marker: {message}"
-    );
-    assert!(
         !project.calls().contains("/LoadConfigFromFiles"),
         "nothing is loaded: {}",
         project.calls()
@@ -363,43 +359,6 @@ fn a_server_base_that_moved_ahead_may_have_been_changed_by_another_copy() {
     assert_eq!(payload["error"]["code"], "non_fast_forward", "{payload}");
     let message = payload["error"]["message"].as_str().expect("message");
     assert!(message.contains("another working copy"), "{message}");
-}
-
-/// Взявшая базу без метки копия до первой удачной отправки выгрузку не предлагает: выход —
-/// `push --force`. После него отказ снова предлагает `pull`.
-#[test]
-fn a_new_owner_is_offered_no_pull_until_its_first_push() {
-    let project = Project::new("File=ib");
-    let base = project.root().join("ib");
-    fs::create_dir_all(&base).expect("base");
-    fs::write(base.join("1Cv8.1CD"), "database").expect("base file");
-    support::memory::remember_base(
-        project.root(),
-        "origin",
-        support::memory::Base::File(&base),
-        &[support::memory::Set::configuration(
-            "main",
-            &project.sources,
-        )],
-    );
-    // Память записана Конфигуратором с нулевым токеном, а база ответит другим.
-    recorded_by_designer(&project);
-    project.base_generation(FIRST);
-
-    let payload = envelope(&project.run(&["push"]));
-
-    assert_eq!(payload["error"]["code"], "non_fast_forward", "{payload}");
-    assert_eq!(payload["error"]["next"]["command"], "push", "{payload}");
-    assert_eq!(payload["error"]["next"]["keys"]["--force"], "", "{payload}");
-    let message = payload["error"]["message"].as_str().expect("message");
-    assert!(!message.contains("pull"), "{message}");
-    assert!(message.contains("took the infobase over"), "{message}");
-
-    succeeded(&project.run(&["push", "--force"]));
-    project.base_generation(SECOND);
-    project.edit();
-    let payload = envelope(&project.run(&["push"]));
-    assert_eq!(payload["error"]["next"]["command"], "pull", "{payload}");
 }
 
 /// Копии базы (`infobase create --from`) до первой отправки ни один ответ не предлагает

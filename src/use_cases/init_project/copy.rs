@@ -3,8 +3,7 @@
 //!
 //! С источника снимается образ DT Конфигуратором `/DumpIB` — исполнителем `infobase dump`
 //! ([`run_snapshot_provider`]). Замок источника берёт граница команды
-//! ([`crate::use_cases::transport::hold_source_base`]) и держит до её конца; в метку источника
-//! ничего не пишется (`INV.USE-CASES.READING-A-BASE-MAKES-NO-OWNER`). Новую базу из образа
+//! ([crate::use_cases::transport::hold_source_base]) и держит до её конца. Новую базу из образа
 //! поднимает исполнитель `infobase restore` ([`run_restore_provider`]), выбранный по
 //! готовности из строки `infobase create`: файловую базу на POSIX создаёт `ibcmd`, без него,
 //! по явному ключу и на Windows — Конфигуратор (замер «Загрузка
@@ -166,19 +165,8 @@ fn missing_file_source(from: &str, dir: &Path) -> AppError {
 fn free_the_source(source: &AppConfig, from: &str) -> String {
     match source.target_kind() {
         TargetKind::File => {
-            let holders = crate::use_cases::infobase_owner::holders(source)
-                .and_then(|holders| holders.owners)
-                .map(|owners| {
-                    owners
-                        .iter()
-                        .map(|owner| format!("'{}'", owner.project.display()))
-                        .collect::<Vec<_>>()
-                })
-                .filter(|projects| !projects.is_empty())
-                .map(|projects| format!(" ({})", projects.join(", ")))
-                .unwrap_or_default();
             format!(
-                "the snapshot needs the infobase '{from}' free: close the Designer and the clients of the working copy that holds it{holders} and run the command again; the runner ends no sessions itself"
+                "the snapshot needs the infobase '{from}' free: close the Designer and the clients of this infobase and run the command again; the runner ends no sessions itself"
             )
         }
         TargetKind::Cluster | TargetKind::Standalone => format!(

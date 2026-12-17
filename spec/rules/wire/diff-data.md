@@ -12,7 +12,7 @@ check:
   - tests/cli_diff.rs::designer_output_must_exist_and_partial_reports_are_discarded
   - tests/cli_diff.rs::platform_failure_includes_stdout_without_the_infobase_password
   - tests/cli_diff.rs::against_rejects_an_explicit_ibcmd_override_without_dispatch
-  - tests/cli_diff.rs::owner_boundary_warns_for_status_and_preserves_marker_for_both_forms
+  - tests/cli_diff.rs::both_forms_ignore_a_marker_left_by_a_previous_version
   - tests/cli_diff.rs::version_file_is_resolved_without_rewriting_the_sources
   - src/platform/designer.rs::full_comparison_passes_windows_paths_without_verbatim_prefix
 ---
@@ -40,8 +40,6 @@ Designer обозначает пустой список одной сигнат�
 пуст и `full_dump` равен `false`. Путь появляется только у успешного непустого файла.
 
 `provider` объясняет выбор. `provider_dispatched` берётся из отметки работы исполнителя.
-Обычный `diff` проходит границу владельца как команда записи, `diff --against` — как
-команда чтения, по `INV.USE-CASES.A-DEVELOPMENT-BASE-IS-HELD-BY-ONE-WORKING-COPY`.
 
 **Что изменила версия 3.** У квитанции исполнителя в `endpoint` управляемого агента новое поле `live`: взяла ли команда уже живого агента (`reused`), его держатели (`holders`), остался ли он жить (`kept`) и почему нет (`reason`) ([правило](a-receipt-says-whether-the-agent-was-live.md)).
 

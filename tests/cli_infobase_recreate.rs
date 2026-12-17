@@ -235,7 +235,7 @@ fn a_file_base_can_be_created_empty_without_source_sets() {
     assert_eq!(result["command"], "infobase create");
     assert_eq!(result["data"]["provider_dispatched"], true);
     assert_eq!(stand.read("1Cv8.1CD"), "new");
-    assert!(stand.owner_marker().is_file());
+    assert!(!stand.owner_marker().exists());
     let calls = fs::read_to_string(stand.calls()).expect("platform calls");
     assert!(calls.contains("\"CREATEINFOBASE\""), "{calls}");
     assert!(
@@ -476,14 +476,13 @@ fn creating_from_dt_passes_a_spaced_file_target_as_one_platform_path() {
         assert_eq!(stand.read("1Cv8.1CD"), "database image");
 
         // A distinct image would overwrite the created file if the second call reopened it.
-        let owner = fs::read(stand.owner_marker()).unwrap();
         let other_input = stand.root.path().join("other.dt");
         fs::write(&other_input, b"another image").unwrap();
         let refused = stand.run(&["--input", other_input.to_str().unwrap()], false);
         assert_eq!(refused.status.code(), Some(2), "{}", envelope(&refused));
         assert_eq!(envelope(&refused)["error"]["code"], "invalid_argument");
         assert_eq!(fs::read_to_string(stand.calls()).unwrap(), calls);
-        assert_eq!(fs::read(stand.owner_marker()).unwrap(), owner);
+        assert!(!stand.owner_marker().exists());
         assert_eq!(stand.read("1Cv8.1CD"), "database image");
     }
 }
@@ -556,7 +555,7 @@ fn a_dt_restore_replaces_only_the_file_address_and_preserves_platform_options() 
         assert_eq!(argv.iter().filter(|arg| arg.as_str() == "/Out").count(), 1);
         assert_eq!(fs::read(&input).unwrap(), b"database image");
         assert_eq!(stand.read("1Cv8.1CD"), "database image");
-        assert!(stand.owner_marker().is_file());
+        assert!(!stand.owner_marker().exists());
     }
 }
 
@@ -778,7 +777,7 @@ fn a_failed_dt_restore_can_be_retried_at_the_same_target_without_publishing_part
     ] {
         assert_eq!(stand.read(path), bytes, "{path}");
     }
-    assert!(stand.owner_marker().is_file());
+    assert!(!stand.owner_marker().exists());
     unchanged_outside();
     let targets = restore_targets(&stand);
     assert_eq!(targets.len(), 4);
@@ -965,7 +964,7 @@ fn a_dt_restore_refuses_publication_if_the_selected_path_junction_changes() {
 }
 
 #[test]
-fn new_file_base_modes_refuse_an_existing_base_and_keep_its_owner() {
+fn new_file_base_modes_refuse_an_existing_base_and_leave_old_files_alone() {
     let stand = Stand::without_source_sets();
     fs::create_dir(&stand.base).unwrap();
     fs::write(stand.base.join("1Cv8.1CD"), b"existing base").unwrap();
@@ -1180,7 +1179,7 @@ fn a_recreated_file_base_is_new_and_keeps_a_foreign_file() {
     );
 }
 
-/// Превью ничего не пишет и называет, чья база и что было бы удалено.
+/// Превью ничего не пишет и перечисляет, что было бы удалено.
 #[test]
 fn a_recreate_preview_names_what_it_would_remove_and_touches_nothing() {
     let stand = Stand::new();
@@ -1195,7 +1194,7 @@ fn a_recreate_preview_names_what_it_would_remove_and_touches_nothing() {
         step["message"]
             .as_str()
             .expect("message")
-            .contains("this working copy's own"),
+            .contains("would set aside and, once the new infobase is created, remove:"),
         "{step}"
     );
     assert!(removed(&envelope)
@@ -1324,9 +1323,9 @@ fn create_refuses_an_existing_base_with_the_recreate_advice_and_recreate_creates
     assert_eq!(stand.read("1Cv8.1CD"), "new");
 }
 
-/// База другой рабочей копии пересоздаётся с предупреждением, которое называет владельца.
+/// Старая метка не участвует в пересоздании.
 #[test]
-fn a_base_of_another_copy_is_recreated_with_a_warning() {
+fn recreate_ignores_obsolete_markers() {
     let stand = Stand::new();
     let other = stand.root.path().join("other");
     fs::create_dir_all(&other).expect("other copy");
@@ -1355,7 +1354,7 @@ fn a_base_of_another_copy_is_recreated_with_a_warning() {
             .iter()
             .filter_map(Value::as_str)
             .any(|warning| warning.contains("elsewhere"));
-        assert!(warned, "{extra:?}: {envelope}");
+        assert!(!warned, "{extra:?}: {envelope}");
     }
     assert_eq!(stand.read("1Cv8.1CD"), "new");
 }

@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.FULL-PULL-PUBLICATION
-version: 7
+version: 8
 artifact: docs/schemas/full-pull-publication.schema.json
 check:
   - src/cli/external_pull.rs::generated_publication_schema_is_current
@@ -12,7 +12,7 @@ check:
   - tests/cli_external_full_pull.rs::a_project_root_snapshot_uses_a_sibling_stage_without_replacing_the_project
   - tests/cli_external_full_pull.rs::snapshots_refuse_ambiguous_targets_before_selecting_an_executor
   - tests/cli_external_full_pull.rs::ordinary_external_publication_records_the_generation_before_a_concurrent_change
-  - tests/cli_external_full_pull.rs::the_terminal_frame_carries_the_code_of_a_base_of_another_copy
+  - tests/cli_external_full_pull.rs::the_terminal_frame_ignores_an_obsolete_marker
 ---
 
 # Полная выгрузка согласует внешнюю публикацию по JSONL
@@ -71,10 +71,7 @@ check:
 
 **Что изменила версия 5.** Терминальный кадр использует общий конверт версии 7, включая запись сеанса из `error.sessions.list`. Кадры протокола сохранили формат.
 
-**Что изменила версия 4.** Конверт в `result` — `CTR.WIRE.COMMAND-ENVELOPE` версии 6: у него
-необязательное поле `warning_details` с предупреждениями, у которых есть машинный код. На базе
-другой живой рабочей копии итоговый кадр несёт там `infobase_of_another_copy`. Кадры протокола
-не изменились. Отказ конверта знает необязательное поле `layer` у кода `environment_unavailable`.
+**Что изменила версия 8.** Терминальный кадр использует общий конверт версии 13. Порядок кадров сохранился.
 
 **Что изменила версия 3.** Перечень значений `mode_reason` тот же, что у
 `CTR.WIRE.PULL-DATA` версии 9: добавилось `platform_rewrote_all`. Внешний полный pull —

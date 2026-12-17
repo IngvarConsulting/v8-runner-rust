@@ -1,16 +1,13 @@
 ---
 id: CTR.WIRE.COMMAND-ENVELOPE
-version: 12
+version: 13
 artifact: docs/schemas/command-envelope.schema.json
 check:
   - tests/contract_envelope.rs::a_successful_command_answers_in_the_pinned_envelope_form
   - src/cli/external_pull.rs::generated_publication_schema_is_current
   - src/command_envelope.rs::every_error_kind_and_code_is_named_by_the_schema_and_by_a_table
   - src/command_envelope.rs::every_warning_code_is_named_by_the_schema_and_by_a_producer
-  - tests/cli_infobase_owner.rs::a_preview_on_a_base_of_another_copy_gives_the_warning_code_and_writes_nothing
-  - tests/cli_infobase_owner.rs::an_own_base_and_a_base_without_a_marker_give_no_warning_code
   - tests/cli_infobase_lock.rs::an_mcp_tool_on_a_held_base_is_refused_at_once
-  - tests/cli_infobase_owner.rs::a_write_on_a_base_of_another_copy_runs_with_a_warning_and_names_the_owner
   - tests/cli_platform_release.rs::every_platform_command_refuses_without_the_release_of_the_sources_format
   - tests/cli_apply_sessions.rs::a_file_base_held_by_a_session_is_refused_with_the_session_list
   - src/command_envelope.rs::the_environment_layer_set_is_closed_and_named_by_the_schema
@@ -55,9 +52,7 @@ check:
 держит чужой Конфигуратор). Для `infobase check` подробности сеанса не выдаются. Поле `sessions` у отказов «базу держат» называет базу, сеансы, можно ли их
 завершить, блокировку начала сеансов, источник признака (`evidence`) и, если признак — список
 сервера, отказ исполнителя (`executor_error`)
-(`INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS`). База другой рабочей копии отказом не служит: команда идёт, а
-`warnings` несёт предупреждение
-(`INV.USE-CASES.A-WRITE-ON-A-BASE-OF-ANOTHER-COPY-RUNS-WITH-A-WARNING`), и у него есть код. У рода `platform`, код
+(`INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS`). У рода `platform`, код
 выхода 4, — `platform_failure` и `agent_command_abandoned`: второй сигнал бросил ожидание
 команды чужого агента, и она, возможно, ещё идёт
 (`INV.USE-CASES.AN-ATTACHED-AGENT-ANSWERS-CANCELLED-AFTER-ITS-COMMAND-ENDS`).
@@ -94,10 +89,7 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 данных команд; ни одно из них раннер `null`-ом не печатает. Состав шага описан целиком:
 статусы, рода шага и артефакты стали закрытыми перечислениями вместо свободных строк.
 
-**Что изменила версия 3.** Набор кодов вырос: `infobase_busy` — отказ на шаге
-`infobase lock`, когда файловую базу держит другая команда, и `infobase_held` — отказ на шаге
-`infobase owner`, когда её держит другая рабочая копия (убран в версии 4); его `next` — своя чистая база,
-`infobase create`. Рода не изменились. В эту же версию вошли производители кодов
+**Что изменила версия 3.** Код `infobase_busy` означает, что базу держит другая команда. В эту же версию вошли производители кодов
 `non_fast_forward` и `untracked_base` и шаг `next` с `source_set` и `keys`; код чужих изменений
 войдёт в неё же, когда появится его производитель.
 
@@ -112,16 +104,14 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 
 **Что изменила версия 6.** У конверта новое необязательное поле `warning_details` —
 предупреждения с машинным кодом рядом с прежними строками `warnings`, которые не изменились.
-Первый код — `infobase_of_another_copy`. Поле появляется, только когда такое предупреждение
-есть, поэтому прежние ответы не изменились. Здесь же у отказа появилось необязательное поле
+У отказа появилось необязательное поле
 `layer`: его заполняет только `environment_unavailable`, когда слой, который отказал, определён, — `infobase_user`,
 `agent_endpoint`, `agent_start` или `platform`
 (`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`). Рода, коды и тексты отказов прежние:
 поле только добавлено, и потребитель, который его не знает, читает конверт как раньше. Тем же
 полем слой едет у MCP — в отказе и в конверте ответа.
 
-**Что изменила версия 4.** Коды рода `workspace` — `workspace_busy` и `infobase_busy`: запись в
-базу другой рабочей копии не отказывает, а предупреждает в `warnings`.
+**Что изменила версия 13.** Убрано предупреждение о принадлежности файловой ИБ другой копии.
 
 **Предупреждения с кодом.** `warnings` — строки для людей, и форма их не меняется.
 Предупреждение, которое вызывающий узнаёт без разбора текста, едет ещё и в `warning_details`:
@@ -129,12 +119,6 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 Порядок `warning_details` — порядок их строк в `warnings`; поля нет, когда таких
 предупреждений нет. Набор кодов и поля каждого кода закрыты.
 
-- `infobase_of_another_copy`: команда записи идёт на файловой базе другой живой рабочей копии.
-  Его поля: `name` — имя базы в местном слое (`null` у строки соединения), `address` — адрес без
-  учётных данных, тот же, что `address` у `status`, и `owners` — живые копии-владельцы, кроме
-  этой, той же записью, что `holders.owners` у `status` (`project`, `host`, `since`, `this_copy`,
-  `this_machine`). Код приходит у прогона и у превью (`--dry-run`) командной строки и у
-  инструмента MCP; превью у MCP нет, поэтому там — у прогона.
 - `external_reference_types_may_change` — `convert` выгружает EPF или ERF в пустой временной
   ИБ. Платформа может заменить ссылочные типы конфигурации строками. Запись содержит только
   `code` и `message`. Она приходит в превью, результате и отказе после определения

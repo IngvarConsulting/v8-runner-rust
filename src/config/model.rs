@@ -62,16 +62,13 @@ pub struct AppConfig {
     #[serde(default)]
     pub infobase_name: Option<String>,
 
-    /// Рабочая копия, которой этот каталог выступает для метки владельца файловой базы
-    /// (`working-copy` местного слоя): проекция, собранная из копии, называет её. `None` —
-    /// копия этого каталога.
+    /// Исходный проект, указанный через working-copy в местном слое проекции.
     #[serde(rename = "working-copy", default)]
     pub working_copy: Option<PathBuf>,
 
     /// Имя проектного файла, из которого загружен конфиг: файл `--config` / `V8TR_CONFIG`,
     /// по умолчанию `v8project.yaml`. Ставит загрузчик, из YAML не читается. Под этим именем
-    /// проверка владельца файловой базы читает объявления копий
-    /// (`INV.USE-CASES.A-GONE-OWNER-IS-REPLACED-AND-NAMED`).
+    /// проверка working-copy читает объявления ИБ исходного проекта.
     #[serde(skip, default = "default_project_file")]
     pub project_file: std::ffi::OsString,
 

@@ -422,7 +422,6 @@
       "enum": [
         "config_changed",
         "target_changed",
-        "owner",
         "provider",
         "mode",
         "generation",

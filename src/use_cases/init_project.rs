@@ -178,7 +178,7 @@ fn recreate_infobase(
         result.removed = Some(removed);
         Err(InitExecutionFailure::with_payload(error, result))
     };
-    let recreation = match recreate::prepare(context, config, args.dry_run) {
+    let recreation = match recreate::prepare(context, config) {
         Ok(recreation) => recreation,
         Err(error) => return refuse(error, Vec::new()),
     };

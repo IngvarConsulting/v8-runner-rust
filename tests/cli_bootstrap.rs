@@ -314,11 +314,8 @@ fn bootstrap_json_success_keeps_credentials_in_local_overlay_only() {
     assert!(log.contains("opening agent session"), "{log}");
 }
 
-/// `INV.CLI.CLONE-FROM-WARNS-ON-A-BASE-OF-ANOTHER-COPY`: `clone --from` на файловой базе
-/// другой рабочей копии не отказывает — проект заводится и выгружается, ответ предупреждает,
-/// чья это база, а метка остаётся за прежней копией.
 #[test]
-fn clone_from_a_base_of_another_copy_runs_with_a_warning() {
+fn clone_ignores_an_obsolete_marker() {
     let bases = support::temp_workspace();
     let base = bases.path().join("source-ib");
     fs::create_dir_all(&base).expect("base");
@@ -374,7 +371,7 @@ fn clone_from_a_base_of_another_copy_runs_with_a_warning() {
         .any(|warning| {
             warning.contains("of another working copy") && warning.contains("/srv/elsewhere")
         });
-    assert!(warned, "{payload}");
+    assert!(!warned, "{payload}");
     assert_eq!(fs::read_to_string(&marker).expect("marker"), foreign);
 }
 

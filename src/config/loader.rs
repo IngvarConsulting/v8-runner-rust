@@ -902,7 +902,7 @@ fn select_no_infobase(root: &mut serde_yaml::Value) -> Result<(), ConfigValidati
 /// файл называет `project_file` — имя файла, которым загружен конфиг команды (`--config` /
 /// `V8TR_CONFIG`, по умолчанию `v8project.yaml`); имя с каталогом — ошибка.
 ///
-/// Так владельца базы спрашивают, держит ли он её ещё. Местный слой проходит ту же границу,
+/// Проверяем объявление ИБ в исходном проекте проекции. Местный слой проходит ту же границу,
 /// что у загрузки проекта, а от проектного файла берётся только прежний ключ: остальное
 /// проекта к объявлению баз не относится. Нет ни одного из файлов — пустая карта; файл,
 /// который не прочитать или не разобрать, — ошибка. Подтвердить отсутствие объявления
@@ -915,7 +915,7 @@ pub fn load_declared_infobases(
     if project_file == std::ffi::OsStr::new(LOCAL_CONFIG_FILE_NAME) {
         return Err(ConfigLoadError::ReadError(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "the project file of the ownership check names the local layer",
+            "the project file of the working-copy check names the local layer",
         )));
     }
     let project_dir = std::path::absolute(project_dir)?;
@@ -929,8 +929,7 @@ pub fn load_declared_infobases(
     #[cfg(test)]
     run_declared_read_hook(DeclaredReadPoint::LocalCaptured);
     if let Some(mut project) = project_file.parse()? {
-        // Карта `infobases:` в проектном файле владельца даёт ошибку: такой проект не
-        // загрузился бы и сам, и проверка владельца считает его живым.
+        // Карта infobases в проектном файле недопустима и при проверке исходной копии.
         reject_local_keys_in_project_file(&project)?;
         fold_infobase_synonym(&mut project, ConfigFile::Project(&project_path))?;
         if let Some(infobases) = root_mapping_mut(&mut project)?.remove(yaml_key("infobases")) {
@@ -1120,7 +1119,7 @@ impl CapturedConfigRoute {
         if Path::new(name).file_name() != Some(name) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "the project file of the ownership check is not a plain file name",
+                "the project file of the working-copy check is not a plain file name",
             ));
         }
         #[cfg(unix)]
@@ -1145,7 +1144,7 @@ impl CapturedConfigRoute {
             if !file.metadata()?.is_file() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "project ownership configuration is not a regular file",
+                    "working-copy configuration is not a regular file",
                 ));
             }
             Ok(file)
@@ -1187,7 +1186,7 @@ impl ConfigRouteChanges {
             if !Self::filesystem_supported(unsafe { &filesystem.assume_init() }) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Unsupported,
-                    "project ownership cannot confirm route changes on this volume",
+                    "working-copy check cannot confirm route changes on this volume",
                 ));
             }
         }
@@ -1375,7 +1374,7 @@ impl ConfigDirectoryChanges {
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "project ownership cannot confirm configuration changes on this volume",
+                "working-copy check cannot confirm configuration changes on this volume",
             ));
         }
         let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -1432,7 +1431,7 @@ pub(crate) fn open_bound_entry(
     let reject_alias = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "project ownership configuration uses an indirect filesystem route",
+            "working-copy configuration uses an indirect filesystem route",
         )
     };
     if crate::support::path::is_indirect_entry(&std::fs::symlink_metadata(path)?) {
@@ -1474,7 +1473,7 @@ pub(crate) fn open_bound_entry(
     if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "project ownership configuration has an unexpected filesystem object",
+            "working-copy configuration has an unexpected filesystem object",
         ));
     }
     Ok(file)
@@ -4320,7 +4319,7 @@ source-set:
         );
     }
 
-    /// Объявленные базы владельца читаются из обоих его файлов: карта местного слоя и
+    /// Объявленные базы проекта читаются из обоих его файлов: карта местного слоя и
     /// прежний ключ проектного файла, пути — от его каталога; без файлов — ничего, а слой,
     /// который не разобрать, — ошибка, а не «ничего не объявляет».
     #[test]
@@ -4396,8 +4395,7 @@ source-set:
         }
     }
 
-    /// Загрузчик запоминает имя проектного файла `--config`: под ним проверка владельца
-    /// читает объявления копий (#638).
+    /// Имя проектного файла из --config используется и в исходной копии.
     #[test]
     fn the_loaded_config_names_its_project_file() {
         let dir = tempdir().expect("tempdir");
@@ -4462,7 +4460,7 @@ source-set:
         );
         assert!(
             matches!(result, Err(ConfigLoadError::ReadError(_))),
-            "a mixed snapshot must not report that the owner stopped declaring its base"
+            "a mixed snapshot must not report that the project stopped declaring its base"
         );
     }
 
@@ -4491,7 +4489,7 @@ source-set:
         );
         assert!(
             matches!(result, Err(ConfigLoadError::ReadError(_))),
-            "a transient local absence cannot retire an owner"
+            "a transient local absence cannot hide a declared base"
         );
     }
 
@@ -4778,13 +4776,13 @@ source-set:
         );
         assert!(
             matches!(result, Err(ConfigLoadError::ReadError(_))),
-            "two transient absences cannot retire a continuously declaring owner"
+            "two transient absences cannot hide a continuously declared base"
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn declared_infobases_do_not_retire_an_owner_through_two_immutable_symlink_targets() {
+    fn declared_infobases_survive_two_immutable_symlink_targets() {
         use super::DeclaredReadPoint;
         use std::fs;
         use std::os::unix::fs::symlink;
@@ -4989,7 +4987,7 @@ source-set:
             let left = CString::new(left.as_os_str().as_bytes()).unwrap();
             let right = CString::new(right.as_os_str().as_bytes()).unwrap();
             // SAFETY: both absolute names are live NUL-terminated strings. The
-            // same-volume exchange is atomic; no missing-owner interval is used.
+            // same-volume exchange is atomic; no missing-project interval is used.
             #[cfg(target_os = "macos")]
             let status =
                 unsafe { libc::renamex_np(left.as_ptr(), right.as_ptr(), libc::RENAME_SWAP) };
@@ -5014,12 +5012,12 @@ source-set:
             );
         }
 
-        fn assert_named_owner_declares(project: &Path, primary: &[u8], local: &[u8]) {
+        fn assert_named_project_declares(project: &Path, primary: &[u8], local: &[u8]) {
             let actual_primary = fs::read(project.join(super::DEFAULT_CONFIG_FILE_NAME)).unwrap();
             let actual_local = fs::read(project.join(LOCAL_CONFIG_FILE_NAME)).unwrap();
             assert!(
                 actual_primary == primary || actual_local == local,
-                "the named owner must declare the same base at every controlled step"
+                "the named project must declare the same base at every controlled step"
             );
         }
 
@@ -5047,15 +5045,19 @@ source-set:
         }
         let held_directory = super::open_config_entry(&project, true).unwrap();
         let project_stamp = super::ConfigObjectStamp::read(&held_directory).unwrap();
-        assert_named_owner_declares(&project, &declaring_primary, &declaring_local);
+        assert_named_project_declares(&project, &declaring_primary, &declaring_local);
         let during = project.clone();
         let result = super::with_declared_read_hook(
             move |point| {
-                assert_named_owner_declares(&during, &declaring_primary, &declaring_local);
+                assert_named_project_declares(&during, &declaring_primary, &declaring_local);
                 match point {
                     DeclaredReadPoint::ProjectCaptured => {
                         exchange_directories(&original_ancestor, &decoy_ancestor);
-                        assert_named_owner_declares(&during, &declaring_primary, &declaring_local);
+                        assert_named_project_declares(
+                            &during,
+                            &declaring_primary,
+                            &declaring_local,
+                        );
                         // B becomes empty before its capture through the held P fd.
                         // Its existing inode and the P directory entries stay put.
                         fs::write(held_project.join(LOCAL_CONFIG_FILE_NAME), "infobases: {}\n")
@@ -5069,12 +5071,16 @@ source-set:
                             &declaring_primary,
                         )
                         .unwrap();
-                        assert_named_owner_declares(&during, &declaring_primary, &declaring_local);
+                        assert_named_project_declares(
+                            &during,
+                            &declaring_primary,
+                            &declaring_local,
+                        );
                         exchange_directories(&original_ancestor, &decoy_ancestor);
                     }
                     DeclaredReadPoint::LocalCaptured | DeclaredReadPoint::BeforeRecheck => {}
                 }
-                assert_named_owner_declares(&during, &declaring_primary, &declaring_local);
+                assert_named_project_declares(&during, &declaring_primary, &declaring_local);
                 assert!(
                     super::ConfigObjectStamp::read(&held_directory).unwrap() == project_stamp,
                     "only an ancestor is exchanged; the held project directory stamp is unchanged"
@@ -5085,7 +5091,7 @@ source-set:
         match result {
             Err(ConfigLoadError::ReadError(_)) => {}
             Ok(declared) => panic!(
-                "a continuously declaring named owner was accepted as {} declarations through ancestor ABA",
+                "a continuously declaring named project was accepted as {} declarations through ancestor ABA",
                 declared.len()
             ),
             Err(error) => panic!("the causal fixture produced an unrelated error: {error}"),

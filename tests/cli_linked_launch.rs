@@ -692,3 +692,108 @@ mod scoped {
         fs::write(&local, "{}").unwrap();
     }
 }
+
+#[test]
+fn a_second_copy_can_write_without_a_marker_and_the_first_detects_the_change() {
+    let first = Project::new();
+    let second = Project::new();
+    let root = first.0.path();
+    let marker = root.join(".dev.v8-runner.owners.json");
+    assert!(!marker.exists());
+    fs::write(&marker, b"obsolete").unwrap();
+    fs::copy(
+        root.join("v8project.local.yaml"),
+        second.0.path().join("v8project.local.yaml"),
+    )
+    .unwrap();
+    let push = |args: &[&str]| {
+        let output = second
+            .command("dev", args)
+            .env("V8_RUNNER_FAKE_F5", root)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let unknown = push(&["push", "main"]);
+    assert_eq!(unknown["error"]["code"], "untracked_base", "{unknown}");
+    let pushed = push(&["push", "main", "--force"]);
+    assert_eq!(pushed["ok"], true, "{pushed}");
+    assert!(
+        pushed["warnings"].as_array().unwrap().is_empty(),
+        "{pushed}"
+    );
+    let refused = first.run("dev", &["push", "main"]);
+    assert_eq!(refused["error"]["code"], "non_fast_forward", "{refused}");
+    assert_eq!(
+        refused["error"]["base_generation"],
+        format!("{:040}", 3),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["local_generation"],
+        format!("{:040}", 2),
+        "{refused}"
+    );
+    let status = first.run("dev", &["status"]);
+    let base = &status["data"]["infobases"][0];
+    assert_eq!(base["name"], "dev", "{status}");
+    assert!(base.get("holders").is_none() && base.get("new_owner_since").is_none());
+    assert_eq!(fs::read(marker).unwrap(), b"obsolete");
+}
+
+fn set_working_copy(file: &Path, copy: &Path) {
+    let mut config: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    config["working-copy"] = json!(copy);
+    fs::write(file, config.to_string()).unwrap();
+}
+
+#[test]
+fn a_working_copy_that_does_not_declare_the_base_is_refused() {
+    let project = Project::new();
+    let other = Project::new();
+    let local = project.0.path().join("v8project.local.yaml");
+    for (path, reason) in [
+        (other.0.path().to_owned(), "does not declare"),
+        (other.0.path().join("missing"), "does not exist"),
+    ] {
+        set_working_copy(&local, &path);
+        let refused = project.run("dev", &["push", "main"]);
+        assert_eq!(refused["error"]["kind"], "validation", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("working-copy") && s.contains(reason)),
+            "{refused}"
+        );
+    }
+    assert!(project.calls().is_empty());
+}
+
+#[test]
+fn a_working_copy_in_the_project_file_is_refused() {
+    let project = Project::new();
+    let root = project.0.path();
+    set_working_copy(&root.join("v8project.yaml"), root);
+    let refused = project.run("dev", &["push", "main"]);
+    assert!(
+        refused
+            .to_string()
+            .contains("`working-copy` is declared only in v8project.local.yaml"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_relative_working_copy_is_resolved_from_the_local_layer() {
+    let project = Project::new();
+    let root = project.0.path();
+    let local = root.join("v8project.local.yaml");
+    let original = root.join("original");
+    fs::create_dir(&original).unwrap();
+    for file in ["v8project.yaml", "v8project.local.yaml"] {
+        fs::copy(root.join(file), original.join(file)).unwrap();
+    }
+    set_working_copy(&local, Path::new("original"));
+    let pushed = project.run("dev", &["push", "main"]);
+    assert_eq!(pushed["ok"], true, "{pushed}");
+}

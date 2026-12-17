@@ -10,7 +10,7 @@ use crate::change_detection::analyzer::{self, FullSnapshot};
 use crate::config::model::AppConfig;
 use crate::domain::capability::Provider;
 use crate::domain::source_set::SourceSetContext;
-use crate::domain::status::{GenerationAfter, HolderStatus};
+use crate::domain::status::GenerationAfter;
 use crate::platform::utilities::PlatformUtilities;
 use crate::support::error::AppError;
 use crate::support::path::{filesystem_object_identity, FilesystemObjectIdentity};
@@ -46,7 +46,6 @@ struct Binding {
     #[serde(default)]
     work_path: PathBuf,
     base_file: FilesystemObjectIdentity,
-    owners: Vec<HolderStatus>,
 }
 
 impl Binding {
@@ -54,23 +53,8 @@ impl Binding {
         let identity = set.storage_identity().ok_or_else(|| {
             AppError::Validation("the selected set has no infobase memory".into())
         })?;
-        let base = super::infobase_owner::file_infobase_dir(config)
+        let base = super::infobase_lock::file_infobase_dir(config)
             .ok_or_else(|| AppError::Validation("working merge requires a file infobase".into()))?;
-        let holders = super::infobase_owner::holders(config).ok_or_else(|| {
-            AppError::Validation("the file infobase owner cannot be verified".into())
-        })?;
-        let owners = holders.owners.ok_or_else(|| {
-            AppError::Validation(
-                holders
-                    .reason
-                    .unwrap_or_else(|| "unknown infobase owner".into()),
-            )
-        })?;
-        if owners.iter().any(|owner| !owner.this_copy) {
-            return Err(AppError::Validation(
-                "a different working copy holds the selected infobase".into(),
-            ));
-        }
         let project = config.working_copy.as_deref().unwrap_or(&config.base_path);
         let profile = config.infobase_name.clone().ok_or_else(|| {
             AppError::Validation("working merge requires a named infobase profile".into())
@@ -83,7 +67,6 @@ impl Binding {
             work_path: crate::support::path::nearest_existing_canonical_path(&config.work_path)
                 .map_err(storage_error)?,
             base_file: filesystem_object_identity(&base.join("1Cv8.1CD")).map_err(storage_error)?,
-            owners,
         })
     }
 
@@ -412,8 +395,7 @@ fn receipt_lookup_error(error: std::io::Error) -> AppError {
 
 fn binding_changed() -> AppError {
     AppError::Validation(
-        "working merge baseline belongs to a different infobase, owner or source set; fetch again"
-            .into(),
+        "working merge baseline belongs to a different infobase or source set; fetch again".into(),
     )
 }
 

@@ -1488,8 +1488,11 @@ fn seed_for_linked_push(bench: &Bench) -> Value {
     let (code, seed) = bench.run(&["--infobase", "dev", "pull", "main", "--force"]);
     assert_eq!(code, 0, "{seed}");
 
-    // A pull alone does not establish the first successful load by this owner.
-    let commands = bench.agent_commands();
+    // A pull alone cannot confirm application. Only a live agent can check the generation.
+    let mut commands = bench.agent_commands();
+    if live(&seed)["kept"] == true {
+        commands.push("config generation-id".to_owned());
+    }
     let (code, first) = bench.run(&["--infobase", "dev", "push", "main", "--prepare-launch"]);
     assert_ne!(code, 0, "{first}");
     assert_eq!(first["error"]["code"], "non_fast_forward", "{first}");

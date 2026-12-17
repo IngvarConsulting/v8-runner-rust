@@ -563,31 +563,21 @@ fn status_deep_names_an_extension_without_a_project() {
     assert_eq!(extensions["missing_in_base"][0], "ext", "{status}");
 }
 
-/// `status --deep` называет копию, которая держит файловую базу, и ничего не пишет: ни в
-/// метку, ни в память под `workPath`.
 #[test]
-fn status_deep_names_the_owning_copy_and_writes_nothing() {
+fn status_deep_preserves_memory_and_omits_ownership() {
     let project = Project::new();
     project.remember(FIRST);
     project.base_generation(SECOND);
-    let marker = fs::read(project.marker()).expect("the push recorded the owner");
+    assert!(!project.marker().exists());
     let memory = snapshot(&project.memory());
 
     let status = succeeded(&project.run(&["status", "--deep"]));
-    let holders = &status["data"]["infobases"][0]["holders"];
-    assert_eq!(holders["owners"][0]["this_copy"], true, "{status}");
-    assert_eq!(
-        Path::new(holders["owners"][0]["project"].as_str().expect("project"))
-            .canonicalize()
-            .expect("project"),
-        project.root().canonicalize().expect("root"),
-        "{status}"
-    );
-    assert_eq!(fs::read(project.marker()).expect("marker"), marker);
+    let ib = &status["data"]["infobases"][0];
+    assert!(ib.get("holders").is_none() && ib.get("new_owner_since").is_none());
+    assert!(!project.marker().exists());
     assert_eq!(snapshot(&project.memory()), memory);
 }
 
-/// На базе без метки `status --deep` владельцем не становится: метки после него нет.
 #[test]
 fn status_deep_on_a_base_without_a_marker_makes_no_owner() {
     let project = Project::new();
@@ -595,11 +585,7 @@ fn status_deep_on_a_base_without_a_marker_makes_no_owner() {
     project.base_generation(FIRST);
 
     let status = succeeded(&project.run(&["status", "--deep"]));
-    assert_eq!(
-        status["data"]["infobases"][0]["holders"]["owners"],
-        serde_json::json!([]),
-        "{status}"
-    );
+    assert!(status["data"]["infobases"][0].get("holders").is_none());
     assert!(!project.marker().exists());
     assert!(project.calls().contains("/GetConfigGenerationID"));
 }

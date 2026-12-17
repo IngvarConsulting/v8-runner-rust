@@ -2,11 +2,9 @@
 id: INV.CLI.STATUS-WITHOUT-DEEP-STARTS-NO-PLATFORM
 check:
   - tests/cli_status.rs::status_without_deep_starts_no_platform
-  - tests/cli_infobase_owner.rs::status_without_deep_names_the_live_holders_without_the_platform
+  - tests/cli_status.rs::status_deep_preserves_memory_and_omits_ownership
 ---
 
 # `status` без `--deep` не запускает платформу
 
-`status` и `status --all` отвечают по памяти под `workPath` и, у файловой базы, по метке
-владельца рядом с ней: ни одна утилита платформы не запускается, и отсутствие платформы на
-машине отказом не является.
+Команды `status` и `status --all` сверяют исходники с локальной памятью ИБ без запуска платформы. Отсутствие платформы не мешает проверке.

@@ -26,7 +26,6 @@ use crate::use_cases::interruption::{
 };
 use crate::use_cases::result::{UseCaseFailure, UseCaseResult};
 use crate::use_cases::source_inventory::SourceSetInventory;
-use crate::use_cases::transport::record_created_file_owner;
 
 const INFOBASE: &str = "infobase";
 const CREATE_STAGE: &str = "create_stage";
@@ -316,7 +315,7 @@ fn run(
                     error
                 }
             })?;
-        let mut warnings = phase.value;
+        let mut warnings = Vec::new();
         if let Some(interruption) = phase.deferred_interruption {
             warnings.push(deferred_interruption_warning_for_command(
                 "scoped infobase publication completed",
@@ -663,18 +662,7 @@ fn record_metadata(
     sets: &[&SourceSetConfig],
     snapshots: &[analyzer::FullSnapshot],
     generations: &[String],
-) -> Result<Vec<String>, AppError> {
-    published.verify()?;
-    let warnings =
-        record_created_file_owner(config).map_err(|error| AppError::Refused(Box::new(error)))?;
-    if let Some(warning) = warnings.iter().find(|warning| {
-        matches!(
-            warning.coded(),
-            Some(crate::domain::warning::CodedWarning::InfobaseOfAnotherCopy { .. })
-        )
-    }) {
-        return Err(AppError::Runtime(warning.message().to_owned()));
-    }
+) -> Result<(), AppError> {
     published.verify()?;
     if let Some(error) = crate::use_cases::exchange_guard::forget_base_memory(config) {
         return Err(AppError::Runtime(error));
@@ -698,14 +686,8 @@ fn record_metadata(
             ApplyMark::Applied,
         )?;
     }
-    if let Some(error) = crate::use_cases::exchange_guard::forget_new_owner(config) {
-        return Err(AppError::Runtime(error));
-    }
     published.verify()?;
-    Ok(warnings
-        .into_iter()
-        .map(|warning| warning.message().to_owned())
-        .collect())
+    Ok(())
 }
 
 fn annotate_last_step(result: &mut InitResult, warnings: &[String]) {

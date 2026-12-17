@@ -19,11 +19,9 @@
    Ctrl+C и SIGTERM становятся отменой — [8.7](08-cross-cutting-concepts.md).
 4. Адаптер собирает запрос. Превью идёт без замка, иначе берётся замок `workPath`, у команды
    записи базы за ним — замок памяти базы в `localPath`, а у
-   команды, которая открывает файловую базу, за ним — замок базы и под ним проверка, чья
-   база, — [8.3](08-cross-cutting-concepts.md). У `infobase create --from` следом берётся
-   ещё замок базы-источника (`transport::hold_source_base`) — до конца команды, без проверки
-   владельца: источник команда только читает. Превью читает метку владельца без замка и
-   заранее называет предупреждение о базе другой копии.
+   команды, которая открывает файловую базу, за ним — замок базы ([8.3](08-cross-cutting-concepts.md)).
+   У `infobase create --from` следом берётся замок базы-источника до конца команды.
+   Для проекции проверяется объявление той же базы в исходном проекте.
 5. Сценарий получает `ExecutionContext` и возвращает результат или ошибку; адаптер
    печатает текст или конверт — [8.6](08-cross-cutting-concepts.md).
 
@@ -48,8 +46,7 @@ MCP — [`mcp/server.rs`](../../../src/mcp/server.rs):
 Правила: [замок берёт адаптер](../../../spec/rules/cli/lock-boundary-is-the-adapter.md),
 [превью без замка](../../../spec/rules/cli/preview-takes-no-lock.md),
 [замок базы после замка `workPath`](../../../spec/rules/cli/the-base-lock-follows-the-workpath-lock.md),
-[базу держит одна рабочая копия](../../../spec/rules/use-cases/a-development-base-is-held-by-one-working-copy.md),
-[сначала владелец, затем память и поколение](../../../spec/rules/use-cases/ownership-is-checked-before-memory-and-generation.md),
+[проверка памяти перед отправкой](../../../spec/rules/use-cases/a-push-without-memory-of-the-base-is-refused.md),
 [допуск общий для обоих транспортов](../../../spec/rules/mcp/admission-is-shared-by-both-transports.md),
 [недопущенный вызов — ошибка протокола](../../../spec/rules/mcp/an-unadmitted-call-is-a-protocol-error.md),
 [перегрузка и запрос без сессии](../../../spec/rules/mcp/overload-answers-503-and-stateless-post-400.md),
@@ -315,7 +312,7 @@ MCP — [`mcp/server.rs`](../../../src/mcp/server.rs):
 `ForceWayOut::Undeclared` не заменяет в нём незафиксированное.
 
 `make` ([`artifacts.rs`](../../../src/use_cases/artifacts.rs)) базу проекта не открывает: ни
-замка базы, ни метки владельца, только замок цели `--output`. Пакет он собирает из исходников
+замка базы, только замок цели `--output`. Пакет он собирает из исходников
 в постоянной базе сборки `workPath/temp/build-infobase`
 ([`build_infobase.rs`](../../../src/use_cases/build_infobase.rs)):
 

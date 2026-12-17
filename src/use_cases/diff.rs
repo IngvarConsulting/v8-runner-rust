@@ -26,7 +26,7 @@ use crate::use_cases::source_inventory::SourceSetInventory;
 use crate::use_cases::version_file::RunnerVersionFile;
 use crate::use_cases::version_file::VERSION_FILE_NAME;
 
-/// Caller holds the workspace and has passed the file infobase owner boundary.
+/// Caller holds the workspace lock.
 pub(crate) fn execute(
     context: &ExecutionContext,
     config: &AppConfig,
