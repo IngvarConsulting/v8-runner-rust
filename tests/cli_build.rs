@@ -55,14 +55,6 @@ fn write_ibcmd_script(path: &Path, calls_log: &Path, fail_pattern: Option<&str>)
     write_script(path, &body);
 }
 
-fn write_edt_script(path: &Path, calls_log: &Path) {
-    let body = format!(
-        "args=\"$*\"\ntarget=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--configuration-files\" ]; then target=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$target\" ]; then mkdir -p \"$target\"; printf '<Configuration />\\n' > \"$target/Configuration.xml\"; fi\nprintf '%s\\n' \"$args\" >> \"{}\"\nexit 0",
-        calls_log.display()
-    );
-    write_script(path, &body);
-}
-
 fn write_native_edt_project(
     path: &Path,
     project_name: &str,
@@ -338,7 +330,7 @@ fn setup_edt_ibcmd_project() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     .expect("bsl");
 
     write_ibcmd_script(&ibcmd_path, &ibcmd_calls_log, None);
-    write_edt_script(&edt_cli_path, &edt_calls_log);
+    support::write_edt_script(&edt_cli_path, &edt_calls_log);
 
     let config = format!(
         "workPath: '{}'\nformat: EDT\nproviders:\n  init: ibcmd\n  build: ibcmd\n  dump: ibcmd\n  infobase.configuration.export: ibcmd\ninfobase:\n  connection: 'File=ib'\nsource-set:\n  - name: configuration\n    type: CONFIGURATION\n    path: project/configuration\ntools:\n  platform:\n    path: '{}'\n  edt_cli:\n    path: '{}'\n",
@@ -405,7 +397,7 @@ fn setup_edt_extension_project() -> (tempfile::TempDir, PathBuf, PathBuf) {
     .expect("extension bsl");
 
     write_build_script(&platform_path, None);
-    write_edt_script(&edt_cli_path, &edt_calls_log);
+    support::write_edt_script(&edt_cli_path, &edt_calls_log);
 
     let config = format!(
         "workPath: '{}'\nformat: EDT\ninfobase:\n  connection: 'File=ib'\nsource-set:\n  - name: configuration\n    type: CONFIGURATION\n    path: project/configuration\n  - name: client_mcp\n    type: EXTENSION\n    path: project/exts/client-mcp\ntools:\n  platform:\n    path: '{}'\n  edt_cli:\n    path: '{}'\n",
@@ -539,7 +531,7 @@ fn a_planned_edt_build_refuses_when_the_utility_that_would_load_it_is_missing() 
             V8_CONFIGURATION_NATURE,
             None,
         );
-        write_edt_script(&edt_cli_path, &edt_calls_log);
+        support::write_edt_script(&edt_cli_path, &edt_calls_log);
         fs::write(
             &config_path,
             format!(
@@ -625,7 +617,7 @@ fn a_planned_edt_build_does_not_load_the_generated_designer_files() {
         "procedure Test() endprocedure",
     )
     .expect("configuration bsl");
-    write_edt_script(&edt_cli_path, &edt_calls_log);
+    support::write_edt_script(&edt_cli_path, &edt_calls_log);
     write_script(
         &platform_path,
         &format!(
@@ -744,7 +736,7 @@ fn a_planned_edt_build_does_not_export_the_external_artifacts() {
         "ProcessorA",
     );
     write_build_script(&platform_path, None);
-    write_edt_script(&edt_cli_path, &edt_calls_log);
+    support::write_edt_script(&edt_cli_path, &edt_calls_log);
 
     fs::write(
         &config_path,
@@ -1398,7 +1390,7 @@ fn build_text_groups_tool_extension_stages_under_single_build_node() {
         Some("configuration"),
     );
     write_build_script(&platform_path, None);
-    write_edt_script(&edt_cli_path, &edt_calls_log);
+    support::write_edt_script(&edt_cli_path, &edt_calls_log);
 
     let config = format!(
         "workPath: '{}'\nformat: EDT\ninfobase:\n  connection: 'File={tmp}/ib'\nsource-set:\n  - name: configuration\n    type: CONFIGURATION\n    path: project/configuration\ntools:\n  platform:\n    path: '{}'\n  edt_cli:\n    path: '{}'\n  client_mcp:\n    extension:\n      name: client_mcp\n      source:\n        path: '{}'\n        format: EDT\n",

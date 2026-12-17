@@ -736,6 +736,43 @@ impl<'a> From<&'a SourceSetContext> for EdtExportSource<'a> {
     }
 }
 
+pub(super) fn verify_push_registration(
+    context: &ExecutionContext,
+    dsl: &EdtDsl<'_>,
+    name: &str,
+    source: &Path,
+) -> Result<(), AppError> {
+    use crate::support::path::filesystem_object_identity;
+    if context.command() != crate::use_cases::context::CommandName::Build {
+        return Ok(());
+    }
+    let location = dsl.registered_project_location(name)?;
+    if let Some(error) = interruption_before_safe_point(context, "EDT project-info".to_owned()) {
+        return Err(error);
+    }
+    let unknown = || {
+        AppError::Runtime(format!(
+            "EDT project-info could not confirm the directory of project '{name}' for '{}'",
+            source.display()
+        ))
+    };
+    let registered = location.ok_or_else(unknown)?;
+    let identity = |path: &Path| {
+        filesystem_object_identity(path)
+            .ok()
+            .filter(|id| id.reliable())
+            .ok_or_else(unknown)
+    };
+    if identity(&registered)? != identity(source)? {
+        return Err(AppError::Runtime(format!(
+            "EDT project '{name}' is registered at a different directory '{}'; expected '{}'",
+            registered.display(),
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn execute_edt_export_step<'a>(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -755,7 +792,9 @@ pub(crate) fn execute_edt_export_step<'a>(
         let source = source.into();
         let project_name = match source {
             EdtExportSource::Registered(edt_context) => {
-                resolve_edt_project_name(source_set, edt_context)?
+                let name = resolve_edt_project_name(source_set, edt_context)?;
+                verify_push_registration(context, dsl, &name, edt_context.path())?;
+                name
             }
             EdtExportSource::ProjectPath(edt_context) => edt_context.path().display().to_string(),
         };
@@ -1455,6 +1494,25 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn write_edt_fixture(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let script = r#"#!/bin/sh
+if [ "$4" = project-info ]; then
+  case "$5" in
+    client_mcp) dir=exts/client-mcp ;;
+    client-mcp-project) dir=tool-client-mcp ;;
+    'Processor One') dir=processors/ProcessorOne ;;
+    *) dir="$5" ;;
+  esac
+  printf 'Name %s\nLocation %s\n' "$5" "$(dirname "$0")/../base/$dir"
+  exit 0
+fi
+"#;
+        fs::write(path, format!("{script}{body}\n")).unwrap();
+        make_executable(path);
+    }
+
+    #[cfg(unix)]
     fn write_edt_script(path: &Path, calls_log: &Path, fail_pattern: Option<&str>) {
         let pattern_branch = fail_pattern
             .map(|pattern| {
@@ -1470,11 +1528,7 @@ mod tests {
             pattern_branch
         );
 
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create dirs");
-        }
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-        make_executable(path);
+        write_edt_fixture(path, &body);
     }
 
     #[cfg(unix)]
@@ -1484,11 +1538,7 @@ mod tests {
             calls_log.display()
         );
 
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create dirs");
-        }
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-        make_executable(path);
+        write_edt_fixture(path, &body);
     }
 
     #[cfg(unix)]
@@ -1498,11 +1548,7 @@ mod tests {
             calls_log.display()
         );
 
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create dirs");
-        }
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-        make_executable(path);
+        write_edt_fixture(path, &body);
     }
 
     #[cfg(unix)]
@@ -1531,6 +1577,10 @@ mod tests {
                    else\n\
                      current_dir=\"$1\"\n\
                    fi\n\
+                   prompt\n\
+                   ;;\n\
+                 project-info)\n\
+                   printf 'Name %s\\nLocation %s\\n' \"$1\" \"$(dirname \"$0\")/../base/$1\"\n\
                    prompt\n\
                    ;;\n\
                  export)\n\
@@ -3589,6 +3639,62 @@ mod tests {
         assert!(result.ok);
         assert!(edt_calls_text.contains("export --project-name client_mcp"));
         assert!(!edt_calls_text.contains("export --project-name client-mcp"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edt_push_rejects_a_registration_for_a_different_source_directory() {
+        assert_registration_refused(
+            r#"printf 'Name main\nLocation %s\n' "$(dirname "$0")/stale""#,
+            "registered at a different directory",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edt_push_requires_positive_project_info() {
+        for response in [
+            "exit 19",
+            "echo 'Name main'",
+            r#"printf 'Name other\nLocation %s\n' "$(dirname "$0")/base/main""#,
+            r#"printf 'Name main\nLocation /a\nLocation /b\n'"#,
+        ] {
+            assert_registration_refused(response, "could not confirm the directory");
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_registration_refused(response: &str, expected: &str) {
+        let dir = tempdir().unwrap();
+        let base = dir.path().join("base");
+        let work = dir.path().join("work");
+        let platform = dir.path().join("platform");
+        let edt = dir.path().join("1cedtcli");
+        let designer_calls = dir.path().join("designer.log");
+        create_source_tree(&base);
+        fs::create_dir(dir.path().join("stale")).unwrap();
+        write_designer_script(&platform.join("bin/1cv8"), &designer_calls, None);
+        fs::write(
+            &edt,
+            format!(
+                r#"#!/bin/sh
+if [ "$4" = project-info ]; then
+    {response}
+    exit 0
+fi
+touch "$0.unexpected"
+exit 22
+"#
+            ),
+        )
+        .unwrap();
+        make_executable(&edt);
+        let config = build_edt_config(&base, &work, &platform, &edt);
+        prime_edt_snapshots(&config);
+        let outcome = run_build(&config, &forced_build_args());
+        assert!(format!("{outcome:?}").contains(expected), "{outcome:?}");
+        assert!(!dir.path().join("1cedtcli.unexpected").exists());
+        assert!(!designer_calls.exists());
     }
 
     #[cfg(unix)]
