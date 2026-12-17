@@ -2,9 +2,9 @@
   "schema_version": "1.0",
   "presets": {
     "v8-runner": {
-      "version": "1.0.0",
+      "version": "2.0.0",
       "source": "local",
-      "manifest_hash": "sha256:9a0c1758df0001d3483d421854d4f8a017a4b4f029769fe955ca0f3e4ad1b3f9",
+      "manifest_hash": "sha256:9f15a044140bd77fedbe9ed4d96a1dccb8a87eb435851c9059c0b6f2d43a2b22",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
@@ -31,7 +31,7 @@
           "speckit-converge"
         ]
       },
-      "installed_at": "2026-12-16T20:46:52.663696+00:00"
+      "installed_at": "2026-12-17T21:05:53.222156+00:00"
     }
   }
 }

@@ -5,18 +5,18 @@ compatibility: Requires spec-kit project structure with .specify/ directory
 metadata:
   author: github-spec-kit
   source: preset:v8-runner
-  version: 1.0.0
+  version: 2.0.0
 ---
 
 # Speckit Implement Skill
 
-Read AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
-Apply the owner decision and scope rules there to the original request and $ARGUMENTS.
-Continue the requested task across stages. A stage report is not a handoff to the user.
+Follow AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
+Respect the requested deliverable. Continue implementation across stages without
+asking for routine approvals. Use the direct path for local fixes unless Spec Kit
+was requested or the change requires it.
 
-Run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks`.
-Read the selected spec, plan, tasks, applicable contracts and checklists. Resolve incomplete
-checks with their responsible author or reviewer before dependent work. Never bypass a check
-or mark another reviewer's work. Execute in dependency order. Investigate failures, fix
-the cause in scope and rerun. Mark verified tasks only. Obtain independent reviews for
-the current diff, address findings, and reconcile all acceptance criteria before reporting.
+Run .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks
+-IncludeTasks. Read the selected spec.md, plan.md and tasks.md. Resume the first
+unfinished step. Fix the cause within scope, repeat the original scenario and check
+each agreed outcome. Obtain independent review where AGENTS.md requires it. Mark
+verified results in tasks.md. Report outstanding work and any unverified claims.
