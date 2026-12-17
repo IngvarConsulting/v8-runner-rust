@@ -31,6 +31,11 @@ fn a_file_base_refuses_sessions_with_the_apply_recipe() {
 
 #[cfg(unix)]
 mod rac {
+    #[cfg(target_os = "linux")]
+    mod containers {
+        include!("cli_sessions/containers.rs");
+    }
+
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
@@ -55,7 +60,11 @@ mod rac {
         write_shell_script(
             &bin.join("rac"),
             &format!(
-                r#"printf '%s\n' "$*" >> '{}'
+                r#"for arg; do
+  case "$arg" in --permission-code=*) arg='--permission-code=<masked>';; esac
+  printf '%s ' "$arg"
+done >> '{}'
+printf '\n' >> '{}'
 case "$1 $2" in
   'help infobase')
     if [ -f "$0.versioned" ]; then
@@ -68,6 +77,7 @@ case "$1 $2" in
   'infobase summary') printf 'infobase : bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\nname : fixture\n';;
   {}
 esac"#,
+                calls.display(),
                 calls.display(),
                 actions,
             ),
@@ -258,11 +268,26 @@ esac"#,
       printf '%s\n' "$revision" > "$0.revision"
       printf 'data-version : %064d\n' "$revision"
     fi
+    if [ -f "$0.countdown" ]; then
+      read countdown < "$0.countdown"
+      if [ "$countdown" -eq 1 ]; then
+        printf 'off\n' > "$0.jobs"
+        rm "$0.countdown"
+      else
+        printf '%s\n' "$((countdown - 1))" > "$0.countdown"
+      fi
+    fi
+    if [ -f "$0.prevent-spawn" ]; then
+      read step < "$0.prevent-spawn"
+      if [ "$step" -eq 1 ]; then chmod -x "$0"; else echo 1 > "$0.prevent-spawn"; fi
+    fi
     read denied < "$0.denied"
     read jobs < "$0.jobs"
     read marker < "$0.marker"
-    read code < "$0.code"
-    printf 'infobase : bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\nsessions-deny : %s\nscheduled-jobs-deny : %s\ndenied-parameter : %s\ndenied-message : \npermission-code : %s\n' "$denied" "$jobs" "$marker" "$code";;
+    code=$(cat "$0.code")
+    message=$(cat "$0.message" 2>/dev/null || :)
+    start=$(cat "$0.start" 2>/dev/null || :)
+    printf 'infobase : bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\nsessions-deny : %s\nscheduled-jobs-deny : %s\ndenied-parameter : %s\ndenied-message : %s\ndenied-from : %s\npermission-code : "%s"\n' "$denied" "$jobs" "$marker" "$message" "$start" "$code";;
   'infobase update')
     if [ -f "$0.versioned" ]; then
       read revision < "$0.revision"
@@ -277,14 +302,21 @@ esac"#,
       fi
       exit 77
     fi
+    old_code=$(cat "$0.code")
     for arg; do
       case "$arg" in
         --sessions-deny=*) printf '%s\n' "${arg#*=}" > "$0.denied";;
         --scheduled-jobs-deny=*) printf '%s\n' "${arg#*=}" > "$0.jobs";;
         --denied-parameter=*) printf '%s\n' "${arg#*=}" > "$0.marker";;
+        --denied-message=*) printf '%s\n' "${arg#*=}" > "$0.message";;
         --permission-code=*) printf '%s\n' "${arg#*=}" > "$0.code";;
       esac
-    done;;"#;
+    done
+    if [ -f "$0.lose-reply" ]; then
+      printf 'old=%s new=%s\n' "$old_code" "$(cat "$0.code")" >&2
+      exit 78
+    fi;;"#;
+
         let project = project(script, credentials);
         let bin = project.config.parent().unwrap().join("bin");
         write_shell_script(
@@ -602,5 +634,195 @@ esac"#,
         );
         let after = std::fs::read(&project.calls).unwrap();
         assert!(!String::from_utf8_lossy(&after[before.len()..]).contains("infobase update"));
+    }
+    #[test]
+    fn only_an_unsent_deny_can_discard_the_record_on_a_conflict() {
+        let project = maintenance_project();
+        let root = project.config.parent().unwrap();
+        let bin = root.join("bin");
+        let set = |key, value| std::fs::write(bin.join(format!("rac.{key}")), value).unwrap();
+        set("denied", "off\n");
+        set("jobs", "on\n");
+        set("marker", "\n");
+        set("code", "preset\n");
+        let deny = ["sessions", "deny", "--jobs"];
+        let intent = root.join(".local/maintenance/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.json");
+        set("countdown", "2\n");
+        assert!(!run(&project.config, &deny).0.status.success());
+        assert!(!intent.exists());
+        assert!(!std::fs::read_to_string(&project.calls)
+            .unwrap()
+            .contains("infobase update"));
+        set("jobs", "on\n");
+        set("prevent-spawn", "2\n");
+        assert!(!run(&project.config, &deny).0.status.success());
+        assert!(!intent.exists());
+        support::make_executable(&bin.join("rac"));
+        std::fs::remove_file(bin.join("rac.prevent-spawn")).unwrap();
+        set("fail-update", "");
+        assert!(!run(&project.config, &deny).0.status.success());
+        let sent = std::fs::read(&intent).unwrap();
+        std::fs::remove_file(bin.join("rac.fail-update")).unwrap();
+        set("countdown", "2\n");
+        assert!(!run(&project.config, &deny).0.status.success());
+        assert!(std::fs::read(&intent).unwrap() == sent);
+        set("jobs", "on\n");
+        assert!(run(&project.config, &deny).0.status.success());
+        let saved: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+        let dir = support::test_state_dir()
+            .join("maintenance")
+            .join(saved["recovery_token"].as_str().unwrap());
+        let allow = ["sessions", "allow"];
+        let mut stale = saved.clone();
+        stale["recovery"]["Account"]["active"] = serde_json::json!(false);
+        std::fs::write(&intent, serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(!run(&project.config, &allow).0.status.success());
+        assert!(intent.exists() && dir.join("codes").exists());
+        std::fs::write(&intent, sent).unwrap();
+        // Interrupt cleanup after the codes file has gone but before directory removal.
+        std::fs::write(dir.join("busy"), "").unwrap();
+        assert!(!run(&project.config, &allow).0.status.success());
+        assert!(intent.exists() && !dir.join("codes").exists());
+        assert!(std::fs::read_to_string(bin.join("rac.code")).unwrap() == "preset\n");
+        std::fs::remove_file(dir.join("busy")).unwrap();
+        let (output, receipt) = run(&project.config, &allow);
+        assert!(output.status.success() && receipt["data"]["changed"] == false);
+        assert!(!intent.exists() && !dir.exists());
+        assert_eq!(
+            std::fs::read_to_string(&project.calls)
+                .unwrap()
+                .matches("infobase update")
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_preconfigured_code_and_denied_jobs_survive_maintenance() {
+        let project = maintenance_project();
+        let root = project.config.parent().unwrap();
+        let set = |key, value| std::fs::write(root.join(format!("bin/rac.{key}")), value).unwrap();
+        let get = |key| std::fs::read_to_string(root.join(format!("bin/rac.{key}"))).unwrap();
+        let original = "permanent code";
+        set("denied", "off\n");
+        set("jobs", "on\n");
+        set("marker", "\n");
+        set("code", original);
+        for invalid in ["", original] {
+            let (output, error) = run(
+                &project.config,
+                &["sessions", "deny", "--jobs", "--code", invalid],
+            );
+            assert!(!output.status.success(), "{error}");
+            assert!(error.to_string().contains("non-empty temporary code"));
+            assert!(!error.to_string().contains(original));
+            assert_eq!(get("code"), original);
+        }
+        let (output, denied) = run(&project.config, &["sessions", "deny", "--jobs"]);
+        assert!(output.status.success(), "{denied}");
+        let temporary = get("code");
+        assert!(!temporary.trim().is_empty());
+        assert_ne!(temporary.trim(), original);
+
+        let (output, repeated) = run(&project.config, &["sessions", "deny", "--jobs"]);
+        assert!(output.status.success(), "{repeated}");
+        assert_eq!(repeated["data"]["changed"], false);
+        assert_eq!(get("code"), temporary);
+
+        for (field, changed, owned) in [
+            ("jobs", "off\n", "on\n"),
+            ("start", "2030-01-01T10:00:00\n", "\n"),
+            ("message", "admin maintenance\n", "\n"),
+            ("denied", "off\n", "on\n"),
+            ("code", "admin code\n", temporary.as_str()),
+        ] {
+            set(field, changed);
+            let (output, refused) = run(&project.config, &["sessions", "allow"]);
+            assert!(!output.status.success(), "{refused}");
+            assert!(refused.to_string().contains("foreign maintenance lock"));
+            assert_eq!(get(field), changed);
+            for secret in [original, temporary.trim(), "admin code"] {
+                assert!(!refused.to_string().contains(secret));
+            }
+            set(field, owned);
+        }
+        set("countdown", "2\n");
+        let (output, refused) = run(&project.config, &["sessions", "allow"]);
+        assert!(!output.status.success(), "{refused}");
+        assert!(refused
+            .to_string()
+            .contains("changed outside this operation"));
+        assert_eq!(get("jobs"), "off\n");
+        assert_eq!(get("denied"), "on\n");
+        assert_eq!(get("code"), temporary);
+        set("jobs", "on\n");
+        let (output, allowed) = run(&project.config, &["sessions", "allow"]);
+        assert!(output.status.success(), "{allowed}");
+        assert_eq!(get("code").trim_end_matches('\n'), original);
+        assert_eq!(get("jobs"), "on\n");
+        assert_eq!(get("denied"), "off\n");
+
+        for (field, changed, baseline) in [
+            ("denied", "on\n", "off\n"),
+            ("start", "2030-01-01T10:00:00\n", "\n"),
+            ("marker", "foreign marker\n", "\n"),
+            ("message", "foreign message\n", "\n"),
+        ] {
+            set(field, changed);
+            let (output, refused) = run(&project.config, &["sessions", "deny", "--jobs"]);
+            assert!(!output.status.success(), "{refused}");
+            assert!(refused.to_string().contains("foreign maintenance lock"));
+            assert_eq!(get(field), changed);
+            assert_eq!(get("code").trim_end_matches('\n'), original);
+            set(field, baseline);
+        }
+    }
+
+    #[test]
+    fn maintenance_recovers_both_updates_when_the_rac_reply_is_lost() {
+        let project = maintenance_project();
+        let root = project.config.parent().unwrap();
+        let set = |key, value| std::fs::write(root.join(format!("bin/rac.{key}")), value).unwrap();
+        let get = |key| std::fs::read_to_string(root.join(format!("bin/rac.{key}"))).unwrap();
+        let original = "permanent-code";
+        let temporary = "0123456789ab4def8123456789abcdef";
+        let deny = ["sessions", "deny", "--jobs"];
+        let allow = ["sessions", "allow"];
+        set("denied", "off\n");
+        set("jobs", "on\n");
+        set("marker", "\n");
+        set("code", original);
+        set("lose-reply", "");
+        for args in [&deny[..], &allow[..]] {
+            let (output, error) = run_with_code(&project.config, args, Some(temporary));
+            assert!(!output.status.success(), "{error}");
+            assert!(error.to_string().contains("code 78"), "{error}");
+            for secret in [original, temporary] {
+                assert!(!String::from_utf8_lossy(&output.stdout).contains(secret));
+                assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+            }
+            let recovery = root.join(".local/maintenance/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.json");
+            let state = std::fs::read_to_string(recovery).unwrap();
+            assert!(state.contains("Encrypted"));
+            assert!(!state.contains(original));
+            assert!(!state.contains(temporary));
+            let intent: serde_json::Value = serde_json::from_str(&state).unwrap();
+            let token = intent["recovery_token"].as_str().unwrap();
+            assert!(!support::test_state_dir()
+                .join("maintenance")
+                .join(token)
+                .exists());
+            let (output, _) = run_with_code(&project.config, args, Some("wrong"));
+            assert!(!output.status.success());
+            let (output, repeated) = run_with_code(&project.config, args, Some(temporary));
+            assert!(output.status.success(), "{repeated}");
+            assert_eq!(repeated["data"]["changed"], false);
+            assert_eq!(
+                get("code").trim(),
+                if args == deny { temporary } else { original }
+            );
+            assert_eq!(get("jobs"), "on\n");
+        }
+        assert_eq!(get("denied"), "off\n");
     }
 }
