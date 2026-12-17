@@ -2,14 +2,14 @@
 description: "Create a local specification or resume the matching v8-runner task."
 ---
 
-Read AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
-Apply the owner decision and scope rules there to the original request and $ARGUMENTS.
-Continue the requested task across stages. A stage report is not a handoff to the user.
+Follow AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
+Respect the requested deliverable. Continue implementation across stages without
+asking for routine approvals. Use the direct path for local fixes unless Spec Kit
+was requested or the change requires it.
 
-Match the request against existing specs first. On resume preserve work and start at the first
-unmet dependency. For a new task follow the issue branch rule when applicable, choose a free
-specs/NNN-name, and set SPECIFY_FEATURE_DIRECTORY. Run
-`.specify/scripts/powershell/resolve-template.ps1 spec-template -Json` and fill TEMPLATE_CONTENT
-in spec.md. Record the relative path as feature_directory in .specify/feature.json.
-State the outcome, scenarios, boundaries and an observable check per acceptance criterion.
-Verify against the request and rules. Resolve actual gaps with speckit-clarify, then plan.
+Match the request to existing work first. Resume the first unfinished step without
+overwriting files. For a new topic choose a free specs/NNN-name, set
+SPECIFY_FEATURE_DIRECTORY and run .specify/scripts/powershell/resolve-template.ps1
+spec-template -Json. Fill spec.md from TEMPLATE_CONTENT. Set feature_directory in
+.specify/feature.json to the relative path. Record the outcome and how to verify it.
+Preserve agreed issue criteria. Clarify remaining ambiguity, then plan.

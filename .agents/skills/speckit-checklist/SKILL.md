@@ -5,16 +5,16 @@ compatibility: Requires spec-kit project structure with .specify/ directory
 metadata:
   author: github-spec-kit
   source: preset:v8-runner
-  version: 1.0.0
+  version: 2.0.0
 ---
 
 # Speckit Checklist Skill
 
-Read AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
-Apply the owner decision and scope rules there to the original request and $ARGUMENTS.
-Continue the requested task across stages. A stage report is not a handoff to the user.
+Follow AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
+Respect the requested deliverable. Continue implementation across stages without
+asking for routine approvals. Use the direct path for local fixes unless Spec Kit
+was requested or the change requires it.
 
-Use the selected spec, plan, rules and acceptance scenarios. Focus on missing, conflicting
-or untestable requirements. Record a short checklist under checklists/ without overwriting
-previous results. The assigned reviewer checks each item against evidence, marks verified
-items and returns gaps to the author. Recheck corrections and continue the requested work.
+Check the requested criteria against evidence. Record only missing, conflicting or
+untestable requirements. Use a separate checklist when requested. Preserve previous
+results. Do not make an optional checklist a prerequisite for implementation.

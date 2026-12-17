@@ -2,11 +2,11 @@
 description: "Resolve requirements from evidence and isolate owner decisions."
 ---
 
-Read AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
-Apply the owner decision and scope rules there to the original request and $ARGUMENTS.
-Continue the requested task across stages. A stage report is not a handoff to the user.
+Follow AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
+Respect the requested deliverable. Continue implementation across stages without
+asking for routine approvals. Use the direct path for local fixes unless Spec Kit
+was requested or the change requires it.
 
-Read spec.md and its sources. Check failure cases, compatibility and acceptance against
-rules, public docs, tests and current behavior. Correct omissions with evidence, preserving
-agreed requirements. Escalate only decisions reserved to the owner. Record actual decisions
-and remaining dependencies in spec.md. Resume the pending stage when permitted.
+Read spec.md and the relevant rules, tests and consumer calls. Resolve omissions
+from evidence. Ask once about a remaining owner decision and record the answer
+in the current document. Resume the pending work when permitted.

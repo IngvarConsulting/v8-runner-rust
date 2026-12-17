@@ -2,11 +2,11 @@
 description: "Check consistency and coverage of the selected task."
 ---
 
-Read AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
-Apply the owner decision and scope rules there to the original request and $ARGUMENTS.
-Continue the requested task across stages. A stage report is not a handoff to the user.
+Follow AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
+Respect the requested deliverable. Continue implementation across stages without
+asking for routine approvals. Use the direct path for local fixes unless Spec Kit
+was requested or the change requires it.
 
-Read spec.md, plan.md, tasks.md and applicable contracts. Check each criterion, constrained
-field, dependency, test and required review. Report conflicts with location, severity and
-missing proof. Keep analysis read-only. For an implementation request return gaps to the
-responsible stage, then repeat analysis. Unresolved blockers prevent dependent work.
+Compare the request, spec.md, plan.md and tasks.md with the applicable rules.
+Identify concrete conflicts and missing evidence. Cite the affected requirement
+and consequence. For analysis alone, report findings without editing files.

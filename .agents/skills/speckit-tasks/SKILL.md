@@ -5,17 +5,17 @@ compatibility: Requires spec-kit project structure with .specify/ directory
 metadata:
   author: github-spec-kit
   source: preset:v8-runner
-  version: 1.0.0
+  version: 2.0.0
 ---
 
 # Speckit Tasks Skill
 
-Read AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
-Apply the owner decision and scope rules there to the original request and $ARGUMENTS.
-Continue the requested task across stages. A stage report is not a handoff to the user.
+Follow AGENTS.md § Spec Kit for Codex and .specify/memory/development.md § Spec Kit.
+Respect the requested deliverable. Continue implementation across stages without
+asking for routine approvals. Use the direct path for local fixes unless Spec Kit
+was requested or the change requires it.
 
-Read spec.md, plan.md and relevant contracts. For a new list use
-`.specify/scripts/powershell/setup-tasks.ps1 -Json` and the resolved tasks template.
-Write tasks.md with T001-style IDs, story and paths, dependencies, test per criterion,
-required review passes and reconciliation. Keep existing IDs and verified progress.
-Check coverage and order. Continue to implementation only after required reviews and decisions.
+Read spec.md and plan.md. For a new list run .specify/scripts/powershell/setup-tasks.ps1
+-Json and use its template. List work and checks in execution order. Refer to the
+acceptance criteria in spec.md. Preserve existing IDs and verified progress. Start
+implementation when requested and the required decisions are in place.

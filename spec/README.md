@@ -10,10 +10,9 @@
   Начинать с [`rules/README.md`](rules/README.md).
 - [arc42](../.specify/memory/arc42/architecture.md) описывает устройство системы и риски.
 - Открытые задачи ведутся в GitHub issues; сводный план по целевой модели — issue #233.
-- Для новых нетривиальных задач Codex ведёт спецификацию, план и список работ
-  локально в `specs/` до конца поставки и ревью. [Порядок работы в Spec Kit](../.specify/memory/development.md#spec-kit)
-  объясняет, как начать, продолжить и завершить задачу в режиме Constitution-only.
-  Гарантии продукта остаются в `rules/`.
+- [AGENTS.md](../AGENTS.md#spec-kit-for-codex) определяет, когда нужен полный цикл.
+  Материалы [Spec Kit](../.specify/memory/development.md#spec-kit) остаются локально
+  в `specs/` до поставки и ревью.
 
 История правил — в Git. Замеры на живой платформе 1С лежат в
 [`references/1c/`](../references/1c/README.md).
