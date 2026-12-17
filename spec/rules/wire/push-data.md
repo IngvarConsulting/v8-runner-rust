@@ -3,7 +3,12 @@ id: CTR.WIRE.PUSH-DATA
 version: 9
 artifact: docs/schemas/command-data/push.schema.json
 check:
-  - tests/cli_linked_launch.rs::guarded_push_pins_yaml_and_database_until_the_provider_opens_them
+  - tests/cli_linked_launch.rs::guarded_push_pins_the_route_but_allows_exclusive_database_access
+  - tests/cli_linked_launch.rs::guarded_push_rechecks_the_file_even_when_the_generation_matches
+  - tests/cli_linked_launch.rs::guarded_push_refuses_a_new_generation_in_the_same_file
+  - tests/cli_linked_launch.rs::guarded_push_stops_on_replacement_after_import
+  - tests/cli_linked_launch.rs::guarded_push_keeps_the_import_when_the_pre_apply_read_fails
+  - tests/cli_linked_launch.rs::guarded_push_reports_no_write_when_windows_rejects_the_import_command_line
   - tests/cli_linked_launch.rs::guarded_push_requires_specific_permission_for_a_previous_load
   - tests/cli_linked_launch.rs::guarded_push_never_reports_no_write_on_a_late_failure
   - tests/cli_linked_launch.rs::guarded_push_checks_the_final_plan_and_even_a_completed_merge
@@ -96,7 +101,13 @@ check:
 ## Явная область связанной загрузки
 
 Только по `--require-scope-stdin` сверять [кадр push_scope v1](../../../docs/CAPABILITIES.md#допуск-связанной-загрузки)
-до обмена историей. Удерживать проверенные слои, пути и объекты до конца команды.
+до обмена историей. Удерживать проверенные файлы настроек и каталоги до конца команды.
+Файл `1Cv8.1CD` открывать только для сверки. До импорта и применения проверять
+его идентичность по исходному кадру, закрывать дескриптор перед вызовом платформы.
+Сверять поколение с записью перед импортом и применением прежней загрузки.
+После нового импорта сверять поколение основной конфигурации до и после применения.
+Перед выдачей ссылки снова проверять файл. Обнаруженная замена исключает ссылку
+и дальнейшие записи в базу, даже если у копии то же поколение.
 Сверять владельца, память без слияния, поколение, исполнителя и разрешение
 на фактическое действие. Отказывать до изменения ИБ при предупреждении подготовки,
 смене цели и выходе за область. Не выдавать ссылку после предупреждения.

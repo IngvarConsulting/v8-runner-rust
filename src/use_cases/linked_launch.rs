@@ -106,6 +106,7 @@ impl Target {
         use crate::domain::build::ScopeReason;
         let db = infobase_owner::file_infobase_dir(config).ok_or_else(refuse)?;
         if let Some(scope) = scope {
+            scope.check_database()?;
             scope.reason(ScopeReason::Owner)
         }
         let owners = infobase_owner::holders(config)
@@ -249,6 +250,9 @@ impl Target {
         } else {
             None
         };
+        if let Some(scope) = &ctx.push_scope {
+            scope.check_database()?;
+        }
         let application = session.as_ref().map(|s| s.id.clone());
         let issued = now()?;
         let ticket = Ticket {

@@ -380,15 +380,19 @@ fn run(
             .map_err(|error| Refused::process(error, result.platform_log.clone()))
         }
         Applier::Ibcmd { binary, runner } => {
-            let result = build_ibcmd_dsl(
+            let dsl = build_ibcmd_dsl(
                 context,
                 config,
                 binary,
                 *runner,
                 InterruptionSafetyClass::CriticalNonAbortable,
-            )?
-            .config_apply(subject.extension, sessions)
-            .map_err(AppError::from);
+            )?;
+            if let Some(scope) = &context.push_scope {
+                scope.check_database()?;
+            }
+            let result = dsl
+                .config_apply(subject.extension, sessions)
+                .map_err(AppError::from);
             if let Some(scope) = &context.push_scope {
                 scope.note_mutation(result.as_ref().err());
             }

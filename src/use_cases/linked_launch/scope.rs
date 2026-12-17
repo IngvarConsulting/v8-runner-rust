@@ -1,5 +1,5 @@
 //! Optional authorization for one bounded push. No path supplied by the caller
-//! is ever opened. Keep the actual route pinned through receipt issuance.
+//! is ever opened. Pin the route, but let ibcmd open the database exclusively.
 use super::{
     AppConfig, AppError, GenerationRecord, Operation, Provider, SourceSetInventory, Target,
 };
@@ -94,6 +94,10 @@ impl Pins {
                 );
             }
         }
+        Self::checked(path, object, directory, writable)
+    }
+
+    fn checked(path: &Path, object: &[String; 2], directory: bool, writable: bool) -> Option<File> {
         let file = loader::open_bound_entry(path, directory, writable).ok()?;
         let id = open_file_identity(&file).ok()?;
         if !id.reliable() || normalize_windows_verbatim_path(&path.canonicalize().ok()?) != path {
@@ -125,8 +129,8 @@ impl Pins {
         Some(bytes)
     }
 
-    fn entry(&mut self, path: &Path, entry: &Entry, directory: bool) -> Option<()> {
-        let file = self.pin(path, &entry.path, &entry.object, directory, true)?;
+    fn directory(&mut self, path: &Path, entry: &Entry) -> Option<()> {
+        let file = self.pin(path, &entry.path, &entry.object, true, true)?;
         self.files.push(file);
         Some(())
     }
@@ -136,10 +140,13 @@ struct Binding {
     identity: String,
     record: GenerationRecord,
     binary: Option<PathBuf>,
+    applying: Option<String>,
 }
 
 pub(crate) struct PushScope {
     _pins: Pins,
+    database_file: PathBuf,
+    database_object: [String; 2],
     allowed: Vec<Action>,
     max_files: usize,
     // Shared only by clones of this command. Bind the target once, then select
@@ -245,13 +252,24 @@ impl PushScope {
             (source.path(), &frame.source),
             (db.as_path(), &frame.database),
         ] {
-            pins.entry(path, entry, true).ok_or(Reason::TargetChanged)?;
+            pins.directory(path, entry).ok_or(Reason::TargetChanged)?;
         }
-        pins.entry(&db.join("1Cv8.1CD"), &frame.database_file, false)
-            .ok_or(Reason::TargetChanged)?;
+        let database_file = db.join("1Cv8.1CD");
+        let expected = frame.database_file;
+        // The parent directory stays pinned. Drop this handle before running 1C.
+        pins.pin(
+            &database_file,
+            &expected.path,
+            &expected.object,
+            false,
+            true,
+        )
+        .ok_or(Reason::TargetChanged)?;
         Ok((
             Self {
                 _pins: pins,
+                database_file,
+                database_object: expected.object,
                 allowed: frame.allowed,
                 max_files: frame.max_files,
                 binding: Mutex::default(),
@@ -288,11 +306,13 @@ impl PushScope {
             identity: target.identity.clone(),
             record: target.record.clone(),
             binary: None,
+            applying: None,
         });
         Ok(())
     }
 
     fn verify(&self, config: &AppConfig) -> Result<GenerationRecord, AppError> {
+        self.check_database()?;
         let current = Target::check(config, Some("main")).map_err(|_| refused())?;
         let binding = self.binding.lock().map_err(|_| refused())?;
         let bound = binding.as_ref().ok_or_else(refused)?;
@@ -300,6 +320,57 @@ impl PushScope {
             return Err(refused());
         }
         Ok(current.record)
+    }
+
+    pub(crate) fn check_database(&self) -> Result<(), AppError> {
+        if Pins::checked(&self.database_file, &self.database_object, false, true).is_none() {
+            self.reason(Reason::TargetChanged);
+            return Err(self.refusal());
+        }
+        Ok(())
+    }
+
+    fn refusal(&self) -> AppError {
+        if self.outcome().before_write() {
+            refused()
+        } else {
+            super::refuse()
+        }
+    }
+
+    pub(crate) fn prepare_imported(
+        &self,
+        context: &super::ExecutionContext,
+        generation: Result<Option<String>, AppError>,
+    ) -> Result<(), AppError> {
+        let generation = generation?;
+        // A cancelled generation read may return no token without dispatching.
+        if let Some(error) = super::pending_interruption_error(context, "before ibcmd apply") {
+            return Err(error);
+        }
+        self.expect_apply(generation.ok_or_else(super::refuse)?)
+    }
+
+    // Import changes the main configuration generation. Apply must preserve it.
+    fn expect_apply(&self, token: String) -> Result<(), AppError> {
+        let mut binding = self.binding.lock().map_err(|_| self.refusal())?;
+        let bound = binding.as_mut().ok_or_else(|| self.refusal())?;
+        if bound.applying.is_some() || token.is_empty() {
+            return Err(self.refusal());
+        }
+        bound.applying = Some(token);
+        Ok(())
+    }
+
+    pub(crate) fn check_read(&self, token: Option<&str>) -> Result<(), AppError> {
+        self.check_database()?;
+        let binding = self.binding.lock().map_err(|_| self.refusal())?;
+        if let Some(expected) = binding.as_ref().and_then(|b| b.applying.as_deref()) {
+            if token != Some(expected) {
+                return Err(self.refusal());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn select(
@@ -396,10 +467,11 @@ impl PushScope {
 
     pub(crate) fn recheck_pending(&self, c: &AppConfig) -> Result<(), AppError> {
         self.require_detached(c)?;
-        if self.verify(c)?.applied || !self.allowed.contains(&Action::ApplyPending) {
+        let record = self.verify(c)?;
+        if record.applied || !self.allowed.contains(&Action::ApplyPending) {
             return Err(refused());
         }
-        Ok(())
+        self.expect_apply(record.token)
     }
 
     /// Generation reads may already have dispatched work. Only the result of
@@ -451,6 +523,8 @@ mod tests {
         let cancelled = interruption_before_safe_point(&context, "ibcmd apply").unwrap();
         let scope = PushScope {
             _pins: Pins::default(),
+            database_file: PathBuf::new(),
+            database_object: Default::default(),
             allowed: vec![Action::ApplyPending],
             max_files: 0,
             binding: Mutex::default(),
@@ -460,7 +534,9 @@ mod tests {
         scope.note_mutation(Some(&cancelled));
         assert_eq!(*scope.outcome(), ScopeOutcome::no_write(Reason::Cancelled));
         scope.note_mutation(None); // import completed, apply has not started
-        scope.note_mutation(Some(&cancelled));
+        let deferred = scope.prepare_imported(&context, Ok(None)).unwrap_err();
+        assert_eq!(deferred.cancellation(), cancelled.cancellation());
+        scope.note_mutation(Some(&deferred));
         assert_eq!(*scope.outcome(), ScopeOutcome::UNKNOWN);
     }
 }

@@ -1149,6 +1149,9 @@ fn execute_source_set_step_ibcmd(
                 "[ibcmd] Загрузка изменений в базу",
                 TimelineStageStatus::Running,
             );
+            if let Some(scope) = &context.push_scope {
+                scope.check_database()?;
+            }
             let result = import_dsl
                 .config_import_partial(load_context.path(), &rel_paths, extension)
                 .map_err(map_ibcmd_error);
@@ -1173,6 +1176,16 @@ fn execute_source_set_step_ibcmd(
         })?;
 
         let apply = if apply == ApplyPolicy::Apply {
+            if let Some(scope) = &context.push_scope {
+                scope.check_database()?;
+                let imported = read_ibcmd_generation(context, config, binary, runner, source_set);
+                if let Err(error) = scope.prepare_imported(context, imported) {
+                    // A successful import still belongs to this database. Let the
+                    // normal unapplied-load path confirm and remember it.
+                    scope.check_database()?;
+                    return Ok(AfterLoad::Failed(error));
+                }
+            }
             settle_apply(crate::use_cases::apply::act::apply(
                 context,
                 config,
@@ -1188,7 +1201,8 @@ fn execute_source_set_step_ibcmd(
         // поколения `applied: false` (`remember_unapplied`).
         if apply.applied() {
             if let Some(scope) = &context.push_scope {
-                scope.applied()
+                scope.applied();
+                scope.check_database()?;
             }
             commit_step_state(source_set, commit_context, &config.work_path, commit)?;
         }

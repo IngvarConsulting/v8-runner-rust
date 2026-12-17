@@ -571,6 +571,12 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
     assert!(["dev", "qa"].iter().any(|n| root.join(n) == db));
     let loaded = db.join("loaded.bsl");
     let applied = db.join("applied.bsl");
+    let replace_database = || {
+        let file = db.join("1Cv8.1CD");
+        let original = db.join("original.1CD");
+        fs::rename(&file, &original).unwrap();
+        fs::copy(original, file).unwrap();
+    };
     if client {
         let bytes = fs::read(applied).expect("database has no applied module");
         assert!(bytes.starts_with(b"Procedure Version") && bytes.ends_with(b"EndProcedure\n"));
@@ -585,15 +591,13 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
     } else if ibcmd_config_args(args, "import").is_some() {
         if std::env::var_os("V8_RUNNER_FAKE_SCOPE_PROBE").is_some() {
             // Deterministic adversary at the provider boundary, before opening the database.
-            for entry in [db.join("1Cv8.1CD"),db.clone(),root.join("main"),root.join("v8project.yaml"),root.join("v8project.local.yaml")] {
+            for entry in [db.clone(),root.join("main"),root.join("v8project.yaml"),root.join("v8project.local.yaml")] {
                 let replacement=entry.with_extension("moved");
                 if fs::rename(&entry,&replacement).is_ok(){
                     fs::rename(&replacement,&entry).unwrap();
                     panic!("protected object could be moved");
                 }
             }
-            fs::OpenOptions::new().read(true).write(true).open(db.join("1Cv8.1CD")).unwrap();
-            fs::write(root.join("scope-checked"),b"ok").unwrap();
         }
         let dir = option("--base-dir").unwrap_or_else(|| Path::new(args.last().unwrap()));
         if option("--base-dir").is_some() {
@@ -604,13 +608,35 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
             .ok()
             .map_or(1, |s| s.parse::<u64>().unwrap());
         fs::write(db.join("version"), (version + 1).to_string()).unwrap();
+        if std::env::var_os("V8_RUNNER_FAKE_MISS_IMPORTED_GENERATION").is_some() {
+            fs::write(db.join("miss-generation-once"), b"").unwrap();
+        }
+        if std::env::var_os("V8_RUNNER_FAKE_REPLACE_AFTER_IMPORT").is_some() {
+            replace_database();
+        }
     } else if ibcmd_config_args(args, "apply").is_some() {
+        #[cfg(windows)]
+        if std::env::var_os("V8_RUNNER_FAKE_SCOPE_PROBE").is_some() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _exclusive = fs::OpenOptions::new().read(true).write(true).share_mode(0)
+                .open(db.join("1Cv8.1CD")).unwrap();
+            fs::write(root.join("scope-checked"),b"ok").unwrap();
+        }
         fs::copy(loaded, applied).unwrap();
+        if std::env::var_os("V8_RUNNER_FAKE_NEW_GENERATION_ON_APPLY").is_some() {
+            fs::write(db.join("version"), "999").unwrap();
+        }
         if std::env::var_os("V8_RUNNER_FAKE_SCOPE_LOST").is_some(){std::process::exit(1)}
         if std::env::var_os("V8_RUNNER_FAKE_SCOPE_LATE").is_some(){
             fs::remove_file(root.join(".dev.v8-runner.owners.json")).unwrap();
         }
     } else if ibcmd_config_args(args, "generation-id").is_some() {
+        if fs::remove_file(db.join("miss-generation-once")).is_ok() {
+            std::process::exit(1);
+        }
+        if std::env::var_os("V8_RUNNER_FAKE_REPLACE_ON_READ").is_some() && !db.join("original.1CD").exists() {
+            replace_database();
+        }
         if let Ok(value) = fs::read_to_string(db.join("version")) {
             println!("{:040x}", value.parse::<u64>().unwrap());
         } else {

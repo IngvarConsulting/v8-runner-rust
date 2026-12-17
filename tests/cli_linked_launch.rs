@@ -375,7 +375,7 @@ mod scoped {
     }
 
     #[test]
-    fn guarded_push_pins_yaml_and_database_until_the_provider_opens_them() {
+    fn guarded_push_pins_the_route_but_allows_exclusive_database_access() {
         let p = Project::with_name("origin");
         let frame = p.frame();
         let j = p.send(&frame.to_string(), "V8_RUNNER_FAKE_SCOPE_PROBE");
@@ -500,8 +500,80 @@ mod scoped {
     }
 
     #[test]
+    fn guarded_push_rechecks_the_file_even_when_the_generation_matches() {
+        for action in ["partial", "apply_pending", "skip"] {
+            let p = Project::with_name("origin");
+            let mut frame = p.frame();
+            if action != "partial" {
+                let mut args = vec!["push", "main"];
+                if action == "apply_pending" {
+                    args.push("--no-apply");
+                }
+                assert_eq!(p.run("origin", &args)["ok"], true);
+                fs::write(p.0.path().join("calls.log"), "").unwrap();
+                frame["allowed"] = json!([action]);
+                frame["max_files"] = json!(0);
+            }
+            let memory = p.0.path().join(".local/infobases/origin/generation.json");
+            let before = fs::read(&memory).unwrap();
+            let j = p.send(&frame.to_string(), "V8_RUNNER_FAKE_REPLACE_ON_READ");
+            assert_eq!(j["ok"], false, "{action}: {j}");
+            assert_eq!(j["data"]["scope_outcome"], "no_write", "{action}: {j}");
+            assert_eq!(j["data"]["scope_reason"], "target_changed", "{action}: {j}");
+            assert!(j["data"].get("launch_receipt").is_none());
+            assert!(p.0.path().join("dev/original.1CD").exists());
+            assert!(!p.calls().contains("\"import\"") && !p.calls().contains("\"apply\""));
+            assert_eq!(fs::read(memory).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn guarded_push_refuses_a_new_generation_in_the_same_file() {
+        let p = Project::with_name("origin");
+        let frame = p.frame();
+        fs::write(p.0.path().join("dev/version"), "999").unwrap();
+        p.denied(&frame.to_string(), "generation");
+    }
+
+    #[test]
+    fn guarded_push_keeps_the_import_when_the_pre_apply_read_fails() {
+        let p = Project::with_name("origin");
+        let mut frame = p.frame();
+        let j = p.send(
+            &frame.to_string(),
+            "V8_RUNNER_FAKE_MISS_IMPORTED_GENERATION",
+        );
+        assert_eq!(j["ok"], false, "{j}");
+        assert_eq!(j["data"]["scope_outcome"], "unknown", "{j}");
+        assert!(j["data"].get("launch_receipt").is_none());
+        assert!(p.calls().contains("\"import\"") && !p.calls().contains("\"apply\""));
+        frame["allowed"] = json!(["apply_pending"]);
+        frame["max_files"] = json!(0);
+        let applied = p.send(&frame.to_string(), "");
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(applied["data"]["scope_outcome"], "known_effect");
+        assert_eq!(p.calls().matches("\"import\"").count(), 1);
+        assert_eq!(p.calls().matches("\"apply\"").count(), 1);
+    }
+
+    #[test]
+    fn guarded_push_stops_on_replacement_after_import() {
+        let p = Project::with_name("origin");
+        let j = p.send(
+            &p.frame().to_string(),
+            "V8_RUNNER_FAKE_REPLACE_AFTER_IMPORT",
+        );
+        assert_eq!(j["ok"], false, "{j}");
+        assert_eq!(j["data"]["scope_outcome"], "unknown", "{j}");
+        assert!(j["data"].get("launch_receipt").is_none());
+        assert!(p.calls().contains("\"import\"") && !p.calls().contains("\"apply\""));
+        assert!(p.0.path().join("dev/original.1CD").exists());
+    }
+
+    #[test]
     fn guarded_push_never_reports_no_write_on_a_late_failure() {
         for (flag, expected) in [
+            ("V8_RUNNER_FAKE_NEW_GENERATION_ON_APPLY", "known_effect"),
             ("V8_RUNNER_FAKE_SCOPE_LATE", "known_effect"),
             ("V8_RUNNER_FAKE_SCOPE_LOST", "unknown"),
         ] {
