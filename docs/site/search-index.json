@@ -2307,7 +2307,7 @@
     "url": "cli-test.html#test-no-report",
     "page": "test",
     "section": "Клиент не оставил отчёт",
-    "text": "Клиент не оставил отчёт Результат тестов неизвестен. error_kind отличает отсутствие, пустой и повреждённый JUnit; retained_paths сохраняет адреса материалов запуска. Внешняя ошибка здесь runtime, хотя вложенный execution.status — invalid_output. [error:junit_not_produced] JUnit report was not produced [artifact] build/temp/yaxunit/runs/example/ ERROR: runtime error: JUnit report was not produced"
+    "text": "Клиент не оставил отчёт Результат тестов неизвестен. error_kind отличает отсутствие, пустой и повреждённый JUnit. В retained_paths остаются пути к материалам запуска. Если отчёта нет или его принадлежность прогону не подтверждена, поле junit_xml отсутствует. При замене каталога прогона раннер не выдаёт его артефакты. Внешняя ошибка здесь runtime, хотя вложенный execution.status — invalid_output. [error:junit_not_produced] JUnit report was not produced [artifact] build/temp/yaxunit/runs/example/ ERROR: runtime error: JUnit report was not produced"
   },
   {
     "url": "cli-convert.html",

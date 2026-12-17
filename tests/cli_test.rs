@@ -367,7 +367,9 @@ fn scrub_snapshot(value: &mut Value) {
     value["duration_ms"] = Value::String("<duration>".to_owned());
     value["data"]["retained_paths"]["run_dir"] = Value::String("<run_dir>".to_owned());
     value["data"]["retained_paths"]["config_json"] = Value::String("<config_json>".to_owned());
-    value["data"]["retained_paths"]["junit_xml"] = Value::String("<junit_xml>".to_owned());
+    if let Some(path) = value["data"]["retained_paths"].get_mut("junit_xml") {
+        *path = Value::String("<junit_xml>".to_owned());
+    }
     value["data"]["retained_paths"]["yaxunit_log"] = Value::String("<yaxunit_log>".to_owned());
     value["data"]["retained_paths"]["platform_log"] = Value::String("<platform_log>".to_owned());
     value["data"]["retained_paths"]["sentinel"] = Value::String("<sentinel>".to_owned());

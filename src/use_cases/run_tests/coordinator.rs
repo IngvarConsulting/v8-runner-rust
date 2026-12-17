@@ -479,30 +479,32 @@ pub(super) fn run_tests(
         }
     };
 
-    let report_path = if matches!(prepared_run, PreparedRun::Vanessa { .. }) {
+    if matches!(prepared_run, PreparedRun::Vanessa { .. }) {
         if let Err(warning) = materialize_vanessa_runner_log(&artifacts) {
             warnings.push(warning);
         }
-        resolve_vanessa_junit_path(&mut artifacts)
-    } else {
+    }
+
+    let report_path = if yaxunit {
         Ok(())
+    } else {
+        resolve_vanessa_junit_path(&mut artifacts)
     };
 
-    let parse_target = if report_path.is_ok() {
-        &artifacts.junit_xml
-    } else {
-        &artifacts.run_dir
-    };
-    debug!(path = %parse_target.display(), "parsing JUnit report");
     let parse_junit_started = Instant::now();
     let mut junit_parse = match report_path {
-        Ok(()) => parse_junit_report(&artifacts),
+        Ok(()) => parse_junit_report(&mut artifacts),
         Err(error) => {
             crate::parsers::NormalizedParse::default().with_errors(vec![test_execution_error(
                 TestErrorKind::JunitMalformed,
                 error.to_string(),
             )])
         }
+    };
+    let parse_target = if artifacts.parsed_report.is_some() {
+        &artifacts.junit_xml
+    } else {
+        &artifacts.run_dir
     };
     if !yaxunit
         && junit_parse.payload.as_ref().is_some_and(|report| {
@@ -575,13 +577,15 @@ pub(super) fn run_tests(
         }
     };
 
-    parse_runner_log(
-        &prepared_run,
-        &artifacts.runner_log,
-        &mut report,
-        &mut warnings,
-        &mut steps,
-    );
+    if check_run_dir(&artifacts).is_ok() {
+        parse_runner_log(
+            &prepared_run,
+            &artifacts.runner_log,
+            &mut report,
+            &mut warnings,
+            &mut steps,
+        );
+    }
     mask_report(&mut report, config);
 
     let rendered_report = match mode {
@@ -644,34 +648,38 @@ pub(super) fn run_tests(
         ));
     }
 
-    if retain_junit {
-        if let Err(error) = validate_retained_junit(config, runner_id, &artifacts) {
-            let result = make_test_result(
-                target,
-                mode,
-                ExecutionOutcome::new(ExecutionStatus::Failed)
-                    .with_diagnostics(diagnostics)
-                    .with_errors(vec![test_execution_error(
-                        TestErrorKind::TestSetupFailed,
-                        error.to_string(),
-                    )])
-                    .with_metrics(ExecutionMetrics::from(&report.summary))
-                    .with_payload(rendered_report),
-                warnings,
-                steps,
-                started.elapsed().as_millis() as u64,
-            );
-            return Err(TestExecutionFailure::with_payload(error, result));
+    let retained = if retain_junit {
+        match validate_retained_junit(config, runner_id, &artifacts) {
+            Ok(paths) => Some(paths),
+            Err(error) => {
+                let result = make_test_result(
+                    target,
+                    mode,
+                    ExecutionOutcome::new(ExecutionStatus::Failed)
+                        .with_diagnostics(diagnostics)
+                        .with_errors(vec![test_execution_error(
+                            TestErrorKind::TestSetupFailed,
+                            error.to_string(),
+                        )])
+                        .with_metrics(ExecutionMetrics::from(&report.summary))
+                        .with_payload(rendered_report),
+                    warnings,
+                    steps,
+                    started.elapsed().as_millis() as u64,
+                );
+                return Err(TestExecutionFailure::with_payload(error, result));
+            }
         }
-    }
+    } else {
+        None
+    };
 
     let outcome = ExecutionOutcome::new(ExecutionStatus::Succeeded)
         .with_diagnostics(diagnostics)
         .with_metrics(ExecutionMetrics::from(&report.summary))
         .with_payload(rendered_report);
-    let outcome = if retain_junit {
-        let _ = fs::remove_file(&artifacts.sentinel);
-        outcome.with_artifacts(retain_run_artifacts(&artifacts))
+    let outcome = if let Some(paths) = retained {
+        outcome.with_artifacts(paths)
     } else {
         debug!(path = %artifacts.run_dir.display(), "cleaning successful test run directory");
         cleanup_run_dir(&artifacts);
@@ -709,21 +717,23 @@ fn validate_retained_junit(
     config: &AppConfig,
     runner_id: &str,
     artifacts: &RunArtifacts,
-) -> Result<(), AppError> {
+) -> Result<ArtifactSet, AppError> {
     let runs = validate_retained_run_root(config, runner_id)?;
     let run_name = artifacts.run_dir.file_name().expect("the unique run ID");
     let expected = runs.join(run_name);
-    let dir = artifacts.run_dir.canonicalize().ok();
-    let report = artifacts.junit_xml.canonicalize().ok();
-    if dir.as_ref() != Some(&expected)
-        || report.as_ref() != Some(&expected.join("report.xml"))
-        || !artifacts.junit_xml.is_file()
+    let paths = retain_run_artifacts(artifacts);
+    let report = paths.get_by_role(crate::domain::artifact::ARTIFACT_ROLE_REPORT);
+    if artifacts.canonical_run_dir != expected
+        || artifacts.parsed_report.is_none()
+        || report != Some(artifacts.run_dir.join("report.xml").as_path())
+        || check_run_dir(artifacts).is_err()
     {
         return Err(AppError::Runtime(
             "cannot retain the JUnit report in its own project run directory".to_owned(),
         ));
     }
-    Ok(())
+    let _ = fs::remove_file(&artifacts.sentinel);
+    Ok(paths)
 }
 
 /// Что можно доказать о готовой базе, не запуская платформу.
