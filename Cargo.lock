@@ -3500,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "v8-runner"
-version = "0.19.16"
+version = "0.20.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

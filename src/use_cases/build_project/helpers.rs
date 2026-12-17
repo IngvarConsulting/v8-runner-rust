@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::change_detection::analyzer::{self, AnalysisOutcome, PreparedStateUpdate};
-use crate::change_detection::hash_storage::HashStorage;
 use crate::change_detection::partial_load::{self, LoadDecision};
 use crate::config::model::{AppConfig, SourceSetConfig, SourceSetPurpose};
 use crate::domain::build::{BuildMode, BuildResult, BuildStep};
@@ -25,7 +24,7 @@ pub(super) type AnalysisByName =
 
 pub(super) enum StepCommit {
     Prepared(PreparedStateUpdate),
-    RescanFull { recover_storage: bool },
+    Selected,
 }
 
 /// Чем кончилось применение после удачной загрузки набора.
@@ -100,12 +99,12 @@ pub(super) fn change_detection_failure(
             )
         }
         analyzer::ChangeDetectionError::StorageHard { .. }
-        | analyzer::ChangeDetectionError::ConcurrentStateModified { .. }
-        | analyzer::ChangeDetectionError::HiddenByGit { .. } => error.to_string(),
+        | analyzer::ChangeDetectionError::ConcurrentStateModified { .. } => error.to_string(),
     })
 }
 
 pub(super) fn plan_configurator_load_step(
+    execution: &ExecutionContext,
     source_set: &SourceSetConfig,
     source_context: &SourceSetContext,
     full_rebuild: bool,
@@ -116,9 +115,7 @@ pub(super) fn plan_configurator_load_step(
             mode: BuildMode::Full,
             message: "forced full rebuild".to_owned(),
             partial_paths: None,
-            commit: StepCommit::RescanFull {
-                recover_storage: true,
-            },
+            commit: StepCommit::Selected,
         });
     }
 
@@ -126,7 +123,9 @@ pub(super) fn plan_configurator_load_step(
         .and_then(|analysis| analysis.get(&source_set.name))
         .cloned()
         .expect("every source-set must have an analysis result")?;
-    Ok(plan_configurator_load_from_analysis(
+    Ok(plan_load_from_analysis(
+        execution,
+        LoadPlanSource::Configurator,
         source_set,
         source_context,
         outcome,
@@ -143,9 +142,7 @@ pub(super) fn plan_edt_export_step(
             mode: BuildMode::EdtExport,
             message: "forced EDT export (--full)".to_owned(),
             partial_paths: None,
-            commit: StepCommit::RescanFull {
-                recover_storage: true,
-            },
+            commit: StepCommit::Selected,
         });
     }
 
@@ -181,9 +178,7 @@ pub(super) fn plan_edt_export_step(
                 message: "fallback to EDT export after recoverable change-detection issue"
                     .to_owned(),
                 partial_paths: None,
-                commit: StepCommit::RescanFull {
-                    recover_storage: false,
-                },
+                commit: StepCommit::Selected,
             })
         }
         AnalysisOutcome::Changes { changes, prepared } => {
@@ -199,12 +194,13 @@ pub(super) fn plan_edt_export_step(
 }
 
 pub(super) fn plan_generated_designer_load_step(
+    execution: &ExecutionContext,
     source_set: &SourceSetConfig,
     designer_context: &SourceSetContext,
     full_rebuild: bool,
     edt_stage_skipped: bool,
     work_path: &Path,
-    interrupted: &mut dyn FnMut() -> bool,
+    checked: Option<Result<AnalysisOutcome, analyzer::ChangeDetectionError>>,
 ) -> Result<StepPlan, analyzer::ChangeDetectionError> {
     if edt_stage_skipped && !designer_context.path().exists() {
         return Ok(StepPlan::Skip {
@@ -213,26 +209,30 @@ pub(super) fn plan_generated_designer_load_step(
         });
     }
 
+    let outcome = checked.unwrap_or_else(|| {
+        crate::use_cases::source_changes::observe_generated(execution, designer_context, work_path)
+    })?;
     if full_rebuild {
         return Ok(StepPlan::Execute {
             mode: BuildMode::Full,
             message: "full load from EDT export (--full)".to_owned(),
             partial_paths: None,
-            commit: StepCommit::RescanFull {
-                recover_storage: true,
-            },
+            commit: StepCommit::Selected,
         });
     }
 
-    let outcome = analyzer::analyze_context(designer_context, work_path, interrupted).outcome?;
-    Ok(plan_generated_designer_load_from_analysis(
+    Ok(plan_load_from_analysis(
+        execution,
+        LoadPlanSource::GeneratedDesigner,
         source_set,
         designer_context,
         outcome,
     ))
 }
 
-fn plan_configurator_load_from_analysis(
+fn plan_load_from_analysis(
+    execution: &ExecutionContext,
+    source: LoadPlanSource,
     source_set: &SourceSetConfig,
     source_context: &SourceSetContext,
     outcome: AnalysisOutcome,
@@ -265,9 +265,7 @@ fn plan_configurator_load_from_analysis(
                 message: "fallback to full load after recoverable change-detection issue"
                     .to_owned(),
                 partial_paths: None,
-                commit: StepCommit::RescanFull {
-                    recover_storage: false,
-                },
+                commit: StepCommit::Selected,
             }
         }
         AnalysisOutcome::Changes { changes, prepared } => {
@@ -277,58 +275,8 @@ fn plan_configurator_load_from_analysis(
                 source_context,
                 changes,
                 prepared,
-                LoadPlanSource::Configurator,
-            )
-        }
-    }
-}
-
-fn plan_generated_designer_load_from_analysis(
-    source_set: &SourceSetConfig,
-    source_context: &SourceSetContext,
-    outcome: AnalysisOutcome,
-) -> StepPlan {
-    match outcome {
-        AnalysisOutcome::NoChanges => {
-            debug!(
-                source_set = source_set.name.as_str(),
-                found_changes = 0,
-                "generated designer change analysis result: found 0 change(s)"
-            );
-            StepPlan::Skip {
-                message: "no changes".to_owned(),
-                ok: true,
-            }
-        }
-        AnalysisOutcome::Fallback => {
-            debug!(
-                source_set = source_set.name.as_str(),
-                "generated designer change analysis result: fallback to full load after recoverable issue"
-            );
-            log_timeline_stage(
-                &source_set.name,
-                ProgressPhase::Inspect,
-                "fallback to full load after recoverable issue",
-                TimelineStageStatus::Succeeded,
-            );
-            StepPlan::Execute {
-                mode: BuildMode::Full,
-                message: "fallback to full load after recoverable change-detection issue"
-                    .to_owned(),
-                partial_paths: None,
-                commit: StepCommit::RescanFull {
-                    recover_storage: false,
-                },
-            }
-        }
-        AnalysisOutcome::Changes { changes, prepared } => {
-            log_change_analysis(source_set.name.as_str(), &changes);
-            plan_partial_or_full_load(
-                source_set,
-                source_context,
-                changes,
-                prepared,
-                LoadPlanSource::GeneratedDesigner,
+                source,
+                execution,
             )
         }
     }
@@ -366,13 +314,17 @@ fn plan_partial_or_full_load(
     changes: Vec<analyzer::FileChange>,
     prepared: PreparedStateUpdate,
     source: LoadPlanSource,
+    execution: &ExecutionContext,
 ) -> StepPlan {
     let edt_extension =
         source.forces_full_for_extension() && source_set.purpose == SourceSetPurpose::Extension;
     let decision = if edt_extension || nothing_to_compare(&changes, &prepared) {
         LoadDecision::Full
     } else {
-        partial_load::decide_for_source_set(&changes, source_context)
+        crate::use_cases::source_changes::partial_files(execution, source_context)
+            .map_or(LoadDecision::Full, |files| {
+                partial_load::decide_selected(&changes, source_context, &files)
+            })
     };
 
     match decision {
@@ -500,59 +452,18 @@ pub(super) fn push_loaded_step(
     steps.push(step);
 }
 
-pub(super) fn commit_full_rescan(
-    context: &SourceSetContext,
-    work_path: &Path,
-    recover_storage: bool,
-) -> Result<(), AppError> {
-    match crate::use_cases::source_changes::rescan_and_commit_full(context, work_path) {
-        Ok(()) => Ok(()),
-        Err(_error) if recover_storage && storage_needs_recovery(context, work_path) => {
-            let Some(storage_path) = context.storage_path(work_path) else {
-                return Ok(());
-            };
-            remove_storage_path(&storage_path).map_err(|remove_error| {
-                AppError::Runtime(format!(
-                    "failed to remove corrupt storage '{}': {remove_error}",
-                    storage_path.display()
-                ))
-            })?;
-            crate::use_cases::source_changes::rescan_and_commit_full(context, work_path)
-                .map_err(|retry_error| AppError::Runtime(retry_error.to_string()))
-        }
-        Err(error) => Err(AppError::Runtime(error.to_string())),
-    }
-}
-
 pub(super) fn commit_step_state(
-    source_set: &SourceSetConfig,
+    execution: &ExecutionContext,
     context: &SourceSetContext,
     work_path: &Path,
     commit: &StepCommit,
 ) -> Result<(), AppError> {
+    use crate::use_cases::source_changes::{commit_prepared, commit_selected};
     match commit {
-        StepCommit::Prepared(prepared) => {
-            debug!(
-                source_set = source_set.name.as_str(),
-                "committing prepared change-detection state"
-            );
-            analyzer::commit_success(context, work_path, prepared)
-                .map_err(|error| AppError::Runtime(error.to_string()))
-        }
-        StepCommit::RescanFull { recover_storage } => {
-            debug!(
-                source_set = source_set.name.as_str(),
-                recover_storage, "rescanning source-set state after full build"
-            );
-            commit_full_rescan(context, work_path, *recover_storage)
-        }
+        StepCommit::Prepared(prepared) => commit_prepared(execution, context, work_path, prepared),
+        StepCommit::Selected => commit_selected(execution, context, work_path),
     }
-}
-
-fn storage_needs_recovery(context: &SourceSetContext, work_path: &Path) -> bool {
-    context
-        .storage_path(work_path)
-        .is_some_and(|path| HashStorage::new(path).needs_recovery())
+    .map_err(|error| AppError::Runtime(error.to_string()))
 }
 
 pub(super) fn remove_storage_path(path: &Path) -> std::io::Result<()> {

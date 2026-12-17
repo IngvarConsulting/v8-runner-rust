@@ -40,6 +40,8 @@ mod agent;
 mod coordinator;
 pub(crate) use coordinator::confirm_current_sources;
 mod helpers;
+mod inputs;
+pub(crate) use inputs::LoadInputs;
 
 pub(crate) use self::helpers::ensure_platform_success;
 use self::helpers::{
@@ -263,9 +265,6 @@ fn run_build_branch(
     } else {
         args
     };
-    if let Err(error) = refuse_hidden_sets_of_a_full_push(config, args) {
-        return Err(refused_before_work(error));
-    }
     let memory = require_memory(context, config, args);
     // Живой агент поднимается и подключается к базе, пока идёт разбор (#574, #644), а работу
     // получает, только когда разбор её нашёл. Без памяти о базе платформа не запускается
@@ -416,22 +415,6 @@ fn refused_before_work(error: AppError) -> BuildExecutionFailure {
             sessions: None,
         },
     )
-}
-
-/// Полная отправка изменений не разбирает, но и она отказывает, если правило игнорирования
-/// git прячет файл набора (`INV.USE-CASES.A-SET-HIDDEN-BY-A-GIT-IGNORE-RULE-IS-REFUSED`):
-/// иначе следующая отправка по изменившемуся его не увидит. Разбор изменений проверяет это сам.
-fn refuse_hidden_sets_of_a_full_push(config: &AppConfig, args: &BuildArgs) -> Result<(), AppError> {
-    if config.format != SourceFormat::Designer || !args.load.is_whole() {
-        return Ok(());
-    }
-    let inventory = SourceSetInventory::new(config);
-    let Ok(source_sets) = selected_ordered_source_sets(&inventory, args.source_set.as_deref())
-    else {
-        return Ok(());
-    };
-    let contexts = designer_contexts_for_source_sets(&inventory, &source_sets);
-    crate::use_cases::source_changes::refuse_hidden_sets(&contexts, &config.work_path, args.dry_run)
 }
 
 /// Объём отправки (#559): целиком, если каждый набор, который она загрузит, идёт целиком —
@@ -958,6 +941,7 @@ fn execute_source_set_step(
     partial_paths: Option<&[PathBuf]>,
     commit: &StepCommit,
     apply: ApplyPolicy,
+    attempted: &mut bool,
 ) -> Result<Loaded, AppError> {
     // Отмену, которую отложила критическая команда, шаг отмечает сразу по её исходу, до
     // проверки итога: так её называет и отказ этой команды, и всё, что идёт после, —
@@ -967,6 +951,8 @@ fn execute_source_set_step(
         load_context,
         crate::platform::locator::platform_version_of(UtilityType::V8, binary).as_ref(),
     )?;
+    let inputs = LoadInputs::selected(context, config, load_context, partial_paths)?;
+    let partial_paths = inputs.partial_paths();
     collecting_deferrals(|deferrals| {
         if let Some(error) = interruption_before_safe_point(
             context,
@@ -993,8 +979,7 @@ fn execute_source_set_step(
             let list_file = partial_list_file(&config.work_path).map_err(|error| {
                 AppError::Runtime(format!("failed to create partial list file: {error}"))
             })?;
-            let list_file =
-                write_partial_load_list_or_preserve(paths, load_context.path(), list_file)?;
+            let list_file = write_partial_load_list_or_preserve(paths, inputs.root(), list_file)?;
             // Список частичной загрузки переживает её отказ: по нему видно, что грузилось.
             let loaded = build_designer_dsl(
                 context,
@@ -1007,9 +992,10 @@ fn execute_source_set_step(
                 InterruptionSafetyClass::CriticalNonAbortable,
             )
             .and_then(|designer_dsl| {
+                *attempted = true;
                 designer_dsl
                     .load_config_from_files_partial(
-                        load_context.path(),
+                        inputs.root(),
                         &list_file,
                         extension_name(source_set),
                     )
@@ -1026,7 +1012,7 @@ fn execute_source_set_step(
                 return Err(attach_partial_load_list_path(error, partial_list));
             }
         } else {
-            let result = build_designer_dsl(
+            let designer_dsl = build_designer_dsl(
                 context,
                 config,
                 binary,
@@ -1035,9 +1021,11 @@ fn execute_source_set_step(
                 step_index,
                 "load",
                 InterruptionSafetyClass::CriticalNonAbortable,
-            )?
-            .load_config_from_files_full(load_context.path(), extension_name(source_set))
-            .map_err(AppError::from)?;
+            )?;
+            *attempted = true;
+            let result = designer_dsl
+                .load_config_from_files_full(inputs.root(), extension_name(source_set))
+                .map_err(AppError::from)?;
             deferrals.note_result("load", &result);
             ensure_platform_success("load", source_set, &result).map_err(|error| {
                 crate::use_cases::apply::sessions::designer_busy_at_load(context, config, error)
@@ -1063,7 +1051,7 @@ fn execute_source_set_step(
         // Без применения память исходников фиксирует координатор — только вместе с записью
         // поколения `applied: false` (`remember_unapplied`).
         if apply.applied() {
-            commit_step_state(source_set, commit_context, &config.work_path, commit)?;
+            commit_step_state(context, commit_context, &config.work_path, commit)?;
         }
         Ok(apply)
     })
@@ -1141,6 +1129,7 @@ fn execute_source_set_step_ibcmd(
     partial_paths: Option<&[PathBuf]>,
     commit: &StepCommit,
     apply: ApplyPolicy,
+    attempted: &mut bool,
 ) -> Result<Loaded, AppError> {
     // Версия формата сверяется до запуска платформы: формат новее неё — отказ.
     let format_notice = crate::use_cases::version_file::check_load_format(
@@ -1150,6 +1139,8 @@ fn execute_source_set_step_ibcmd(
     if let Some(scope) = &context.push_scope {
         scope.before_import(config, partial_paths, format_notice.is_some())?;
     }
+    let inputs = LoadInputs::selected(context, config, load_context, partial_paths)?;
+    let partial_paths = inputs.partial_paths();
     collecting_deferrals(|deferrals| {
         if let Some(error) = interruption_before_safe_point(
             context,
@@ -1179,7 +1170,7 @@ fn execute_source_set_step_ibcmd(
         let extension = extension_name(source_set);
         let load_result = if let Some(paths) = partial_paths {
             let rel_paths =
-                partial_load::relative_paths(paths, load_context.path()).map_err(|error| {
+                partial_load::relative_paths(paths, inputs.root()).map_err(|error| {
                     AppError::Runtime(format!("failed to convert partial paths: {error}"))
                 })?;
             log_timeline_stage(
@@ -1191,8 +1182,9 @@ fn execute_source_set_step_ibcmd(
             if let Some(scope) = &context.push_scope {
                 scope.check_database()?;
             }
+            *attempted = true;
             let result = import_dsl
-                .config_import_partial(load_context.path(), &rel_paths, extension)
+                .config_import_partial(inputs.root(), &rel_paths, extension)
                 .map_err(map_ibcmd_error);
             if let Some(scope) = &context.push_scope {
                 scope.note_mutation(result.as_ref().err());
@@ -1205,8 +1197,9 @@ fn execute_source_set_step_ibcmd(
                 "[ibcmd] Загрузка в базу",
                 TimelineStageStatus::Running,
             );
+            *attempted = true;
             import_dsl
-                .config_import_full(load_context.path(), extension)
+                .config_import_full(inputs.root(), extension)
                 .map_err(map_ibcmd_error)?
         };
         deferrals.note_result("ibcmd_import", &load_result);
@@ -1243,7 +1236,7 @@ fn execute_source_set_step_ibcmd(
                 scope.applied();
                 scope.check_database()?;
             }
-            commit_step_state(source_set, commit_context, &config.work_path, commit)?;
+            commit_step_state(context, commit_context, &config.work_path, commit)?;
         }
         Ok(apply)
     })
@@ -1331,6 +1324,66 @@ mod tests {
         assert_eq!(ledger.read(), Recorded::Nothing);
     }
 
+    #[test]
+    fn preparation_refusals_preserve_the_pending_generation_until_dispatch() {
+        use crate::domain::{capability::Provider, status::GenerationAfter};
+        use crate::support::error::{AppError, CancelledAt};
+        use crate::use_cases::agent_session::{ApplyMark, GenerationLedger, Recorded};
+
+        let dir = tempdir().unwrap();
+        let base = dir.path().join("base");
+        create_source_tree(&base);
+        let config = build_config(
+            &base,
+            &dir.path().join("work"),
+            &dir.path().join("1cv8"),
+            SourceFormat::Designer,
+            Default::default(),
+        );
+        let set = &SourceSetsService::new(&config).designer_contexts()[0];
+        let ledger = GenerationLedger::of(set).unwrap();
+        let context = ExecutionContext::cli(CommandName::Build);
+        let gate = crate::use_cases::exchange_guard::GenerationGate::new(
+            &context,
+            &config,
+            PushMode::Force,
+        );
+        ledger
+            .record_as(
+                Provider::Ibcmd,
+                &"2".repeat(40),
+                GenerationAfter::Build,
+                ApplyMark::Unapplied,
+            )
+            .unwrap();
+        let pending = ledger.read();
+        assert!(
+            matches!(&pending, Recorded::Ours(record) if record.mark() == ApplyMark::Unapplied)
+        );
+        for error in [
+            AppError::Validation("source root changed".into()),
+            AppError::Cancelled {
+                message: "preparing files".into(),
+                at: CancelledAt::Boundary,
+            },
+        ] {
+            let failure = super::coordinator::guarded_load(
+                &gate,
+                set,
+                Provider::Ibcmd,
+                || Ok(None),
+                |_| Err(error),
+                || panic!("no commit"),
+            );
+            assert!(matches!(
+                failure,
+                Err(AppError::Validation(_) | AppError::Cancelled { .. })
+            ));
+            assert_eq!(ledger.read(), pending);
+            assert!(gate.failed_load_note().is_empty());
+        }
+    }
+
     /// Загрузка спрашивает поколение после себя, только когда ответ что-то решает (#637): у
     /// набора с журналом поколений ответ записывается
     /// (`INV.USE-CASES.A-LOAD-RECORDS-ITS-GENERATION-OR-ERASES-THE-RECORD`), у набора без
@@ -1374,7 +1427,7 @@ mod tests {
                     reads.set(reads.get() + 1);
                     Ok(Some(token.clone()))
                 },
-                || {
+                |_| {
                     Ok(super::helpers::Loaded {
                         warnings: Vec::new(),
                         apply: super::helpers::AfterLoad::Applied,
@@ -3473,6 +3526,17 @@ fi
     }
 
     #[cfg(unix)]
+    const CHECK_EXPORTED_INPUT: &str = r#"
+prev=''
+for arg in "$@"; do
+  case "$prev" in
+    /LoadConfigFromFiles|import)
+      test "$(cat "$arg/exported.txt")" = "exported from main" || exit 17 ;;
+  esac
+  prev="$arg"
+done"#;
+
+    #[cfg(unix)]
     #[test]
     fn edt_build_exports_then_loads_from_work_path_and_commits_edt_snapshot() {
         let dir = tempdir().expect("tempdir");
@@ -3483,7 +3547,7 @@ fi
         let designer_calls = dir.path().join("designer-calls.log");
         let edt_calls = dir.path().join("edt-calls.log");
         create_source_tree(&base);
-        write_designer_script(&platform_script, &designer_calls, None);
+        write_designer_script_with(&platform_script, &designer_calls, CHECK_EXPORTED_INPUT);
         write_edt_script(&edt_script, &edt_calls, None);
         let config = build_edt_config(&base, &work, &dir.path().join("platform"), &edt_script);
         prime_edt_snapshots(&config);
@@ -3511,12 +3575,11 @@ fi
         assert!(edt_calls_text.contains("export --project-name main"));
         assert!(designer_calls_text.contains("/LoadConfigFromFiles"));
         assert!(!designer_calls_text.contains("-partial"));
-        assert!(designer_calls_text.contains(
-            designer_snapshot(&config, "main")
-                .display()
-                .to_string()
-                .as_str()
-        ));
+        assert!(designer_calls_text.contains(&work.join("stage/load-").display().to_string()));
+        assert_eq!(
+            fs::read_to_string(designer_snapshot(&config, "main").join("exported.txt")).unwrap(),
+            "exported from main\n"
+        );
         assert_eq!(edt_storage_generation(&config, "main"), 2);
         assert_eq!(storage_generation(&config, "main"), 1);
 
@@ -3547,7 +3610,7 @@ fi
         let ibcmd_calls = dir.path().join("ibcmd-calls.log");
         let edt_calls = dir.path().join("edt-calls.log");
         create_source_tree(&base);
-        write_ibcmd_script(&ibcmd_script, &ibcmd_calls, None);
+        write_ibcmd_script_with(&ibcmd_script, &ibcmd_calls, CHECK_EXPORTED_INPUT);
         write_edt_script(&edt_script, &edt_calls, None);
         let mut config = build_edt_config(&base, &work, &ibcmd_script, &edt_script);
         config.providers = crate::domain::capability::ibcmd_for_every_choice();
@@ -3584,12 +3647,11 @@ fi
             "infobase --data {} --db-path /tmp/ib config apply",
             config.work_path.join("ibcmd-data").display()
         )));
-        assert!(ibcmd_calls_text.contains(
-            designer_snapshot(&config, "main")
-                .display()
-                .to_string()
-                .as_str()
-        ));
+        assert!(ibcmd_calls_text.contains(&work.join("stage/load-").display().to_string()));
+        assert_eq!(
+            fs::read_to_string(designer_snapshot(&config, "main").join("exported.txt")).unwrap(),
+            "exported from main\n"
+        );
         assert_eq!(edt_storage_generation(&config, "main"), 2);
         assert_eq!(storage_generation(&config, "main"), 1);
     }
@@ -5153,5 +5215,312 @@ exit 22
         let json = serde_json::to_value(result).expect("json");
         assert_eq!(BUILD_COMMAND, "push");
         assert_eq!(json["steps"][0]["mode"], "full");
+    }
+
+    /// Read the actual import argument while an editor has a different module on disk.
+    struct ImportReader<'a> {
+        original: &'a Path,
+        partial: bool,
+        called: std::cell::Cell<bool>,
+    }
+
+    impl crate::platform::process::ProcessRunner for ImportReader<'_> {
+        fn run_with_policy(
+            &self,
+            request: &crate::platform::process::ProcessRequest,
+            _: &crate::platform::process::ProcessExecutionPolicy,
+        ) -> Result<crate::platform::process::ProcessResult, crate::platform::process::ProcessError>
+        {
+            use crate::platform::process::ProcessResult;
+            assert!(!self.called.replace(true));
+            let arg = |name: &str| {
+                request
+                    .args
+                    .windows(2)
+                    .find(|pair| pair[0] == name)
+                    .map(|pair| Path::new(&pair[1]))
+            };
+            let root = arg("/LoadConfigFromFiles")
+                .or_else(|| arg("--base-dir"))
+                .unwrap_or_else(|| Path::new(request.args.last().unwrap()));
+            let module = "CommonModules/Tools/Ext/Module.bsl";
+            fs::write(self.original, "A2").unwrap();
+            assert_eq!(fs::read(root.join(module)).unwrap(), b"A1");
+            assert!(root.join("Configuration.xml").is_file());
+            assert_eq!(root.join("CommonModules/Tools.xml").exists(), !self.partial);
+            if self.partial {
+                if let Some(list) = arg("-listFile") {
+                    let text = fs::read_to_string(list).unwrap();
+                    assert_eq!(
+                        Path::new(text.trim_start_matches('\u{feff}')),
+                        Path::new(module)
+                    );
+                } else {
+                    assert_eq!(Path::new(request.args.last().unwrap()), Path::new(module));
+                }
+            }
+            fs::write(self.original, "A1").unwrap();
+            Ok(ProcessResult {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                interruption: None,
+            })
+        }
+
+        fn spawn(
+            &self,
+            _: &crate::platform::process::ProcessRequest,
+            _: &crate::platform::process::WorkGiven,
+        ) -> Result<crate::platform::process::SpawnResult, crate::platform::process::ProcessError>
+        {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn selected_full_and_partial_imports_survive_a_late_edit_and_remember_only_the_import() {
+        use super::{inputs::LoadInputs, StepCommit};
+        use crate::change_detection::{analyzer::AnalysisOutcome, partial_load::CONFIGURATION_XML};
+        use crate::use_cases::source_changes;
+        for full in [false, true] {
+            let tmp = tempdir().unwrap();
+            let base = tmp.path();
+            let config = build_config(
+                base,
+                &base.join("work"),
+                base,
+                SourceFormat::Designer,
+                Default::default(),
+            );
+            let source = SourceSetsService::new(&config)
+                .designer_contexts()
+                .into_iter()
+                .find(|s| s.name() == "main")
+                .unwrap();
+            let root = source.path();
+            let module = root.join("CommonModules/Tools/Ext/Module.bsl");
+            fs::create_dir_all(module.parent().unwrap()).unwrap();
+            fs::write(root.join(CONFIGURATION_XML), "<MetaDataObject><Configuration><ChildObjects><CommonModule>Tools</CommonModule></ChildObjects></Configuration></MetaDataObject>").unwrap();
+            fs::write(root.join("CommonModules/Tools.xml"), "owner").unwrap();
+            fs::write(&module, "A0").unwrap();
+            crate::change_detection::analyzer::rescan_and_commit_full(&source, &config.work_path)
+                .unwrap();
+            fs::write(&module, "A1").unwrap();
+            let execution = ExecutionContext::cli(CommandName::Build);
+            let analysis = source_changes::analyze(
+                &execution,
+                std::slice::from_ref(&source),
+                &config.work_path,
+                false,
+                true,
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+            let Ok(AnalysisOutcome::Changes { prepared, .. }) = analysis.outcome else {
+                panic!("expected an edit")
+            };
+            let commit = if full {
+                StepCommit::Selected
+            } else {
+                StepCommit::Prepared(prepared)
+            };
+            let paths = (!full).then_some(std::slice::from_ref(&module));
+            let set = &config.source_sets[0];
+            let reader = ImportReader {
+                original: &module,
+                partial: !full,
+                called: Default::default(),
+            };
+            let mut attempted = false;
+            super::execute_source_set_step(
+                &execution,
+                &config,
+                &base.join("1cv8"),
+                &reader,
+                set,
+                &source,
+                &source,
+                0,
+                paths,
+                &commit,
+                super::ApplyPolicy::Defer,
+                &mut attempted,
+            )
+            .unwrap();
+            assert!(attempted);
+            assert!(reader.called.replace(false));
+            let mut attempted = false;
+            super::execute_source_set_step_ibcmd(
+                &execution,
+                &config,
+                &base.join("ibcmd"),
+                &reader,
+                set,
+                &source,
+                &source,
+                paths,
+                &commit,
+                super::ApplyPolicy::Defer,
+                &mut attempted,
+            )
+            .unwrap();
+            assert!(attempted);
+            assert!(reader.called.get());
+            let inputs = LoadInputs::selected(&execution, &config, &source, paths).unwrap();
+            let agent = base.join("agent");
+            let name = crate::use_cases::agent_session::expose_dir(
+                &agent,
+                "load",
+                inputs.root(),
+                crate::change_detection::runner_dirs::RunnerDirs::of(&config),
+            )
+            .unwrap();
+            fs::write(&module, "A2").unwrap();
+            assert_eq!(
+                fs::read(agent.join(&name).join("CommonModules/Tools/Ext/Module.bsl")).unwrap(),
+                b"A1"
+            );
+            crate::use_cases::agent_session::withdraw_dir(&agent, &name);
+            assert_eq!(inputs.root().join("CommonModules/Tools.xml").exists(), full);
+            assert!(inputs.root().join(CONFIGURATION_XML).exists());
+            fs::write(&module, "A1").unwrap();
+            fs::write(&module, "A3").unwrap();
+            super::commit_step_state(&execution, &source, &config.work_path, &commit).unwrap();
+            let current = crate::change_detection::analyzer::analyze_context(
+                &source,
+                &config.work_path,
+                &mut || false,
+            );
+            assert!(
+                matches!(current.outcome,Ok(AnalysisOutcome::Changes{changes,..}) if changes.len()==1 && changes[0].path==module)
+            );
+            fs::write(&module, "A1").unwrap();
+            let current = crate::change_detection::analyzer::analyze_context(
+                &source,
+                &config.work_path,
+                &mut || false,
+            );
+            assert!(matches!(current.outcome, Ok(AnalysisOutcome::NoChanges)));
+        }
+    }
+
+    #[test]
+    fn root_dependencies_and_sftp_descriptors_are_taken_from_the_selected_version() {
+        use super::inputs::{send_selected, LoadInputs};
+        use crate::use_cases::source_changes;
+        let tmp = tempdir().unwrap();
+        let base = tmp.path();
+        let config = build_config(
+            base,
+            &base.join("work"),
+            base,
+            SourceFormat::Designer,
+            Default::default(),
+        );
+        let source = SourceSetsService::new(&config)
+            .designer_contexts()
+            .into_iter()
+            .find(|s| s.name() == "main")
+            .unwrap();
+        let root = source.path();
+        let module = root.join("CommonModules/Tools/Ext/Module.bsl");
+        let owner = root.join("CommonModules/Tools.XML");
+        let xml = root.join("configuration.XML");
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
+        fs::write(&xml, "<MetaDataObject><Configuration><ChildObjects><CommonModule>Tools</CommonModule></ChildObjects></Configuration></MetaDataObject>").unwrap();
+        fs::write(&owner, "owner").unwrap();
+        fs::write(&module, "A1").unwrap();
+        let execution = ExecutionContext::cli(CommandName::Build);
+        source_changes::analyze(
+            &execution,
+            std::slice::from_ref(&source),
+            &config.work_path,
+            false,
+            true,
+        )
+        .unwrap();
+        fs::write(root.join("CommonModules/Tools/Ext/Late.bsl"), "late").unwrap();
+        let inputs = LoadInputs::selected(
+            &execution,
+            &config,
+            &source,
+            Some(std::slice::from_ref(&xml)),
+        )
+        .unwrap();
+        assert!(inputs.root().join("CommonModules/Tools.XML").is_file());
+        assert_eq!(
+            fs::read(inputs.root().join("CommonModules/Tools/Ext/Module.bsl")).unwrap(),
+            b"A1"
+        );
+        assert!(!inputs
+            .root()
+            .join("CommonModules/Tools/Ext/Late.bsl")
+            .exists());
+        let mut sent = std::collections::BTreeMap::new();
+        let paths = send_selected(
+            &execution,
+            &source,
+            Some(std::slice::from_ref(&module)),
+            |name, bytes| {
+                assert!(sent.insert(name.to_owned(), bytes.to_vec()).is_none());
+                Ok(())
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent["CommonModules/Tools.XML"], b"owner");
+        assert_eq!(sent["CommonModules/Tools/Ext/Module.bsl"], b"A1");
+        assert!(sent.contains_key("configuration.XML"));
+        assert_eq!(paths.len(), 2);
+        assert!(paths.contains(&owner));
+        fs::write(&owner, "changed").unwrap();
+        assert!(send_selected(
+            &execution,
+            &source,
+            Some(std::slice::from_ref(&module)),
+            |name, _| {
+                assert_ne!(name, "CommonModules/Tools.XML");
+                Ok(())
+            }
+        )
+        .is_err());
+        assert!(source_changes::selected_files(&execution, &source).is_none());
+        let execution = ExecutionContext::cli(CommandName::Build);
+        source_changes::analyze(
+            &execution,
+            std::slice::from_ref(&source),
+            &config.work_path,
+            false,
+            true,
+        )
+        .unwrap();
+        let mut writes = 0;
+        assert!(send_selected(&execution, &source, None, |_, _| {
+            writes += 1;
+            if writes == 2 {
+                Err(crate::support::error::AppError::SourceLoadNotStarted(
+                    "transfer interrupted".to_owned(),
+                ))
+            } else {
+                Ok(())
+            }
+        })
+        .is_err());
+        assert_eq!(writes, 2);
+        assert!(source_changes::selected_files(&execution, &source).is_none());
+        source_changes::analyze(
+            &execution,
+            std::slice::from_ref(&source),
+            &config.work_path,
+            false,
+            true,
+        )
+        .unwrap();
+        fs::remove_file(&module).unwrap();
+        assert!(LoadInputs::selected(&execution, &config, &source, Some(&[xml])).is_err());
+        assert!(source_changes::selected_files(&execution, &source).is_none());
     }
 }

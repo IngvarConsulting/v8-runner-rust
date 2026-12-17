@@ -12,7 +12,7 @@ check:
   - src/use_cases/dump_config.rs::the_command_keeps_an_edit_after_the_dump_as_a_change
   - src/change_detection/analyzer.rs::a_set_without_memory_of_the_base_is_not_watched
   - tests/cli_agent_standalone.rs::the_memory_forgets_the_files_an_sftp_dump_removed
-  - src/use_cases/source_changes.rs::a_pull_by_changes_under_git_remembers_what_it_wrote_by_git_ids
+  - src/change_detection/analyzer.rs::partial_pull_preserves_incompatible_memory_and_local_edits
 ---
 
 # Выгрузка по изменившемуся запоминает то, что записала
@@ -23,10 +23,8 @@ check:
 она удалила. Остальная память не меняется. Поэтому `push` сразу после такого `pull` ничего не
 грузит, а правка человека, сделанная до выгрузки, остаётся изменением.
 
-Хеш записанного файла берёт тот хешер, которым записана память: у памяти git — тот, что
-сохранил бы `git add` (git во временном индексе рабочей копии), у памяти хешей байтов — раннер,
-как `git hash-object --no-filters`; память git без git ничего не запоминает
-(`INV.USE-CASES.CHANGES-ARE-DETECTED-ON-DEMAND`).
+Записывается RawBlob фактически переданных файлов. Непустая память GitBlob
+сохраняется до полного обмена. Перенос части дерева не подтверждает байты остальных файлов.
 
 Для защищённой выгрузки DESIGNER по описи учитываются
 [фактически перенесённые файлы и удаления](an-incremental-pull-accounts-for-transfers.md).

@@ -52,6 +52,7 @@ pub(super) trait SourceSetLoader {
         partial_paths: Option<&[PathBuf]>,
         commit: &StepCommit,
         apply: ApplyPolicy,
+        attempted: &mut bool,
     ) -> Result<Loaded, AppError>;
 
     /// Один файл версий набора в каталог `into` — свежая опись после крупной загрузки (#646).
@@ -139,6 +140,7 @@ impl SourceSetLoader for DesignerLoader {
         partial_paths: Option<&[PathBuf]>,
         commit: &StepCommit,
         apply: ApplyPolicy,
+        attempted: &mut bool,
     ) -> Result<Loaded, AppError> {
         let binary = self.binary()?;
         execute_source_set_step(
@@ -153,6 +155,7 @@ impl SourceSetLoader for DesignerLoader {
             partial_paths,
             commit,
             apply,
+            attempted,
         )
     }
 
@@ -244,7 +247,7 @@ pub(super) fn run_build_agent(
 }
 
 /// Разбор изменений исполнителя: сделанный до выбора исполнителя (`build_project::push_size`)
-/// берётся как есть, без него исполнитель разбирает сам. Полной отправке разбор не нужен.
+/// берётся как есть, без него исполнитель разбирает сам. Полная отправка также фиксирует версию до передачи.
 fn analysis_or_analyze(
     context: &ExecutionContext,
     inventory: &SourceSetInventory<'_>,
@@ -252,9 +255,6 @@ fn analysis_or_analyze(
     args: &BuildArgs,
     analysis: Option<AnalysisByName>,
 ) -> Result<Option<AnalysisByName>, BuildExecutionFailure> {
-    if args.load.is_whole() {
-        return Ok(None);
-    }
     match analysis {
         Some(analysis) => Ok(Some(analysis)),
         None => analyze_contexts_by_name(context, inventory, contexts, args.dry_run)
@@ -346,6 +346,7 @@ fn run_build_with(
         }
 
         let plan = match plan_configurator_load_step(
+            context,
             source_set,
             &source_context,
             args.load.is_whole(),
@@ -472,8 +473,8 @@ fn run_build_with(
                         loader.read_generation(context, config, source_set, index)
                     })
                     .and_then(|before| {
-                        loader
-                            .load(
+                        attempt_load(&gate, &source_context, |attempted| {
+                            loader.load(
                                 context,
                                 config,
                                 source_set,
@@ -482,9 +483,10 @@ fn run_build_with(
                                 partial_paths.as_deref(),
                                 &commit,
                                 args.apply,
+                                attempted,
                             )
-                            .map(|loaded| (before, loaded))
-                            .inspect_err(|error| gate.after_failed_load(&source_context, error))
+                        })
+                        .map(|loaded| (before, loaded))
                     })
                     .and_then(|(before, Loaded { warnings, apply })| {
                         // Ответ, который ничего не решает, не спрашивается (#637).
@@ -523,12 +525,7 @@ fn run_build_with(
                             },
                         ));
                         let remembered = remember_unapplied(&apply, recorded, || {
-                            commit_step_state(
-                                source_set,
-                                &source_context,
-                                &config.work_path,
-                                &commit,
-                            )
+                            commit_step_state(context, &source_context, &config.work_path, &commit)
                         });
                         match remembered {
                             Ok(notes) => warnings.extend(notes),
@@ -696,6 +693,7 @@ pub(super) fn run_build_ibcmd(
         }
 
         let plan = match plan_configurator_load_step(
+            context,
             source_set,
             &source_context,
             args.load.is_whole(),
@@ -869,7 +867,7 @@ pub(super) fn run_build_ibcmd(
                             },
                         )
                     },
-                    || {
+                    |attempted| {
                         execute_source_set_step_ibcmd(
                             context,
                             config,
@@ -881,9 +879,10 @@ pub(super) fn run_build_ibcmd(
                             partial_paths.as_deref(),
                             &commit,
                             args.apply,
+                            attempted,
                         )
                     },
-                    || commit_step_state(source_set, &source_context, &config.work_path, &commit),
+                    || commit_step_state(context, &source_context, &config.work_path, &commit),
                 )
                 .and_then(|Loaded { warnings, apply }| {
                     settle_loaded(context, &source_set.name, warnings, apply)
@@ -1010,14 +1009,11 @@ pub(super) fn run_build_edt(
         };
     let selected_edt_contexts = edt_contexts_for_source_sets(&inventory, &ordered_source_sets);
 
-    let edt_analysis_by_name = if args.load.is_whole() {
-        None
-    } else {
-        Some(
-            analyze_contexts_by_name(context, &inventory, &selected_edt_contexts, args.dry_run)
-                .map_err(BuildExecutionFailure::without_payload)?,
-        )
-    };
+    let edt_analysis_by_name = Some(
+        analyze_contexts_by_name(context, &inventory, &selected_edt_contexts, args.dry_run)
+            .map_err(BuildExecutionFailure::without_payload)?,
+    );
+    let mut checked_copies = AnalysisByName::new();
 
     let mut utilities = PlatformUtilities::from_config(config);
     let mut designer_binary: Option<PathBuf> = None;
@@ -1031,7 +1027,20 @@ pub(super) fn run_build_edt(
     if matches!(provider, Provider::Designer | Provider::Ibcmd) {
         let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
             loads_into_the_base(set, args.load, edt_analysis_by_name.as_ref())
-                || generated_copy_loads(context, set, &inventory, &config.work_path)
+                || (!set.purpose.is_external()
+                    && inventory.designer_context(&set.name).is_some_and(|copy| {
+                        if !copy.path().exists() {
+                            return false;
+                        }
+                        let analysis = crate::use_cases::source_changes::observe_generated(
+                            context,
+                            copy,
+                            &config.work_path,
+                        );
+                        let loads = !matches!(analysis, Ok(AnalysisOutcome::NoChanges));
+                        checked_copies.insert(set.name.clone(), analysis);
+                        loads
+                    }))
         });
         if let Some(error) = crate::use_cases::interruption::pending_interruption_error(
             context,
@@ -1255,12 +1264,9 @@ pub(super) fn run_build_edt(
                 Ok(descriptors) => {
                     match &edt_stage {
                         StepPlan::Execute { commit, .. } => {
-                            if let Err(app_error) = commit_step_state(
-                                source_set,
-                                &edt_context,
-                                &config.work_path,
-                                commit,
-                            ) {
+                            if let Err(app_error) =
+                                commit_step_state(context, &edt_context, &config.work_path, commit)
+                            {
                                 let result = fail_from_source_set_index(
                                     started,
                                     steps,
@@ -1502,7 +1508,7 @@ pub(super) fn run_build_edt(
                     }
                 };
                 if let Err(app_error) =
-                    commit_step_state(source_set, &edt_context, &config.work_path, &commit)
+                    commit_step_state(context, &edt_context, &config.work_path, &commit)
                 {
                     let result = fail_from_source_set_index(
                         started,
@@ -1528,18 +1534,13 @@ pub(super) fn run_build_edt(
         }
 
         let designer_stage = match plan_generated_designer_load_step(
+            context,
             source_set,
             &designer_context,
             args.load.is_whole(),
             edt_stage_skipped,
             &config.work_path,
-            &mut || {
-                crate::use_cases::interruption::pending_interruption_error(
-                    context,
-                    "during source analysis",
-                )
-                .is_some()
-            },
+            checked_copies.remove(&source_set.name),
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -1694,7 +1695,7 @@ pub(super) fn run_build_edt(
                             &designer_context,
                             Provider::Designer,
                             read,
-                            || {
+                            |attempted| {
                                 execute_source_set_step(
                                     context,
                                     config,
@@ -1707,11 +1708,12 @@ pub(super) fn run_build_edt(
                                     partial_paths.as_deref(),
                                     &commit,
                                     args.apply,
+                                    attempted,
                                 )
                             },
                             || {
                                 commit_step_state(
-                                    source_set,
+                                    context,
                                     &designer_context,
                                     &config.work_path,
                                     &commit,
@@ -1740,7 +1742,7 @@ pub(super) fn run_build_edt(
                             &designer_context,
                             Provider::Ibcmd,
                             read,
-                            || {
+                            |attempted| {
                                 execute_source_set_step_ibcmd(
                                     context,
                                     config,
@@ -1752,11 +1754,12 @@ pub(super) fn run_build_edt(
                                     partial_paths.as_deref(),
                                     &commit,
                                     args.apply,
+                                    attempted,
                                 )
                             },
                             || {
                                 commit_step_state(
-                                    source_set,
+                                    context,
                                     &designer_context,
                                     &config.work_path,
                                     &commit,
@@ -1804,6 +1807,21 @@ pub(super) fn run_build_edt(
     })
 }
 
+/// Только передача команды загрузки этого набора может сделать его поколение
+/// сомнительным. Отказы подготовки сохраняют прежнюю запись и исходную ошибку.
+fn attempt_load(
+    gate: &GenerationGate<'_>,
+    set: &SourceSetContext,
+    load: impl FnOnce(&mut bool) -> Result<Loaded, AppError>,
+) -> Result<Loaded, AppError> {
+    let mut attempted = false;
+    load(&mut attempted).inspect_err(|error| {
+        if attempted {
+            gate.after_failed_load(set, error);
+        }
+    })
+}
+
 /// Загрузка набора под сверкой поколения: до неё — отказ, если база ушла вперёд записанного
 /// сравнимым инструментом; после — запись поколения. Файл версий загрузка не пишет: копия
 /// раннера устаревает на загруженное, и следующий `pull` его выгрузит (#646).
@@ -1812,7 +1830,7 @@ pub(super) fn guarded_load(
     set: &SourceSetContext,
     tool: Provider,
     read: impl Fn() -> Result<Option<String>, AppError>,
-    load: impl FnOnce() -> Result<Loaded, AppError>,
+    load: impl FnOnce(&mut bool) -> Result<Loaded, AppError>,
     commit: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<Loaded, AppError> {
     guarded_load_then(gate, set, tool, read, |_, _| None, load, commit)
@@ -1826,12 +1844,11 @@ fn guarded_load_then(
     tool: Provider,
     read: impl Fn() -> Result<Option<String>, AppError>,
     after: impl FnOnce(&BeforeLoad, Option<&str>) -> Option<String>,
-    load: impl FnOnce() -> Result<Loaded, AppError>,
+    load: impl FnOnce(&mut bool) -> Result<Loaded, AppError>,
     commit: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<Loaded, AppError> {
     let before = gate.before_load(set, tool, &read)?;
-    let Loaded { warnings, apply } =
-        load().inspect_err(|error| gate.after_failed_load(set, error))?;
+    let Loaded { warnings, apply } = attempt_load(gate, set, load)?;
     // Ответ, который ничего не решает, не спрашивается (#637).
     let read_after = if gate.generation_after_load_decides(set) {
         read()
@@ -2608,7 +2625,7 @@ fn sets_to_load<'i>(
     inventory: &'i SourceSetInventory,
     ordered_source_sets: &[&SourceSetConfig],
     args: &BuildArgs,
-    loads: impl Fn(&SourceSetConfig) -> bool,
+    mut loads: impl FnMut(&SourceSetConfig) -> bool,
 ) -> Vec<&'i SourceSetContext> {
     if args.dry_run {
         return Vec::new();
@@ -2660,34 +2677,6 @@ fn refused_before_the_loads(
         error.to_string(),
     );
     BuildExecutionFailure::with_payload(error, result)
-}
-
-/// Копия Конфигуратора набора EDT, чей этап EDT пропущен, всё равно пойдёт в базу, если
-/// изменилась сама копия — так бывает после оборванного прогона. Сбой анализа — «пойдёт»:
-/// лишняя сверка дешевле пропущенной.
-fn generated_copy_loads(
-    execution: &ExecutionContext,
-    source_set: &SourceSetConfig,
-    inventory: &SourceSetInventory,
-    work_path: &Path,
-) -> bool {
-    !source_set.purpose.is_external()
-        && inventory
-            .designer_context(&source_set.name)
-            .is_some_and(|copy| {
-                copy.path().exists()
-                    && !matches!(
-                        analyzer::analyze_context(copy, work_path, &mut || {
-                            crate::use_cases::interruption::pending_interruption_error(
-                                execution,
-                                "during generated-source analysis",
-                            )
-                            .is_some()
-                        })
-                        .outcome,
-                        Ok(analyzer::AnalysisOutcome::NoChanges)
-                    )
-            })
 }
 
 #[cfg(test)]

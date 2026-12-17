@@ -6,7 +6,6 @@ use crate::change_detection::runner_dirs::{runner_dirs_inside, RunnerDirs};
 use crate::domain::progress::ProgressPhase;
 use crate::domain::source_set::SourceSetContext;
 use crate::use_cases::provider_selection::stamp_session;
-use crate::use_cases::source_changes::DumpHashing;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -118,27 +117,6 @@ pub fn execute(
 }
 
 type DumpExecutionFailure = UseCaseFailure<DumpResult>;
-
-/// Выгрузка — и полная, и по изменившемуся — отказывает, если правило игнорирования git
-/// прячет файл набора, который она пишет: изменения набора берутся у git, и спрятанный файл
-/// следующая отправка не увидела бы (`INV.USE-CASES.A-SET-HIDDEN-BY-A-GIT-IGNORE-RULE-IS-REFUSED`).
-pub(super) fn refuse_hidden_sets(config: &AppConfig, args: &DumpArgs) -> Result<(), AppError> {
-    if config.format != SourceFormat::Designer {
-        return Ok(());
-    }
-    let inventory = SourceSetInventory::new(config);
-    let contexts: Vec<SourceSetContext> = inventory
-        .designer_contexts()
-        .iter()
-        .filter(|set| {
-            args.source_set
-                .as_deref()
-                .is_none_or(|name| set.name() == name)
-        })
-        .cloned()
-        .collect();
-    crate::use_cases::source_changes::refuse_hidden_sets(&contexts, &config.work_path, args.dry_run)
-}
 
 #[derive(Debug, Clone)]
 struct ResolvedDumpTarget {
@@ -334,14 +312,12 @@ type FactMark<'a> = (
 /// Режим по факту — у выгрузки с отметкой `fact_mark` — и то, что выгрузка по изменившемуся
 /// записала в каталог, найденное и прохешированное, пока платформа отвечала про поколение
 /// после выгрузки (#571). Каталог перечисляется один раз, обход читает только файлы и память,
-/// платформу не трогает. `hashing` — индекс git, прочитанный, пока шла выгрузка (#574); нет
-/// его — индекс читается рядом с перечнем.
+/// платформу не трогает.
 fn observe_dump_writes_while<T>(
     set: Option<&SourceSetContext>,
     work_path: &Path,
     fact_mark: Option<FactMark<'_>>,
     watch: Option<&DumpWatch>,
-    hashing: Option<DumpHashing>,
     interrupted: &(dyn Fn() -> bool + Sync),
     platform_step: impl FnOnce() -> T,
 ) -> (T, DumpObservation) {
@@ -356,7 +332,7 @@ fn observe_dump_writes_while<T>(
     };
     beside(
         "dump-observer",
-        move || observe_dump(set, work_path, fact_mark, watch, hashing, interrupted),
+        move || observe_dump(set, work_path, fact_mark, watch, interrupted),
         platform_step,
     )
 }
@@ -367,7 +343,6 @@ fn observe_dump(
     work_path: &Path,
     fact_mark: Option<FactMark<'_>>,
     watch: Option<&DumpWatch>,
-    hashing: Option<DumpHashing>,
     interrupted: &(dyn Fn() -> bool + Sync),
 ) -> DumpObservation {
     use crate::change_detection::analyzer::dump_fact_without_memory;
@@ -402,23 +377,14 @@ fn observe_dump(
             );
         })
         .ok();
-    let list = || list_after_dump(set, work_path, interrupted);
-    let (listed, hashing) = match hashing {
-        None => {
-            let (hashing, listed) = beside("dump-lister", list, || DumpHashing::of(set));
-            (listed, hashing)
-        }
-        Some(hashing) => (list(), hashing),
-    };
+    let listed = list_after_dump(set, work_path, interrupted);
     let fact = fact_mark.and_then(|(mark, _)| match mark {
         Ok(start) => mode(listed.as_ref().map(|listing| listing.fact(*start))),
         Err(_) => Some(DumpFact::Unlisted),
     });
     let started = std::time::Instant::now();
     let writes = listed.and_then(|listing| {
-        hashing.with(|blobs| {
-            observe_dump_writes(set, work_path, watch, ended, listing, blobs, interrupted)
-        })
+        observe_dump_writes(set, work_path, watch, ended, listing, interrupted)
     });
     debug!(
         source_set = %set.name(),
@@ -623,7 +589,7 @@ fn publish_full_dump(
             .designer_context(&resolved.source_set_name)
             .filter(|source| source.persists_snapshot())
             .map(|source| {
-                crate::use_cases::source_changes::prepare_full_snapshot(
+                crate::change_detection::analyzer::prepare_full_snapshot(
                     source,
                     publication.staging_path(),
                 )
@@ -724,12 +690,7 @@ fn publish_full_dump(
         if let Some(prepared) = snapshot {
             let result = prepared.and_then(|prepared| {
                 if let Some(source) = published_source {
-                    crate::use_cases::source_changes::full_pull_memory(
-                        source,
-                        &config.work_path,
-                        prepared,
-                    )
-                    .and_then(|memory| commit_full_snapshot(source, &config.work_path, &memory))
+                    commit_full_snapshot(source, &config.work_path, &prepared)
                 } else {
                     Ok(())
                 }
@@ -805,13 +766,6 @@ fn publish_full_dump(
             ));
         };
         prepared
-            .and_then(|snapshot| {
-                crate::use_cases::source_changes::full_pull_memory(
-                    source,
-                    &config.work_path,
-                    snapshot,
-                )
-            })
             .and_then(|snapshot| commit_full_snapshot(source, &config.work_path, &snapshot))
             .err()
             .map(|error| format!(
@@ -2543,6 +2497,8 @@ mod tests {
         file.set_modified(std::time::SystemTime::UNIX_EPOCH - Duration::from_secs(1))
             .expect("pre-epoch file time");
         assert!(file.metadata().unwrap().modified().unwrap() < std::time::SystemTime::UNIX_EPOCH);
+        // On Windows a live file handle can block renaming the staging directory.
+        drop(file);
         let publisher = Arc::new(ExternalPublisher {
             cancel_after_publish: None,
             ready: Mutex::new(None),
@@ -5521,7 +5477,6 @@ exit 0"#,
             &dir.path().join("work"),
             Some((&Ok(start), None)),
             None,
-            None,
             &|| false,
             || (),
         );
@@ -5585,16 +5540,9 @@ exit 0"#,
         let start = mark_dump_start(&root).expect("start");
         let watch = watch_before_dump(&set, &work, start).expect("watch");
         for (watch, expected) in [(None, 1), (Some(&watch), names.len())] {
-            let hashing = watch.map(|_| super::DumpHashing::of(&set));
             METADATA_READS.set(0);
-            let observed = super::observe_dump(
-                &set,
-                &work,
-                Some((&Ok(start), None)),
-                watch,
-                hashing,
-                &|| false,
-            );
+            let observed =
+                super::observe_dump(&set, &work, Some((&Ok(start), None)), watch, &|| false);
             assert_eq!(METADATA_READS.get(), expected);
             assert_eq!(observed.fact, Some(super::DumpFact::Partly));
             assert_eq!(observed.writes.is_some(), watch.is_some());
@@ -5656,7 +5604,6 @@ exit 0"#,
                 Some(&set),
                 &dir.path().join("work"),
                 Some((&mark, None)),
-                None,
                 None,
                 &|| interrupted,
                 || (),
@@ -5726,7 +5673,6 @@ exit 0"#,
             &work,
             Some((&Ok(start), None)),
             Some(&watch),
-            None,
             &|| false,
             || "g1",
         );
@@ -5779,7 +5725,6 @@ exit 0"#,
             &work,
             Some((&Ok(start), None)),
             Some(&watch),
-            None,
             &|| false,
             || "g1",
         );
@@ -7364,7 +7309,6 @@ exit 0"#,
             &work,
             Some((&Ok(start), None)),
             Some(&watch),
-            None,
             &|| false,
             || "g1",
         );
@@ -7413,7 +7357,6 @@ exit 0"#,
                 &work,
                 Some((&Ok(start), None)),
                 Some(&watch),
-                None,
                 &|| false,
                 || after,
             );

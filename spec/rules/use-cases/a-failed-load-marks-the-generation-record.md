@@ -4,6 +4,7 @@ check:
   - tests/cli_push_generation.rs::after_a_failed_load_the_next_push_names_it_and_is_not_let_through
   - src/use_cases/build_project.rs::a_push_load_that_fails_after_a_deferred_cancellation_names_it
   - src/use_cases/exchange_guard.rs::a_load_refused_before_dispatch_keeps_the_previous_unapplied_generation
+  - src/use_cases/build_project.rs::preparation_refusals_preserve_the_pending_generation_until_dispatch
 ---
 
 # Неудачная загрузка помечает запись поколения
@@ -18,5 +19,5 @@ check:
 прошлого обмена».
 
 Если ОС отказалась запустить частичный импорт `ibcmd` из-за длины команды или раннер
-не смог подготовить безопасный список передачи агенту по SFTP, загрузка не началась.
+остановился при подготовке входных файлов или списка для исполнителя, загрузка не началась.
 Прежняя запись поколения, в том числе отметка неприменённой загрузки, сохраняется.

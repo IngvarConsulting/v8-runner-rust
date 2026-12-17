@@ -1,8 +1,8 @@
 ---
 id: INV.USE-CASES.A-FILE-HASH-CAN-BE-REUSED-WITH-TRUSTED-METADATA
 check:
-  - tests/cli_source_history.rs::missing_event_forces_independent_detection
-  - src/change_detection/project_index.rs::cancel_or_busy_index_never_advances_a_checkpoint
+  - tests/cli_source_history.rs::explicit_unavailable_forces_independent_detection
+  - tests/cli_source_history.rs::interruption_aborts_the_partial_project_response
 ---
 
 # Повторное чтение неизменённого файла можно пропустить

@@ -91,6 +91,7 @@ impl<'a> SourceSetsService<'a> {
             path,
             format!("designer-{}", source_set.name),
         )
+        .with_purpose(source_set.purpose)
         .with_local_path(&self.config.local_path);
         let context = if project_root {
             context.with_project_root_designer()
@@ -170,6 +171,7 @@ impl<'a> SourceSetsService<'a> {
             .iter()
             .map(|ss| {
                 SourceSetContext::new(&ss.name, ss.root_in(&base_path), format!("edt-{}", ss.name))
+                    .with_purpose(ss.purpose)
                     .with_local_path(&self.config.local_path)
             })
             .collect()
@@ -254,6 +256,13 @@ mod tests {
         assert!(contexts[0]
             .path()
             .ends_with(Path::new("target/tmp-work/infobases/main/designer/main")));
+        let mut other = config;
+        other.infobase_name = Some("qa".into());
+        let qa = SourceSetsService::new(&other).designer_contexts();
+        assert!(qa[0]
+            .path()
+            .ends_with(Path::new("target/tmp-work/infobases/qa/designer/main")));
+        assert_ne!(contexts[0].path(), qa[0].path());
     }
 
     /// Готовит в корне контекста модуль и служебный дочерний `build`, запоминает снимок и
@@ -538,8 +547,7 @@ mod tests {
 
     /// Исходники расширения-инструмента, которые `tools download client-mcp --sources` кладёт в
     /// `workPath/tools`, разбираются как раньше, хотя `workPath` прячет себя от git
-    /// `.gitignore` со строкой `*`: их изменения ищет чтение файлов, а не git, каталоги раннера
-    /// под их корнем не лежат, и отказа `source_set_ignored_by_git` нет
+    /// через `.gitignore`. Проверка использует тот же отбор, что и для остальных исходников.
     /// (`INV.USE-CASES.DOWNLOADED-TOOLS-LIVE-IN-THE-WORK-PATH`).
     #[test]
     fn tool_sources_under_the_work_path_are_analyzed_like_any_other() {
@@ -574,12 +582,6 @@ mod tests {
             crate::change_detection::runner_dirs::RunnerDirs::of(&config)
         )
         .is_empty());
-        crate::use_cases::source_changes::refuse_hidden_sets(
-            std::slice::from_ref(&context),
-            &config.work_path,
-            false,
-        )
-        .expect("no source_set_ignored_by_git");
         let Ok(AnalysisOutcome::Changes { changes, prepared }) =
             analyze_context(&context, &config.work_path, &mut || false).outcome
         else {

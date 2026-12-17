@@ -1302,7 +1302,7 @@ fn snapshot_of(
                 "missing change-detection context for source-set '{source_set}'"
             ))
         })?;
-    crate::use_cases::source_changes::prepare_source_snapshot(context, work_path)
+    crate::change_detection::analyzer::prepare_source_snapshot(context, work_path)
         .map_err(|error| AppError::Runtime(error.to_string()))
 }
 

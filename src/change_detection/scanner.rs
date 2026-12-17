@@ -63,7 +63,7 @@ const IGNORED_FILES: &[&str] = &["ConfigDumpInfo.xml"];
 pub(crate) const DUMP_START_PROBE: &str = ".v8-runner-dump-start-";
 
 /// Physical aliases of service directories in one project root.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize)]
 pub(crate) struct RootServiceAliases {
     git: bool,
     build: bool,
@@ -109,42 +109,6 @@ impl RootServiceAliases {
         (self.git && name.eq_ignore_ascii_case(".git"))
             || (self.build && name.eq_ignore_ascii_case(".build"))
     }
-
-    /// Git with core.ignorecase may hide distinct directories that it compares as one.
-    pub(super) fn has_distinct_service_spelling(self, root: &Path) -> bool {
-        let distinct_spelling = |name: &OsStr, lowercase: &str, alias: bool| {
-            !alias && name != lowercase && name.eq_ignore_ascii_case(OsStr::new(lowercase))
-        };
-        !(self.git && self.build)
-            && std::fs::read_dir(root).is_ok_and(|entries| {
-                entries.filter_map(Result::ok).any(|entry| {
-                    let name = entry.file_name();
-                    (distinct_spelling(&name, ".git", self.git)
-                        || distinct_spelling(&name, ".build", self.build))
-                        && entry.file_type().is_ok_and(|kind| kind.is_dir())
-                })
-            })
-    }
-}
-
-/// The root-file rule for a full SFTP transfer of a hierarchical project-root set.
-pub(crate) fn project_root_transfer_entry(
-    root: &Path,
-    path: &Path,
-    directory: bool,
-    service_aliases: RootServiceAliases,
-) -> bool {
-    let at_root = path.parent() == Some(root);
-    let Some(name) = path.file_name() else {
-        return false;
-    };
-    if directory {
-        return !at_root
-            || !name
-                .to_str()
-                .is_some_and(|name| is_ignored_dir_name(name, ScanScope::Push, service_aliases));
-    }
-    ScanScope::ProjectRootPush.admits_file_at_depth(name, at_root)
 }
 
 /// An ignored file, or the temporary file of its atomic replacement left by a killed process.
@@ -163,6 +127,7 @@ fn is_ignored_file(name: &str) -> bool {
 /// One fully read source file. Metadata never substitutes for its content hash.
 #[derive(Debug, Clone)]
 pub struct HashedFile {
+    #[cfg(test)]
     pub path: PathBuf,
     pub rel_path: String,
     pub mtime_ns: u64,
@@ -216,15 +181,15 @@ fn is_build_artifact(path: &Path, name: &str) -> bool {
                 || name.starts_with(".convert-stage-"))
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ScanScope {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanScope {
     Push,
     ProjectRootPush,
     Build,
 }
 
 impl ScanScope {
-    pub(super) fn for_context(context: &SourceSetContext) -> Self {
+    pub(crate) fn for_context(context: &SourceSetContext) -> Self {
         if context.is_build_memory() {
             Self::Build
         } else if context.is_project_root_designer() {
@@ -288,92 +253,6 @@ pub(super) struct Listing {
     pub(super) scan_started_at: u64,
     pub(super) files: Vec<Candidate>,
     pub(super) has_untracked_links: bool,
-}
-
-/// Refresh only named entries. If an ancestor, spelling or link cannot be
-/// resolved exactly, let the normal walk determine the authoritative names.
-pub(super) fn list_changes(
-    root: &Path,
-    excluded: &[PathBuf],
-    interrupted: &mut dyn FnMut() -> bool,
-    scope: ScanScope,
-    changes: &std::collections::BTreeSet<String>,
-) -> Result<Option<Listing>, ScanError> {
-    let started =
-        mtime_nanos(std::time::SystemTime::now(), root).map_err(|source| ScanError::Mtime {
-            path: root.into(),
-            source,
-        })?;
-    if changes.is_empty() {
-        return Ok(Some(Listing {
-            scan_started_at: started,
-            files: Vec::new(),
-            has_untracked_links: false,
-        }));
-    }
-    let walk = TreeWalk::new(root, excluded, scope);
-    let mut files = Vec::new();
-    let mut dirs = Vec::new();
-    'entry: for rel in changes {
-        check_interruption(interrupted)?;
-        let mut path = root.to_owned();
-        let mut parts = rel.split('/').peekable();
-        while let Some(name) = parts.next() {
-            let aliases = if path == root {
-                walk.service_aliases
-            } else {
-                RootServiceAliases::default()
-            };
-            path.push(name);
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'entry,
-                Err(_) => return Ok(None),
-            };
-            if !crate::support::fs::is_plain_filesystem_entry(&meta) {
-                return Ok(None);
-            }
-            if meta.is_dir()
-                && (excluded.contains(&path) || is_ignored_dir_name(name, scope, aliases))
-            {
-                continue 'entry;
-            }
-            if parts.peek().is_some() {
-                if !meta.is_dir() {
-                    return Ok(None);
-                }
-                continue;
-            }
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                let Ok(full) = path.canonicalize() else {
-                    return Ok(None);
-                };
-                let Ok(base) = root.canonicalize() else {
-                    return Ok(None);
-                };
-                if full.strip_prefix(base).ok() != Some(Path::new(rel)) {
-                    return Ok(None);
-                }
-            }
-            if meta.is_dir() {
-                dirs.push(path);
-            } else if meta.is_file() && selects_file_name(&path, OsStr::new(name), root, scope) {
-                files.push(Candidate::from_metadata(root, path, meta)?);
-            }
-            break;
-        }
-    }
-    if !dirs.is_empty() {
-        let below = walk.read_below(dirs, walk_workers(), interrupted)?;
-        files.extend(below.files);
-    }
-    files.sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    Ok(Some(Listing {
-        scan_started_at: started,
-        files,
-        has_untracked_links: false,
-    }))
 }
 
 /// Walk the tree and select its source files without reading them.
@@ -729,6 +608,7 @@ fn hash_listed_with(
         .into_iter()
         .zip(hashes)
         .map(|(candidate, hash)| HashedFile {
+            #[cfg(test)]
             path: candidate.path,
             rel_path: candidate.rel_path,
             mtime_ns: candidate.mtime_ns,
@@ -760,6 +640,7 @@ pub(super) fn hash_listed_unmoved(
         .zip(hashes)
         .filter(|(candidate, (_, after))| *after == Some(candidate.mtime_ns))
         .map(|(candidate, (hash, _))| HashedFile {
+            #[cfg(test)]
             path: candidate.path,
             rel_path: candidate.rel_path,
             mtime_ns: candidate.mtime_ns,
@@ -1048,7 +929,7 @@ impl<'a> HashInput<'a> {
 
 /// The blob id of `length` bytes read from `reader`; `None` when the reader gave another number
 /// of bytes — the file changed while it was read.
-fn hash_reader(
+pub(crate) fn hash_reader(
     mut reader: impl Read,
     length: u64,
     path: &Path,
@@ -1157,6 +1038,20 @@ fn selects_file_name(path: &Path, name: &OsStr, root: &Path, scope: ScanScope) -
     let Some(name) = name.to_str() else {
         return true;
     };
+    // Git control files can change independently of all source bytes.
+    // A worktree's .git may be a file as well as a directory.
+    if [".git", ".gitignore", ".gitattributes"]
+        .iter()
+        .any(|control| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case(control)
+            } else {
+                name == *control
+            }
+        })
+    {
+        return false;
+    }
     match scope {
         ScanScope::Push | ScanScope::ProjectRootPush => !is_ignored_file(name),
         ScanScope::Build => {
@@ -1177,10 +1072,21 @@ fn is_ignored_dir(
             .is_some_and(|name| is_ignored_dir_name(name, scope, service_aliases))
 }
 
-/// Whether a file below a set root, named by its path from the root with `/`, is one the push
-/// walk selects: the same name predicates as [`source_entries`] and [`is_source_file`], so a
-/// listing that comes from git selects exactly what the walk selects (#575). Every component
-/// but the last names a directory below the root. Links and `workPath` are the caller's.
+/// Runner directories in a supplied listing use the same root-relative names
+/// as the disk scan. Check a component boundary so "workbook" survives "work".
+pub(crate) fn in_runner_dir(relative: &str, dirs: &[String]) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    let relative = crate::support::path::canonical_caseless(relative);
+    dirs.iter().any(|dir| {
+        #[cfg(any(windows, target_os = "macos"))]
+        let dir = crate::support::path::canonical_caseless(dir);
+        relative
+            .strip_prefix(dir.as_str())
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+    })
+}
+
+/// The same predicates for supplied entries, remembered files and pull destinations.
 pub(super) fn is_push_source_rel_path(
     rel: &str,
     scope: ScanScope,
@@ -1191,15 +1097,14 @@ pub(super) fn is_push_source_rel_path(
         return false;
     };
     !name.is_empty()
-        && scope.admits_file_at_depth(OsStr::new(name), !rel.contains('/'))
-        && !is_ignored_file(name)
+        && selects_file_name(Path::new(rel), OsStr::new(name), Path::new(""), scope)
         && !parts.enumerate().any(|(depth, dir)| {
             let aliases = if depth == 0 {
                 root_aliases
             } else {
                 RootServiceAliases::default()
             };
-            is_ignored_dir_name(dir, ScanScope::Push, aliases)
+            is_ignored_dir_name(dir, scope, aliases)
         })
 }
 
@@ -1669,6 +1574,73 @@ mod tests {
             .collect();
         selected.sort();
         selected
+    }
+
+    #[test]
+    fn git_control_files_are_excluded_at_any_depth_for_all_scopes() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("nested")).unwrap();
+        for prefix in ["", "nested/"] {
+            for name in [".git", ".gitignore", ".gitattributes"] {
+                fs::write(root.join(format!("{prefix}{name}")), "git").unwrap();
+            }
+        }
+        fs::write(root.join("nested/.gitignore.bsl"), "source").unwrap();
+        for scope in [
+            ScanScope::Push,
+            ScanScope::ProjectRootPush,
+            ScanScope::Build,
+        ] {
+            let scan = scan_in_scope(root, &[], &mut || false, scope).unwrap();
+            assert_eq!(scan.files.len(), 1, "{scope:?}");
+            assert_eq!(scan.files[0].rel_path, "nested/.gitignore.bsl");
+            let aliases = super::RootServiceAliases::for_scope(root, scope);
+            for name in [".git", ".gitignore", ".gitattributes"] {
+                assert!(!super::is_push_source_rel_path(name, scope, aliases));
+                assert!(!super::is_push_source_rel_path(
+                    &format!("nested/{name}"),
+                    scope,
+                    aliases
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn supplied_names_and_disk_select_the_same_files_in_each_scope() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let excluded = vec![walked_tree(root)];
+        fs::write(root.join("project.yaml"), "project").unwrap();
+        fs::write(root.join("workbook.bsl"), "source").unwrap();
+        for scope in [
+            ScanScope::Push,
+            ScanScope::ProjectRootPush,
+            ScanScope::Build,
+        ] {
+            let aliases = super::RootServiceAliases::for_scope(root, scope);
+            let expected = sequential_selection(root, &excluded, scope);
+            for file in walkdir::WalkDir::new(root)
+                .into_iter()
+                .map(Result::unwrap)
+                .filter(|entry| entry.file_type().is_file())
+            {
+                let name = super::rel_path(root, file.path()).unwrap();
+                let admitted = super::is_push_source_rel_path(&name, scope, aliases)
+                    && !super::in_runner_dir(&name, &["work".to_owned()]);
+                assert_eq!(
+                    admitted,
+                    expected.iter().any(|(path, _)| path == &name),
+                    "{scope:?} {name}"
+                );
+            }
+        }
+        assert!(super::is_push_source_rel_path(
+            "Catalogs/build/Module.bsl",
+            ScanScope::Build,
+            super::RootServiceAliases::default()
+        ));
     }
 
     /// The listing reads folders on several threads and selects exactly what the sequential

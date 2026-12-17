@@ -47,7 +47,6 @@ impl From<UseCaseErrorKind> for McpBusinessErrorKind {
             | UseCaseErrorKind::Cancelled(_)
             | UseCaseErrorKind::TimedOut => Self::Platform,
             UseCaseErrorKind::Validation
-            | UseCaseErrorKind::SourceSetIgnoredByGit
             | UseCaseErrorKind::TargetExists
             | UseCaseErrorKind::WorkPathOnAnotherVolume => Self::Validation,
             UseCaseErrorKind::Runtime => Self::Runtime,
@@ -103,7 +102,6 @@ impl McpBusinessError {
             | UseCaseErrorKind::Cancelled(_)
             | UseCaseErrorKind::TimedOut => McpErrorCode::PlatformFailure,
             UseCaseErrorKind::Validation
-            | UseCaseErrorKind::SourceSetIgnoredByGit
             | UseCaseErrorKind::TargetExists
             | UseCaseErrorKind::WorkPathOnAnotherVolume => McpErrorCode::InvalidArgument,
             UseCaseErrorKind::Runtime => McpErrorCode::RuntimeFailure,

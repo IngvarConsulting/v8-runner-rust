@@ -1916,7 +1916,24 @@ fn ibcmd_push_receives_config_relative_paths_resolved_from_the_config_directory(
     fs::create_dir_all(module.parent().expect("module dir")).expect("source");
     fs::create_dir_all(&elsewhere).expect("elsewhere");
     fs::write(&module, "procedure Test() endprocedure").expect("module");
-    write_ibcmd_script(&project.join("ibcmd"), &calls_log, None);
+    write_script(
+        &project.join("ibcmd"),
+        &format!(
+            r#"printf '%s\n' "$*" >> '{}'
+prev=''
+for arg in "$@"; do
+  case "$prev" in
+    import|--base-dir)
+      if [ "$arg" != files ]; then
+        cmp '{}' "$arg/Catalogs.Items/ObjectModule.bsl" || exit 17
+      fi ;;
+  esac
+  prev="$arg"
+done"#,
+            calls_log.display(),
+            module.display(),
+        ),
+    );
     fs::write(
         project.join("v8project.yaml"),
         "workPath: ./work\nformat: DESIGNER\nproviders:\n  push: ibcmd\ninfobase:\n  connection: 'File=./ib'\nsource-set:\n  - name: cf\n    type: CONFIGURATION\n    path: ./src/cf\ntools:\n  platform:\n    path: ./ibcmd\n",
@@ -1948,19 +1965,20 @@ fn ibcmd_push_receives_config_relative_paths_resolved_from_the_config_directory(
     push(&[]);
 
     let project = fs::canonicalize(&project).expect("canonical project");
-    let source = project.join("src").join("cf");
     let calls = fs::read_to_string(&calls_log).expect("calls");
+    let work = project.join("work");
+    let stage = work.join("stage").join("load-");
     assert!(
         calls.contains(&format!(
-            "infobase --data {} --db-path {} config import {}\n",
-            project.join("work").join("ibcmd-data").display(),
+            "infobase --data {} --db-path {} config import {}",
+            work.join("ibcmd-data").display(),
             project.join("ib").display(),
-            source.display()
+            stage.display()
         )),
         "{calls}"
     );
     assert!(
-        calls.contains(&format!("--base-dir {} ", source.display())),
+        calls.contains(&format!("--base-dir {}", stage.display())),
         "{calls}"
     );
     assert!(!calls.contains("/./"), "{calls}");

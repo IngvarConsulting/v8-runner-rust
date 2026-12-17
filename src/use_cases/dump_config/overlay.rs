@@ -281,7 +281,7 @@ impl<'a> Overlay<'a> {
 
     fn check_kept<'p>(
         &'p self,
-        mut before_git: Option<&mut HashMap<&'p Path, FileStamp>>,
+        mut before_verification: Option<&mut HashMap<&'p Path, FileStamp>>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), AppError> {
         for (rel, file) in &self.files {
@@ -296,13 +296,14 @@ impl<'a> Overlay<'a> {
                 return Err(conflict(&path));
             }
             // Перенос соседней жёсткой ссылки может сменить ctime того же файла.
-            // После переноса сверяем идентичность, затем байты и штампы вокруг Git.
+            // После переноса сверяем идентичность, затем байты и штампы до и после чтения.
             let stamp = file_stamp(&path).map_err(failure)?;
-            if stamp.0 != original.stamp.0 || (before_git.is_none() && stamp.1 != original.stamp.1)
+            if stamp.0 != original.stamp.0
+                || (before_verification.is_none() && stamp.1 != original.stamp.1)
             {
                 return Err(conflict(&path));
             }
-            if let Some(stamps) = &mut before_git {
+            if let Some(stamps) = &mut before_verification {
                 stamps.insert(rel.as_path(), stamp);
             }
         }
@@ -341,15 +342,12 @@ impl<'a> Overlay<'a> {
     fn seal(
         &self,
         transfers: &mut DumpTransfers,
-        before_git: HashMap<&Path, FileStamp>,
+        before_verification: HashMap<&Path, FileStamp>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), AppError> {
-        if let Some(hashing) = &self.hashing {
-            hashing
-                .with(|blobs| transfers.seal(self.root, blobs, before_git, interrupted))
-                .map_err(failure)?;
-        }
-        Ok(())
+        transfers
+            .seal(self.root, before_verification, interrupted)
+            .map_err(failure)
     }
 
     fn check_result(&self) -> Result<(), AppError> {
@@ -437,9 +435,9 @@ impl<'a> Overlay<'a> {
                     return Err(conflict(&path));
                 }
             }
-            let mut before_git = HashMap::new();
-            self.check_kept(Some(&mut before_git), interrupted)?;
-            self.seal(&mut transfers, before_git, interrupted)?;
+            let mut before_verification = HashMap::new();
+            self.check_kept(Some(&mut before_verification), interrupted)?;
+            self.seal(&mut transfers, before_verification, interrupted)?;
             // Редактор мог писать по уже открытому дескриптору даже после переименования.
             for rel in &moved {
                 let saved = backup.join(rel);
@@ -723,6 +721,24 @@ mod tests {
     }
 
     #[test]
+    fn overlay_protects_ignored_files_only_at_publication_destinations() {
+        let (_dir, root, stage) = fixture();
+        fs::write(root.join(".git/info/exclude"), "ignored.bsl\n").unwrap();
+        fs::write(root.join("ignored.bsl"), "local").unwrap();
+        fs::write(stage.join("ignored.bsl"), "incoming").unwrap();
+        assert!(prepare(&root, &stage, &[]).is_err());
+        fs::remove_file(stage.join("ignored.bsl")).unwrap();
+        assert!(prepare(&root, &stage, &[PathBuf::from("ignored.bsl")]).is_err());
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
+        prepare(&root, &stage, &[])
+            .unwrap()
+            .publish(&local(&root), &|| false)
+            .unwrap();
+        assert_eq!(fs::read(root.join("ignored.bsl")).unwrap(), b"local");
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"platform");
+    }
+
+    #[test]
     fn overlay_checks_only_destinations_and_uses_the_index() {
         let (_dir, root, stage) = fixture();
         fs::write(root.join("A"), "edited").expect("unrelated");
@@ -853,8 +869,8 @@ mod tests {
         let plan = prepare(&root, &stage, &[]).unwrap();
         crate::support::path::FILE_STAMP_READS.with(|count| count.set(0));
         plan.publish(&local(&root), &|| false).unwrap();
-        // До перемещений проверяем A. Для Git читаем A и B до и после.
-        // Проверка A после перемещения B уже дала первый штамп для Git.
+        // До перемещений проверяем A. Сверяем A и B до и после чтения.
+        // Проверка A после перемещения B уже дала первый штамп для сверки.
         assert_eq!(
             crate::support::path::FILE_STAMP_READS.with(|count| count.get()),
             5

@@ -45,23 +45,6 @@ fn prepare_and_dump(
     started: Instant,
     early: &mut Option<EarlyAgent>,
 ) -> UseCaseResult<DumpResult> {
-    // Отказ несёт форму ответа: без неё конверт `--json-message` не печатается.
-    if let Err(error) = super::refuse_hidden_sets(config, args) {
-        let message = error.to_string();
-        return Err(DumpExecutionFailure::with_payload(
-            error,
-            empty_result(
-                mode,
-                started,
-                args.source_set.clone(),
-                args.extension.clone(),
-                None,
-                None,
-                Some(message),
-            ),
-        ));
-    }
-
     if let Some(error) = validate_supported_matrix(config) {
         return Err(DumpExecutionFailure::with_payload(
             error,
@@ -792,7 +775,6 @@ fn run_dump_selected(
                     &config.work_path,
                     fact_mark.map(|start| (start, notes.transfer.as_ref())),
                     watch.as_ref(),
-                    None,
                     &|| crate::use_cases::interruption::interruption_pending(context),
                     || {
                         // У внешнего полного `pull` набора здесь нет, и `asks_after` ложно.

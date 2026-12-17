@@ -1,5 +1,6 @@
+#[cfg(test)]
 use crate::change_detection::runner_dirs::{runner_dirs_inside, RunnerDirs};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
@@ -77,6 +78,7 @@ pub enum LoadDecision {
 }
 
 /// Decide whether a partial or full load is appropriate for this source set.
+#[cfg(test)]
 pub(crate) fn decide_for_source_set(
     changes: &[FileChange],
     context: &SourceSetContext,
@@ -90,6 +92,7 @@ pub(crate) fn decide_for_source_set(
 }
 
 /// Список частичной загрузки сборки: каталоги раннера под корнем в него не входят.
+#[cfg(test)]
 pub(crate) fn decide_build(
     changes: &[FileChange],
     source_root: &Path,
@@ -99,16 +102,85 @@ pub(crate) fn decide_build(
     decide_in_scope(changes, source_root, &excluded, ScanScope::Build)
 }
 
+#[cfg(test)]
 fn decide_in_scope(
     changes: &[FileChange],
     source_root: &Path,
     excluded: &[PathBuf],
     scope: ScanScope,
 ) -> LoadDecision {
-    match expand_files(changes, source_root, excluded, scope) {
+    match expand_files(changes, source_root, excluded, scope, None) {
         Some(paths) if !paths.is_empty() => LoadDecision::Partial(paths),
         _ => LoadDecision::Full,
     }
+}
+
+/// Plan against the selected version, including siblings and unchanged descendants.
+/// A late addition or disappearance in the checkout cannot change that version.
+pub(crate) fn decide_selected(
+    changes: &[FileChange],
+    context: &SourceSetContext,
+    files: &BTreeMap<String, String>,
+) -> LoadDecision {
+    match expand_files(
+        changes,
+        context.path(),
+        &[],
+        ScanScope::for_context(context),
+        Some(files),
+    ) {
+        Some(paths) if !paths.is_empty() => LoadDecision::Partial(paths),
+        _ => LoadDecision::Full,
+    }
+}
+
+fn slash_path(relative: &Path) -> Option<String> {
+    Some(relative.to_str()?.replace('\\', "/"))
+}
+
+/// Synthetic descriptor paths and XML references name objects caselessly.
+/// Only names actually present in the selection may reach the platform.
+type SelectedNames<'a> = BTreeMap<String, &'a str>;
+
+fn selected_names(files: &BTreeMap<String, String>) -> Option<SelectedNames<'_>> {
+    let names: SelectedNames<'_> = files
+        .keys()
+        .map(|name| (canonical_caseless(name), name.as_str()))
+        .collect();
+    (names.len() == files.len()).then_some(names)
+}
+
+pub(crate) fn selected_configuration(files: &BTreeMap<String, String>) -> Option<&str> {
+    if files.contains_key(CONFIGURATION_XML) {
+        return Some(CONFIGURATION_XML);
+    }
+    let key = canonical_caseless(CONFIGURATION_XML);
+    files
+        .keys()
+        .find(|name| !name.contains('/') && canonical_caseless(name) == key)
+        .map(String::as_str)
+}
+
+fn selected_descendants(
+    paths: &mut Vec<PathBuf>,
+    root: &Path,
+    directory: &Path,
+    names: &SelectedNames<'_>,
+) -> Option<()> {
+    let prefix = canonical_caseless(&format!(
+        "{}/",
+        slash_path(directory.strip_prefix(root).ok()?)?
+    ));
+    for (_, &name) in names
+        .range(prefix.clone()..)
+        .take_while(|(name, _)| name.starts_with(&prefix))
+    {
+        if !is_representable(Path::new(name)) {
+            return None;
+        }
+        paths.push(root.join(name));
+    }
+    Some(())
 }
 
 /// Write a partial-load list file as UTF-8 with BOM and CRLF-separated paths.
@@ -123,6 +195,29 @@ pub fn write_list_file(paths: &[PathBuf], source_root: &Path, dest: &Path) -> st
 /// The same list as bytes, for callers that deliver it themselves (an agent's exchange).
 pub fn list_file_bytes(paths: &[PathBuf], source_root: &Path) -> std::io::Result<Vec<u8>> {
     let rel_paths = relative_paths(paths, source_root)?;
+    Ok(encode_list(&rel_paths))
+}
+
+/// The verified paths may already be on the remote side. The corresponding
+/// checkout files need no longer exist by the time the agent gets the list.
+pub(crate) fn selected_list_file_bytes(
+    paths: &[PathBuf],
+    source_root: &Path,
+) -> io::Result<Vec<u8>> {
+    let relative = paths
+        .iter()
+        .map(|path| {
+            path.strip_prefix(source_root)
+                .ok()
+                .filter(|p| is_representable(p))
+                .map(Path::to_path_buf)
+                .ok_or_else(|| io::Error::other("invalid partial load path"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(encode_list(&relative))
+}
+
+fn encode_list(rel_paths: &[PathBuf]) -> Vec<u8> {
     let lines = rel_paths
         .iter()
         .map(|path| path.display().to_string())
@@ -131,7 +226,7 @@ pub fn list_file_bytes(paths: &[PathBuf], source_root: &Path) -> std::io::Result
     let mut payload = Vec::with_capacity(UTF8_BOM.len() + contents.len());
     payload.extend_from_slice(UTF8_BOM);
     payload.extend_from_slice(contents.as_bytes());
-    Ok(payload)
+    payload
 }
 
 /// Convert safe absolute paths into relative paths under `source_root`.
@@ -170,9 +265,9 @@ pub fn relative_paths(paths: &[PathBuf], source_root: &Path) -> std::io::Result<
 /// directory even when their files do not appear in the partial list.
 pub(crate) fn root_dependencies(
     source_root: &Path,
-    excluded: &[PathBuf],
+    xml: &str,
+    files: &BTreeMap<String, String>,
 ) -> io::Result<Vec<PathBuf>> {
-    let root_real = std::fs::canonicalize(source_root)?;
     let invalid = |path: &Path| {
         io::Error::new(
             ErrorKind::InvalidInput,
@@ -180,10 +275,8 @@ pub(crate) fn root_dependencies(
         )
     };
     let configuration = source_root.join(CONFIGURATION_XML);
-    safe_relative_path(&configuration, source_root, &root_real)
-        .ok_or_else(|| invalid(&configuration))?;
-    let objects = designer_child_objects(&std::fs::read_to_string(&configuration)?)
-        .ok_or_else(|| invalid(&configuration))?;
+    let names = selected_names(files).ok_or_else(|| invalid(&configuration))?;
+    let objects = designer_child_objects(xml).ok_or_else(|| invalid(&configuration))?;
     let mut paths = Vec::new();
     for (kind, name) in objects {
         let directory = METADATA_TYPES
@@ -202,35 +295,18 @@ pub(crate) fn root_dependencies(
         }
         let group = source_root.join(directory);
         let descriptor = group.join(format!("{name}.xml"));
-        if excluded
-            .iter()
-            .any(|directory| descriptor.starts_with(directory))
-        {
-            return Err(invalid(&descriptor));
-        }
-        push_file_if_safe(&mut paths, &descriptor, source_root, &root_real)
+        let relative = format!("{directory}/{name}.xml");
+        let actual = names
+            .get(&canonical_caseless(&relative))
             .ok_or_else(|| invalid(&descriptor))?;
+        paths.push(source_root.join(actual));
         let payload = group.join(name);
-        expand_optional_directory(
-            &mut paths,
-            &payload,
-            source_root,
-            &root_real,
-            excluded,
-            ScanScope::Push,
-        )
-        .ok_or_else(|| invalid(&payload))?;
+        selected_descendants(&mut paths, source_root, &payload, &names)
+            .ok_or_else(|| invalid(&payload))?;
     }
     let root_payload = source_root.join("Ext");
-    expand_optional_directory(
-        &mut paths,
-        &root_payload,
-        source_root,
-        &root_real,
-        excluded,
-        ScanScope::Push,
-    )
-    .ok_or_else(|| invalid(&root_payload))?;
+    selected_descendants(&mut paths, source_root, &root_payload, &names)
+        .ok_or_else(|| invalid(&root_payload))?;
     Ok(paths)
 }
 
@@ -239,12 +315,22 @@ fn expand_files(
     source_root: &Path,
     excluded: &[PathBuf],
     scope: ScanScope,
+    files: Option<&BTreeMap<String, String>>,
 ) -> Option<Vec<PathBuf>> {
     let root_real = canonicalize_existing(source_root)?;
     let relative_changes = changes
         .iter()
         .map(|change| {
-            let relative = if change.kind == ChangeKind::Deleted {
+            let relative = if let Some(files) = files {
+                let rel = change.path.strip_prefix(source_root).ok()?;
+                if !is_representable(rel)
+                    || (files.contains_key(&slash_path(rel)?)
+                        == (change.kind == ChangeKind::Deleted))
+                {
+                    return None;
+                }
+                rel.to_path_buf()
+            } else if change.kind == ChangeKind::Deleted {
                 safe_deleted_path(&change.path, source_root, &root_real)?
             } else {
                 safe_relative_path(&change.path, source_root, &root_real)?
@@ -253,7 +339,15 @@ fn expand_files(
         })
         .collect::<Option<Vec<_>>>()?;
 
-    let configuration = source_root.join(CONFIGURATION_XML);
+    let names = match files {
+        Some(files) => Some(selected_names(files)?),
+        None => None,
+    };
+    let root_name = names
+        .as_ref()
+        .and_then(|names| names.get(&canonical_caseless(CONFIGURATION_XML)))
+        .copied();
+    let configuration = source_root.join(root_name.unwrap_or(CONFIGURATION_XML));
     let mut paths = Vec::new();
     let mut needs_root = false;
     for (change, relative) in &relative_changes {
@@ -262,7 +356,7 @@ fn expand_files(
         }
 
         let path = source_root.join(relative);
-        if path.is_dir() {
+        if files.is_none() && path.is_dir() {
             let before = paths.len();
             expand_directory(&mut paths, &path, source_root, &root_real, excluded, scope)?;
             if paths.len() == before {
@@ -278,14 +372,18 @@ fn expand_files(
                 // A previously orphaned subtree can already be in the file snapshot.
                 // The new object still needs all of its sources, including on SFTP.
                 let object_dir = path.with_extension("");
-                expand_optional_directory(
-                    &mut paths,
-                    &object_dir,
-                    source_root,
-                    &root_real,
-                    excluded,
-                    scope,
-                )?;
+                if let Some(names) = &names {
+                    selected_descendants(&mut paths, source_root, &object_dir, names)?;
+                } else {
+                    expand_optional_directory(
+                        &mut paths,
+                        &object_dir,
+                        source_root,
+                        &root_real,
+                        excluded,
+                        scope,
+                    )?;
+                }
             }
             let descriptors = ModuleDescriptors::of(change.kind, relative);
             push_with_descriptors(
@@ -295,19 +393,31 @@ fn expand_files(
                 source_root,
                 &root_real,
                 scope,
+                names.as_ref(),
             )?;
         }
     }
 
     if needs_root {
-        push_file_if_safe(&mut paths, &configuration, source_root, &root_real)?;
+        if files.is_some() {
+            root_name?;
+            paths.push(configuration.clone());
+        } else {
+            push_file_if_safe(&mut paths, &configuration, source_root, &root_real)?;
+        }
     }
 
     if changes
         .iter()
         .any(|change| change.kind == ChangeKind::Deleted)
     {
-        validate_removals(&relative_changes, &configuration, &paths, source_root)?;
+        validate_removals(
+            &relative_changes,
+            &configuration,
+            &paths,
+            source_root,
+            files,
+        )?;
     }
 
     paths.sort_unstable();
@@ -365,18 +475,36 @@ fn validate_removals(
     configuration: &Path,
     selected: &[PathBuf],
     source_root: &Path,
+    files: Option<&BTreeMap<String, String>>,
 ) -> Option<()> {
     if !changes.iter().any(|(change, path)| {
-        change.kind == ChangeKind::Modified && path == Path::new(CONFIGURATION_XML)
+        change.kind == ChangeKind::Modified
+            && path.as_os_str().eq_ignore_ascii_case(CONFIGURATION_XML)
     }) {
         return None;
     }
 
-    let retained: HashSet<_> =
-        designer_child_objects(&std::fs::read_to_string(configuration).ok()?)?
-            .into_iter()
-            .map(|(kind, name)| (kind, canonical_caseless(&name)))
-            .collect();
+    let mut file = crate::support::fs::open_regular_file_without_following_leaf(
+        std::fs::OpenOptions::new().read(true),
+        configuration,
+    )
+    .ok()?;
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut file, &mut xml).ok()?;
+    if let Some(files) = files {
+        let digest =
+            scanner::hash_reader(xml.as_bytes(), xml.len() as u64, configuration, &mut || {
+                false
+            })
+            .ok()??;
+        if files.get(configuration.file_name()?.to_str()?)? != &digest {
+            return None;
+        }
+    }
+    let retained: HashSet<_> = designer_child_objects(&xml)?
+        .into_iter()
+        .map(|(kind, name)| (kind, canonical_caseless(&name)))
+        .collect();
     let mut removed = HashSet::new();
     for (change, path) in changes {
         if change.kind == ChangeKind::Deleted {
@@ -423,19 +551,6 @@ const NESTED_ELEMENTS: &[(&str, &str, Option<&str>)] = &[
         Some("CalculationRegister"),
     ),
 ];
-
-/// The folders of a Designer dump: those of the top-level metadata kinds ([`METADATA_TYPES`])
-/// and those nested under an element ([`NESTED_ELEMENTS`]). One vocabulary for the dump
-/// layout, read also by the git ignore check (#575).
-pub(crate) fn dump_layout_folders() -> (Vec<&'static str>, Vec<&'static str>) {
-    (
-        METADATA_TYPES.iter().map(|(folder, _)| *folder).collect(),
-        NESTED_ELEMENTS
-            .iter()
-            .map(|(folder, _, _)| *folder)
-            .collect(),
-    )
-}
 
 /// The kind of a folder nested under an element of `owner_kind`, if a dump lays one out there.
 fn nested_kind(owner_kind: &str, folder: &str) -> Option<&'static str> {
@@ -590,6 +705,34 @@ fn module_loads_alone(relative: &Path) -> bool {
     }
 }
 
+/// Potential inputs for a change confined to standalone modules. Include the
+/// descriptors that SFTP may request, without probing the working tree.
+pub(crate) fn module_input_keys(
+    changes: &[FileChange],
+    set: &SourceSetContext,
+) -> Option<BTreeSet<String>> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut keys = BTreeSet::from([CONFIGURATION_XML.to_owned()]);
+    let root = set.path();
+    let scope = ScanScope::for_context(set);
+    for change in changes {
+        let relative = change.path.strip_prefix(root).ok()?;
+        if change.kind != ChangeKind::Modified
+            || !is_representable(relative)
+            || !module_loads_alone(relative)
+        {
+            return None;
+        }
+        keys.insert(slash_path(relative)?);
+        for descriptor in owner_descriptors(&change.path, root, scope) {
+            keys.insert(slash_path(descriptor.strip_prefix(root).ok()?)?);
+        }
+    }
+    Some(keys)
+}
+
 /// `paths` of a decided partial load with the owners' descriptors of every `.bsl` added back:
 /// the list for a channel where a module alone is not measured yet. The SFTP exchange of the
 /// agent loads modules with their descriptors, as before #599, until a live run shows the
@@ -598,38 +741,25 @@ fn module_loads_alone(relative: &Path) -> bool {
 pub(crate) fn with_module_descriptors(
     paths: &[PathBuf],
     context: &SourceSetContext,
-) -> Result<Vec<PathBuf>, DescriptorWidening> {
+    files: &BTreeMap<String, String>,
+) -> Option<Vec<PathBuf>> {
     let source_root = context.path();
-    let scope = ScanScope::for_context(context);
-    let root_real = canonicalize_existing(source_root)
-        .ok_or_else(|| DescriptorWidening::Missing(source_root.to_path_buf()))?;
+    let names = selected_names(files)?;
     let mut widened = Vec::with_capacity(paths.len());
     for path in paths {
-        // The planned files have passed the path guard; one that is gone now was removed
-        // between planning and staging.
-        if !path.is_file() {
-            return Err(DescriptorWidening::Missing(path.clone()));
-        }
-        if is_bsl(path) {
-            for descriptor in owner_descriptors(path, source_root, scope) {
-                push_file_if_safe_if_exists(&mut widened, &descriptor, source_root, &root_real)
-                    .ok_or(DescriptorWidening::Rejected(descriptor))?;
-            }
-        }
-        widened.push(path.clone());
+        push_with_descriptors(
+            &mut widened,
+            path.clone(),
+            ModuleDescriptors::Owners,
+            source_root,
+            source_root,
+            ScanScope::for_context(context),
+            Some(&names),
+        )?;
     }
     widened.sort_unstable();
     widened.dedup();
-    Ok(widened)
-}
-
-/// Why [`with_module_descriptors`] could not widen a planned partial load.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DescriptorWidening {
-    /// The planned file (or the source root) is gone: removed between planning and staging.
-    Missing(PathBuf),
-    /// An owner's descriptor failed the path guard: outside the source root or not a file.
-    Rejected(PathBuf),
+    Some(widened)
 }
 
 fn push_with_descriptors(
@@ -639,14 +769,25 @@ fn push_with_descriptors(
     source_root: &Path,
     root_real: &Path,
     scope: ScanScope,
+    names: Option<&SelectedNames<'_>>,
 ) -> Option<()> {
     // Both direct changes and expanded entries have already passed the path guard.
-    if !path.is_file() {
-        return None;
-    }
+    let path = if let Some(names) = names {
+        let relative = slash_path(path.strip_prefix(source_root).ok()?)?;
+        source_root.join(names.get(&canonical_caseless(&relative))?)
+    } else {
+        path.is_file().then_some(path)?
+    };
     if is_bsl(&path) && descriptors == ModuleDescriptors::Owners {
         for descriptor in owner_descriptors(&path, source_root, scope) {
-            push_file_if_safe_if_exists(paths, &descriptor, source_root, root_real)?;
+            if let Some(names) = names {
+                let relative = slash_path(descriptor.strip_prefix(source_root).ok()?)?;
+                if let Some(actual) = names.get(&canonical_caseless(&relative)) {
+                    paths.push(source_root.join(actual));
+                }
+            } else {
+                push_file_if_safe_if_exists(paths, &descriptor, source_root, root_real)?;
+            }
         }
     }
     paths.push(path);
@@ -755,7 +896,7 @@ pub(crate) fn next_dump_goes_full(paths: &[PathBuf], source_root: &Path) -> bool
 }
 
 fn forces_a_full_dump(relative: &Path) -> bool {
-    if relative == Path::new(CONFIGURATION_XML) {
+    if relative.as_os_str().eq_ignore_ascii_case(CONFIGURATION_XML) {
         return true;
     }
     let in_ext = relative
@@ -831,12 +972,57 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        decide_build, decide_for_source_set, dump_element, dump_element_and_part,
-        next_dump_goes_full, relative_paths, root_dependencies, write_list_file, LoadDecision,
-        RunnerDirs,
+        decide_build, decide_for_source_set, dump_element, dump_element_and_part, io,
+        next_dump_goes_full, relative_paths, root_dependencies, scanner, write_list_file, BTreeMap,
+        LoadDecision, RunnerDirs, CONFIGURATION_XML,
     };
     use crate::change_detection::analyzer::{ChangeKind, FileChange};
     use crate::domain::source_set::SourceSetContext;
+
+    #[test]
+    fn only_standalone_module_edits_have_a_bounded_input_lookup() {
+        let tree = tempdir().unwrap();
+        let root = tree.path();
+        let set = SourceSetContext::new("main", root.to_path_buf(), "designer-main");
+        let name = "Catalogs/Items/Forms/Item/Ext/Form/Module.bsl";
+        let keys =
+            super::module_input_keys(&[change(&root.join(name), ChangeKind::Modified)], &set)
+                .unwrap();
+        for path in [
+            name,
+            CONFIGURATION_XML,
+            "Catalogs/Items.xml",
+            "Catalogs/Items/Forms/Item.xml",
+            "Catalogs/Items/Forms/Item/Ext/Form.xml",
+        ] {
+            assert!(keys.contains(path), "{path}");
+        }
+        for (path, kind) in [
+            (name, ChangeKind::Added),
+            (name, ChangeKind::Deleted),
+            ("Catalogs/Items/Ext/ManagerModule.bsl", ChangeKind::Modified),
+            (CONFIGURATION_XML, ChangeKind::Modified),
+        ] {
+            assert!(super::module_input_keys(&[change(&root.join(path), kind)], &set).is_none());
+        }
+    }
+
+    fn fixture_files(root: &Path) -> BTreeMap<String, String> {
+        scanner::scan(root, &mut || false)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| (f.rel_path, f.hash))
+            .collect()
+    }
+
+    fn fixture_dependencies(root: &Path) -> io::Result<Vec<PathBuf>> {
+        root_dependencies(
+            root,
+            &std::fs::read_to_string(root.join(CONFIGURATION_XML))?,
+            &fixture_files(root),
+        )
+    }
 
     fn decide(changes: &[FileChange], source_root: &Path) -> LoadDecision {
         let context = SourceSetContext::new("main", source_root.to_path_buf(), "designer-main");
@@ -1114,8 +1300,9 @@ mod tests {
         let expected = sorted(vec![nested, module.clone()]);
         assert_eq!(decide_for_source_set(&changes, &context), expected);
         assert_eq!(
-            super::with_module_descriptors(&[module], &context).map(LoadDecision::Partial),
-            Ok(expected),
+            super::with_module_descriptors(&[module], &context, &fixture_files(context.path()))
+                .map(LoadDecision::Partial),
+            Some(expected),
         );
     }
 
@@ -1447,9 +1634,10 @@ mod tests {
             super::with_module_descriptors(
                 &lone,
                 &SourceSetContext::new("main", root.to_path_buf(), "designer-main"),
+                &fixture_files(root),
             )
             .map(LoadDecision::Partial),
-            Ok(sorted(vec![
+            Some(sorted(vec![
                 common,
                 module,
                 object,
@@ -1522,14 +1710,14 @@ mod tests {
         write_source(root, "Enums/Items.xml", "<xml/>");
         write_source(root, "v8project.local.yaml", "local-only");
 
-        let mut dependencies = root_dependencies(root, &[]).expect("stage dependencies");
+        let mut dependencies = fixture_dependencies(root).expect("stage dependencies");
         dependencies.sort_unstable();
         dependencies.dedup();
         let mut expected = vec![descriptor.clone(), module, root_module];
         expected.sort_unstable();
         assert_eq!(dependencies, expected);
         std::fs::remove_file(descriptor).expect("remove required descriptor");
-        assert!(root_dependencies(root, &[]).is_err());
+        assert!(fixture_dependencies(root).is_err());
     }
 
     #[test]
@@ -1537,8 +1725,7 @@ mod tests {
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/designer");
         for set in ["configuration", "extension"] {
-            let paths =
-                root_dependencies(&fixture.join(set), &[]).expect("all declarations resolve");
+            let paths = fixture_dependencies(&fixture.join(set)).expect("all declarations resolve");
             assert!(paths.len() > 3, "{set}");
         }
     }

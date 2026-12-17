@@ -7,8 +7,7 @@ check:
   - src/change_detection/scanner.rs::a_work_path_inside_the_root_is_not_a_source_whatever_its_name
   - src/change_detection/scanner.rs::the_default_local_directory_is_skipped_by_its_name
   - src/change_detection/analyzer.rs::a_personal_file_in_a_local_path_inside_the_set_is_not_a_change
-  - src/use_cases/source_changes.rs::a_local_path_inside_the_set_is_not_a_source_under_git
-  - src/use_cases/source_changes.rs::git_and_scan_snapshots_agree
+  - src/change_detection/scanner.rs::supplied_names_and_disk_select_the_same_files_in_each_scope
   - src/change_detection/partial_load.rs::a_build_list_leaves_the_runner_directories_out
   - src/use_cases/agent_session.rs::a_root_copied_for_the_agent_leaves_the_agent_directory_behind
   - src/use_cases/dump_config.rs::only_full_pull_refuses_a_target_containing_local_path
@@ -25,10 +24,8 @@ check:
 Каталог стадии внешней публикации и выход `convert --output` не пересекаются с каталогами
 раннера ни в какую сторону: это решает `overlaps_a_runner_dir`.
 
-Набор, изменения которого называет git, исключает те же каталоги: `git status` о них не
-спрашивается, их файлы не входят в набор, а правила игнорирования не проверяются на них —
-`.gitignore` со строкой `*`, которым `localPath` прячет себя, не даёт отказа
-`source_set_ignored_by_git`.
+Правило действует и при передаче готового состава через канал истории.
+Путь внутри служебного каталога приводит к отказу до загрузки.
 
 `.local` пропускается и по имени, как остальные порождённые каталоги: это вторая защита
 `localPath` по умолчанию у контекста, собранного без настроек. Прямой вызов прежнего

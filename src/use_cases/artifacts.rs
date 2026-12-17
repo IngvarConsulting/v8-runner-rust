@@ -107,24 +107,6 @@ pub fn execute_in(
 
 type ArtifactsExecutionFailure = UseCaseFailure<ArtifactsResult>;
 
-/// Сборка пакета отказывает, если правило игнорирования git прячет файл набора: изменения
-/// набора берутся у git, и такой файл не дошёл бы до базы при отправке
-/// (`INV.USE-CASES.A-SET-HIDDEN-BY-A-GIT-IGNORE-RULE-IS-REFUSED`).
-fn refuse_hidden_set(config: &AppConfig, source_set: &str, preview: bool) -> Result<(), AppError> {
-    if config.format != crate::config::model::SourceFormat::Designer {
-        return Ok(());
-    }
-    let inventory = crate::use_cases::source_inventory::SourceSetInventory::new(config);
-    let Some(set) = inventory.designer_context(source_set) else {
-        return Ok(());
-    };
-    crate::use_cases::source_changes::refuse_hidden_sets(
-        std::slice::from_ref(set),
-        &config.work_path,
-        preview,
-    )
-}
-
 #[derive(Debug, Clone)]
 struct ResolvedArtifactsTarget {
     mode: ArtifactBuildMode,
@@ -198,9 +180,8 @@ fn run_artifacts(
         }
     };
 
-    if let Err(error) = build_infobase::validate_project(config)
-        .and_then(|()| validate_publish_target(&resolved))
-        .and_then(|()| refuse_hidden_set(config, &resolved.source_set_name, args.dry_run))
+    if let Err(error) =
+        build_infobase::validate_project(config).and_then(|()| validate_publish_target(&resolved))
     {
         let message = error.to_string();
         return Err(ArtifactsExecutionFailure::with_payload(
@@ -2174,6 +2155,7 @@ fi"#;
     }
 
     struct Recorder {
+        loaded_xml: std::sync::Mutex<Vec<String>>,
         calls: std::sync::Mutex<Vec<Vec<String>>>,
         cancel_on: Option<&'static str>,
         dump_effect: DumpEffect,
@@ -2183,6 +2165,7 @@ fi"#;
     impl Recorder {
         fn new() -> Self {
             Self {
+                loaded_xml: std::sync::Mutex::new(Vec::new()),
                 calls: std::sync::Mutex::new(Vec::new()),
                 cancel_on: None,
                 dump_effect: DumpEffect::Normal,
@@ -2208,6 +2191,23 @@ fi"#;
             request: &ProcessRequest,
             policy: &ProcessExecutionPolicy,
         ) -> Result<ProcessResult, ProcessError> {
+            let args = &request.args;
+            let input = after(args, "/LoadConfigFromFiles").or_else(|| {
+                if args.iter().any(|arg| arg == "import")
+                    && !args.iter().any(|arg| arg == "--partial")
+                {
+                    args.last().map(String::as_str)
+                } else {
+                    None
+                }
+            });
+            if let Some(input) = input {
+                let root = Path::new(input);
+                assert!(root.is_dir(), "{input}");
+                if let Ok(xml) = fs::read_to_string(root.join("Configuration.xml")) {
+                    self.loaded_xml.lock().unwrap().push(xml);
+                }
+            }
             self.calls.lock().expect("calls").push(request.args.clone());
             if self.reject_partial_argv && request.args.iter().any(|arg| arg == "--partial") {
                 #[cfg(windows)]
@@ -2343,6 +2343,25 @@ fi"#;
         after(call, "/F").or_else(|| after(call, "/IBConnectionString")?.strip_prefix("File="))
     }
 
+    fn mark_sources(config: &AppConfig) {
+        for source in ["configuration", "extensions/ext-sales"] {
+            fs::write(
+                config.base_path.join(source).join("Configuration.xml"),
+                source,
+            )
+            .unwrap();
+        }
+    }
+
+    fn assert_staged(config: &AppConfig, path: Option<&str>) {
+        let input = Path::new(path.expect("load directory"));
+        assert!(
+            input.starts_with(config.work_path.join("stage")),
+            "{input:?}"
+        );
+        assert!(!input.exists(), "{input:?}");
+    }
+
     fn project(dir: &Path) -> (AppConfig, PathBuf) {
         let base = dir.join("base");
         let work = dir.join("work");
@@ -2366,6 +2385,7 @@ fi"#;
         let (config, work) = project(dir.path());
         let request = cf_request(&dir.path().join("dist/release.cf").display().to_string());
         let resolved = resolve_target(&config, &request).expect("resolved");
+        mark_sources(&config);
         let runner = Recorder::new();
         let mut base = BuildSession::default();
 
@@ -2379,6 +2399,7 @@ fi"#;
         )
         .expect("built");
 
+        assert_eq!(*runner.loaded_xml.lock().unwrap(), ["configuration"]);
         let calls = runner.calls();
         assert_eq!(calls.len(), 3, "{calls:?}");
         let root = build_root(&work);
@@ -2390,17 +2411,7 @@ fi"#;
         assert!(!address.contains("/tmp/ib"), "{address}");
         let database = designer_database_path(&calls[1]).expect("Designer database path");
         assert_eq!(Path::new(database), root.join("ib"));
-        assert_eq!(
-            after(&calls[1], "/LoadConfigFromFiles"),
-            Some(
-                config
-                    .base_path
-                    .join("configuration")
-                    .display()
-                    .to_string()
-                    .as_str()
-            )
-        );
+        assert_staged(&config, after(&calls[1], "/LoadConfigFromFiles"));
         assert!(
             !calls[1].iter().any(|arg| arg == "-updateConfigDumpInfo"),
             "{calls:?}"
@@ -2613,6 +2624,7 @@ fi"#;
         request.source_set = Some("ext-sales".to_owned());
         let resolved = resolve_target(&config, &request).expect("resolved");
         let extension = resolved.extension.clone().expect("extension name");
+        mark_sources(&config);
         let runner = Recorder::new();
 
         build_package_in(
@@ -2625,32 +2637,15 @@ fi"#;
         )
         .expect("built");
 
+        assert_eq!(
+            *runner.loaded_xml.lock().unwrap(),
+            ["configuration", "extensions/ext-sales"]
+        );
         let calls = runner.calls();
         assert_eq!(calls.len(), 4, "{calls:?}");
-        assert_eq!(
-            after(&calls[1], "/LoadConfigFromFiles"),
-            Some(
-                config
-                    .base_path
-                    .join("configuration")
-                    .display()
-                    .to_string()
-                    .as_str()
-            )
-        );
+        assert_staged(&config, after(&calls[1], "/LoadConfigFromFiles"));
         assert_eq!(after(&calls[1], "-Extension"), None, "{calls:?}");
-        assert_eq!(
-            after(&calls[2], "/LoadConfigFromFiles"),
-            Some(
-                config
-                    .base_path
-                    .join("extensions")
-                    .join("ext-sales")
-                    .display()
-                    .to_string()
-                    .as_str()
-            )
-        );
+        assert_staged(&config, after(&calls[2], "/LoadConfigFromFiles"));
         assert_eq!(after(&calls[2], "-Extension"), Some(extension.as_str()));
         assert!(after(&calls[3], "/DumpCfg").is_some(), "{calls:?}");
         assert_eq!(after(&calls[3], "-Extension"), Some(extension.as_str()));
@@ -2727,7 +2722,11 @@ fi"#;
         fs::create_dir_all(path.parent().expect("payload parent")).expect("payload directory");
         fs::write(path, "<payload/>").expect("payload");
         fs::write(xml.join("Catalogs/Items/Ext/old.cf"), "old package").expect("artifact");
-        fs::write(xml.join("Configuration.xml"), "<Configuration/>").expect("configuration");
+        fs::write(
+            xml.join("Configuration.xml"),
+            "<MetaDataObject><Configuration><ChildObjects/></Configuration></MetaDataObject>",
+        )
+        .expect("configuration");
         let request = cf_request(&dir.path().join("dist/release.cf").display().to_string());
         let resolved = resolve_target(&config, &request).expect("resolved");
         let build = |runner: &Recorder| {
@@ -2777,7 +2776,11 @@ fi"#;
         let (config, work) = project(dir.path());
         let xml = config.base_path.join("configuration");
         let descriptor = xml.join("Configuration.xml");
-        fs::write(&descriptor, "<Configuration/>").expect("configuration");
+        fs::write(
+            &descriptor,
+            "<MetaDataObject><Configuration><ChildObjects/></Configuration></MetaDataObject>",
+        )
+        .expect("configuration");
         let request = cf_request(&dir.path().join("dist/release.cf").display().to_string());
         let resolved = resolve_target(&config, &request).expect("resolved");
         let build = |runner: &Recorder| {
@@ -2794,7 +2797,7 @@ fi"#;
             )
         };
         build(&Recorder::new()).expect("first build");
-        fs::write(descriptor, "<Configuration><!-- change --></Configuration>")
+        fs::write(descriptor, "<MetaDataObject><Configuration><!-- change --><ChildObjects/></Configuration></MetaDataObject>")
             .expect("change configuration");
         let rejected = Recorder {
             reject_partial_argv: true,
@@ -2819,6 +2822,7 @@ fi"#;
         request.execution = ArtifactsRequest::default_execution(ArtifactsModeRequest::ExtensionCfe);
         request.source_set = Some("ext-sales".to_owned());
         let resolved = resolve_target(&config, &request).expect("resolved");
+        mark_sources(&config);
         let runner = Recorder::new();
         let ibcmd = crate::use_cases::throwaway_infobase::Builder {
             provider: crate::domain::capability::Provider::Ibcmd,
@@ -2835,6 +2839,10 @@ fi"#;
         )
         .expect("built");
 
+        assert_eq!(
+            *runner.loaded_xml.lock().unwrap(),
+            ["configuration", "extensions/ext-sales"]
+        );
         let calls = runner.calls();
         assert_eq!(calls.len(), 4, "{calls:?}");
         let root = build_root(&work);
@@ -2857,18 +2865,7 @@ fi"#;
             !import.iter().any(|arg| arg.starts_with("--out=")),
             "import must load into the build infobase: {import:?}"
         );
-        assert_eq!(
-            import.last().map(String::as_str),
-            Some(
-                config
-                    .base_path
-                    .join("extensions")
-                    .join("ext-sales")
-                    .display()
-                    .to_string()
-                    .as_str()
-            )
-        );
+        assert_staged(&config, import.last().map(String::as_str));
         let save = &calls[3];
         assert!(save.iter().any(|arg| arg == "save"), "{save:?}");
         assert!(!save.iter().any(|arg| arg == "--db"), "{save:?}");
@@ -2979,12 +2976,12 @@ fi"#;
             "{edt_calls}"
         );
         let calls = runner.calls();
-        let loaded = after(&calls[1], "/LoadConfigFromFiles").expect("load");
-        assert!(
-            loaded.starts_with(&build_root(&work).display().to_string()),
-            "{loaded}"
-        );
-        assert!(Path::new(loaded).join("Configuration.xml").is_file());
+        assert_staged(&config, after(&calls[1], "/LoadConfigFromFiles"));
+        assert_eq!(*runner.loaded_xml.lock().unwrap(), ["<Configuration />"]);
+        assert!(fs::read_dir(build_root(&work).join("xml"))
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.path().join("Configuration.xml").is_file()));
         assert!(build_root(&work).join("ib/1Cv8.1CD").is_file());
     }
 
@@ -3025,6 +3022,7 @@ fi"#;
     fn an_external_set_is_built_on_top_of_the_configuration() {
         let dir = tempdir().expect("tempdir");
         let (config, _work, resolved) = external_project(dir.path());
+        mark_sources(&config);
         let runner = Recorder::new();
 
         build_external_in(
@@ -3037,20 +3035,11 @@ fi"#;
         )
         .expect("built");
 
+        assert_eq!(*runner.loaded_xml.lock().unwrap(), ["configuration"]);
         let calls = runner.calls();
         assert_eq!(position(&calls, "CREATEINFOBASE"), [0], "{calls:?}");
         assert_eq!(position(&calls, "/LoadConfigFromFiles"), [1], "{calls:?}");
-        assert_eq!(
-            after(&calls[1], "/LoadConfigFromFiles"),
-            Some(
-                config
-                    .base_path
-                    .join("configuration")
-                    .display()
-                    .to_string()
-                    .as_str()
-            )
-        );
+        assert_staged(&config, after(&calls[1], "/LoadConfigFromFiles"));
         for flag in ["-updateConfigDumpInfo", "/UpdateDBCfg", "-Extension"] {
             assert!(!calls[1].iter().any(|arg| arg == flag), "{calls:?}");
         }
@@ -3120,6 +3109,8 @@ fi"#;
             purpose: SourceSetPurpose::Configuration,
             path: PathBuf::from("second"),
         });
+        mark_sources(&config);
+        fs::write(config.base_path.join("second/Configuration.xml"), "second").unwrap();
         let runner = Recorder::new();
         let context = ExecutionContext::cli(CommandName::Artifacts);
         let mut bases = BuildSession::default();
@@ -3157,14 +3148,14 @@ fi"#;
         )
         .expect("extension built");
 
+        assert_eq!(
+            *runner.loaded_xml.lock().unwrap(),
+            ["second", "configuration", "extensions/ext-sales"]
+        );
         let calls = runner.calls();
         let loads = position(&calls, "/LoadConfigFromFiles");
         assert_eq!(loads.len(), 3, "{calls:?}");
-        let main_root = config.base_path.join("configuration").display().to_string();
-        assert!(
-            calls[loads[1]].iter().any(|arg| arg == &main_root),
-            "the main configuration is loaded again before the extension: {calls:?}"
-        );
+        assert_staged(&config, after(&calls[loads[1]], "/LoadConfigFromFiles"));
     }
 
     /// Конфигуратор собирает внешние обработки в базе той же версии, созданной ibcmd.

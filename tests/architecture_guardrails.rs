@@ -3723,7 +3723,7 @@ fn a_full_pull_records_the_staged_tree_it_publishes() {
         .expect("full pull finishes deferred cleanup");
     assert!(
         native_memory < backup_cleanup,
-        "the replaced tree must not be removed while git refreshes the published tree"
+        "the replaced tree must remain until the published snapshot is recorded"
     );
     for rescan in ["rescan_and_commit_full(", "scanner::", "analyze_context("] {
         assert!(
@@ -6995,18 +6995,6 @@ fn the_runner_creates_nothing_outside_the_working_copy() {
             "\"HOME\"",
             1,
             "каталог состояния на Unix без XDG_STATE_HOME: ~/.local/state, только где сокеты сторожей",
-        ),
-        (
-            "src/platform/git.rs",
-            "\"HOME\"",
-            1,
-            "git.rs только читает глобальный файл исключений git, ничего не создаёт",
-        ),
-        (
-            "src/platform/git.rs",
-            "\"USERPROFILE\"",
-            1,
-            "git.rs только читает глобальный файл исключений git, ничего не создаёт",
         ),
         (
             "src/support/machine.rs",

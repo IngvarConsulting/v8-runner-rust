@@ -15,7 +15,7 @@ check:
   - src/use_cases/dump_config/overlay.rs::overlay_does_not_replace_a_locally_deleted_link_or_guess_with_a_broken_index
   - tests/cli_pull_all.rs::an_unrelated_file_does_not_stop_pull_all
   - tests/cli_pull_memory.rs::a_concurrent_edit_with_the_platform_timestamp_survives_the_pull
-  - src/use_cases/source_changes.rs::a_set_in_a_submodule_is_read_file_by_file
+  - src/use_cases/dump_config/overlay.rs::overlay_protects_ignored_files_only_at_publication_destinations
   - src/use_cases/dump_config/overlay.rs::overlay_preserves_late_writes_after_work_path_cleanup
   - src/use_cases/dump_config/overlay.rs::overlay_requires_the_local_volume_only_for_originals
   - src/use_cases/dump_config/overlay.rs::overlay_rejects_an_ambiguous_path_before_publication

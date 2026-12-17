@@ -1,38 +1,41 @@
 ---
 id: CTR.WIRE.SOURCE-HISTORY
-version: 1
+version: 2
 artifact: docs/schemas/source-history.schema.json
 check:
-  - tests/cli_source_history.rs::project_history_shares_a_cursor_across_bases_but_never_reuses_the_v1_binding
-  - tests/cli_source_history.rs::combined_project_push_rejects_a_foreign_nonce_before_import
   - src/cli/source_history.rs::generated_source_history_schema_is_current
   - src/cli/source_history.rs::history_requires_the_expected_request_and_binding
-  - src/cli/source_history.rs::history_rejects_malformed_frames_and_falls_back_on_unknown_version
+  - src/cli/source_history.rs::history_rejects_malformed_frames_and_unknown_versions
   - tests/cli_source_history.rs::wrong_nonce_and_unsafe_path_are_refused_without_advancing_history
   - tests/cli_source_history.rs::source_sets_keep_independent_bindings_and_positions
-  - tests/cli_source_history.rs::silent_history_client_times_out_and_falls_back_to_independent_detection
-  - tests/cli_source_history.rs::repeated_push_preview_checks_the_event_without_advancing_the_index
-  - tests/cli_source_history.rs::cold_preview_leaves_no_index_for_the_next_process
+  - tests/cli_source_history.rs::silent_history_client_times_out_without_scanning
+  - tests/cli_source_history.rs::stalled_project_frame_times_out_without_scanning
+  - tests/cli_source_history.rs::eof_before_lf_is_a_runtime_failure_even_after_a_complete_object
+  - tests/cli_source_history.rs::large_reply_can_cross_utf8_and_the_total_idle_interval
+  - tests/cli_source_history.rs::combined_push_stream_emits_v2_steps_and_one_terminal
+  - tests/cli_source_history.rs::interruption_aborts_the_partial_project_response
+  - tests/cli_source_history.rs::combined_project_push_rejects_a_foreign_nonce_before_import
+  - tests/cli_source_history.rs::source_history_rejects_a_value_on_the_flag
 ---
 
-# История исходников через stdin и stdout
+# Передача состава проекта через stdin и stdout
 
-`status`, `push` и подготовка `test` с `--source-history-stdio` используют
-[JSONL v1](../../../docs/schemas/source-history.schema.json).
-Без значения ключ сохраняет привязку к ИБ. Значение `=project` выделяет отдельную
-привязку набора в общей рабочей копии. При этом раннер самостоятельно сверяет
-исходники через Git или файловую систему даже при ответе о полном пустом интервале.
-При `test --no-push` запросов нет. С `--json-message --events -` между запросами
-могут идти события v2. Последний кадр — единственный `terminal` v1.
-Каждый запрос называет набор, непрозрачную привязку, одноразовый nonce и
-сохранённую позицию. Ответ той же привязки и nonce содержит эпоху, полноту,
-границы и нумерованные события. Чужой ответ и опасный путь приводят к отказу.
-При недоступности истории выполняется самостоятельная проверка.
-Конечный кадр содержит результаты анализа и обычный конверт команды.
-Превью не сдвигает сохранённую позицию. Обычный status не пишет индекс.
+`--source-history-stdio` без значения включает [JSONL v2](../../../docs/source-history.md)
+для `status`, `push` и подготовки `test`. С `test --no-push` запросов нет.
+Для каждой привязки раннер запрашивает состав однократно. Получатель возвращает
+`project` либо явно сообщает `unavailable`. Кадр занимает строку UTF-8 с LF.
+При чтении `project` за полями заголовка идут `entries` и последним `count`.
+Отсутствующие, повторные и неизвестные поля запрещены. Ошибка или обрыв канала
+останавливает команду до загрузки. Время ожидания начала ответа и простоя при
+чтении составляет 5 с. Общего лимита длительности потока нет.
+
+События прогресса различаются по `event`, `at` и `command`. Заключительный
+`terminal` содержит `analyses` и конверт `result`. Каждая запись анализа называет
+привязку, набор, способ анализа, принятую и сохранённую позиции, число прочитанных
+и повторно использованных хешей. Без запроса массив пуст.
 
 ## Пример
 
 ```json
-{"version":1,"phase":"history","nonce":"n","binding":"b","epoch":"one","from":7,"to":7,"complete":true,"events":[]}
+{"version":2,"phase":"project","nonce":"n","binding":"b","base":null,"position":{"epoch":"one","number":7},"entries":[],"count":0}
 ```

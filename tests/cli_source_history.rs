@@ -144,10 +144,10 @@ impl Project {
         args: &[&str],
         expected_requests: usize,
         success: bool,
-        reply: impl FnMut(&Value) -> Value,
+        reply: impl FnMut(&Value) -> String,
     ) -> Value {
         let (terminal, progress) = Self::stream(
-            self.command().args(args).arg("--source-history-stdio"),
+            self.command().arg("--json-message").args(args).arg(PROJECT),
             expected_requests,
             success,
             reply,
@@ -160,7 +160,7 @@ impl Project {
         command: &mut Command,
         expected_requests: usize,
         success: bool,
-        mut reply: impl FnMut(&Value) -> Value,
+        mut reply: impl FnMut(&Value) -> String,
     ) -> (Value, Vec<Value>) {
         let mut guard = support::RunnerGuard(
             command
@@ -177,12 +177,12 @@ impl Project {
         let terminal = loop {
             let line = lines.next().expect("history or progress frame").unwrap();
             let frame: Value = serde_json::from_str(&line).unwrap();
-            if frame["version"] == 2 {
+            assert_eq!(frame["version"], 2, "{frame}");
+            if frame.get("event").is_some() {
                 support::command_data::assert_progress_event_contract(&frame);
                 progress.push(frame);
                 continue;
             }
-            assert_eq!(frame["version"], 1, "{frame}");
             if frame["phase"] == "terminal" {
                 break frame;
             }
@@ -192,15 +192,44 @@ impl Project {
             assert!(frame["nonce"].as_str().is_some_and(|s| !s.is_empty()));
             assert!(frame["binding"].as_str().is_some_and(|s| !s.is_empty()));
             assert!(frame.get("position").is_some());
+            assert_eq!(frame["scope"], "Push");
+            let root = frame["root"].as_str().unwrap();
+            assert!(
+                Path::new(root).is_absolute() && !root.contains('\\') && !root.starts_with("//?/")
+            );
             writeln!(stdin, "{}", reply(&frame)).unwrap();
             stdin.flush().unwrap();
         };
         drop(stdin);
         assert_eq!(requests, expected_requests, "{terminal}");
-        assert!(terminal["analyses"].is_array(), "{terminal}");
+        let analyses = terminal["analyses"].as_array().unwrap();
+        assert_eq!(analyses.len(), requests, "{terminal}");
+        for analysis in analyses {
+            assert_eq!(analysis.as_object().unwrap().len(), 7);
+            for key in [
+                "binding",
+                "source_set",
+                "mode",
+                "checked",
+                "stored",
+                "hashed",
+                "reused",
+            ] {
+                assert!(analysis.get(key).is_some(), "{analysis}");
+            }
+        }
         assert_eq!(terminal["result"]["ok"], success, "{terminal}");
         assert!(lines.next().is_none(), "extra stdout after terminal");
-        assert_eq!(child.wait().unwrap().success(), success, "{terminal}");
+        let code = child.wait().unwrap().code().unwrap();
+        assert_eq!(code == 0, success, "{terminal}");
+        if !success {
+            match terminal["result"]["error"]["code"].as_str().unwrap() {
+                "invalid_argument" => assert_eq!(code, 2),
+                "runtime_failure" => assert_eq!(code, 3),
+                "timed_out" | "cancelled" => assert_eq!(code, 4),
+                _ => {}
+            }
+        }
         (terminal, progress)
     }
 
@@ -208,7 +237,7 @@ impl Project {
         let cold = self.exchange(&["status"], 1, true, |request| {
             assert_eq!(request["source_set"], "main");
             assert!(request["position"].is_null());
-            history(request, 0, 0, json!([]))
+            baseline_reply(request)
         });
         assert_eq!(changed(&cold, "main"), 0);
         assert_eq!(analysis(&cold, "main")["stored"], position(0));
@@ -219,17 +248,70 @@ fn position(number: u64) -> Value {
     json!({"epoch": "one", "number": number})
 }
 
-fn history(request: &Value, from: u64, to: u64, events: Value) -> Value {
-    json!({
-        "phase": "history", "version": 1,
-        "nonce": request["nonce"], "binding": request["binding"],
-        "epoch": "one", "from": from, "to": to, "complete": true, "events": events
-    })
+fn raw(bytes: &[u8]) -> String {
+    use sha1::{Digest, Sha1};
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", bytes.len()));
+    hash.update(bytes);
+    format!("{:x}", hash.finalize())
 }
 
-fn edit_event(request: &Value) -> Value {
-    assert_eq!(request["position"], position(0));
-    history(request, 0, 1, json!([{"number": 1, "path": "Module.bsl"}]))
+fn answer(request: &Value, base: Value, number: u64, entries: Value) -> String {
+    // Value maps sort keys. The wire requires entries after the entire header
+    // and count as the last field, even when the sender buffers one small case.
+    #[derive(serde::Serialize)]
+    struct Response<'a> {
+        version: u32,
+        phase: &'static str,
+        nonce: &'a Value,
+        binding: &'a Value,
+        base: Value,
+        position: Value,
+        entries: &'a Value,
+        count: usize,
+    }
+    serde_json::to_string(&Response {
+        version: 2,
+        phase: "project",
+        nonce: &request["nonce"],
+        binding: &request["binding"],
+        base,
+        position: position(number),
+        entries: &entries,
+        count: entries.as_array().unwrap().len(),
+    })
+    .unwrap()
+}
+
+fn baseline_reply(request: &Value) -> String {
+    answer(
+        request,
+        Value::Null,
+        0,
+        json!([
+            ["Configuration.xml", raw(b"<Configuration/>\n")],
+            ["Module.bsl", raw(b"Procedure Published()\nEndProcedure\n")]
+        ]),
+    )
+}
+
+fn unavailable(request: &Value) -> String {
+    json!({"version":2,"phase":"unavailable","nonce":request["nonce"],"binding":request["binding"]})
+        .to_string()
+}
+
+fn delta(request: &Value, from: u64, to: u64, entries: Value) -> String {
+    assert_eq!(request["position"], position(from));
+    answer(request, position(from), to, entries)
+}
+
+fn edit_event(request: &Value) -> String {
+    delta(
+        request,
+        0,
+        1,
+        json!([["Module.bsl", raw(b"Procedure Edited()\nEndProcedure\n")]]),
+    )
 }
 
 fn analysis<'a>(terminal: &'a Value, name: &str) -> &'a Value {
@@ -260,18 +342,18 @@ fn confirmed_history_reuses_unchanged_files_and_preserves_unpushed_edits() {
     project.edit();
     let edited = project.exchange(&["status"], 1, true, edit_event);
     let report = analysis(&edited, "main");
-    assert_eq!(report["mode"], "history");
-    assert_eq!(report["hashed"], 1);
+    assert_eq!(report["mode"], "project");
+    assert_eq!(report["hashed"], 0);
     assert_eq!(report["checked"], position(1));
     assert_eq!(report["stored"], position(1));
     assert_eq!(changed(&edited, "main"), 1);
 
     let warm = project.exchange(&["status"], 1, true, |request| {
         assert_eq!(request["position"], position(1));
-        history(request, 1, 1, json!([]))
+        delta(request, 1, 1, json!([]))
     });
     let report = analysis(&warm, "main");
-    assert_eq!(report["mode"], "history");
+    assert_eq!(report["mode"], "project");
     assert_eq!(report["hashed"], 0);
     assert!(report["reused"].as_u64().unwrap() >= 2);
     assert_eq!(changed(&warm, "main"), 1);
@@ -293,8 +375,8 @@ fn repeated_push_preview_checks_the_event_without_advancing_the_index() {
             .iter()
             .any(|step| step["mode"] != "skipped"));
         let report = analysis(&plan, "main");
-        assert_eq!(report["mode"], "history");
-        assert_eq!(report["hashed"], 1);
+        assert_eq!(report["mode"], "project");
+        assert_eq!(report["hashed"], 0);
         assert_eq!(report["checked"], position(1));
         assert_eq!(report["stored"], position(0));
         assert!(project.snapshot("work") == work);
@@ -306,28 +388,28 @@ fn repeated_push_preview_checks_the_event_without_advancing_the_index() {
 fn root_replaced_during_request_cannot_reuse_the_previous_cursor() {
     let project = Project::new(&["main"]);
     project.seed_index();
-    let result = project.exchange(&["status"], 1, true, |request| {
+    let result = project.exchange(&["status"], 1, false, |request| {
         let src = project.root.path().join("main");
         fs::rename(&src, project.root.path().join("old")).unwrap();
         fs::create_dir(&src).unwrap();
         project.edit();
-        history(request, 0, 0, json!([]))
+        delta(request, 0, 0, json!([]))
     });
     let report = analysis(&result, "main");
-    assert_eq!(report["mode"], "scan");
-    assert!(report["stored"].is_null());
-    assert!(changed(&result, "main") > 0);
+    assert_eq!(report["mode"], "unavailable");
+    assert!(report["checked"].is_null());
 }
 
 #[test]
-fn missing_event_forces_independent_detection() {
+fn explicit_unavailable_forces_independent_detection() {
     let project = Project::new(&["main"]);
     // Allow a reliable stamp on the FIRST read, not only on the second.
     std::thread::sleep(Duration::from_millis(2100));
-    project.seed_index();
-    let check = project.exchange(&["push", "main", "--dry-run"], 1, true, |request| {
-        history(request, 0, 1, json!([]))
-    });
+    let first = project.exchange(&["status"], 1, true, unavailable);
+    let first = analysis(&first, "main");
+    assert!(first["stored"].is_null() && first["checked"].is_null());
+    assert!(first["hashed"].as_u64().unwrap() >= 2);
+    let check = project.exchange(&["push", "main", "--dry-run"], 1, true, unavailable);
     let clean = analysis(&check, "main");
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     assert!(
@@ -342,36 +424,77 @@ fn missing_event_forces_independent_detection() {
     file.set_modified(before.modified().unwrap()).unwrap();
     drop(file);
     assert_eq!(fs::metadata(&path).unwrap().len(), before.len());
-    let gap = project.exchange(&["status"], 1, true, |request| {
-        assert_eq!(request["position"], position(0));
-        history(request, 0, 1, json!([]))
-    });
+    let gap = project.exchange(&["status"], 1, true, unavailable);
     assert!(matches!(
         analysis(&gap, "main")["mode"].as_str(),
         Some("scan" | "metadata")
     ));
     assert!(analysis(&gap, "main")["hashed"].as_u64().unwrap() >= 1);
     assert_eq!(changed(&gap, "main"), 1);
+    assert_eq!(
+        gap["result"]["data"]["infobases"][0]["source_sets"][0]["detection"],
+        json!({"path":"scan","reason":"project_unavailable"})
+    );
 }
 
 #[test]
 fn wrong_nonce_and_unsafe_path_are_refused_without_advancing_history() {
     let project = Project::new(&["main"]);
     project.seed_index();
-    for field in ["nonce", "path"] {
-        project.exchange(&["status"], 1, false, |request| {
-            let mut reply = edit_event(request);
-            if field == "nonce" {
-                reply["nonce"] = json!("foreign");
-            } else {
-                reply["events"][0]["path"] = json!("../v8project.yaml");
+    for case in [
+        "nonce",
+        "binding",
+        "path",
+        "unknown",
+        "count",
+        "version",
+        "base",
+        "order",
+        "collision",
+        "repeat",
+        "duplicate",
+        "malformed",
+        "epoch",
+        "same",
+    ] {
+        let terminal = project.exchange(&["status"], 1, false, |request| {
+            let hash = raw(b"");
+            match case {
+                "nonce" | "binding" => {
+                    edit_event(request).replace(request[case].as_str().unwrap(), "foreign")
+                }
+                "path" => delta(request, 0, 1, json!([["../v8project.yaml", hash]])),
+                "unknown" => delta(request, 0, 1, json!([["unknown.bsl", null]])),
+                "order" => delta(request, 0, 1, json!([["b", hash], ["a", hash]])),
+                "collision" => delta(
+                    request,
+                    0,
+                    1,
+                    json!([["Other.bsl", hash], ["other.bsl", hash]]),
+                ),
+                "repeat" => delta(request, 0, 1, json!([["a", hash], ["a", hash]])),
+                "count" => edit_event(request).replace("\"count\":1", "\"count\":2"),
+                "version" => unavailable(request).replace("\"version\":2", "\"version\":1"),
+                "base" => answer(request, position(7), 8, json!([])),
+                "same" => delta(request, 0, 0, json!([["Module.bsl", hash]])),
+                "epoch" => edit_event(request).replacen("\"one\"", "\"wrong\"", 1),
+                "duplicate" => {
+                    unavailable(request).replace("\"nonce\":", "\"nonce\":\"duplicate\",\"nonce\":")
+                }
+                "malformed" => "{".to_owned(),
+                _ => unreachable!(),
             }
-            reply
         });
+        assert_eq!(
+            terminal["result"]["error"]["code"], "invalid_argument",
+            "{case}: {terminal}"
+        );
+        let report = analysis(&terminal, "main");
+        assert_eq!(report["mode"], "unavailable");
+        assert!(report["checked"].is_null());
     }
     project.exchange(&["status"], 1, true, |request| {
-        assert_eq!(request["position"], position(0));
-        history(request, 0, 0, json!([]))
+        delta(request, 0, 0, json!([]))
     });
 }
 
@@ -380,7 +503,7 @@ fn source_sets_keep_independent_bindings_and_positions() {
     let project = Project::new(&["main", "ext"]);
     let cold = project.exchange(&["status"], 2, true, |request| {
         assert!(request["position"].is_null());
-        history(request, 0, 0, json!([]))
+        baseline_reply(request)
     });
     assert_ne!(
         analysis(&cold, "main")["binding"],
@@ -393,7 +516,7 @@ fn source_sets_keep_independent_bindings_and_positions() {
         assert_eq!(request["position"], position(0));
         match name {
             "main" => edit_event(request),
-            "ext" => history(request, 0, 0, json!([])),
+            "ext" => delta(request, 0, 0, json!([])),
             _ => panic!("unexpected source set {name}"),
         }
     });
@@ -420,14 +543,14 @@ fn push_confirms_the_infobase_only_after_a_successful_import() {
     project.generation = "1".repeat(40);
     let pushed = project.exchange(&["push", "main"], 1, true, |request| {
         assert_eq!(request["position"], position(1));
-        history(request, 1, 1, json!([]))
+        delta(request, 1, 1, json!([]))
     });
-    assert_eq!(analysis(&pushed, "main")["mode"], "history");
+    assert_eq!(analysis(&pushed, "main")["mode"], "project");
     assert!(fs::read_to_string(calls).unwrap().contains("\"import\""));
     assert!(project.snapshot(".local/infobases/origin") != baseline);
     let clean = project.exchange(&["status"], 1, true, |request| {
         assert_eq!(request["position"], position(1));
-        history(request, 1, 1, json!([]))
+        delta(request, 1, 1, json!([]))
     });
     assert_eq!(changed(&clean, "main"), 0);
 }
@@ -439,10 +562,10 @@ fn cold_preview_leaves_no_index_for_the_next_process() {
     let work = project.snapshot("work");
     let preview = project.exchange(&["push", "main", "--dry-run"], 1, true, |request| {
         assert!(request["position"].is_null());
-        history(request, 0, 0, json!([]))
+        baseline_reply(request)
     });
     let report = analysis(&preview, "main");
-    assert_eq!(report["mode"], "scan");
+    assert_eq!(report["mode"], "project");
     assert_eq!(report["checked"], position(0));
     assert!(report["stored"].is_null());
     assert!(project.snapshot("work") == work);
@@ -460,32 +583,48 @@ fn moving_and_removing_a_directory_replaces_its_whole_subtree() {
     fs::write(old.join("First.bsl"), "// first").unwrap();
     fs::write(old.join("Nested/Second.bsl"), "// second").unwrap();
     let added = project.exchange(&["status"], 1, true, |request| {
-        history(request, 0, 1, json!([{"number": 1, "path": "Old"}]))
+        delta(
+            request,
+            0,
+            1,
+            json!([
+                ["Old/First.bsl", raw(b"// first")],
+                ["Old/Nested/Second.bsl", raw(b"// second")]
+            ]),
+        )
     });
     assert_eq!(changed(&added, "main"), 2);
 
     fs::rename(old, &new).unwrap();
     let moved = project.exchange(&["status"], 1, true, |request| {
         assert_eq!(request["position"], position(1));
-        history(
+        delta(
             request,
             1,
             3,
             json!([
-                {"number": 2, "path": "Old"}, {"number": 3, "path": "New"}
+                ["New/First.bsl", raw(b"// first")],
+                ["New/Nested/Second.bsl", raw(b"// second")],
+                ["Old/First.bsl", null],
+                ["Old/Nested/Second.bsl", null]
             ]),
         )
     });
-    assert_eq!(analysis(&moved, "main")["mode"], "history");
-    assert_eq!(analysis(&moved, "main")["hashed"], 2);
+    assert_eq!(analysis(&moved, "main")["mode"], "project");
+    assert_eq!(analysis(&moved, "main")["hashed"], 0);
     assert_eq!(changed(&moved, "main"), 2);
 
     fs::remove_dir_all(new).unwrap();
     let removed = project.exchange(&["status"], 1, true, |request| {
         assert_eq!(request["position"], position(3));
-        history(request, 3, 4, json!([{"number": 4, "path": "New"}]))
+        delta(
+            request,
+            3,
+            4,
+            json!([["New/First.bsl", null], ["New/Nested/Second.bsl", null]]),
+        )
     });
-    assert_eq!(analysis(&removed, "main")["mode"], "history");
+    assert_eq!(analysis(&removed, "main")["mode"], "project");
     assert_eq!(analysis(&removed, "main")["hashed"], 0);
     assert_eq!(changed(&removed, "main"), 0);
 }
@@ -497,7 +636,7 @@ fn git_project() -> Project {
     let root = project.root.path();
     fs::write(root.join(".gitignore"), GIT_IGNORE).unwrap();
     support::commit_sources(root);
-    // The first pull used byte hashes. Establish the normal Git baseline.
+    // Repeat the pull inside a worktree to exercise both paths.
     let pull = project
         .command()
         .args(["--json-message", "pull", "main", "--force"])
@@ -513,29 +652,32 @@ fn git_project() -> Project {
 }
 
 #[test]
-fn history_does_not_replace_git_or_hide_its_refusals() {
+fn project_and_disk_include_sources_hidden_by_git() {
     let project = git_project();
     let root = project.root.path();
-    let empty = |request: &Value| history(request, 0, 0, json!([]));
-    let git = project.exchange(&["status"], 1, true, |request| {
-        project.edit();
-        history(request, 0, 1, json!([{"number":1,"path":"Module.bsl"}]))
-    });
-    assert_eq!(analysis(&git, "main")["mode"], "git");
-    assert_eq!(changed(&git, "main"), 1);
+    project.seed_index();
+    project.edit();
     fs::write(root.join(".gitignore"), format!("{GIT_IGNORE}*.bsl\n")).unwrap();
-    let hidden = project.exchange(&["status"], 1, false, empty);
+    let accepted = project.exchange(&["status"], 1, true, edit_event);
+    assert_eq!(changed(&accepted, "main"), 1);
+    assert_eq!(analysis(&accepted, "main")["mode"], "project");
     assert_eq!(
-        hidden["result"]["error"]["code"],
-        "source_set_ignored_by_git"
+        accepted["result"]["data"]["infobases"][0]["source_sets"][0]["detection"],
+        json!({"path":"project"})
     );
+    let scan = project.exchange(&["status"], 1, true, unavailable);
+    assert_eq!(changed(&scan, "main"), 1);
+    assert!(matches!(
+        analysis(&scan, "main")["mode"].as_str(),
+        Some("scan" | "metadata")
+    ));
 }
 
-const PROJECT: &str = "--source-history-stdio=project";
+const PROJECT: &str = "--source-history-stdio";
 const EVENTS: [&str; 3] = ["--json-message", "--events", "-"];
 
 #[test]
-fn project_history_shares_a_cursor_across_bases_but_never_reuses_the_v1_binding() {
+fn project_history_shares_a_cursor_across_bases_with_independent_memory() {
     let project = Project::new(&["main"]);
     let root = project.root.path();
     fs::create_dir(root.join("qa")).unwrap();
@@ -563,31 +705,11 @@ fn project_history_shares_a_cursor_across_bases_but_never_reuses_the_v1_binding(
         .unwrap()
         .status
         .success());
-    let legacy = project.exchange(&["--infobase", "origin", "status"], 1, true, |request| {
-        assert!(request["position"].is_null());
-        history(request, 0, 0, json!([]))
-    });
-    let old_binding = &analysis(&legacy, "main")["binding"];
-    let (seed, events) = Project::stream(
-        project
-            .command()
-            .args(["--infobase", "origin", "status", PROJECT]),
-        1,
-        true,
-        |request| {
-            assert_ne!(request["binding"], *old_binding);
-            assert!(request["position"].is_null());
-            history(request, 0, 0, json!([]))
-        },
-    );
-    assert!(events.is_empty());
+    let seed = project.exchange(&["--infobase", "origin", "status"], 1, true, baseline_reply);
     let binding = &analysis(&seed, "main")["binding"];
-    assert_eq!(analysis(&seed, "main")["stored"], position(0));
     project.edit();
-    let (qa, _) = Project::stream(
-        project
-            .command()
-            .args(["--infobase", "qa", "status", PROJECT]),
+    let pushed = project.exchange(
+        &["--infobase", "origin", "push", "main"],
         1,
         true,
         |request| {
@@ -595,104 +717,107 @@ fn project_history_shares_a_cursor_across_bases_but_never_reuses_the_v1_binding(
             edit_event(request)
         },
     );
-    assert_eq!(changed(&qa, "main"), 1);
-    assert_eq!(analysis(&qa, "main")["stored"], position(1));
-    project.exchange(&["--infobase", "origin", "status"], 1, true, |request| {
-        assert_eq!(request["binding"], *old_binding);
-        edit_event(request)
+    assert_eq!(analysis(&pushed, "main")["stored"], position(1));
+    let both = project.exchange(&["status", "--all"], 1, true, |request| {
+        assert_eq!(request["binding"], *binding);
+        delta(request, 1, 1, json!([]))
     });
-}
-
-#[test]
-fn project_history_empty_interval_cannot_hide_a_disk_edit() {
-    let project = Project::new(&["main"]);
-    let (cold, _) = Project::stream(
-        project.command().args(["status", PROJECT]),
-        1,
-        true,
-        |request| {
-            assert!(request["position"].is_null());
-            history(request, 0, 0, json!([]))
-        },
-    );
-    assert_eq!(changed(&cold, "main"), 0);
-    project.edit();
-    let (edited, _) = Project::stream(
-        project.command().args(["status", PROJECT]),
-        1,
-        true,
-        |request| {
-            assert_eq!(request["position"], position(0));
-            history(request, 0, 0, json!([]))
-        },
-    );
-    assert_eq!(changed(&edited, "main"), 1);
-    let report = analysis(&edited, "main");
-    assert!(
-        matches!(report["mode"].as_str(), Some("scan" | "metadata")),
-        "{report}"
-    );
-    assert!(report["hashed"].as_u64().unwrap() >= 1);
-}
-
-#[test]
-fn project_history_keeps_git_detection_and_ignore_refusals() {
-    let project = git_project();
-    let status = |success| {
-        Project::stream(
-            project.command().args(EVENTS).args(["status", PROJECT]),
-            1,
-            success,
-            |request| {
-                assert!(request["position"].is_null());
-                history(request, 0, 0, json!([]))
-            },
-        )
-        .0
-    };
-    let clean = status(true);
-    assert_eq!(changed(&clean, "main"), 0);
-    assert!(analysis(&clean, "main")["stored"].is_null());
-    project.edit();
-    let edited = status(true);
-    assert_eq!(analysis(&edited, "main")["mode"], "git");
-    assert_eq!(changed(&edited, "main"), 1);
-    fs::write(
-        project.root.path().join(".gitignore"),
-        format!("{GIT_IGNORE}*.bsl\n"),
-    )
-    .unwrap();
-    let hidden = status(false);
-    assert_eq!(
-        hidden["result"]["error"]["code"],
-        "source_set_ignored_by_git"
-    );
-}
-
-#[test]
-fn combined_push_stream_emits_v2_steps_and_one_v1_terminal_for_both_bindings() {
-    for flag in ["--source-history-stdio", PROJECT] {
-        let project = Project::new(&["main"]);
-        project.edit();
-        let (terminal, events) = Project::stream(
-            project.command().args(EVENTS).args(["push", flag, "main"]),
-            1,
-            true,
-            |request| {
-                assert_eq!(request["source_set"], "main");
-                history(request, 0, 0, json!([]))
-            },
-        );
-        assert_eq!(terminal["result"]["command"], "push");
-        assert!(
-            events
-                .iter()
-                .any(|e| e["event"] == "step" && e["phase"] == "load" && e["set"] == "main"),
-            "{events:?}"
-        );
-        assert!(events.iter().all(|e| e["command"] == "push"));
-        assert_eq!(terminal["analyses"].as_array().unwrap().len(), 1);
+    let bases = both["result"]["data"]["infobases"].as_array().unwrap();
+    assert_eq!(bases.len(), 2);
+    for base in bases {
+        let expected = match base["name"].as_str().unwrap() {
+            "origin" => 0,
+            "qa" => 1,
+            name => panic!("unexpected base {name}"),
+        };
+        assert_eq!(base["source_sets"][0]["changed_files"], expected, "{base}");
     }
+}
+
+#[test]
+fn project_history_observes_late_edits_only_in_the_next_publication() {
+    let project = Project::new(&["main"]);
+    project.seed_index();
+    project.edit();
+    let previous = project.exchange(&["status"], 1, true, |request| {
+        delta(request, 0, 0, json!([]))
+    });
+    assert_eq!(changed(&previous, "main"), 0);
+    assert_eq!(analysis(&previous, "main")["hashed"], 0);
+    let edited = project.exchange(&["status"], 1, true, edit_event);
+    assert_eq!(changed(&edited, "main"), 1);
+}
+
+#[test]
+fn project_accepts_empty_snapshot_zero_length_and_eviction() {
+    let project = Project::new(&["main"]);
+    let empty = project.exchange(&["status"], 1, true, |request| {
+        answer(request, Value::Null, 0, json!([]))
+    });
+    assert_eq!(changed(&empty, "main"), 2);
+    let file = project.exchange(&["status"], 1, true, |request| {
+        delta(request, 0, 1, json!([["empty.bsl", raw(b"")]]))
+    });
+    assert_eq!(changed(&file, "main"), 3);
+    let removed = project.exchange(&["status"], 1, true, |request| {
+        delta(request, 1, 2, json!([["empty.bsl", null]]))
+    });
+    assert_eq!(changed(&removed, "main"), 2);
+    let backward = project.exchange(&["status"], 1, false, baseline_reply);
+    assert_eq!(backward["result"]["error"]["code"], "invalid_argument");
+    let reset = project.exchange(&["status"], 1, true, |request| {
+        assert_eq!(request["position"], position(2));
+        baseline_reply(request).replace("\"one\"", "\"new\"")
+    });
+    assert_eq!(changed(&reset, "main"), 0);
+    assert_eq!(analysis(&reset, "main")["reused"], 0);
+}
+
+#[test]
+fn source_history_rejects_a_value_on_the_flag() {
+    let invalid = "--source-history-stdio=project";
+    for command in [
+        &["status", invalid][..],
+        &["push", invalid, "main"],
+        &["test", invalid, "yaxunit", "all"],
+    ] {
+        let output = support::v8_runner_command().args(command).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostic.contains("unexpected value"),
+            "{command:?} {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn combined_push_stream_emits_v2_steps_and_one_terminal() {
+    let project = Project::new(&["main"]);
+    project.seed_index();
+    project.edit();
+    let (terminal, events) = Project::stream(
+        project
+            .command()
+            .args(EVENTS)
+            .args(["push", PROJECT, "main"]),
+        1,
+        true,
+        edit_event,
+    );
+    assert_eq!(terminal["result"]["command"], "push");
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "step" && e["phase"] == "load" && e["set"] == "main"),
+        "{events:?}"
+    );
+    assert!(events.iter().all(|e| e["command"] == "push"));
+    assert_eq!(
+        terminal["result"]["data"]["detection"]["main"],
+        json!({"path":"project"})
+    );
 }
 
 #[test]
@@ -707,13 +832,12 @@ fn combined_project_push_rejects_a_foreign_nonce_before_import() {
             .args(["push", "main", PROJECT]),
         1,
         false,
-        |request| {
-            let mut reply = history(request, 0, 0, json!([]));
-            reply["nonce"] = json!("foreign");
-            reply
-        },
+        |request| baseline_reply(request).replace(request["nonce"].as_str().unwrap(), "foreign"),
     );
-    assert!(error["result"]["error"]["code"].is_string(), "{error}");
+    assert_eq!(
+        error["result"]["error"]["code"], "invalid_argument",
+        "{error}"
+    );
     assert!(!fs::read_to_string(project.root.path().join("calls.log"))
         .unwrap()
         .contains("\"import\""));
@@ -724,7 +848,7 @@ fn combined_project_push_rejects_a_foreign_nonce_before_import() {
         true,
         |request| {
             assert!(request["position"].is_null());
-            history(request, 0, 0, json!([]))
+            baseline_reply(request)
         },
     );
 }
@@ -761,53 +885,156 @@ fn combined_test_without_push_has_progress_but_no_history_exchange() {
     );
 }
 
-fn unavailable_history(stdin: Stdio) {
+fn raw_exchange(
+    write: impl FnOnce(&Value, &mut Option<std::process::ChildStdin>, &mut std::process::Child),
+    exit: i32,
+) -> Value {
     let project = Project::new(&["main"]);
-    project.seed_index();
-    project.edit();
     let mut guard = support::RunnerGuard(
         project
             .command()
-            .args(["status", "--source-history-stdio"])
-            .stdin(stdin)
+            .args(["--json-message", "status", PROJECT])
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
     );
     let child = &mut guard.0;
-    // Keep a piped input open until the runner exits. Child::wait closes it.
-    let stdout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        BufReader::new(stdout)
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
-            .collect::<Vec<_>>()
-    });
+    let mut input = child.stdin.take();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let request: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+    assert_eq!(request["phase"], "request");
+    write(&request, &mut input, child);
     assert!(
-        support::wait_until(Duration::from_secs(20), Duration::from_millis(20), || {
-            child.try_wait().unwrap().is_some()
-        }),
-        "runner did not finish without a history response"
+        support::wait_until(Duration::from_secs(20), Duration::from_millis(20), || child
+            .try_wait()
+            .unwrap()
+            .is_some()),
+        "no terminal within deadline"
     );
-    let frames = reader.join().unwrap();
-    assert_eq!(frames.len(), 2, "{frames:?}");
-    assert_eq!(frames[0]["phase"], "request");
-    assert_eq!(frames[0]["position"], position(0));
-    let terminal = &frames[1];
+    let terminal: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+    assert_eq!(terminal["version"], 2);
     assert_eq!(terminal["phase"], "terminal");
-    assert!(child.wait().unwrap().success(), "{terminal}");
-    let report = analysis(terminal, "main");
-    assert!(matches!(report["mode"].as_str(), Some("scan" | "metadata")));
-    assert!(report["checked"].is_null());
-    assert_eq!(changed(terminal, "main"), 1);
+    assert!(output.next().is_none());
+    assert_eq!(child.wait().unwrap().code(), Some(exit), "{terminal}");
+    assert_eq!(terminal["result"]["ok"], exit == 0);
+    if exit != 0 {
+        assert_eq!(
+            terminal["result"]["error"]["kind"],
+            if exit == 3 { "runtime" } else { "interruption" }
+        );
+        let report = analysis(&terminal, "main");
+        assert_eq!(report["mode"], "unavailable");
+        assert!(report["checked"].is_null());
+    }
+    terminal
 }
 
 #[test]
-fn eof_falls_back_to_independent_detection() {
-    unavailable_history(Stdio::null());
+fn eof_before_lf_is_a_runtime_failure_even_after_a_complete_object() {
+    for reply in ["", "{", "complete"] {
+        let result = raw_exchange(
+            |request, input, _| {
+                let bytes = if reply == "complete" {
+                    baseline_reply(request)
+                } else {
+                    reply.to_owned()
+                };
+                input.take().unwrap().write_all(bytes.as_bytes()).unwrap();
+            },
+            3,
+        );
+        assert_eq!(result["result"]["error"]["code"], "runtime_failure");
+    }
 }
 
 #[test]
-fn silent_history_client_times_out_and_falls_back_to_independent_detection() {
-    unavailable_history(Stdio::piped());
+fn silent_history_client_times_out_without_scanning() {
+    let result = raw_exchange(|_, _, _| {}, 4);
+    assert_eq!(result["result"]["error"]["code"], "timed_out");
+}
+
+#[test]
+fn stalled_project_frame_times_out_without_scanning() {
+    let result = raw_exchange(
+        |_, input, _| {
+            input.as_mut().unwrap().write_all(b"{").unwrap();
+        },
+        4,
+    );
+    assert_eq!(result["result"]["error"]["code"], "timed_out");
+}
+
+#[cfg(unix)]
+#[test]
+fn interruption_aborts_the_partial_project_response() {
+    let result = raw_exchange(
+        |_, input, child| {
+            input.as_mut().unwrap().write_all(b"{").unwrap();
+            assert!(support::terminate_and_wait(child, Duration::from_secs(4)));
+        },
+        4,
+    );
+    assert_eq!(result["result"]["error"]["code"], "cancelled");
+}
+
+#[test]
+fn large_reply_can_cross_utf8_and_the_total_idle_interval() {
+    let result = raw_exchange(
+        |request, input, _| {
+            let input = input.as_mut().unwrap();
+            let line = answer(request, Value::Null, 0, json!([["Модуль.bsl", raw(b"")]]));
+            let split = line.find('М').unwrap() + 1;
+            let spaces = [b' '; 8192];
+            for _ in 0..512 {
+                input.write_all(&spaces).unwrap();
+            }
+            input.write_all(&line.as_bytes()[..split]).unwrap();
+            std::thread::sleep(Duration::from_millis(2600));
+            input.write_all(&line.as_bytes()[split..]).unwrap();
+            std::thread::sleep(Duration::from_millis(2600));
+            input.write_all(b"\n").unwrap();
+        },
+        0,
+    );
+    assert_eq!(analysis(&result, "main")["checked"], position(0));
+}
+
+#[test]
+fn test_preparation_uses_one_project_and_validates_the_whole_group_before_import() {
+    let project = Project::new(&["main", "ext"]);
+    project.edit();
+    let baseline = project.snapshot(".local/infobases/origin");
+    let mut seen = std::collections::BTreeSet::new();
+    let (failure, events) = Project::stream(
+        project
+            .command()
+            .args(EVENTS)
+            .args(["test", PROJECT, "yaxunit", "all"]),
+        2,
+        false,
+        |request| {
+            assert!(seen.insert(request["nonce"].as_str().unwrap().to_owned()));
+            if seen.len() == 2 {
+                return unavailable(request)
+                    .replace(request["binding"].as_str().unwrap(), "another");
+            }
+            assert_eq!(request["source_set"], "main");
+            baseline_reply(request).replace(
+                &raw(b"Procedure Published()\nEndProcedure\n"),
+                &raw(b"Procedure Edited()\nEndProcedure\n"),
+            )
+        },
+    );
+    assert_eq!(
+        failure["result"]["error"]["code"], "invalid_argument",
+        "{failure}"
+    );
+    assert!(events
+        .iter()
+        .all(|event| event["phase"] != "load" && event["phase"] != "test"));
+    assert!(!fs::read_to_string(project.root.path().join("calls.log"))
+        .unwrap()
+        .contains("\"import\""));
+    assert!(project.snapshot(".local/infobases/origin") == baseline);
 }

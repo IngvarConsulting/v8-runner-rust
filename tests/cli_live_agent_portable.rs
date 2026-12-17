@@ -1646,16 +1646,21 @@ fn check_early_attach(order: AttachScenario) {
                 == true
         }));
     }
-    // A real reply proves analysis was still at the barrier. A history
-    // timeout would fall back to disk and leave "checked" empty.
+    // A real version proves analysis was still at the attach barrier.
     let response = if matches!(order, AttachScenario::RefuseAnalysis) {
-        json!({})
+        "{}".to_owned()
     } else {
-        json!({
-            "version": 1, "phase": "history", "nonce": request["nonce"],
-            "binding": request["binding"], "epoch": "test", "from": 0, "to": 0,
-            "complete": true, "events": []
-        })
+        use sha1::{Digest, Sha1};
+        let bytes = b"<Configuration/>";
+        let mut hash = Sha1::new();
+        hash.update(format!("blob {}\0", bytes.len()));
+        hash.update(bytes);
+        format!(
+            r#"{{"version":2,"phase":"project","nonce":{},"binding":{},"base":null,"position":{{"epoch":"test","number":0}},"entries":[["Configuration.xml","{:x}"]],"count":1}}"#,
+            request["nonce"],
+            request["binding"],
+            hash.finalize()
+        )
     };
     writeln!(push.stdin.take().unwrap(), "{response}").unwrap();
     let mut trace = BufReader::new(push.stderr.take().unwrap()).lines();
