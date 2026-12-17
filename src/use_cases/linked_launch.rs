@@ -74,7 +74,7 @@ pub(crate) struct Target {
     identity: String,
 }
 
-pub(crate) fn agent_scope(config: &AppConfig) -> bool {
+fn agent_scope(config: &AppConfig) -> bool {
     if !config.v8_connection().has_single_file_launch_target()
         || config.format != SourceFormat::Designer
         || config.infobase_name.is_none()

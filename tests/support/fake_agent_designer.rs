@@ -25,6 +25,16 @@ fn main() {
             .map(|pair| pair[1].clone())
     };
     let Some(base) = value("/AgentBaseDir") else {
+        // Интерактивный запуск должен пережить проверку старта. Тест снимает
+        // отметку после ответа раннера, при сбое двойник выходит сам.
+        let hold = dir.join("interactive.hold");
+        if hold.exists() && !args.iter().any(|arg| arg.eq_ignore_ascii_case("/AgentMode")) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+            while hold.exists() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            return;
+        }
         std::process::exit(3);
     };
     let port = value("/AgentPort").unwrap_or_default();

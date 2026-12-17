@@ -246,8 +246,7 @@ fn lock_directory(
 /// Живые агенты той же базы перед командой, которая её открывает
 /// (`INV.PLATFORM.ANOTHER-LAUNCH-MODE-WAITS-ONLY-FOR-A-BUSY-AGENT`). Агент, занятый командой или
 /// сессией другой команды, — отказ `infobase_busy`, называющий его команду и держателей.
-/// Простаивающий агент может оставаться подключённым к базе (#644): команда, которая открывает
-/// базу без выбора исполнителя ([`LiveAgents::Disconnect`]), отключает его. Команда, которая
+/// Простаивающий агент может оставаться подключённым к базе (#644). Команда, которая
 /// пересоздаёт базу ([`LiveAgents::Remove`]), снимает простаивающих агентов этой базы: их ключ
 /// больше ничему не отвечает. Ответ — pid снятых агентов (у агента без процесса — `None`).
 pub(crate) fn settle_live_agents(
@@ -300,10 +299,6 @@ pub(crate) fn settle_live_agents(
     }
     match agents {
         LiveAgents::Keep | LiveAgents::RequireDetached => return Ok(removed),
-        LiveAgents::Disconnect => {
-            disconnect_attached(found, None, Some(&busy))?;
-            return Ok(removed);
-        }
         LiveAgents::Remove => {}
     }
     // Снимается только агент, который и сейчас не подключён к базе: сторож проверяет это
@@ -336,12 +331,10 @@ pub(crate) fn settle_live_agents(
 /// всех случаях отказ `infobase_busy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LiveAgents {
-    /// Оставляет: исполнителя выберет сценарий и отключит их сам, если это не агент.
+    /// Сохраняет подключение. Сценарий освободит базу, если потребуется.
     Keep,
     /// Direct scoped push cannot proceed through an uncertain connection.
     RequireDetached,
-    /// Отключает от базы: команда открывает её клиентом 1С, не выбирая исполнителя.
-    Disconnect,
     /// Снимает: база пересоздаётся или восстанавливается.
     Remove,
 }

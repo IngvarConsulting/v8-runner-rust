@@ -1312,6 +1312,54 @@ fn a_second_command_takes_the_kept_connection_without_connect_ib() {
     );
 }
 
+/// Один и тот же 1cv8 запускает и Предприятие, и Конфигуратор.
+/// Только реальный запуск Конфигуратора должен освободить базу.
+#[test]
+fn only_a_designer_launch_disconnects_the_idle_agent() {
+    let bench = Bench::new("");
+    let (code, first) = bench.download();
+    assert_eq!(code, 0, "{first}");
+    if in_a_closed_job(&first) {
+        return;
+    }
+    let pid = bench.designer_pid();
+    let (code, preview) = bench.run(&["launch", "designer", "--dry-run"]);
+    assert_eq!(code, 0, "{preview}");
+    assert_eq!(bench.sent("common disconnect-ib"), 0);
+
+    for target in ["thick", "ordinary", "designer"] {
+        // У каждого запуска свой журнал, чтобы не затереть PID работающего агента.
+        let marks = bench.dir.path().join(target);
+        fs::create_dir(&marks).unwrap();
+        let hold = marks.join("interactive.hold");
+        fs::write(&hold, "").unwrap();
+        let out = bench
+            .command(&["launch", target])
+            .env("V8R_FAKE_DESIGNER_DIR", &marks)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{target}: {out:?}");
+        assert!(wait_until(Duration::from_secs(5), || marks
+            .join("designer.pid")
+            .exists()));
+        fs::remove_file(hold).unwrap();
+        let (code, status) = bench.run(&["agent", "status"]);
+        assert_eq!(code, 0, "{status}");
+        let agent = &status["data"]["agents"][0];
+        assert_eq!(agent["agent_pid"], pid, "{status}");
+        assert_eq!(
+            agent["attached"],
+            target != "designer",
+            "{target}: {status}"
+        );
+        assert_eq!(
+            bench.sent("common disconnect-ib"),
+            usize::from(target == "designer")
+        );
+        assert!(alive(pid));
+    }
+}
+
 /// `agent release` отключает живого агента от базы — так её отпускают чужому Конфигуратору или
 /// чужой монопольной операции, — а сам агент остаётся; следующая команда подключает его заново
 /// (`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`, `CTR.WIRE.AGENT-RELEASE-DATA`).
@@ -1690,7 +1738,15 @@ fn check_early_attach(order: AttachScenario) {
     fs::remove_file(ready).unwrap();
     assert_eq!(read_or_empty(&log).lines().count(), 1);
     assert_eq!(bench.sent("common connect-ib"), connects + 1);
-    assert_eq!(bench.sent("common disconnect-ib"), disconnects + 1);
+    assert_eq!(bench.sent("common disconnect-ib"), disconnects);
+    let (code, status) = bench.run(&["agent", "status"]);
+    assert_eq!(code, 0, "{status}");
+    assert_eq!(status["data"]["agents"][0]["attached"], true, "{status}");
+    let (code, next) = bench.download();
+    assert_eq!(code, 0, "{next}");
+    assert_eq!(live(&next)["reused"], true, "{next}");
+    assert_eq!(bench.sent("common connect-ib"), connects + 1);
+    assert_eq!(bench.sent("common disconnect-ib"), disconnects);
     assert_eq!(bench.designer_pid(), pid);
     assert!(alive(pid));
 }
