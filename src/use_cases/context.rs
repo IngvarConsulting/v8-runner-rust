@@ -440,6 +440,7 @@ pub struct ExecutionContext {
     /// Глобальные ключи командной строки, которые ведут к той же цели.
     command_line: CommandLineTarget,
     pub(crate) prepare_launch: bool,
+    pub(crate) push_scope: Option<std::sync::Arc<super::linked_launch::scope::PushScope>>,
     history: Option<std::sync::Arc<dyn HistoryChannel>>,
     full_pull: Option<std::sync::Arc<super::full_pull_publication::ExternalFullPull>>,
     /// Каким путём найдены изменения каждого набора; отмечает анализ, читает ответ `push`.
@@ -467,6 +468,7 @@ impl ExecutionContext {
             session: std::sync::Arc::default(),
             command_line: CommandLineTarget::default(),
             prepare_launch: false,
+            push_scope: None,
             history: None,
             full_pull: None,
             detections: std::sync::Arc::default(),

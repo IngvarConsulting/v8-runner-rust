@@ -92,7 +92,7 @@ command_data_forms! {
     "infobase create", "infobase-create" => crate::domain::init::InitResult;
     "extensions", "extensions" => crate::domain::extensions::ExtensionsResult;
     "extensions", "extensions-inventory" => crate::domain::extensions::ExtensionInventoryResult;
-    "push", "push" => PushData;
+    "push", "push" => crate::output::presenter::Scoped<PushData>;
     "sessions list", "sessions-list" => crate::domain::sessions::SessionsListResult;
     "sessions terminate", "sessions-terminate" => crate::domain::sessions::SessionsTerminateResult;
     "sessions deny", "sessions-deny" => crate::domain::sessions::SessionsLockResult;
@@ -144,7 +144,7 @@ command_data_forms! {
     "agent stop", "agent-stop" => crate::domain::live_agent::AgentStopResult;
     "agent status", "agent-status" => crate::domain::live_agent::AgentStatusResult;
     "status", "status" => crate::domain::status::StatusResult;
-    "*", "refusal" => crate::cli::output::RefusalData;
+    "*", "refusal" => crate::output::presenter::Scoped<crate::cli::output::RefusalData>;
     "*", "mcp-refusal" => crate::mcp::service::McpRefusalData;
 }
 

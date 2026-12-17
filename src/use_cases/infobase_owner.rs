@@ -195,7 +195,10 @@ fn check_as(
 ) -> Result<Vec<Warning>, UseCaseError> {
     let writes = match access {
         BaseAccess::Untouched => return Ok(Vec::new()),
-        BaseAccess::Reads | BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory => false,
+        BaseAccess::Reads
+        | BaseAccess::ReadsWithLock
+        | BaseAccess::ReadsWithMemory
+        | BaseAccess::ScopedPush => false,
         BaseAccess::CreatesNewFile => return Ok(Vec::new()),
         BaseAccess::Writes | BaseAccess::Creates => true,
     };

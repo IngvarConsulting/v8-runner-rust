@@ -681,6 +681,11 @@ pub struct BuildArgs {
     /// Issue a single-use receipt for a linked thin client launch (JSON only)
     #[arg(long)]
     pub prepare_launch: bool,
+    /// Require a push_scope v1 frame before a linked push (Windows ibcmd)
+    #[arg(long)]
+    pub require_scope_stdin: bool,
+    #[arg(skip)]
+    pub(crate) scope: Option<std::sync::Arc<crate::use_cases::linked_launch::scope::PushScope>>,
     /// Request source history over stdin/stdout and emit a JSONL result
     #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
     pub source_history_stdio: Option<Option<String>>,

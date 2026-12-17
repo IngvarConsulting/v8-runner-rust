@@ -12,11 +12,12 @@ case "$CI_SCOPE" in
   contract)
     case "$TARGET_OS_LABEL" in
       Windows|MINGW*|MSYS*|CYGWIN*)
-        echo "Windows contract scope runs native infobase export, external full-pull, init and help CLI tests, plus selected unit regressions."
+        echo "Windows contract scope runs native infobase export, external full-pull, linked launch, init and help CLI tests, plus selected unit regressions."
         # Сборочная проверка сюда не входит: на Windows шаг Lint в ci.yml прогоняет
         # `cargo clippy --locked --bins`, а тестовые цели собирает сам `cargo test` ниже.
         cargo test --locked --test cli_infobase_cross_platform --test cli_ibcmd_server_guard
         cargo test --locked --test cli_external_full_pull
+        cargo test --locked --test cli_linked_launch
         cargo test --locked --test cli_config_init --test cli_help --test cli_platforms_windows
         cargo test --locked --test cli_debug_server prepare_
         cargo test --locked --test cli_tools_download tools_download_cache_only_

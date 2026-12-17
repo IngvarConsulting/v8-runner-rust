@@ -268,6 +268,14 @@
       ],
       "type": "object"
     },
+    "Mutation": {
+      "enum": [
+        "no_write",
+        "known_effect",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "OperationSize": {
       "description": "Объём операции, по которому раннер упорядочивает цепочку умолчаний (#559).\n\nИмя идёт в квитанцию полем `reason`: им раннер объясняет, почему первым в цепочке стоит\nтот, кто стоит.",
       "oneOf": [
@@ -440,6 +448,21 @@
           "type": "string"
         }
       ]
+    },
+    "ScopeReason": {
+      "enum": [
+        "config_changed",
+        "target_changed",
+        "owner",
+        "provider",
+        "mode",
+        "generation",
+        "warning",
+        "unsupported",
+        "cancelled",
+        "clean_skip"
+      ],
+      "type": "string"
     },
     "SessionEndpoint": {
       "additionalProperties": false,
@@ -655,6 +678,24 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The CLI push response can carry a one-time handoff. MCP returns BuildResult directly.",
+  "else": {
+    "not": {
+      "required": [
+        "scope_reason"
+      ]
+    }
+  },
+  "if": {
+    "additionalProperties": true,
+    "properties": {
+      "scope_outcome": {
+        "const": "no_write"
+      }
+    },
+    "required": [
+      "scope_outcome"
+    ]
+  },
   "properties": {
     "detection": {
       "additionalProperties": {
@@ -690,6 +731,12 @@
       "description": "Whether an executor got this command's work: a process was started to do it, or the\nrequest's command was handed to a running session. Starting or opening a session and\nits own service commands are not work. `false` whenever the executor got none — a\npreview, a refusal or interruption before any work, a run with nothing to do, or a\nprocess that could not be started.\n\nAlways present. In a preview each step's `mode` is the mode that would be used and\nits message says so.",
       "type": "boolean"
     },
+    "scope_outcome": {
+      "$ref": "#/$defs/Mutation"
+    },
+    "scope_reason": {
+      "$ref": "#/$defs/ScopeReason"
+    },
     "sessions": {
       "anyOf": [
         {
@@ -714,6 +761,11 @@
     "steps",
     "duration_ms"
   ],
+  "then": {
+    "required": [
+      "scope_reason"
+    ]
+  },
   "title": "PushData",
   "type": "object"
 }

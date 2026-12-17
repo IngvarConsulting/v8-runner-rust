@@ -1557,8 +1557,11 @@ fn execute_build(
             ));
         }
         context.prepare_launch = true;
+        context.push_scope = args.scope.clone();
     }
-    let access = if args.prepare_launch {
+    let access = if context.push_scope.is_some() {
+        BaseAccess::ScopedPush
+    } else if args.prepare_launch {
         BaseAccess::ReadsWithMemory
     } else {
         BaseAccess::Writes
@@ -1574,13 +1577,33 @@ fn execute_build(
             let target = args
                 .prepare_launch
                 .then(|| {
-                    crate::use_cases::linked_launch::Target::check(
+                    crate::use_cases::linked_launch::Target::check_bound(
                         config,
                         request.source_set.as_deref(),
+                        context.push_scope.as_deref(),
                     )
                 })
                 .transpose()
                 .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Build, error))?;
+            if let Some(scope) = &context.push_scope {
+                if presenter.has_leading_warnings() {
+                    scope.reason(crate::domain::build::ScopeReason::Warning);
+                    return Err(render_pre_dispatch_error(
+                        presenter,
+                        CommandName::Build,
+                        AppError::Validation(
+                            "Protected push stopped at a workspace warning".into(),
+                        ),
+                    ));
+                }
+                scope
+                    .bind(
+                        target
+                            .as_ref()
+                            .expect("protected push requires a launch target"),
+                    )
+                    .map_err(|e| render_pre_dispatch_error(presenter, CommandName::Build, e))?;
+            }
             let mut ticket = None;
             let outcome = match target {
                 Some(target) => build_project::execute_for_launch(
@@ -1610,6 +1633,11 @@ fn execute_build(
                 }
                 Err(failure) => {
                     let error = failure.error;
+                    if error.cancellation().is_some() {
+                        if let Some(scope) = &context.push_scope {
+                            scope.reason(crate::domain::build::ScopeReason::Cancelled)
+                        }
+                    }
                     if presenter.is_json() {
                         if let Some(result) = failure.payload {
                             presenter.print_envelope(&failure_envelope(
@@ -1618,7 +1646,9 @@ fn execute_build(
                                 result,
                                 &error,
                             ));
-                        } else if presenter.source_history().is_some() {
+                        } else if presenter.source_history().is_some()
+                            || context.push_scope.is_some()
+                        {
                             print_command_use_case_error(presenter, CommandName::Build, &error);
                         }
                     } else {
@@ -7450,6 +7480,8 @@ mod tests {
             map_build_request(
                 &BuildArgs {
                     prepare_launch: false,
+                    require_scope_stdin: false,
+                    scope: None,
                     source_history_stdio: Default::default(),
                     full_rebuild: true,
                     source_set: SourceSetArg::default(),
@@ -7939,6 +7971,8 @@ mod tests {
         assert_eq!(
             command_name(&Command::Build(BuildArgs {
                 prepare_launch: false,
+                require_scope_stdin: false,
+                scope: None,
                 source_history_stdio: Default::default(),
                 full_rebuild: false,
                 source_set: SourceSetArg::default(),
@@ -8024,6 +8058,8 @@ mod tests {
             &config,
             &Command::Build(BuildArgs {
                 prepare_launch: false,
+                require_scope_stdin: false,
+                scope: None,
                 source_history_stdio: Default::default(),
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),
@@ -8241,6 +8277,8 @@ mod tests {
             &config,
             &Command::Build(BuildArgs {
                 prepare_launch: false,
+                require_scope_stdin: false,
+                scope: None,
                 source_history_stdio: Default::default(),
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),

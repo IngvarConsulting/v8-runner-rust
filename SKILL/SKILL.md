@@ -357,6 +357,7 @@ v8-runner infobase create
   target infobase, the account and the utility, and never echoes the connection string.
 - With `--source-history-stdio=project` the runner still checks Git or disk. With `--json-message --events -`, answer v1 history requests only, read v2 progress, then one v1 terminal frame.
 - For a single named file base and one main configuration, pass `data.launch_receipt` from a successful JSON `push main --prepare-launch` to `launch thin --after-push <id>` within five minutes. Never retry a lost result or fall back to an unconditional launch.
+- For an already bound Windows ibcmd target, [guard a linked push](../docs/CAPABILITIES.md#допуск-связанной-загрузки) with `--require-scope-stdin`. Send the private scope line before history. Do not replace the database during the command. The runner rechecks the file but releases it for ibcmd. Only a clean skip or confirmed application with a successful receipt permits launch.
 - Need a 1C UI session: use `v8-runner launch designer`, `launch thin`, `launch thick`, or `launch ordinary`.
   Launch uses the configured infobase and client settings; no source-set is required.
 - To leave login to 1C for one launch, use `launch thin --interactive-login` (also

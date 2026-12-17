@@ -679,7 +679,9 @@ impl<'a> GenerationGate<'a> {
         tool: Provider,
         mut read: impl FnMut(&SourceSetContext) -> Result<Option<String>, AppError>,
     ) -> Result<(), (String, AppError)> {
-        if sets.len() < 2 && !self.require_match {
+        // A bounded push has only one main set. Compare its live generation in
+        // before_load, after planning, instead of caching an earlier answer.
+        if sets.len() < 2 && (!self.require_match || self.context.push_scope.is_some()) {
             return Ok(());
         }
         for set in sets {
