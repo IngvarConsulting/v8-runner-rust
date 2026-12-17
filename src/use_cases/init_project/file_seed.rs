@@ -341,6 +341,7 @@ impl FileCreation {
                 binary,
                 input,
                 RestoreTargetMode::Create,
+                &mut Vec::new(),
             )
             .map_err(|failure| failure.into_error(INFOBASE_CREATE))?,
             (Seed::Cf(input), Provider::Designer) => {

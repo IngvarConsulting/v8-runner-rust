@@ -84,7 +84,21 @@ esac"#,
     }
 
     fn run(config: &Path, arguments: &[&str]) -> (Output, serde_json::Value) {
-        let output = v8_runner_command()
+        run_with_code(config, arguments, None)
+    }
+
+    fn run_with_code(
+        config: &Path,
+        arguments: &[&str],
+        code: Option<&str>,
+    ) -> (Output, serde_json::Value) {
+        let mut command = v8_runner_command();
+        if let Some(code) = code {
+            command.env("V8TR_MAINTENANCE_CODE", code);
+        } else {
+            command.env_remove("V8TR_MAINTENANCE_CODE");
+        }
+        let output = command
             .arg("--config")
             .arg(config)
             .arg("--json-message")
@@ -220,8 +234,7 @@ esac"#,
         assert!(!calls.contains("infobase update"));
     }
 
-    #[test]
-    fn a_maintenance_window_restores_only_its_own_jobs_change() {
+    fn maintenance_project() -> Project {
         let script = r#"'help infobase') printf '%s\n' '--infobase-user= --infobase-pwd= --denied-parameter=';;
   'infobase info')
     read denied < "$0.denied"
@@ -244,6 +257,111 @@ esac"#,
       esac
     done;;"#;
         let project = project(script, "    user: ib-admin\n    password: ib-secret\n");
+        let bin = project.config.parent().unwrap().join("bin");
+        write_shell_script(
+            &bin.join("1cv8"),
+            r#"echo invoked >> "$0.transfers"
+[ -z "$V8TR_MAINTENANCE_CODE" ] || exit 92
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    /UC) [ "$2" = private-code ] || exit 91; code=$2;;
+    /Out) exit 94;;
+    /DumpCfg|/DumpIB|/RestoreIB) operation=$1; target=$2;;
+    -Extension) extension=$2;;
+  esac
+  shift
+done
+[ -n "$code" ] || exit 93
+printf '%s\n' "$code" >&2
+case "$target" in *refused*) exit 95;; esac
+case "$operation" in
+  /DumpCfg) printf 'configuration %s' "$extension" > "$target";;
+  /DumpIB) printf 'snapshot' > "$target";;
+  /RestoreIB) [ -f "$target" ] && [ ! -f "$0.fail-restore" ] || exit 96;;
+  *) exit 97;;
+esac"#,
+        );
+        project
+    }
+
+    #[test]
+    fn maintenance_checks_jobs_and_keeps_unconfirmed_restore_closed() {
+        let project = maintenance_project();
+        let bin = project.config.parent().unwrap().join("bin");
+        for (name, value) in [
+            ("denied", "off"),
+            ("jobs", "on"),
+            ("marker", ""),
+            ("code", ""),
+        ] {
+            std::fs::write(bin.join(format!("rac.{name}")), format!("{value}\n")).unwrap();
+        }
+        let invoke = |args: &[&str]| {
+            let (output, result) = run_with_code(&project.config, args, Some("private-code"));
+            for stream in [&output.stdout, &output.stderr] {
+                assert!(!String::from_utf8_lossy(stream).contains("private-code"));
+            }
+            (output.status.success(), result)
+        };
+        let cfe = bin.join("addon.cfe");
+        let snapshot = bin.join("backup.dt");
+        let dump = ["infobase", "dump", "--output", snapshot.to_str().unwrap()];
+        let restore = [
+            "infobase",
+            "restore",
+            "--input",
+            snapshot.to_str().unwrap(),
+            "--replace",
+        ];
+        let (ok, missing) = invoke(&dump);
+        assert!(!ok, "{missing}");
+        assert!(!bin.join("1cv8.transfers").exists());
+        let (ok, result) = invoke(&["sessions", "deny", "--jobs"]);
+        assert!(ok, "{result}");
+        let (ok, result) = invoke(&[
+            "download",
+            "--extension",
+            "Addon",
+            "--output",
+            cfe.to_str().unwrap(),
+        ]);
+        assert!(ok, "{result}");
+        assert_eq!(std::fs::read_to_string(cfe).unwrap(), "configuration Addon");
+        let (ok, result) = invoke(&dump);
+        assert!(ok, "{result}");
+        assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "snapshot");
+        let calls = bin.join("1cv8.transfers");
+        let before = std::fs::read(&calls).unwrap();
+        std::fs::write(bin.join("rac.jobs"), "off\n").unwrap();
+        let (ok, refused) = invoke(&restore);
+        assert!(!ok, "{refused}");
+        assert_eq!(
+            refused["error"]["code"], "environment_unavailable",
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&calls).unwrap(), before);
+        assert!(!invoke(&["sessions", "allow"]).0);
+        std::fs::write(bin.join("rac.jobs"), "on\n").unwrap();
+        let (ok, result) = invoke(&restore);
+        assert!(ok, "{result}");
+        std::fs::write(bin.join("1cv8.fail-restore"), "").unwrap();
+        let (ok, failed) = invoke(&restore);
+        assert!(!ok, "{failed}");
+        assert_eq!(failed["data"]["target_state"], "uncertain", "{failed}");
+        let before = std::fs::read(&calls).unwrap();
+        assert!(!invoke(&restore).0);
+        assert_eq!(std::fs::read(&calls).unwrap(), before);
+        let (ok, blocked) = invoke(&["sessions", "allow"]);
+        assert!(!ok, "{blocked}");
+        assert_eq!(
+            std::fs::read_to_string(bin.join("rac.denied")).unwrap(),
+            "on\n"
+        );
+    }
+
+    #[test]
+    fn a_maintenance_window_restores_only_its_own_jobs_change() {
+        let project = maintenance_project();
         let overlay = project.config.with_file_name("v8project.local.yaml");
         let bin = project.config.parent().unwrap().join("bin");
         std::fs::write(bin.join("rac.fail-update"), "").unwrap();
@@ -255,12 +373,17 @@ esac"#,
             std::fs::write(bin.join("rac.code"), "\n").unwrap();
             std::fs::write(bin.join("rac.jobs"), format!("{original_jobs}\n")).unwrap();
             if original_jobs == "off" {
-                let (output, failed) = run(
+                let (output, failed) = run_with_code(
                     &project.config,
-                    &["sessions", "deny", "--jobs", "--code", "private-code"],
+                    &["sessions", "deny", "--jobs"],
+                    Some("private-code"),
                 );
                 assert_cluster_refusal(&output, &failed);
-                let (output, failed) = run(&project.config, &["sessions", "allow"]);
+                let (output, failed) = run_with_code(
+                    &project.config,
+                    &["sessions", "allow"],
+                    Some("private-code"),
+                );
                 assert!(!output.status.success(), "{failed}");
                 assert!(
                     failed.to_string().contains("unconfirmed outcome"),
@@ -276,10 +399,13 @@ esac"#,
                     .write_all(b"      user: cluster-admin\n      password: cluster-secret\n")
                     .unwrap();
             }
-            let (output, denied) = run(
-                &project.config,
-                &["sessions", "deny", "--jobs", "--code", "private-code"],
-            );
+            let owner_code = (original_jobs == "off").then_some("private-code");
+            let deny_args = if owner_code.is_some() {
+                &["sessions", "deny", "--jobs"][..]
+            } else {
+                &["sessions", "deny", "--jobs", "--code", "private-code"][..]
+            };
+            let (output, denied) = run_with_code(&project.config, deny_args, owner_code);
             assert!(output.status.success(), "{denied}");
             assert_eq!(denied["data"]["sessions_denied"], true);
             assert_eq!(denied["data"]["jobs_denied"], true);
@@ -288,12 +414,87 @@ esac"#,
                 assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
             }
             if original_jobs == "off" {
+                for code in [None, Some("wrong-code")] {
+                    for action in ["deny", "allow"] {
+                        let (output, receipt) =
+                            run_with_code(&project.config, &["sessions", action], code);
+                        assert!(!output.status.success(), "{receipt}");
+                    }
+                }
+                let (output, repeated) = run_with_code(&project.config, deny_args, owner_code);
+                assert!(output.status.success(), "{repeated}");
+                assert_eq!(repeated["data"]["changed"], false);
+                let target = bin.join("maintenance.cf");
+                for (code, live_code, accepted) in [
+                    ("wrong-code", "private-code", false),
+                    ("private-code", "foreign-code", false),
+                    ("private-code", "private-code", true),
+                ] {
+                    std::fs::write(bin.join("rac.code"), format!("{live_code}\n")).unwrap();
+                    let output = v8_runner_command()
+                        .arg("--config")
+                        .arg(&project.config)
+                        .arg("--json-message")
+                        .env("V8TR_MAINTENANCE_CODE", code)
+                        .args(["download", "--output"])
+                        .arg(&target)
+                        .output()
+                        .unwrap();
+                    assert_eq!(
+                        output.status.success(),
+                        accepted,
+                        "{}",
+                        String::from_utf8_lossy(&output.stdout)
+                    );
+                    for stream in [&output.stdout, &output.stderr] {
+                        assert!(!String::from_utf8_lossy(stream).contains(code));
+                    }
+                    if !accepted {
+                        let receipt: serde_json::Value =
+                            serde_json::from_slice(&output.stdout).unwrap();
+                        assert_eq!(
+                            receipt["error"]["code"], "environment_unavailable",
+                            "{receipt}"
+                        );
+                        assert_eq!(receipt["data"]["target_state"], "unchanged", "{receipt}");
+                    }
+                    assert_eq!(target.is_file(), accepted);
+                }
+                let target = bin.join("refused").join("export.cf");
+                std::fs::create_dir(target.parent().unwrap()).unwrap();
+                let output = v8_runner_command()
+                    .arg("--config")
+                    .arg(&project.config)
+                    .arg("--json-message")
+                    .env("V8TR_MAINTENANCE_CODE", "private-code")
+                    .args(["download", "--output"])
+                    .arg(&target)
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success());
+                assert!(!target.exists());
+                let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(receipt["error"]["code"], "platform_failure", "{receipt}");
+                assert!(!String::from_utf8_lossy(&output.stdout).contains("private-code"));
+                assert!(!String::from_utf8_lossy(&output.stderr).contains("private-code"));
                 std::fs::write(bin.join("rac.fail-update"), "").unwrap();
-                let (output, failed) = run(&project.config, &["sessions", "allow"]);
+                let (output, failed) =
+                    run_with_code(&project.config, &["sessions", "allow"], owner_code);
                 assert_cluster_refusal(&output, &failed);
                 std::fs::remove_file(bin.join("rac.fail-update")).unwrap();
+            } else {
+                let (output, repeated) = run(&project.config, &["sessions", "deny"]);
+                assert!(output.status.success(), "{repeated}");
+                assert_eq!(repeated["data"]["changed"], false);
+                assert_eq!(
+                    std::fs::read_to_string(bin.join("rac.code"))
+                        .unwrap()
+                        .trim(),
+                    "private-code"
+                );
             }
-            let (output, allowed) = run(&project.config, &["sessions", "allow"]);
+            let (output, allowed) =
+                run_with_code(&project.config, &["sessions", "allow"], owner_code);
             assert!(output.status.success(), "{allowed}");
             assert_eq!(allowed["data"]["sessions_denied"], false);
             assert_eq!(allowed["data"]["jobs_denied"], original_jobs == "on");

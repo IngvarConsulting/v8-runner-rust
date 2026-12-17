@@ -79,6 +79,11 @@ impl<'a> DesignerDsl<'a> {
         log_file: Option<PathBuf>,
         execution_policy: ProcessExecutionPolicy,
     ) -> Self {
+        let log_file = if connection.maintenance_code().is_some() {
+            None
+        } else {
+            log_file
+        };
         Self {
             binary,
             connection,
@@ -775,7 +780,7 @@ impl<'a> DesignerDsl<'a> {
             let prefix = self.base_args_with_log(log_file);
             designer_operation(args.strip_prefix(prefix.as_slice()).unwrap_or_default())
         });
-        let process = self
+        let mut process = self
             .runner
             .run_with_policy(
                 &ProcessRequest {
@@ -809,6 +814,10 @@ impl<'a> DesignerDsl<'a> {
                 (None, None, None)
             };
 
+        if let Some(code) = self.connection.maintenance_code() {
+            process.stdout = mask_text(&process.stdout, &[code]);
+            process.stderr = mask_text(&process.stderr, &[code]);
+        }
         Ok(PlatformCommandResult {
             process,
             platform_log_path,
