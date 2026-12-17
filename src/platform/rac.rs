@@ -385,6 +385,11 @@ pub struct LockInfo {
 
 pub fn lock_info(answer: &str, target: &InfobaseTarget<'_>) -> Option<LockInfo> {
     let block = blocks(answer).find(|block| field(block, "infobase") == Some(target.id))?;
+    // A continuation line (including a truncated capture) could be part of
+    // the original permission code. Never replace a value we cannot reconstruct.
+    if block.lines().any(|line| record_field(line).is_none()) {
+        return None;
+    }
     let data_version = match target.auth {
         MaintenanceAuth::Infobase(_) => None,
         MaintenanceAuth::VersionedCluster => {
@@ -414,9 +419,19 @@ pub fn lock_info(answer: &str, target: &InfobaseTarget<'_>) -> Option<LockInfo> 
         message: field(&block, "denied-message")?
             .trim_matches('"')
             .to_owned(),
-        code: field(&block, "permission-code")?
-            .trim_matches('"')
-            .to_owned(),
+        code: {
+            let mut codes = values(&block, "permission-code");
+            let value = codes.next()?;
+            if codes.next().is_some() {
+                return None;
+            }
+            // Never restore a truncated line or strip quotes belonging to the code.
+            if value.starts_with('"') || value.ends_with('"') {
+                value.strip_prefix('"')?.strip_suffix('"')?.to_owned()
+            } else {
+                value.to_owned()
+            }
+        },
         scheduled: ["denied-from", "denied-to"].into_iter().any(|key| {
             field(&block, key).is_some_and(|value| {
                 !matches!(
@@ -882,6 +897,23 @@ mod tests {
         ] {
             assert!(lock_info(&format!("{answer}{invalid}"), &target).is_none());
         }
+        let with_code = |code: &str| {
+            let info = answer.replace(
+                "permission-code : \n",
+                &format!("permission-code : {code}\n"),
+            );
+            lock_info(&format!("{info}data-version : {version}"), &target)
+        };
+        for malformed in [
+            "\"first\nsecond\"",
+            "\"first\"\nsecond\"",
+            "last\"",
+            "one\npermission-code : two",
+            "\"",
+        ] {
+            assert!(with_code(malformed).is_none());
+        }
+        assert_eq!(with_code("\"\"quoted\"\"").unwrap().code, "\"quoted\"");
         let state = lock_info(&format!("{answer}data-version : {version}"), &target).unwrap();
         let update = infobase_update(
             rac,
