@@ -116,7 +116,7 @@ summary: total=1, passed=1, failed=0, skipped=0, errors=0</code></pre>
 <pre data-output-example="test-assertions-failed" data-output-schema="test"><code>summary: total=1, passed=0, failed=1, skipped=0, errors=0
 ERROR: runtime error: test assertions failed</code></pre>
 <h4 id="test-no-report">Клиент не оставил отчёт</h4>
-<p>Результат тестов неизвестен. error_kind отличает отсутствие, пустой и повреждённый JUnit; retained_paths сохраняет адреса материалов запуска. Внешняя ошибка здесь runtime, хотя вложенный execution.status — invalid_output.</p>
+<p>Результат тестов неизвестен. error_kind отличает отсутствие, пустой и повреждённый JUnit. В <code>retained_paths</code> остаются пути к материалам запуска. Если отчёта нет или его принадлежность прогону не подтверждена, поле <code>junit_xml</code> отсутствует. При замене каталога прогона раннер не выдаёт его артефакты. Внешняя ошибка здесь runtime, хотя вложенный execution.status — invalid_output.</p>
 <pre data-output-example="test-no-report" data-output-schema="test"><code>[error:junit_not_produced] JUnit report was not produced
 [artifact] build/temp/yaxunit/runs/example/
 ERROR: runtime error: JUnit report was not produced</code></pre>
@@ -277,11 +277,6 @@ ERROR: runtime error: JUnit report was not produced</code></pre>
               "path": "build/temp/yaxunit/runs/example/config.json"
             },
             {
-              "kind": "report",
-              "role": "report",
-              "path": "build/temp/yaxunit/runs/example/junit.xml"
-            },
-            {
               "kind": "runner_log",
               "role": "runner_log",
               "path": "build/temp/yaxunit/runs/example/yaxunit.log"
@@ -303,7 +298,6 @@ ERROR: runtime error: JUnit report was not produced</code></pre>
       "retained_paths": {
         "run_dir": "build/temp/yaxunit/runs/example/",
         "config_json": "build/temp/yaxunit/runs/example/config.json",
-        "junit_xml": "build/temp/yaxunit/runs/example/junit.xml",
         "yaxunit_log": "build/temp/yaxunit/runs/example/yaxunit.log",
         "platform_log": "build/temp/yaxunit/runs/example/platform.log",
         "sentinel": "build/temp/yaxunit/runs/example/finished"

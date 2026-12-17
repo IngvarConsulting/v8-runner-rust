@@ -114,7 +114,8 @@ impl TestErrorKind {
 pub struct RetainedPaths {
     pub run_dir: PathBuf,
     pub config_json: PathBuf,
-    pub junit_xml: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub junit_xml: Option<PathBuf>,
     pub yaxunit_log: PathBuf,
     pub platform_log: PathBuf,
     pub sentinel: PathBuf,
@@ -131,9 +132,11 @@ impl RetainedPaths {
             ArtifactRef::new(ArtifactKind::Config, self.config_json)
                 .with_role(ARTIFACT_ROLE_CONFIG),
         );
-        set.push(
-            ArtifactRef::new(ArtifactKind::Report, self.junit_xml).with_role(ARTIFACT_ROLE_REPORT),
-        );
+        if let Some(junit_xml) = self.junit_xml {
+            set.push(
+                ArtifactRef::new(ArtifactKind::Report, junit_xml).with_role(ARTIFACT_ROLE_REPORT),
+            );
+        }
         set.push(
             ArtifactRef::new(ArtifactKind::RunnerLog, self.yaxunit_log)
                 .with_role(ARTIFACT_ROLE_RUNNER_LOG),
@@ -153,7 +156,9 @@ impl RetainedPaths {
         Some(Self {
             run_dir: set.get_by_role(ARTIFACT_ROLE_RUN_DIR)?.to_path_buf(),
             config_json: set.get_by_role(ARTIFACT_ROLE_CONFIG)?.to_path_buf(),
-            junit_xml: set.get_by_role(ARTIFACT_ROLE_REPORT)?.to_path_buf(),
+            junit_xml: set
+                .get_by_role(ARTIFACT_ROLE_REPORT)
+                .map(std::path::Path::to_path_buf),
             yaxunit_log: set.get_by_role(ARTIFACT_ROLE_RUNNER_LOG)?.to_path_buf(),
             platform_log: set.get_by_role(ARTIFACT_ROLE_PLATFORM_LOG)?.to_path_buf(),
             sentinel: set.get_by_role(ARTIFACT_ROLE_SENTINEL)?.to_path_buf(),
@@ -357,7 +362,7 @@ mod tests {
         let retained = RetainedPaths {
             run_dir: PathBuf::from("/tmp/run"),
             config_json: PathBuf::from("/tmp/config.json"),
-            junit_xml: PathBuf::from("/tmp/report.xml"),
+            junit_xml: Some(PathBuf::from("/tmp/report.xml")),
             yaxunit_log: PathBuf::from("/tmp/yaxunit.log"),
             platform_log: PathBuf::from("/tmp/platform.log"),
             sentinel: PathBuf::from("/tmp/sentinel"),
@@ -412,7 +417,7 @@ mod tests {
         let retained = RetainedPaths {
             run_dir: PathBuf::from("/tmp/run"),
             config_json: PathBuf::from("/tmp/config.json"),
-            junit_xml: PathBuf::from("/tmp/report.xml"),
+            junit_xml: Some(PathBuf::from("/tmp/report.xml")),
             yaxunit_log: PathBuf::from("/tmp/yaxunit.log"),
             platform_log: PathBuf::from("/tmp/platform.log"),
             sentinel: PathBuf::from("/tmp/sentinel"),

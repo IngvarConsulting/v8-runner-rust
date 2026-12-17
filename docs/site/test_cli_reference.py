@@ -274,8 +274,10 @@ for (const page of input.pages) {
         self.assertEqual(failed["execution"]["payload"], failed["report"])
         retained = result("test", "test-no-report")["data"]
         artifacts = {item["role"]: item["path"] for item in retained["execution"]["artifacts"]["items"]}
+        self.assertNotIn("junit_xml", retained["retained_paths"])
+        self.assertNotIn("report", artifacts)
         for key, role in [("run_dir", "run_dir"), ("config_json", "config"),
-                          ("junit_xml", "report"), ("yaxunit_log", "runner_log"),
+                          ("yaxunit_log", "runner_log"),
                           ("platform_log", "platform_log"), ("sentinel", "sentinel")]:
             self.assertEqual(retained["retained_paths"][key], artifacts[role])
         for slug, key in [("download", "download-uncertain"),

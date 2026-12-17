@@ -1616,6 +1616,9 @@ v8-runner test [--no-push] va --feature login --filter-tag @smoke
   configuration могут отсутствовать. Валидация ИБ, платформы и настроек test engine сохраняется.
 - `--no-push` является CLI-only контрактом; MCP `run_all_tests` сохраняет build-first поведение.
 - `test yaxunit module <NAME>` требует непустое имя модуля.
+- YaXUnit и Vanessa читают JUnit только из каталога своего прогона. При отсутствии
+  или замене отчёта в диагностике нет `retained_paths.junit_xml`. Если заменён сам
+  каталог, раннер не публикует его артефакты и не удаляет его.
 - `test yaxunit --retain-junit` оставляет исходный XML и каталог успешного прогона.
   Ключ работает с `all`, `module`, `procedure` и `rerun`. При таком запуске каталог
   прогонов должен находиться внутри проекта. После итогового ответа читайте

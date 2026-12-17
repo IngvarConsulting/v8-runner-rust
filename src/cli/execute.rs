@@ -6387,10 +6387,12 @@ fn append_retained_test_artifacts(details: &mut Vec<String>, result: &TestRunRes
         details,
         format!("[artifact] run_dir -> {}", paths.run_dir.display()),
     );
-    push_unique_detail(
-        details,
-        format!("[artifact] report -> {}", paths.junit_xml.display()),
-    );
+    if let Some(report) = paths.junit_xml {
+        push_unique_detail(
+            details,
+            format!("[artifact] report -> {}", report.display()),
+        );
+    }
     if result.execution.is_ok() {
         return;
     }

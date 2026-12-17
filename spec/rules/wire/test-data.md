@@ -1,8 +1,11 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 8
+version: 9
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - src/use_cases/run_tests.rs::junit_rejects_a_different_run_at_the_original_path
+  - src/use_cases/run_tests.rs::junit_rechecks_the_parsed_report_before_retention
+  - src/use_cases/run_tests.rs::junit_does_not_read_or_publish_a_hard_link_to_another_report
   - tests/cli_infobase_cross_platform.rs::yaxunit_reports_owned_tags_and_reruns_the_exact_case_context
   - tests/cli_infobase_cross_platform.rs::yaxunit_retains_the_native_junit_only_when_requested_on_success
   - src/command_data.rs::generated_command_data_schemas_are_current
@@ -69,6 +72,12 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 Пустые списки опускаются. `cases[].context` сохраняет атрибут `testcase/@context`.
 Для повтора допишите контекст теста через точку к `class_name`. Если контекста
 теста нет, используйте контекст набора, когда он указан.
+
+**Что изменила версия 9.** Если путь JUnit не принадлежит текущему прогону или
+недоступен для проверки, `retained_paths.junit_xml` опускается. Остальные пути
+для диагностики остаются доступны, пока каталог принадлежит запуску. При замене
+самого каталога раннер не выдаёт его артефакты и не удаляет его. Успешный `test yaxunit --retain-junit`
+по-прежнему возвращает путь своего отчёта.
 
 ## Пример
 

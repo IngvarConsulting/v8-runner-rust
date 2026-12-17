@@ -315,7 +315,10 @@
           "type": "string"
         },
         "junit_xml": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "platform_log": {
           "type": "string"
@@ -333,7 +336,6 @@
       "required": [
         "run_dir",
         "config_json",
-        "junit_xml",
         "yaxunit_log",
         "platform_log",
         "sentinel"
