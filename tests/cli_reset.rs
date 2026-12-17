@@ -828,9 +828,10 @@ fn an_edt_push_after_reset_loads_the_discarded_set_again() {
     write_shell_script(
         &edt,
         &format!(
-            "printf 'edt %s\\n' \"$*\" >> '{calls}'\ntarget=''\nprev=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '--configuration-files' ]; then target=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$target\" ]; then mkdir -p \"$target\"; printf '<Configuration />\\n' > \"$target/Configuration.xml\"; cp '{module}' \"$target/Module.bsl\"; fi\nexit 0",
+            "if [ \"$4\" = project-info ]; then printf 'Name configuration\\nLocation %s\\n' '{source}'; exit 0; fi\nprintf 'edt %s\\n' \"$*\" >> '{calls}'\ntarget=''\nprev=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '--configuration-files' ]; then target=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$target\" ]; then mkdir -p \"$target\"; printf '<Configuration />\\n' > \"$target/Configuration.xml\"; cp '{module}' \"$target/Module.bsl\"; fi\nexit 0",
             calls = root.join("calls.log").display(),
             module = module.display(),
+            source = edt_project.display(),
         ),
     );
     let leads = support::DESIGNER_LEADS.replace("providers:\n", "");

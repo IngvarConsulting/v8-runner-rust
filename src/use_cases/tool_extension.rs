@@ -655,6 +655,13 @@ fn export_edt_source_extension(
     {
         return Err(error);
     }
+    let binary = utilities
+        .locate(UtilityType::EdtCli)
+        .map_err(AppError::from)?
+        .path;
+    let dsl = build_edt_dsl(context, config, &binary, utilities)?;
+    let project_name = resolve_edt_project_name(extension, source_path)?;
+    super::build_project::verify_push_registration(context, &dsl, &project_name, source_path)?;
     let target = tool_extension_export_dir(&config.work_path, &extension.name);
     recreate_directory(&target).map_err(|error| {
         AppError::Runtime(format!(
@@ -663,12 +670,6 @@ fn export_edt_source_extension(
         ))
     })?;
 
-    let binary = utilities
-        .locate(UtilityType::EdtCli)
-        .map_err(AppError::from)?
-        .path;
-    let dsl = build_edt_dsl(context, config, &binary, utilities)?;
-    let project_name = resolve_edt_project_name(extension, source_path)?;
     log_tool_extension_stage(
         extension,
         ProgressPhase::Convert,
