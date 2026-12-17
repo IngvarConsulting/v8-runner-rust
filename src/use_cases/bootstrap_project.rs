@@ -353,7 +353,7 @@ const WORK_PATH_LOGS_DIR: &str = "logs";
 
 /// Клон пишет проект только в пустой каталог: пустым считается каталог, где нет ничего,
 /// кроме `.git`. Проверка идёт после замков, а замок и журнал уже могут лежать в `workPath`
-/// нового проекта, а признак нового владельца и замок памяти — в `localPath`. Поэтому они не
+/// нового проекта, а замок памяти — в localPath. Поэтому они не
 /// в счёт, только пока в них нет ничего, кроме того, что называет [`foreign_in`]; любой другой
 /// файл или каталог — «не пуст».
 /// `--force` снимает отказ, как и запрет перезаписи. Каталога ещё нет — он пуст.
@@ -388,8 +388,7 @@ fn refuse_a_non_empty_project_dir(
 
 /// Первое чужое под `path`. Сам `workPath` держит только файлы замка, каталог журналов `logs/`
 /// целиком и свой `.gitignore`; `localPath` — то, что заводит подготовка каталога (`.gitignore`
-/// и файлы замков), и память о базах, в которой граница записала только признак нового
-/// владельца и замок памяти. Каталоги на пути к ним не держат ничего другого; на пути к
+/// и файлы замков), включая замок памяти базы. Каталоги на пути к ним не держат ничего другого. На пути к
 /// `workPath` лежит и `.gitignore` со строкой `*` родителя `.build`, которого раннер завёл сам.
 fn foreign_in(
     path: &Path,
@@ -418,7 +417,7 @@ fn foreign_in(
                 && (crate::support::local_dir::is_own_file(&name)
                     || crate::use_cases::infobase_lock::is_infobase_lock_file(&name)))
                 || (name == "infobases"
-                    && crate::use_cases::exchange_guard::holds_only_new_owner_marks(&inner_path))
+                    && crate::use_cases::exchange_guard::holds_only_memory_locks(&inner_path))
         } else {
             work_path.starts_with(path)
                 && name == crate::support::local_dir::LOCAL_DIR_GITIGNORE

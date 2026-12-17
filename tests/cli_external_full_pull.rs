@@ -931,11 +931,8 @@ fn rejecting_the_selected_executor_starts_no_platform_and_preserves_baseline() {
     assert_eq!(project.baseline(), baseline);
 }
 
-/// На базе другой живой копии итоговый кадр несёт в `result` то же предупреждение с кодом
-/// `infobase_of_another_copy`, что и конверт командной строки (`CTR.WIRE.FULL-PULL-PUBLICATION`
-/// версии 4): текст в `warnings`, структура — в `warning_details`.
 #[test]
-fn the_terminal_frame_carries_the_code_of_a_base_of_another_copy() {
+fn the_terminal_frame_ignores_an_obsolete_marker() {
     let project = Project::new("designer", false);
     let root = project.config.parent().expect("project root").to_path_buf();
     let marker = root.join(".ib.v8-runner.owners.json");
@@ -959,17 +956,10 @@ fn the_terminal_frame_carries_the_code_of_a_base_of_another_copy() {
     let (_, terminal) = session.finish();
 
     let result = &terminal["result"];
-    let detail = &result["warning_details"][0];
-    assert_eq!(detail["code"], "infobase_of_another_copy", "{terminal}");
     assert!(
-        result["warnings"]
-            .as_array()
-            .expect("warnings")
-            .contains(&detail["message"]),
+        !result.to_string().contains("infobase_of_another_copy"),
         "{terminal}"
     );
-    assert_reported_path(&detail["owners"][0]["project"], &elsewhere);
-    assert_eq!(detail["owners"][0]["this_machine"], false, "{terminal}");
     assert_eq!(fs::read_to_string(&marker).expect("marker"), foreign);
 }
 
@@ -1177,11 +1167,11 @@ fn snapshot_only_keeps_owner_memory_and_the_ready_tree() {
         let project = Project::new("designer", false);
         if seeded {
             project.seed_baseline();
-            let owner_path = project.config.with_file_name(".ib.v8-runner.owners.json");
-            let mut marker: Value = serde_json::from_slice(&project.owner().unwrap()).unwrap();
-            marker["version"] = json!(1);
-            marker["owners"][0]["project"] = json!(project.config.with_file_name("gone-copy"));
-            fs::write(owner_path, serde_json::to_vec(&marker).unwrap()).unwrap();
+            fs::write(
+                project.config.with_file_name(".ib.v8-runner.owners.json"),
+                b"obsolete",
+            )
+            .unwrap();
             fs::write(
                 project.sources.join("ConfigDumpInfo.xml"),
                 b"old description",

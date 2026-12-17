@@ -95,8 +95,8 @@ use crate::use_cases::run_tests;
 use crate::use_cases::source_inventory::SourceSetInventory;
 use crate::use_cases::tools_download;
 use crate::use_cases::transport::{
-    dispatch_with_workspace_boundary, dispatch_with_workspace_lock, hold_source_base,
-    preview_boundary, BoundaryRefusal,
+    check_projection, dispatch_with_workspace_boundary, dispatch_with_workspace_lock,
+    hold_source_base, BoundaryRefusal,
 };
 
 /// Executes a parsed CLI command by mapping it into transport-neutral requests and
@@ -412,8 +412,7 @@ fn render_platforms_text(
     ]);
 }
 
-/// `status`: без `--deep` базу не открывает; `--deep` — команда чтения базы, она берёт её
-/// замок и метку владельца только читает (`INV.USE-CASES.READING-A-BASE-MAKES-NO-OWNER`).
+/// Обычный status не открывает базу. --deep берёт её замок на время чтения.
 fn execute_status(
     config: &AppConfig,
     args: &crate::cli::args::StatusArgs,
@@ -499,11 +498,6 @@ fn render_status_text(result: &crate::domain::status::StatusResult, presenter: &
                     base.kind.as_str()
                 ),
             }];
-            if let Some(since) = &base.new_owner_since {
-                lines.push(format!(
-                    "this working copy took the infobase over ({since}) and has not pushed since"
-                ));
-            }
             for set in &base.source_sets {
                 let mut facts = vec![match set.memory {
                     MemoryState::Remembered => "remembered".to_owned(),
@@ -593,37 +587,6 @@ fn render_status_text(result: &crate::domain::status::StatusResult, presenter: &
                         "extensions not read: {}",
                         extensions.reason.as_deref().unwrap_or("unknown reason")
                     )),
-                }
-            }
-            if let Some(holders) = &base.holders {
-                match &holders.owners {
-                    Some(owners) if owners.is_empty() => {
-                        lines.push("held by no working copy".to_owned())
-                    }
-                    Some(owners) => {
-                        for owner in owners {
-                            lines.push(format!(
-                                "held by '{}'{}{}",
-                                owner.project.display(),
-                                owner
-                                    .host
-                                    .as_deref()
-                                    .map(|host| format!(" on '{host}'"))
-                                    .unwrap_or_default(),
-                                if owner.this_copy {
-                                    " (this working copy)"
-                                } else {
-                                    ""
-                                },
-                            ));
-                        }
-                    }
-                    None => lines.push(
-                        holders
-                            .reason
-                            .clone()
-                            .unwrap_or_else(|| "the owner marker cannot be read".to_owned()),
-                    ),
                 }
             }
             TimelineItem::new(TimelineStatus::Succeeded, title).with_detail(lines.join("\n"))
@@ -1423,8 +1386,6 @@ fn execute_init(
     }
     let access = if args.source_set.is_some() {
         BaseAccess::CreatesNewFile
-    } else if file_creation.is_some() {
-        BaseAccess::Creates
     } else {
         BaseAccess::Writes
     };
@@ -1659,8 +1620,7 @@ fn execute_build(
     )
 }
 
-/// `apply`: команда записи — замок `workPath`, затем замок файловой базы и проверка, чья
-/// она; на базе другой копии идёт с предупреждением, превью ничего не запускает.
+/// При применении берём замок workPath, затем замок файловой базы.
 fn execute_apply(
     config: &AppConfig,
     args: &crate::cli::args::ApplyArgs,
@@ -1722,8 +1682,7 @@ fn execute_apply(
     )
 }
 
-/// `reset`: команда записи — замок `workPath`, затем замок файловой базы и проверка, чья
-/// она; на базе другой копии идёт с предупреждением, превью ничего не запускает.
+/// При сбросе берём замок workPath, затем замок файловой базы.
 fn execute_reset(
     config: &AppConfig,
     args: &crate::cli::args::ResetArgs,
@@ -3712,18 +3671,9 @@ pub fn preview_prepared_infobase_command(
             }
         }
         PreparedInfobaseCommand::Restore { request, provider } => {
-            // Восстановление — команда записи: его превью предупреждает о базе другой копии
-            // так же, как прогон, а метку, которую не прочитать, называет отказом.
-            match preview_boundary(config, CommandName::InfobaseRestore, BaseAccess::Writes) {
-                Ok(notes) => {
-                    for note in &notes {
-                        presenter.note_leading_warning(note.phase.as_str(), &note.warning);
-                    }
-                }
-                Err(refusal) => {
-                    print_workspace_refusal(presenter, CommandName::InfobaseRestore, &refusal);
-                    return Err(refusal.error);
-                }
+            if let Err(refusal) = check_projection(config, BaseAccess::Writes) {
+                print_workspace_refusal(presenter, CommandName::InfobaseRestore, &refusal);
+                return Err(refusal.error);
             }
             match infobase_export::preview_infobase_restore(&context, config, &request, &provider) {
                 Ok(result) => {

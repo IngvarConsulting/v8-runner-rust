@@ -267,8 +267,7 @@ fn run_build_branch(
     };
     let memory = require_memory(context, config, args);
     // Живой агент поднимается и подключается к базе, пока идёт разбор (#574, #644), а работу
-    // получает, только когда разбор её нашёл. Без памяти о базе платформа не запускается
-    // (`INV.USE-CASES.OWNERSHIP-IS-CHECKED-BEFORE-MEMORY-AND-GENERATION`).
+    // получает, только когда разбор её нашёл. Без памяти о базе платформа не запускается.
     let mut early = match (&memory, purpose) {
         (Ok(()), BuildPurpose::Push) => agent::start_early(context, config, args),
         _ => None,
@@ -346,7 +345,7 @@ fn run_build_branch(
     };
     // До передачи загрузчику ранним агентом владеет этот сценарий, затем AgentLoader.
     drop(early);
-    let outcome = forget_new_owner_after_a_push(config, args, outcome, context);
+    let outcome = forget_copy_after_push(config, args, outcome, context);
     stamp_detection(
         crate::use_cases::provider_selection::attach(outcome, &receipt),
         context,
@@ -485,10 +484,8 @@ fn require_memory(
     )
 }
 
-/// Первая удачная отправка — загрузка хотя бы одного набора — снимает признак нового
-/// владельца, а признак копии — когда у каждого набора снова есть своя память: с ними
-/// выгрузка снова становится выходом из отказа.
-fn forget_new_owner_after_a_push(
+/// Снимаем признак копии после восстановления памяти всех наборов.
+fn forget_copy_after_push(
     config: &AppConfig,
     args: &BuildArgs,
     outcome: UseCaseResult<BuildResult>,
@@ -502,12 +499,8 @@ fn forget_new_owner_after_a_push(
         .iter()
         .any(|step| step.ok && matches!(step.mode, BuildMode::Full | BuildMode::Partial { .. }));
     if !args.dry_run && loaded {
-        for warning in [
-            crate::use_cases::exchange_guard::forget_new_owner(config),
-            crate::use_cases::exchange_guard::forget_copied_base_once_every_set_remembers(config),
-        ]
-        .into_iter()
-        .flatten()
+        if let Some(warning) =
+            crate::use_cases::exchange_guard::forget_copied_base_once_every_set_remembers(config)
         {
             if let Some(scope) = &context.push_scope {
                 scope.warn()

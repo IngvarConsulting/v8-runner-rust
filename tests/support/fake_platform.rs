@@ -628,7 +628,7 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
         }
         if std::env::var_os("V8_RUNNER_FAKE_SCOPE_LOST").is_some(){std::process::exit(1)}
         if std::env::var_os("V8_RUNNER_FAKE_SCOPE_LATE").is_some(){
-            fs::remove_file(root.join(".dev.v8-runner.owners.json")).unwrap();
+            replace_database();
         }
     } else if ibcmd_config_args(args, "generation-id").is_some() {
         if fs::remove_file(db.join("miss-generation-once")).is_ok() {

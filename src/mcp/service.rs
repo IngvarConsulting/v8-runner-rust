@@ -1206,7 +1206,7 @@ mod profile_tests {
 #[cfg(test)]
 pub(crate) fn boundary_note(message: &str) -> BoundaryNote {
     BoundaryNote {
-        phase: crate::domain::infobase_export::InfobaseTransferPhase::InfobaseOwner,
+        phase: crate::domain::infobase_export::InfobaseTransferPhase::InfobaseLock,
         warning: crate::domain::warning::Warning::Plain(message.to_owned()),
     }
 }
@@ -1236,9 +1236,6 @@ mod envelope_tests {
         // Словарь MCP уже: кода возможности у него нет, и это граница, а не потеря.
         assert_eq!(rendered["kind"], "runtime", "{rendered}");
     }
-
-    /// Сказанное границей есть и в `warnings` отказа, после предупреждений команды: ответ,
-    /// который не удался после записи в базу другой копии, всё равно её называет.
     #[test]
     fn a_boundary_warning_reaches_a_refusal_too() {
         let refusal = map_use_case_failure_envelope::<(), _, _>(
@@ -1255,16 +1252,11 @@ mod envelope_tests {
             },
         );
 
-        let coded = crate::domain::warning::CodedWarning::InfobaseOfAnotherCopy {
-            message: "coded".to_owned(),
-            name: Some("origin".to_owned()),
-            address: "file:/srv/ib".to_owned(),
-            owners: Vec::new(),
-        };
+        let coded = crate::domain::warning::CodedWarning::external_reference_types_may_change();
         let notes = vec![
             boundary_note("boundary"),
             BoundaryNote {
-                phase: crate::domain::infobase_export::InfobaseTransferPhase::InfobaseOwner,
+                phase: crate::domain::infobase_export::InfobaseTransferPhase::InfobaseLock,
                 warning: crate::domain::warning::Warning::Coded(coded.clone()),
             },
         ];
@@ -1274,7 +1266,10 @@ mod envelope_tests {
         let Err(McpServiceError::Business(failure)) = answered else {
             panic!("a refusal stays a refusal");
         };
-        assert_eq!(failure.response.warnings, ["own", "boundary", "coded"]);
+        assert_eq!(
+            failure.response.warnings,
+            ["own", "boundary", coded.message()]
+        );
         assert_eq!(failure.response.warning_details, [coded]);
     }
 }

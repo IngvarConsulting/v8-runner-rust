@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.REFUSAL-DATA
-version: 2
+version: 3
 artifact: docs/schemas/command-data/refusal.schema.json
 check:
   - tests/cli_linked_launch.rs::guarded_push_rejects_changed_objects_unknown_input_and_preload_warnings

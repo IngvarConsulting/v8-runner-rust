@@ -17,9 +17,9 @@ check:
 `full_rebuild`); обходит её только `push --force`.
 
 Что считается памятью, держит `INV.USE-CASES.WHAT-COUNTS-AS-MEMORY-OF-THE-BASE`. Выходы
-уточняют свои правила: под хранилищем — `INV.USE-CASES.UNDER-A-REPOSITORY-A-REFUSAL-OFFERS-PULL-FORCE`, у копии и у нового
-владельца до первой отправки — `INV.USE-CASES.A-COPIED-BASE-OFFERS-NO-PULL-BEFORE-ITS-FIRST-PUSH`
-и `INV.USE-CASES.A-NEW-OWNER-IS-OFFERED-NO-PULL-UNTIL-ITS-FIRST-PUSH`. Базы, которой нет,
+уточняют правила для хранилища (`INV.USE-CASES.UNDER-A-REPOSITORY-A-REFUSAL-OFFERS-PULL-FORCE`)
+и копии до первой отправки (`INV.USE-CASES.A-COPIED-BASE-OFFERS-NO-PULL-BEFORE-ITS-FIRST-PUSH`).
+Без памяти поколение до отправки не запрашивается. Базы, которой нет,
 отказ не касается: выходы называет `INV.CLI.A-REFUSAL-WITHOUT-AN-OWN-BASE-NAMES-THE-WAYS-OUT`.
 
 Решение владельца от 06.10.2026: `--full` проходит проверки памяти и поколения.

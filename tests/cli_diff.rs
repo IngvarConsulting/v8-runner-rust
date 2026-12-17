@@ -336,14 +336,15 @@ fn against_rejects_an_explicit_ibcmd_override_without_dispatch() {
 }
 
 #[test]
-fn owner_boundary_warns_for_status_and_preserves_marker_for_both_forms() {
+fn both_forms_ignore_a_marker_left_by_a_previous_version() {
     let dir = tempfile::tempdir().unwrap();
     let owner = Project::new(dir.path(), "owner", Some("designer"));
     envelope(owner.run(&[], ""), true);
-    let marker = fs::read(owner.marker()).unwrap();
+    let marker = b"obsolete";
+    fs::write(owner.marker(), marker).unwrap();
     let other = Project::new(dir.path(), "other", Some("designer"));
     let plain = envelope(other.run(&[], ""), true);
-    assert!(plain["warnings"]
+    assert!(!plain["warnings"]
         .to_string()
         .contains("of another working copy"));
     let against = envelope(other.run(&["--against", "db"], "report"), true);

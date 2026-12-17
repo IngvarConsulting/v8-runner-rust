@@ -91,7 +91,6 @@ impl ScopeOutcome {
 pub(crate) enum ScopeReason {
     ConfigChanged,
     TargetChanged,
-    Owner,
     Provider,
     Mode,
     Generation,

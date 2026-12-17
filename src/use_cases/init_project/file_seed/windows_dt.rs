@@ -206,5 +206,5 @@ fn bind_metadata_config(config: &AppConfig, target: &Path) -> Result<AppConfig, 
 }
 
 fn metadata_not_recorded(error: &AppError) -> String {
-    format!("the DT was published but ownership and exchange memory were left unchanged: {error}")
+    format!("the DT was published but exchange memory was left unchanged: {error}")
 }

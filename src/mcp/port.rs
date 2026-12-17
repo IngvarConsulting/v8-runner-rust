@@ -19,9 +19,7 @@ use crate::use_cases::result::{UseCaseFailure, UseCaseResult};
 use crate::use_cases::run_tests;
 use crate::use_cases::transport::{dispatch_with_workspace_lock, BoundaryNote};
 
-/// Ответ порта: исход сценария и то, что граница сказала сверх него (база другой копии,
-/// взятие базы без метки, смена ушедшего владельца) — те же тексты, что командная строка
-/// кладёт в `warnings` своего ответа.
+/// Результат сценария и те же предупреждения границы команды, что в warnings CLI.
 #[derive(Debug)]
 pub struct PortAnswer<T> {
     pub outcome: UseCaseResult<T>,
@@ -138,7 +136,7 @@ impl McpUseCasePort for DefaultMcpUseCasePort {
     }
 }
 
-/// Граница порта: замок `workPath`, затем замок базы и проверка владельца — та же, что у
+/// Граница порта: замок `workPath`, затем замок базы и проверка проекции — та же, что у
 /// командной строки. Инструменты MCP — команды записи или базу не открывают; то, что
 /// граница говорит сверх ответа, порт отдаёт рядом с исходом.
 fn with_workspace_lock<T>(

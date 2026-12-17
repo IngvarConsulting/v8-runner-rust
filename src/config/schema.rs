@@ -481,9 +481,8 @@ struct LocalOverlayConfigSchema {
         extend("propertyNames" = json!({ "pattern": INFOBASE_NAME_PATTERN }))
     )]
     infobases: Option<BTreeMap<String, InfobaseSchema>>,
-    /// The working copy this checkout acts as for the owner marker of a file infobase: a
-    /// generated projection names the checkout it was made from, which must declare the
-    /// same infobase. A relative path is resolved against this file's directory.
+    /// A generated projection names the checkout it was made from. That checkout must declare
+    /// the same infobase. A relative path is resolved against this file's directory.
     #[serde(
         rename = "working-copy",
         default,

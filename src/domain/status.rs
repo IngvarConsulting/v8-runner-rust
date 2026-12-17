@@ -2,12 +2,8 @@
 //!
 //! Без `--deep` ответ собран из памяти под `workPath` и платформу не запускает
 //! (`INV.CLI.STATUS-WITHOUT-DEEP-STARTS-NO-PLATFORM`); с `--deep` к нему добавляется то, что
-//! ответила платформа: поколение каждого набора, состав расширений и копии, которые держат
-//! файловую базу. Форма закреплена `CTR.WIRE.STATUS-DATA`.
+//! ответила платформа о поколениях наборов и составе расширений. См. CTR.WIRE.STATUS-DATA.
 
-use std::path::PathBuf;
-
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::capability::{Provider, ProviderReceipt, TargetKind};
@@ -49,18 +45,11 @@ pub struct InfobaseStatus {
     /// `standalone:<хост>:<порт>` SSH-шлюза или, без него, `standalone:server:<сервер>\<база>`
     /// прямого шлюза; `null` — адрес не распознан, и памяти о базе у копии быть не может.
     pub address: Option<String>,
-    /// Копия взяла базу без метки или сменила ушедшего владельца и с тех пор не отправляла
-    /// в неё: когда. `null` — признака нет.
-    pub new_owner_since: Option<String>,
     /// Наборы исходников, которые ходят в базу: конфигурация и расширения.
     pub source_sets: Vec<SourceSetStatus>,
     /// Состав расширений базы рядом с наборами проекта; только у `--deep`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<ExtensionsStatus>,
-    /// Живые копии, которые держат файловую базу, по её метке; только у файловой базы.
-    /// Читается без платформы, с `--deep` и без него.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holders: Option<HoldersStatus>,
 }
 
 /// Состояние набора исходников относительно базы.
@@ -203,36 +192,6 @@ pub struct InstalledExtensionStatus {
     /// Расширение-инструмент клиентского MCP (`tools.client_mcp.extension`): раннер ставит
     /// его сам, и набором оно не объявляется.
     pub tool: bool,
-}
-
-/// Копии, которые держат файловую базу.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct HoldersStatus {
-    /// Файл метки рядом с каталогом базы.
-    pub marker: PathBuf,
-    /// Живые копии из метки — эта и другие, которых команда записи не сменила бы как
-    /// ушедших; `null` — метку не прочитать или `working-copy` местного слоя не проходит
-    /// проверку, причина в `reason`. Пустой список — базу никто не держит.
-    pub owners: Option<Vec<HolderStatus>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-/// Копия из метки владельца.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct HolderStatus {
-    /// Каталог проекта копии.
-    pub project: PathBuf,
-    /// Имя хоста на момент записи.
-    pub host: Option<String>,
-    #[schemars(with = "String", extend("format" = "date-time"))]
-    pub since: DateTime<Utc>,
-    /// Это та копия, из которой спрашивают.
-    pub this_copy: bool,
-    /// Копия записана с этой машины: хеш идентификатора машины в метке — хеш этой.
-    /// `false` — другая машина или машина, которая не называет ни идентификатора, ни имени
-    /// хоста. У `this_copy: true` всегда `true`.
-    pub this_machine: bool,
 }
 
 /// Что стало с записью журнала поколений набора после шага, который меняет основную

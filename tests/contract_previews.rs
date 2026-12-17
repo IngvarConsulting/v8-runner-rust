@@ -289,11 +289,8 @@ fn no_preview_changes_what_a_real_build_left_in_the_work_path() {
             preview.join(" ")
         );
         if preview.first().map(String::as_str) == Some("clone") {
-            // Базу засеяла боевая сборка этой рабочей копии, и она за ней в метке: `clone`
-            // выгрузил бы её в другой проект, поэтому его превью предупреждает о базе другой
-            // копии (`INV.CLI.A-PREVIEW-NAMES-THE-WARNING-ON-A-BASE-OF-ANOTHER-COPY`).
             assert!(
-                payload["warnings"]
+                !payload["warnings"]
                     .as_array()
                     .is_some_and(|warnings| warnings.iter().any(|warning| warning
                         .as_str()

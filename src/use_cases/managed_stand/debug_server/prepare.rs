@@ -338,7 +338,7 @@ impl DebugServer<'_> {
                 })
             }
             TargetKind::File => {
-                let path = crate::use_cases::infobase_owner::file_infobase_dir(self.config)
+                let path = crate::use_cases::infobase_lock::file_infobase_dir(self.config)
                     .ok_or_else(|| {
                         refuse("debug-server start requires a resolved file infobase path")
                     })?;

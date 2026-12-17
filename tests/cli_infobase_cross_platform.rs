@@ -107,6 +107,30 @@ fn cold_yaxunit_creation_will_not_publish_over_a_late_target() {
         "--source-set",
         "Tests",
     ];
+    let local = root.join("v8project.local.yaml");
+    let profile = fs::read_to_string(&local).unwrap();
+    fs::write(&local, format!("{profile}working-copy: missing\n")).unwrap();
+    for extra in [&["--dry-run"][..], &[]] {
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args(arguments)
+            .args(extra)
+            .output()
+            .unwrap();
+        let refused: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(
+                    |reason| reason.contains("working-copy") && reason.contains("does not exist")
+                ),
+            "{refused}"
+        );
+        assert!(!target.exists());
+    }
+    fs::write(&local, profile).unwrap();
     let planned = run_json(
         &config,
         &[
@@ -1140,11 +1164,8 @@ fn a_directory_in_place_of_the_base_lock_refuses_push_and_warns_download() {
     assert!(lock.is_dir());
 }
 
-/// Предупреждение о владельце базы называет обе копии обычными путями, хотя метка на диске
-/// хранит канонический: она сверяется с другими копиями и не переписывается ради показа.
-#[cfg(windows)]
 #[test]
-fn an_owner_warning_names_the_copies_with_ordinary_paths() {
+fn an_obsolete_marker_never_blocks_push_preview() {
     let root = tempdir().expect("tempdir");
     let platform = compile_fake_designer(&root.path().join("platform"));
     let config = write_config(root.path(), &platform);
@@ -1160,41 +1181,20 @@ fn an_owner_warning_names_the_copies_with_ordinary_paths() {
         ),
     )
     .expect("local layer");
-    let other = root.path().join("other");
-    fs::create_dir_all(&other).expect("other copy");
-    let owner = fs::canonicalize(&other).expect("canonical other copy");
-    let marker = serde_json::json!({
-        "version": 2,
-        "owners": [{
-            "machine": "0".repeat(64),
-            "host": "elsewhere",
-            "project": owner,
-            "since": "2026-01-01T00:00:00Z",
-        }],
-    });
     let marker_path = root.path().join(".declared.v8-runner.owners.json");
-    let written = serde_json::to_string_pretty(&marker).expect("marker");
+    let written = "not valid json";
     fs::write(&marker_path, &written).expect("marker");
 
     let output = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
         .arg("--config")
         .arg(&config)
-        .args(["--json-message", "push", "--dry-run"])
+        .args(["--json-message", "push", "--force", "--dry-run"])
         .output()
         .expect("run v8-runner");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let envelope: Value = serde_json::from_str(&stdout).expect("JSON envelope");
-    let warnings = envelope["warnings"].as_array().expect("warnings");
-    let warning = warnings
-        .iter()
-        .filter_map(Value::as_str)
-        .find(|warning| warning.contains("elsewhere"))
-        .unwrap_or_else(|| panic!("names the owner: {stdout}"));
-    assert!(
-        warning.contains(ordinary_canonical(&other).to_str().expect("utf-8")),
-        "{warning}"
-    );
-    assert!(!stdout.contains(r"\\\\?\\"), "{stdout}");
+    assert!(output.status.success(), "{envelope}");
+    assert!(!stdout.contains("owners.json"), "{stdout}");
     assert_eq!(
         fs::read_to_string(&marker_path).expect("marker"),
         written,

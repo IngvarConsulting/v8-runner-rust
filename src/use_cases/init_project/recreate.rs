@@ -1,8 +1,7 @@
 //! `infobase create --recreate`: прежняя база этой копии откладывается, создаётся новая, и
 //! отложенное удаляется после удачи или возвращается после неудачи.
 //!
-//! Порядок (`INV.USE-CASES.RECREATE-REFUSES-A-BUSY-BASE-BEFORE-REMOVING`): замки и проверка,
-//! чья база, берёт граница команды; здесь — вид цели, остаток прошлого пересоздания, сеансы
+//! Граница команды берёт замки. Здесь проверяем вид цели, остаток прошлого пересоздания, сеансы
 //! базы, затем снятие простаивающих агентов, затем точка невозврата — память о базе стирается,
 //! база откладывается. У файловой базы откладываются только записи `1Cv8*` верхнего уровня
 //! (`INV.USE-CASES.RECREATE-REMOVES-ONLY-THE-PLATFORM-FILES-OF-THE-BASE`), у управляемого
@@ -20,7 +19,6 @@ use crate::platform::file_base_hold::{
 use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::exchange_guard::forget_base_memory;
 use crate::use_cases::infobase_lock::{idle_live_agents, settle_live_agents};
-use crate::use_cases::infobase_owner::holders;
 use crate::use_cases::managed_stand::{old_database, OldDatabase};
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 
@@ -29,8 +27,6 @@ pub(super) struct Recreation {
     old: OldBase,
     /// Простаивающие живые агенты этой базы, которых снимет пересоздание.
     agents: Vec<Option<u32>>,
-    /// Чья база по метке, для превью: `None` — своя.
-    owner: Option<String>,
 }
 
 enum OldBase {
@@ -49,7 +45,6 @@ struct FileBase {
 pub(super) fn prepare(
     context: &ExecutionContext,
     config: &AppConfig,
-    dry_run: bool,
 ) -> Result<Recreation, UseCaseError> {
     let old = match config.target_kind() {
         TargetKind::File => OldBase::File(file_base(config)?),
@@ -66,29 +61,7 @@ pub(super) fn prepare(
     Ok(Recreation {
         old,
         agents: idle_live_agents(config),
-        owner: dry_run.then(|| other_owner(config)).flatten(),
     })
-}
-
-/// Другая копия, которая держит файловую базу по её метке; `None` — база своя или без метки
-/// (такая считается своей). Метку только читает: проверку и предупреждение даёт граница.
-fn other_owner(config: &AppConfig) -> Option<String> {
-    let holders = holders(config)?;
-    let Some(owners) = holders.owners else {
-        return Some(format!(
-            "the owner marker '{}' is not readable",
-            holders.marker.display()
-        ));
-    };
-    let others: Vec<String> = owners
-        .iter()
-        .filter(|owner| !owner.this_copy)
-        .map(|owner| match &owner.host {
-            Some(host) => format!("'{}' on {host}", owner.project.display()),
-            None => format!("'{}'", owner.project.display()),
-        })
-        .collect();
-    (!others.is_empty()).then(|| format!("the working copy {}", others.join(", ")))
 }
 
 /// Стенд раннера: кластер или автономный сервер с `managed`.
@@ -190,15 +163,9 @@ fn runtime(message: String) -> UseCaseError {
 }
 
 impl Recreation {
-    /// Превью: что было бы отложено и удалено, каких агентов раннер снял бы и чья база.
+    /// Превью отложенных файлов и остановки простаивающих агентов.
     pub(super) fn plan(&self) -> (String, Vec<RemovedEntry>) {
         let entries = self.parts(RemovedState::Planned);
-        let owner = match &self.owner {
-            None => "the infobase is this working copy's own".to_owned(),
-            Some(owner) => format!(
-                "the infobase is held by {owner}: it would be replaced with the warning named in warnings"
-            ),
-        };
         let what = if entries.is_empty() {
             "there is no infobase to remove".to_owned()
         } else {
@@ -211,7 +178,7 @@ impl Recreation {
                     .join(", ")
             )
         };
-        (format!("{owner}; {what}"), entries)
+        (what, entries)
     }
 
     fn parts(&self, state: RemovedState) -> Vec<RemovedEntry> {

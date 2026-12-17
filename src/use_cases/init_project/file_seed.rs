@@ -31,7 +31,6 @@ use crate::use_cases::infobase_lock::{settle_live_agents, LiveAgents};
 use crate::use_cases::interruption::{collecting_deferrals, Deferrals};
 use crate::use_cases::provider_selection::{locate_from, SelectedProvider};
 use crate::use_cases::result::UseCaseResult;
-use crate::use_cases::transport::record_created_file_owner;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seed {
@@ -383,15 +382,7 @@ impl FileCreation {
 }
 
 fn record_created_metadata(config: &AppConfig, empty: bool) -> Vec<String> {
-    let mut warnings = match record_created_file_owner(config) {
-        Ok(warnings) => warnings
-            .into_iter()
-            .map(|warning| warning.message().to_owned())
-            .collect(),
-        Err(error) => vec![format!(
-            "the infobase was created but ownership was not recorded: {error}"
-        )],
-    };
+    let mut warnings = Vec::new();
     if let Some(failure) = forget_base_memory(config) {
         warnings.push(failure);
     } else if empty {

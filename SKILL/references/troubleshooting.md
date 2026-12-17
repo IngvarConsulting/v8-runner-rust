@@ -52,7 +52,7 @@ workPath/temp/<runner-id>/runs/<run-id>/
 Memory of the base lives in `localPath` (default `.local`) and survives deleting `workPath`:
 
 - `localPath/infobases/<base>/hashes/<source-set>.redb`: source hashes per base (`<base>` is a declared name or `@<hash>` of an ad hoc connection string); foreign memory is refused.
-- `localPath/infobases/<base>/dump-info/<source-set>/`, `generation.json`, `new-owner.json`, `copied-from.json`, `.lock`: version-file copy, generation ledger, ownership and copy marks, memory lock of that base.
+- `localPath/infobases/<base>/dump-info/<source-set>/`, `generation.json`, `copied-from.json`, `.lock`: version-file copy, generation ledger, copy mark, memory lock of that base.
 
 Useful `workPath` locations (default `.build/v8-runner`, recomputable):
 

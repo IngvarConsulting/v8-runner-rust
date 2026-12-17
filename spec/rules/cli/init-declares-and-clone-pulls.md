@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.INIT-DECLARES-AND-CLONE-PULLS
 check:
+  - tests/cli_bootstrap.rs::clone_ignores_an_obsolete_marker
   - tests/cli_config_init.rs::config_init_creates_yaml_with_detected_designer_sources
   - tests/cli_config_init.rs::init_with_a_nested_config_ignores_the_lock_of_every_source_set
   - tests/cli_config_init.rs::init_writes_the_address_named_by_the_global_key_into_origin

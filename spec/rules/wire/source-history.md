@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.SOURCE-HISTORY
-version: 2
+version: 3
 artifact: docs/schemas/source-history.schema.json
 check:
   - src/cli/source_history.rs::generated_source_history_schema_is_current

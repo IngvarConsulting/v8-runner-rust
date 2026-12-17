@@ -1,8 +1,5 @@
 //! Проверки перед обменом с базой: есть ли о ней память и не ушла ли она вперёд.
 //!
-//! Чья база, проверяет граница команды (`transport.rs`); здесь — то, что идёт после неё
-//! (`INV.USE-CASES.OWNERSHIP-IS-CHECKED-BEFORE-MEMORY-AND-GENERATION`):
-//!
 //! - `push` без памяти о базе отказывает до загрузки, и для пустой базы тоже: поколение
 //!   пустой базы зависит от версии платформы (`INV.USE-CASES.A-PUSH-WITHOUT-MEMORY-OF-THE-BASE-IS-REFUSED`);
 //! - `push` в базу, чьё поколение отличается от записанного тем же инструментом, отказывает
@@ -16,9 +13,7 @@
 //!
 //! Отказы `untracked_base` и `non_fast_forward` и их следующий шаг строит только этот модуль.
 //! Память о наборе — своя запись журнала поколений или своя хеш-память этой пары «база ↔
-//! каталог», в том числе пустая. Признак нового владельца — взял базу без метки или сменил
-//! ушедшего — лежит в памяти базы под `workPath` и снимается первой удачной отправкой
-//! (`INV.USE-CASES.A-NEW-OWNER-IS-OFFERED-NO-PULL-UNTIL-ITS-FIRST-PUSH`).
+//! каталог», в том числе пустая.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,74 +37,6 @@ use crate::use_cases::agent_session::{
 use crate::use_cases::context::{shell_word, ExecutionContext};
 use crate::use_cases::request::PushMode;
 use crate::use_cases::result::{Generations, UseCaseError, UseCaseErrorKind};
-
-/// Файл признака нового владельца под памятью базы.
-const NEW_OWNER_FILE_NAME: &str = "new-owner.json";
-
-/// Признак нового владельца: когда копия взяла базу.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct NewOwnerMark {
-    since: String,
-}
-
-fn new_owner_file(config: &AppConfig) -> Option<PathBuf> {
-    SourceSetsService::new(config)
-        .base_memory_dir()
-        .map(|dir| dir.join(NEW_OWNER_FILE_NAME))
-}
-
-/// Записывает признак нового владельца: копия взяла базу без метки или сменила ушедшего
-/// владельца. Зовёт его проверка владельца под замками базы и `workPath`.
-pub(crate) fn remember_new_owner(config: &AppConfig) -> Result<(), String> {
-    let Some(file) = new_owner_file(config) else {
-        return Ok(());
-    };
-    let text = serde_json::to_vec(&NewOwnerMark {
-        since: chrono::Utc::now().to_rfc3339(),
-    })
-    .map_err(|error| error.to_string())?;
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    }
-    crate::support::fs::write_file_atomically(&file, |out| std::io::Write::write_all(out, &text))
-        .map_err(|error| format!("'{}': {error}", file.display()))
-}
-
-/// Снимает признак нового владельца: первая удачная отправка или созданная раннером база.
-/// Несостоявшееся снятие — предупреждение: признак лишь сужает выходы будущих отказов.
-pub(crate) fn forget_new_owner(config: &AppConfig) -> Option<String> {
-    let file = new_owner_file(config)?;
-    match std::fs::remove_file(&file) {
-        Ok(()) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => Some(format!(
-            "the mark that this working copy took the infobase over was not removed from '{}': {error}; refusals keep offering no pull",
-            file.display()
-        )),
-    }
-}
-
-/// Когда копия взяла базу, если она — новый владелец до первой удачной отправки.
-///
-/// Признак, который не прочесть или не разобрать, всё равно признак: выгрузку не предлагаем.
-/// Так безопаснее — лишний раз не предложенный `pull` стоит меньше, чем предложенная
-/// выгрузка чужой работы в этот каталог.
-pub(crate) fn new_owner_since(config: &AppConfig) -> Option<String> {
-    let file = new_owner_file(config)?;
-    let text = match std::fs::read(&file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            tracing::debug!(file = %file.display(), %error, "the new owner mark is not readable; it stands");
-            return Some("at an unknown time".to_owned());
-        }
-    };
-    Some(
-        serde_json::from_slice::<NewOwnerMark>(&text)
-            .map(|record| record.since)
-            .unwrap_or_else(|_| "at an unknown time".to_owned()),
-    )
-}
 
 /// Файл признака копии под памятью базы.
 const COPIED_FROM_FILE_NAME: &str = "copied-from.json";
@@ -161,12 +88,11 @@ fn copied_from_file(config: &AppConfig) -> Option<PathBuf> {
 }
 
 /// Записи памяти базы, которые описывают её прежнее содержимое: хеш-память наборов, копии
-/// файла версий, журнал поколений и признак нового владельца.
+/// файла версий и журнал поколений.
 const PREVIOUS_MEMORY: &[&str] = &[
     "hashes",
     "dump-info",
     crate::domain::source_set::GENERATION_FILE_NAME,
-    NEW_OWNER_FILE_NAME,
 ];
 
 /// Память о базе, которую раннер только что создал копией другой базы: прежняя память под
@@ -221,7 +147,7 @@ fn erase_previous_memory(dir: &Path) -> Vec<String> {
 }
 
 /// Память о базе, которую `infobase create --recreate` откладывает или вернул после неудачи:
-/// хеш-память, файлы версий, журнал поколений, признаки нового владельца и копии стираются.
+/// хеш-память, файлы версий, журнал поколений и признак копии стираются.
 /// Отложенная или возвращённая база — не та, которую помнил каталог, и первая отправка в неё
 /// без `pull --force` откажет (`INV.USE-CASES.WHAT-COUNTS-AS-MEMORY-OF-THE-BASE`). Сбой —
 /// строка для ответа.
@@ -292,30 +218,24 @@ fn read_copy_mark(file: &Path) -> Option<CopyMark> {
 
 /// Положение базы, от которого зависят выходы отказа.
 struct Standing {
-    /// Копия взяла базу без метки или сменила ушедшего владельца и ещё не отправляла.
-    new_owner: Option<String>,
     /// База создана копией другой базы, и в неё ещё не отправляли: из какой.
     copied: Option<CopyMark>,
-    /// База в кластере или на автономном сервере: метки у неё нет.
     server: bool,
 }
 
 impl Standing {
     fn of(config: &AppConfig) -> Self {
         Self {
-            new_owner: new_owner_since(config),
             copied: copied_from(config),
             server: config.target_kind() != TargetKind::File,
         }
     }
 
-    /// Выгрузку предлагают всем, кроме нового владельца до первой отправки.
-    ///
     /// Копии базы до первой отправки выгрузку не предлагают никогда: её конфигурация
     /// принадлежит ветке источника
     /// (`INV.USE-CASES.A-COPIED-BASE-OFFERS-NO-PULL-BEFORE-ITS-FIRST-PUSH`).
     fn offers_pull(&self) -> bool {
-        self.copied.is_none() && self.new_owner.is_none()
+        self.copied.is_none()
     }
 
     /// Почему выгрузка не предложена и кто ещё мог менять базу.
@@ -326,15 +246,8 @@ impl Standing {
                 " The infobase is a copy of {source} and nothing has been pushed into it since: its configuration belongs to the branch of the source, and taking it into this directory would bring that branch here, so only the overwrite is offered."
             ));
         }
-        if let Some(since) = &self.new_owner {
-            text.push_str(&format!(
-                " This working copy took the infobase over ({since}) and has not pushed into it since: other working copies may have changed it, and taking its state into this directory would bring their work here, so only the overwrite is offered."
-            ));
-        }
         if self.server {
-            text.push_str(
-                " A server infobase has no owner marker: another working copy may have changed it, and only the generation check protects it.",
-            );
+            text.push_str(" The server infobase may have been changed by another working copy.");
         }
         text
     }
@@ -1309,7 +1222,7 @@ fn snapshot_of(
 /// Память о базе, которую раннер только что создал: у набора, из которого база собрана
 /// (`assembled`), — его дерево, снятое до сборки, у каждого другого набора, который в неё
 /// пойдёт, — пустая хеш-память этой пары, и первая отправка грузит его целиком без отказа
-/// первого знакомства. Признак нового владельца снимается: база своя с рождения. Сбой —
+/// первого знакомства. Сбой —
 /// строка для ответа: база создана, а первая отправка без памяти откажет и назовёт выходы.
 pub(crate) fn remember_created_base(
     config: &AppConfig,
@@ -1331,7 +1244,6 @@ pub(crate) fn remember_created_base(
                 .map(|error| format!("source-set '{}': {error}", set.name()))
         })
         .chain(assembled.and_then(|memory| remember_edt_source(config, memory)))
-        .chain(forget_new_owner(config))
         .chain(forget_copied_base(config))
         .collect();
     (!failures.is_empty()).then(|| {
@@ -1397,10 +1309,8 @@ pub(crate) fn remember_unknown_sets(config: &AppConfig) {
     }
 }
 
-/// Каталог памяти о базах `localPath/infobases`, в котором нет ничего, кроме признаков нового
-/// владельца и файлов замка памяти. Так его оставляет граница `clone` до записи проекта:
-/// проверка пустоты каталога клона его не считает.
-pub(crate) fn holds_only_new_owner_marks(infobases: &Path) -> bool {
+/// Замки памяти команды не считаются содержимым каталога клона.
+pub(crate) fn holds_only_memory_locks(infobases: &Path) -> bool {
     let Ok(bases) = std::fs::read_dir(infobases) else {
         return false;
     };
@@ -1408,9 +1318,8 @@ pub(crate) fn holds_only_new_owner_marks(infobases: &Path) -> bool {
         std::fs::read_dir(base.path()).is_ok_and(|entries| {
             entries.flatten().all(|entry| {
                 let name = entry.file_name();
-                name == NEW_OWNER_FILE_NAME
-                    || (name != crate::support::local_dir::LOCAL_DIR_GITIGNORE
-                        && crate::support::local_dir::is_own_file(&name))
+                name != crate::support::local_dir::LOCAL_DIR_GITIGNORE
+                    && crate::support::local_dir::is_own_file(&name)
             })
         })
     })
@@ -1667,12 +1576,11 @@ mod tests {
     }
 
     /// Базу, созданную раннером, он помнит: первая отправка в неё без отказа первого
-    /// знакомства, а признак нового владельца снят.
+    /// знакомства.
     #[test]
     fn a_base_created_by_the_runner_is_remembered() {
         let root = tempfile::tempdir().expect("tempdir");
         let config = project(root.path());
-        remember_new_owner(&config).expect("new owner mark");
         assert_eq!(
             require(&config).expect_err("no memory yet").kind(),
             UseCaseErrorKind::UntrackedBase
@@ -1681,7 +1589,6 @@ mod tests {
         assert_eq!(remember_created_base(&config, None), None);
 
         require(&config).expect("the created base is remembered");
-        assert_eq!(new_owner_since(&config), None);
     }
 
     /// Набор, из которого раннер собрал созданную базу, память помнит его деревом, снятым
@@ -1749,24 +1656,6 @@ mod tests {
         );
     }
 
-    /// Признак нового владельца, который не прочесть, стоит: выгрузку отказ не предлагает.
-    #[test]
-    fn an_unreadable_new_owner_mark_stands() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let config = project(root.path());
-        let file = new_owner_file(&config).expect("remembered base");
-        // Каталог на месте файла: прочесть его как файл нельзя и под root.
-        std::fs::create_dir_all(&file).expect("unreadable mark");
-
-        assert!(new_owner_since(&config).is_some());
-        assert!(!Standing::of(&config).offers_pull());
-        let refused = require(&config).expect_err("no memory");
-        assert_eq!(
-            refused.next().map(|next| next.command.as_str()),
-            Some("push")
-        );
-    }
-
     /// Признак копии — память каждого набора: отказа первого знакомства нет. Признак, который
     /// не прочесть, стоит так же, и выгрузку не предлагают; созданная из исходников база его
     /// снимает.
@@ -1796,21 +1685,5 @@ mod tests {
         assert_eq!(remember_copied_base(&config, &copied), None);
         assert_eq!(remember_created_base(&config, None), None);
         assert!(!file.exists(), "a base assembled anew is no copy");
-    }
-
-    /// Признак нового владельца не считается содержимым каталога клона.
-    #[test]
-    fn a_new_owner_mark_alone_leaves_the_memory_empty_for_a_clone() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let config = project(root.path());
-        remember_new_owner(&config).expect("new owner mark");
-
-        assert!(holds_only_new_owner_marks(
-            &root.path().join(".local/infobases")
-        ));
-        remember_created_base(&config, None);
-        assert!(!holds_only_new_owner_marks(
-            &root.path().join(".local/infobases")
-        ));
     }
 }

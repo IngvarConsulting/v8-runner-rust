@@ -6,20 +6,17 @@
 //! тот же замок команды, что у `workPath` ([`take_command_lock`]); живёт он, пока жив
 //! процесс: после `kill -9` следующая команда заменяет запись умершего владельца.
 
-use crate::platform::agent_keeper::protocol::Holder;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::config::model::AppConfig;
+use crate::platform::agent_keeper::protocol::Holder;
 use crate::support::error::AppError;
 use crate::support::path::nearest_existing_canonical_path;
 use crate::use_cases::command_lock::{command_lock_holder, take_command_lock, CommandLockGuard};
 
 /// Что команда делает с файловой базой — от этого зависит, берёт ли она замок базы и что
 /// делает, если замок не взять не из-за другой команды.
-///
-/// Команда записи и команда чтения — в смысле
-/// `INV.USE-CASES.A-DEVELOPMENT-BASE-IS-HELD-BY-ONE-WORKING-COPY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseAccess {
     /// Базу не открывает: исходники, публикация, загрузка утилит.
@@ -34,10 +31,14 @@ pub enum BaseAccess {
     ScopedPush,
     /// Создаёт, меняет или заменяет базу либо работает в ней: без замка отказывает.
     Writes,
-    /// Takes writer locks, but records ownership only after a new file base is created.
-    Creates,
     /// Locks the admitted parent and leaf spelling without following the final path.
     CreatesNewFile,
+}
+
+pub(crate) fn file_infobase_dir(config: &AppConfig) -> Option<PathBuf> {
+    let base_path = crate::support::path::absolute_from_current_dir(&config.base_path)
+        .unwrap_or_else(|_| config.base_path.clone());
+    config.v8_connection().file_infobase_dir(&base_path)
 }
 
 /// Замок базы, взятый командой, или предупреждение, что команда чтения идёт без него.
@@ -134,7 +135,7 @@ pub(crate) fn acquire_infobase_lock(
         | BaseAccess::ReadsWithLock
         | BaseAccess::ReadsWithMemory
         | BaseAccess::ScopedPush => false,
-        BaseAccess::Writes | BaseAccess::Creates | BaseAccess::CreatesNewFile => true,
+        BaseAccess::Writes | BaseAccess::CreatesNewFile => true,
     };
     let connection = config.v8_connection();
     let base_dir = if access == BaseAccess::CreatesNewFile {

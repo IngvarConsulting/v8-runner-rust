@@ -1,19 +1,12 @@
 //! `status`: состояние пары «каталог ↔ база».
 //!
-//! Без `--deep` ответ собран из памяти под `workPath` — память о базе у каждого набора, запись
-//! журнала поколений, признак нового владельца и файлы, изменившиеся с последнего чтения
-//! каталога, — и, у файловой базы, из метки владельца рядом с ней: живые копии, которые её
-//! держат, с тем же отбором ушедших, что у проверки записи
-//! (`INV.CLI.STATUS-NAMES-THE-LIVE-HOLDERS-WITHOUT-THE-PLATFORM`); ни одна утилита платформы не
-//! запускается (`INV.CLI.STATUS-WITHOUT-DEEP-STARTS-NO-PLATFORM`). `--all` отвечает так же о
+//! Без --deep команда сверяет файлы с памятью ИБ без запуска платформы. --all отвечает так же о
 //! каждой базе, объявленной в местном слое.
 //!
 //! `--deep` спрашивает платформу: поколение каждого набора тем исполнителем, которым его
 //! сверит `push`, и та же сверка с записью (`exchange_guard::predict`,
 //! `INV.CLI.STATUS-DEEP-PREDICTS-THE-PUSH-GENERATION-CHECK`); состав расширений базы рядом с
-//! наборами проекта (`INV.CLI.STATUS-DEEP-NAMES-AN-EXTENSION-WITHOUT-A-PROJECT`). Ни памяти, ни
-//! метки он не пишет — только журналы платформы и сессии агента
-//! (`INV.CLI.STATUS-DEEP-NAMES-THE-OWNING-COPY`).
+//! наборами проекта. Глубокая проверка не изменяет память ИБ.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,8 +31,7 @@ use crate::use_cases::agent_session::{
 };
 use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::exchange_guard::{
-    extension_generation_blocker, memory_of, new_owner_since, predict, recorded_generation,
-    token_scope,
+    extension_generation_blocker, memory_of, predict, recorded_generation, token_scope,
 };
 use crate::use_cases::extension_inventory::{
     read_in_agent_session, read_installed, InventoryInSession,
@@ -47,7 +39,7 @@ use crate::use_cases::extension_inventory::{
 use crate::use_cases::generation_reader::{
     designer_log_file, read_generation, read_unapplied, GenerationProcess,
 };
-use crate::use_cases::infobase_owner::{file_address, file_infobase_dir, holders};
+use crate::use_cases::infobase_lock::file_infobase_dir;
 use crate::use_cases::result::{UseCaseFailure, UseCaseResult};
 use crate::use_cases::source_inventory::SourceSetInventory;
 
@@ -165,14 +157,11 @@ fn from_memory(
         kind: config.target_kind(),
         // Память привязана к адресу с хешем пути; человеку показывается сам путь.
         address: match file_infobase_dir(config) {
-            Some(dir) => Some(file_address(&dir)),
+            Some(dir) => Some(format!("file:{}", dir.display())),
             None => config.infobase_memory_address(&base_path),
         },
-        new_owner_since: new_owner_since(config),
         source_sets,
         extensions: None,
-        // Метка читается без платформы и без замка: владельцы есть и без `--deep`.
-        holders: holders(config),
     })
 }
 

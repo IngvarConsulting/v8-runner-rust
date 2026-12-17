@@ -216,26 +216,6 @@ fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Метка владельца рядом с каталогом файловой базы.
-fn owner_marker(base: &Path) -> PathBuf {
-    base.with_file_name(format!(
-        ".{}.v8-runner.owners.json",
-        base.file_name().expect("name").to_string_lossy()
-    ))
-}
-
-/// Проекты, записанные в метке базы.
-fn owners(base: &Path) -> Vec<PathBuf> {
-    let marker: Value =
-        serde_json::from_slice(&fs::read(owner_marker(base)).expect("marker")).expect("json");
-    marker["owners"]
-        .as_array()
-        .expect("owners")
-        .iter()
-        .map(|owner| canonical(Path::new(owner["project"].as_str().expect("project"))))
-        .collect()
-}
-
 fn step_modes(pushed: &Value) -> Vec<(String, String)> {
     pushed["data"]["steps"]
         .as_array()
@@ -298,14 +278,12 @@ impl Stand {
 }
 
 /// Сценарий «Отладка на копии базы» целиком: `init --infobase File=build/ib`, затем
-/// `infobase create --from upstream` и полная первая отправка. База соседа не тронута и
-/// остаётся за ним; новая база — за этой копией.
+/// infobase create --from upstream и полная первая отправка. Содержимое соседней базы сохраняется.
 #[test]
 fn debugging_on_a_copy_of_the_base_leaves_the_neighbour_untouched() {
     let stand = Stand::new();
     let (neighbour, neighbour_base) = stand.neighbour();
     let neighbour_data = fs::read(neighbour_base.join("1Cv8.1CD")).expect("neighbour base");
-    let neighbour_marker = fs::read(owner_marker(&neighbour_base)).expect("neighbour marker");
     let worktree = stand.worktree(&neighbour_base);
     let wt = worktree.parent().expect("worktree").to_path_buf();
 
@@ -356,12 +334,6 @@ fn debugging_on_a_copy_of_the_base_leaves_the_neighbour_untouched() {
         neighbour_data,
         "the base of the neighbour is untouched"
     );
-    assert_eq!(
-        fs::read(owner_marker(&neighbour_base)).expect("neighbour marker"),
-        neighbour_marker,
-        "the copy is not written into the marker of the source"
-    );
-    assert_eq!(owners(&base), vec![canonical(&wt)]);
 
     let pushed = succeeded(&run(&worktree, &["push"]));
     assert_eq!(
@@ -377,12 +349,6 @@ fn debugging_on_a_copy_of_the_base_leaves_the_neighbour_untouched() {
     );
 
     succeeded(&run(&neighbour, &["push", "--force"]));
-    let erp = neighbour.parent().expect("neighbour");
-    assert_eq!(
-        owners(&neighbour_base),
-        vec![canonical(erp)],
-        "the base of the neighbour stays with it"
-    );
 }
 
 /// Память копии — только признак копии: прежняя память под именем базы стирается, первая отправка идёт полной и отказом первого знакомства не
@@ -430,13 +396,11 @@ fn a_copied_base_starts_with_a_full_push() {
     );
 }
 
-/// Неудавшийся снимок файловой базы называет, как освободить источник, и копию, которая
-/// держит его; новой базы нет, образ убран, метка источника не тронута.
+/// При неудаче снимка команда подсказывает, как освободить источник, и убирает образ.
 #[test]
 fn a_failed_snapshot_of_a_file_base_names_the_recipe() {
     let stand = Stand::new();
-    let (neighbour, neighbour_base) = stand.neighbour();
-    let neighbour_marker = fs::read(owner_marker(&neighbour_base)).expect("neighbour marker");
+    let (_, neighbour_base) = stand.neighbour();
     let worktree = stand.worktree(&neighbour_base);
     let wt = worktree.parent().expect("worktree").to_path_buf();
     init_own_base(&worktree);
@@ -448,18 +412,13 @@ fn a_failed_snapshot_of_a_file_base_names_the_recipe() {
     let payload = envelope(&output);
     let message = payload["error"]["message"].as_str().expect("message");
     assert!(
-        message.contains("close the Designer and the clients of the working copy that holds it")
-            && message.contains(&canonical(neighbour.parent().unwrap()).display().to_string())
+        message.contains("close the Designer and the clients of this infobase")
             && message.contains("the runner ends no sessions itself"),
         "{message}"
     );
     assert!(!wt.join("build").join("ib").join("1Cv8.1CD").exists());
     assert!(!wt.join("work").join("copies").join("upstream.dt").exists());
     assert!(!calls(stand.root()).contains("/RestoreIB"));
-    assert_eq!(
-        fs::read(owner_marker(&neighbour_base)).expect("neighbour marker"),
-        neighbour_marker
-    );
 }
 
 /// Неудавшийся снимок базы в кластере называет окно обслуживания: `sessions deny` и
@@ -667,7 +626,7 @@ fn a_cluster_copy_is_created_by_the_designer_and_loaded_from_the_image() {
     assert!(memory.join("copied-from.json").exists());
 }
 
-/// Источник, который держит команда копии-владельца, — отказ `infobase_busy` на шаге
+/// Источник, который держит команда другой копии, — отказ `infobase_busy` на шаге
 /// `infobase lock` до снимка; пока идёт копия, замок источника держит она.
 #[test]
 fn a_source_held_by_a_running_command_is_refused_before_the_snapshot() {
@@ -774,7 +733,7 @@ fn a_failed_load_into_the_cluster_names_the_image_and_hides_the_passwords() {
 }
 
 /// Пока идёт копия, замок источника держит она — и во время снимка, и во время загрузки образа
-/// в новую базу: команда копии-владельца получает `infobase_busy`.
+/// в новую базу: команда другой копии получает `infobase_busy`.
 #[test]
 fn the_source_stays_locked_while_the_copy_runs() {
     for phase in ["dump", "restore"] {

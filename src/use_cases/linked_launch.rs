@@ -5,7 +5,7 @@ use super::{
     agent_session::GenerationRecord,
     build_project::confirm_current_sources,
     context::ExecutionContext,
-    exchange_guard, infobase_owner,
+    exchange_guard, infobase_lock,
     interruption::pending_interruption_error,
     result::{UseCaseError, UseCaseErrorKind},
     source_inventory::SourceSetInventory,
@@ -78,7 +78,7 @@ fn agent_scope(config: &AppConfig) -> bool {
     if !config.v8_connection().has_single_file_launch_target()
         || config.format != SourceFormat::Designer
         || config.infobase_name.is_none()
-        || infobase_owner::file_infobase_dir(config).is_none()
+        || infobase_lock::file_infobase_dir(config).is_none()
         || config.infobase.standalone.is_some()
         || !config.tools.designer_agent.live_enabled()
         || !matches!(
@@ -104,16 +104,11 @@ impl Target {
         scope: Option<&scope::PushScope>,
     ) -> Result<Self, AppError> {
         use crate::domain::build::ScopeReason;
-        let db = infobase_owner::file_infobase_dir(config).ok_or_else(refuse)?;
+        let db = infobase_lock::file_infobase_dir(config).ok_or_else(refuse)?;
         if let Some(scope) = scope {
             scope.check_database()?;
-            scope.reason(ScopeReason::Owner)
         }
-        let owners = infobase_owner::holders(config)
-            .and_then(|h| h.owners)
-            .ok_or_else(refuse)?;
         if super::tool_extension::client_mcp_extension(config).is_some()
-            || !matches!(owners.as_slice(), [holder] if holder.this_copy)
             || !config.v8_connection().has_single_file_launch_target()
             || config.format != SourceFormat::Designer
             || (!agent_scope(config)
@@ -129,7 +124,6 @@ impl Target {
         if requested.is_some_and(|name| name != set.name())
             || exchange_guard::extension_of(config, set).is_some()
             || exchange_guard::copied_from(config).is_some()
-            || exchange_guard::new_owner_since(config).is_some()
         {
             return Err(refuse());
         }
@@ -159,7 +153,6 @@ impl Target {
             set.storage_identity(),
             &config.infobase_name,
             object(&db.join("1Cv8.1CD"))?,
-            owners[0].since,
         ))?;
         Ok(Self {
             set: set.clone(),
