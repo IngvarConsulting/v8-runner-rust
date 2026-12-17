@@ -219,15 +219,102 @@ pub fn session_terminate(
     request(rac, args)
 }
 
-pub fn infobase_help(rac: &Path) -> ProcessRequest {
-    request(rac, vec!["help".to_owned(), "infobase".to_owned()])
+pub enum MaintenanceAuth<'a> {
+    Infobase(Credentials<'a>),
+    VersionedCluster,
+}
+
+/// The summary subcommands and create advertise overlapping options. Only the
+/// top-level info and update sections describe the calls used by maintenance.
+fn maintenance_options<'a>(help: &'a str, command: &str) -> Vec<&'a str> {
+    let mut active = false;
+    let mut options = Vec::new();
+    for line in help.lines() {
+        let item = line.trim();
+        if item.is_empty() {
+            continue;
+        }
+        match line.len() - line.trim_start().len() {
+            4 => active = item == command,
+            8 if active && item.starts_with("--") => match item.split_once('=') {
+                Some((key, value)) if !value.is_empty() && key != "--get-data-version" => {
+                    options.push(key)
+                }
+                None if item == "--get-data-version" => options.push(item),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    // Both supported formats close update with the next command (drop).
+    if active {
+        Vec::new()
+    } else {
+        options
+    }
+}
+
+pub fn maintenance_auth<'a>(
+    runner: &dyn ProcessRunner,
+    rac: &Path,
+    policy: &ProcessExecutionPolicy,
+    credentials: Credentials<'a>,
+) -> Result<Option<MaintenanceAuth<'a>>, ProcessError> {
+    let help = probe_infobases(
+        runner,
+        &request(rac, vec!["help".into(), "infobase".into()]),
+        policy,
+    )?;
+    if help.outcome().is_err()
+        || help
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("[v8-runner:"))
+    {
+        return Ok(None);
+    }
+    let info = maintenance_options(&help.stdout, "info");
+    let update = maintenance_options(&help.stdout, "update");
+    if !info.contains(&"--infobase")
+        || ![
+            "--infobase",
+            "--denied-parameter",
+            "--denied-message",
+            "--permission-code",
+            "--sessions-deny",
+            "--scheduled-jobs-deny",
+        ]
+        .iter()
+        .all(|key| update.contains(key))
+    {
+        return Ok(None);
+    }
+    let ib_keys = ["--infobase-user", "--infobase-pwd"];
+    if ib_keys
+        .iter()
+        .all(|key| info.contains(key) && update.contains(key))
+    {
+        return Ok(Some(MaintenanceAuth::Infobase(credentials)));
+    }
+    if ib_keys.iter().any(|key| help.stdout.contains(key))
+        || !info.contains(&"--get-data-version")
+        || !update.contains(&"--data-version")
+    {
+        return Ok(None);
+    }
+    // Ask the selected RAC executable, not the RAS endpoint or an install path.
+    let version = probe_infobases(runner, &request(rac, vec!["--version".into()]), policy)?;
+    let supported = version.outcome().is_ok()
+        && super::locator::PlatformVersion::parse_strict(version.stdout.trim())
+            .is_some_and(|v| (v.major, v.minor, v.patch) == (8, 5, 4));
+    Ok(supported.then_some(MaintenanceAuth::VersionedCluster))
 }
 
 pub struct InfobaseTarget<'a> {
     pub cluster: &'a str,
     pub id: &'a str,
     pub cluster_auth: Credentials<'a>,
-    pub infobase_auth: Credentials<'a>,
+    pub auth: MaintenanceAuth<'a>,
 }
 
 fn infobase_args(action: &str, target: &InfobaseTarget<'_>) -> Vec<String> {
@@ -238,12 +325,17 @@ fn infobase_args(action: &str, target: &InfobaseTarget<'_>) -> Vec<String> {
         format!("--infobase={}", target.id),
     ];
     append_auth(&mut args, "cluster", target.cluster_auth);
-    append_auth(&mut args, "infobase", target.infobase_auth);
+    if let MaintenanceAuth::Infobase(credentials) = target.auth {
+        append_auth(&mut args, "infobase", credentials);
+    }
     args
 }
 
 pub fn infobase_info(rac: &Path, ras: &str, target: &InfobaseTarget<'_>) -> ProcessRequest {
     let mut args = infobase_args("info", target);
+    if matches!(target.auth, MaintenanceAuth::VersionedCluster) {
+        args.push("--get-data-version".to_owned());
+    }
     args.push(ras.to_owned());
     request(rac, args)
 }
@@ -260,10 +352,14 @@ pub fn infobase_update(
     rac: &Path,
     ras: &str,
     target: &InfobaseTarget<'_>,
+    current: &LockInfo,
     lock: LockUpdate<'_>,
 ) -> ProcessRequest {
     let switch = |on| if on { "on" } else { "off" };
     let mut args = infobase_args("update", target);
+    if let Some(version) = &current.data_version {
+        args.push(format!("--data-version={version}"));
+    }
     args.extend([
         format!("--sessions-deny={}", switch(lock.sessions_denied)),
         format!("--denied-parameter={}", lock.marker),
@@ -278,6 +374,7 @@ pub fn infobase_update(
 }
 
 pub struct LockInfo {
+    data_version: Option<String>,
     pub sessions_denied: bool,
     pub jobs_denied: bool,
     pub marker: String,
@@ -286,14 +383,29 @@ pub struct LockInfo {
     pub scheduled: bool,
 }
 
-pub fn lock_info(answer: &str, id: &str) -> Option<LockInfo> {
-    let block = blocks(answer).find(|block| field(block, "infobase") == Some(id))?;
+pub fn lock_info(answer: &str, target: &InfobaseTarget<'_>) -> Option<LockInfo> {
+    let block = blocks(answer).find(|block| field(block, "infobase") == Some(target.id))?;
+    let data_version = match target.auth {
+        MaintenanceAuth::Infobase(_) => None,
+        MaintenanceAuth::VersionedCluster => {
+            let mut versions = values(&block, "data-version");
+            let version = versions.next()?;
+            if versions.next().is_some()
+                || version.len() != 64
+                || !version.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            Some(version.to_owned())
+        }
+    };
     let switch = |key| match field(&block, key)? {
         "on" => Some(true),
         "off" => Some(false),
         _ => None,
     };
     Some(LockInfo {
+        data_version,
         sessions_denied: switch("sessions-deny")?,
         jobs_denied: switch("scheduled-jobs-deny")?,
         marker: field(&block, "denied-parameter")?
@@ -656,6 +768,147 @@ pub fn lists_infobase(answer: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    const VERSIONED: &str = include_str!("../../tests/fixtures/rac/854.txt");
+    const LEGACY: &str = include_str!("../../tests/fixtures/rac/legacy.txt");
+
+    struct Help<'a>(&'a str, &'a str);
+
+    impl ProcessRunner for Help<'_> {
+        fn run_with_policy(
+            &self,
+            request: &ProcessRequest,
+            policy: &ProcessExecutionPolicy,
+        ) -> Result<ProcessResult, ProcessError> {
+            assert!(
+                policy.work.is_none(),
+                "RAC probes are not a dispatched restore"
+            );
+            let text = match request.args.join(" ").as_str() {
+                "help infobase" => self.0,
+                "--version" => self.1,
+                _ => panic!("unexpected probe"),
+            };
+            Ok(ProcessResult {
+                exit_code: 0,
+                stdout: text.to_owned(),
+                stderr: String::new(),
+                interruption: None,
+            })
+        }
+
+        fn spawn(
+            &self,
+            _: &ProcessRequest,
+            _: &crate::platform::process::WorkGiven,
+        ) -> Result<crate::platform::process::SpawnResult, ProcessError> {
+            panic!("RAC probes are synchronous")
+        }
+    }
+
+    #[test]
+    fn maintenance_requires_complete_rac_capabilities() {
+        let choose = |help: &str, version: &str| {
+            maintenance_auth(
+                &Help(help, version),
+                Path::new("rac"),
+                &ProcessExecutionPolicy::default(),
+                Credentials::default(),
+            )
+            .unwrap()
+        };
+        let build = "8.5.4.2028";
+        assert!(matches!(
+            choose(LEGACY, ""),
+            Some(MaintenanceAuth::Infobase(_))
+        ));
+        assert!(matches!(
+            choose(VERSIONED, build),
+            Some(MaintenanceAuth::VersionedCluster)
+        ));
+        for unknown in ["", "8.5.4", "8.5.1.1529", "8.5.40.1", "8.5.4.12 extra"] {
+            assert!(choose(VERSIONED, unknown).is_none());
+        }
+        for partial in [
+            LEGACY.replace("--infobase-pwd=", "--missing="),
+            VERSIONED.replace("--get-data-version", "--infobase-user=<name>"),
+            VERSIONED.replace("\n    update", "\n    other"),
+            VERSIONED.replace("\n        --data-version=", "\n        --other="),
+            VERSIONED.replacen("--permission-code=", "--other=", 1),
+            VERSIONED.replace("--data-version=<version>", "--data-version"),
+            VERSIONED.replace("--data-version=<version>", "--data-version="),
+            VERSIONED.replace("    drop", ""),
+            VERSIONED.replace(
+                "\n        --data-version",
+                "\n[v8-runner: 4096 bytes of output omitted]\n        --data-version",
+            ),
+            format!("{VERSIONED}\n        --infobase-pwd=<password>"),
+        ] {
+            assert!(choose(&partial, build).is_none(), "{partial}");
+        }
+    }
+
+    #[test]
+    fn versioned_update_uses_the_observed_revision_and_only_cluster_credentials() {
+        let rac = Path::new("rac");
+        let credentials = Credentials {
+            user: Some("database-user"),
+            password: Some("database-pass"),
+        };
+        let auth = maintenance_auth(
+            &Help(VERSIONED, "8.5.4.2028"),
+            rac,
+            &ProcessExecutionPolicy::default(),
+            credentials,
+        )
+        .unwrap()
+        .unwrap();
+        let target = InfobaseTarget {
+            cluster: "cl",
+            id: "ib",
+            cluster_auth: Credentials {
+                user: Some("admin"),
+                password: Some("credential"),
+            },
+            auth,
+        };
+        let info = infobase_info(rac, "ras", &target);
+        assert!(info.args.iter().any(|arg| arg == "--get-data-version"));
+        let answer = "infobase : ib\nsessions-deny : off\nscheduled-jobs-deny : on\ndenied-parameter : \ndenied-message : \npermission-code : \n";
+        let version = "ab".repeat(32);
+        for invalid in [
+            String::new(),
+            "data-version : bad".to_owned(),
+            format!("data-version : {version}\ndata-version : {version}"),
+        ] {
+            assert!(lock_info(&format!("{answer}{invalid}"), &target).is_none());
+        }
+        let state = lock_info(&format!("{answer}data-version : {version}"), &target).unwrap();
+        let update = infobase_update(
+            rac,
+            "ras",
+            &target,
+            &state,
+            LockUpdate {
+                sessions_denied: true,
+                jobs_denied: None,
+                marker: "window",
+                message: "",
+                permission_code: "code",
+            },
+        );
+        assert!(update.args.contains(&format!("--data-version={version}")));
+        for call in [info, update] {
+            assert!(call.args.iter().any(|arg| arg == "--cluster-user=admin"));
+            assert!(call
+                .args
+                .iter()
+                .any(|arg| arg == "--cluster-pwd=credential"));
+            assert!(!call
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("--infobase-") || arg.contains("database-")));
+        }
+    }
 
     #[test]
     fn only_a_complete_snapshot_of_the_expected_base_can_exclude_designer() {

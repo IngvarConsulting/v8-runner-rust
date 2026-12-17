@@ -57,6 +57,13 @@ mod rac {
             &format!(
                 r#"printf '%s\n' "$*" >> '{}'
 case "$1 $2" in
+  'help infobase')
+    if [ -f "$0.versioned" ]; then
+      cat "$0.versioned"
+    else
+      cat "$0.legacy"
+    fi;;
+  '--version ') echo '8.5.4.2028';;
   'cluster list') printf 'cluster : aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\nhost : localhost\nport : 1541\n';;
   'infobase summary') printf 'infobase : bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\nname : fixture\n';;
   {}
@@ -65,6 +72,11 @@ esac"#,
                 actions,
             ),
         );
+        std::fs::write(
+            bin.join("rac.legacy"),
+            include_str!("fixtures/rac/legacy.txt"),
+        )
+        .unwrap();
         std::fs::write(
             &config,
             format!(
@@ -219,8 +231,7 @@ esac"#,
             assert!(error.to_string().contains("infobase.user"), "{error}");
         }
         let protected = self::project(
-            r#"'help infobase') echo '--infobase-user= --infobase-pwd= --denied-parameter=';;
-  'infobase info')
+            r#"'infobase info')
     echo 'permission-code : server-code'
     echo 'ib-secret private-code' >&2
     exit 77;;"#,
@@ -235,17 +246,35 @@ esac"#,
     }
 
     fn maintenance_project() -> Project {
-        let script = r#"'help infobase') printf '%s\n' '--infobase-user= --infobase-pwd= --denied-parameter=';;
-  'infobase info')
+        maintenance_with_credentials("    user: ib-admin\n    password: ib-secret\n")
+    }
+
+    fn maintenance_with_credentials(credentials: &str) -> Project {
+        let script = r#"'infobase info')
+    if [ -f "$0.versioned" ]; then
+      case " $* " in *" --get-data-version "*) ;; *) exit 89;; esac
+      if [ -f "$0.revision" ]; then read revision < "$0.revision"; else revision=12; fi
+      revision=$((revision + 1))
+      printf '%s\n' "$revision" > "$0.revision"
+      printf 'data-version : %064d\n' "$revision"
+    fi
     read denied < "$0.denied"
     read jobs < "$0.jobs"
     read marker < "$0.marker"
     read code < "$0.code"
     printf 'infobase : bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\nsessions-deny : %s\nscheduled-jobs-deny : %s\ndenied-parameter : %s\ndenied-message : \npermission-code : %s\n' "$denied" "$jobs" "$marker" "$code";;
   'infobase update')
+    if [ -f "$0.versioned" ]; then
+      read revision < "$0.revision"
+      case " $* " in *" --data-version=$(printf '%064d' "$revision") "*) ;; *) exit 89;; esac
+    fi
     if [ -f "$0.fail-update" ]; then
       echo 'permission-code : server-code'
-      echo 'ib-secret private-code' >&2
+      if [ -f "$0.versioned" ]; then
+        echo 'version conflict private-code' >&2
+      else
+        echo 'ib-secret private-code' >&2
+      fi
       exit 77
     fi
     for arg; do
@@ -256,7 +285,7 @@ esac"#,
         --permission-code=*) printf '%s\n' "${arg#*=}" > "$0.code";;
       esac
     done;;"#;
-        let project = project(script, "    user: ib-admin\n    password: ib-secret\n");
+        let project = project(script, credentials);
         let bin = project.config.parent().unwrap().join("bin");
         write_shell_script(
             &bin.join("1cv8"),
@@ -282,6 +311,44 @@ case "$operation" in
 esac"#,
         );
         project
+    }
+
+    #[test]
+    fn versioned_rac_maintains_without_infobase_flags() {
+        let project = maintenance_with_credentials("");
+        let bin = project.config.parent().unwrap().join("bin");
+        std::fs::write(
+            bin.join("rac.versioned"),
+            include_str!("fixtures/rac/854.txt"),
+        )
+        .unwrap();
+        for (name, value) in [
+            ("denied", "off"),
+            ("jobs", "off"),
+            ("marker", ""),
+            ("code", ""),
+        ] {
+            std::fs::write(bin.join(format!("rac.{name}")), format!("{value}\n")).unwrap();
+        }
+        let invoke = |args: &[&str]| run_with_code(&project.config, args, Some("private-code"));
+        let (output, receipt) = invoke(&["sessions", "deny", "--jobs"]);
+        assert!(output.status.success(), "{receipt}");
+        let path = bin.join("window.dt");
+        let (output, receipt) = invoke(&["infobase", "dump", "--output", path.to_str().unwrap()]);
+        assert!(output.status.success(), "{receipt}");
+        let calls = std::fs::read_to_string(&project.calls).unwrap();
+        assert!(calls.contains("--get-data-version"));
+        assert!(!calls.contains("--infobase-user") && !calls.contains("--infobase-pwd"));
+        std::fs::write(bin.join("rac.fail-update"), "").unwrap();
+        let (output, receipt) = invoke(&["sessions", "allow"]);
+        assert_cluster_refusal(&output, &receipt);
+        let calls = std::fs::read_to_string(&project.calls).unwrap();
+        assert_eq!(calls.matches("infobase update ").count(), 2);
+        assert_eq!(calls.matches("--data-version=").count(), 2);
+        std::fs::remove_file(bin.join("rac.fail-update")).unwrap();
+        let (output, receipt) = invoke(&["sessions", "allow"]);
+        assert!(output.status.success(), "{receipt}");
+        assert_eq!(receipt["data"]["jobs_denied"], false);
     }
 
     #[test]

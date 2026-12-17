@@ -1,0 +1,14 @@
+    info
+        --infobase=<uuid>
+        --infobase-user=<name>
+        --infobase-pwd=<pwd>
+    update
+        --infobase=<uuid>
+        --infobase-user=<name>
+        --infobase-pwd=<pwd>
+        --denied-parameter=<string>
+        --denied-message=<msg>
+        --permission-code=<string>
+        --sessions-deny=on|off
+        --scheduled-jobs-deny=on|off
+    drop
