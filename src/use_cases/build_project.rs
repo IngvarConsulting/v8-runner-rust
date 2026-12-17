@@ -1889,10 +1889,11 @@ fi
         )
         .expect_err("build must stop before load");
 
-        assert!(failure
-            .error
-            .message()
-            .contains("before entering build load for source-set 'main' safe point"));
+        assert_eq!(
+            failure.error.kind(),
+            UseCaseErrorKind::Cancelled(CancelledAt::Boundary)
+        );
+        assert!(failure.error.message().contains("during source analysis"));
         assert!(
             !calls_log.exists()
                 || fs::read_to_string(&calls_log)
