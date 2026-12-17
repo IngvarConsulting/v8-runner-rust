@@ -1031,7 +1031,6 @@ fn workdir_rejects_file_traversal_before_creating_a_directory() {
 }
 
 /// Проект с набором `main`, который выгружается фальшивым Конфигуратором.
-#[cfg(windows)]
 fn with_main_set(config: &Path) {
     let text = fs::read_to_string(config).expect("config");
     let sources = config.parent().expect("config dir").join("project/sources");
@@ -1183,7 +1182,7 @@ fn an_obsolete_marker_never_blocks_push_preview() {
     .expect("local layer");
     let marker_path = root.path().join(".declared.v8-runner.owners.json");
     let written = "not valid json";
-    fs::write(&marker_path, &written).expect("marker");
+    fs::write(&marker_path, written).expect("marker");
 
     let output = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
         .arg("--config")
