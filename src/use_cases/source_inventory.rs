@@ -436,8 +436,7 @@ impl<'a> SourceSetInventory<'a> {
         !self.edt_contexts.is_empty()
     }
 
-    /// Разбор изменений наборов: у набора формата Конфигуратора в рабочей копии git изменения
-    /// называет git (#575); `preview` — превью, индекс git не обновляется.
+    /// Общая версия исходников, отдельное сравнение с каждой базой.
     pub(crate) fn analyze_contexts(
         &self,
         execution: &crate::use_cases::context::ExecutionContext,

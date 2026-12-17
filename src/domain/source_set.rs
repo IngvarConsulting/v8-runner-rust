@@ -45,6 +45,7 @@ pub struct SourceSetContext {
     /// без настроек.
     local_path: Option<PathBuf>,
     project_root_designer: bool,
+    pub(crate) purpose: Option<SourceSetPurpose>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +93,7 @@ impl SourceSetContext {
             memory: SnapshotMemory::Shared,
             local_path: None,
             project_root_designer: false,
+            purpose: None,
         }
     }
 
@@ -109,6 +111,11 @@ impl SourceSetContext {
 
     pub(crate) fn is_project_root_designer(&self) -> bool {
         self.project_root_designer
+    }
+
+    pub(crate) fn with_purpose(mut self, purpose: SourceSetPurpose) -> Self {
+        self.purpose = Some(purpose);
+        self
     }
 
     pub fn local_path(&self) -> Option<&Path> {

@@ -1,7 +1,7 @@
 //! The runner-owned file infobase used by both source-to-package commands.
 
-use crate::change_detection::runner_dirs::RunnerDirs;
-use std::collections::BTreeSet;
+use super::build_project::LoadInputs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -175,6 +175,8 @@ struct SetLoad<'a> {
     context: SourceSetContext,
     slot: String,
     load: Load,
+    version: FullSnapshot,
+    files: BTreeMap<String, String>,
 }
 
 fn slot_key(extension: Option<&str>) -> String {
@@ -197,14 +199,29 @@ fn snapshot(
 ) -> Result<SourceSetContext, AppError> {
     let storage = child(storage_dir, &format!("{key}.redb"))?;
     Ok(SourceSetContext::new(&set.name, path, key)
+        .with_purpose(set.purpose)
         .with_build_memory(storage, source_identity.to_owned())
         .with_local_path(local_path))
+}
+
+fn capture(
+    env: &BuildEnvironment<'_>,
+    sources: &SourceSetContext,
+) -> Result<FullSnapshot, AppError> {
+    let stage = "build source analysis";
+    analyzer::scan_disk(sources, &env.config.work_path, &mut || {
+        interruption_before_safe_point(env.context, stage).is_some()
+    })
+    .map_err(|error| {
+        interruption_before_safe_point(env.context, stage).unwrap_or_else(|| memory_error(error))
+    })
 }
 
 fn analyze(
     context: &ExecutionContext,
     work_path: &Path,
     sources: &SourceSetContext,
+    version: &FullSnapshot,
 ) -> Result<AnalysisOutcome, AppError> {
     let mut interrupted =
         || interruption_before_safe_point(context, "build source analysis").is_some();
@@ -214,7 +231,7 @@ fn analyze(
     if analyzer::snapshot_memory(sources, work_path) != SnapshotMemory::Own {
         return Ok(AnalysisOutcome::Fallback);
     }
-    match analyzer::analyze_context(sources, work_path, &mut interrupted).outcome {
+    match analyzer::compare_snapshot(sources, work_path, version, &mut interrupted) {
         Ok(outcome) => Ok(outcome),
         Err(ChangeDetectionError::Interrupted) => Err(interruption_before_safe_point(
             context,
@@ -341,19 +358,24 @@ impl BuildSession {
             .chain(std::iter::once((set, extension)))
         {
             let translate_again = self.takes_full_translation(&set.name);
-            let (xml, identity, notes) = sources_in_xml(env, &root, set, translate_again)?;
+            let (xml, identity, notes, generated) =
+                sources_in_xml(env, &root, set, translate_again)?;
             warnings.extend(notes);
             let slot = slot_key(extension);
             let sources = snapshot(set, xml, &slot, &memory, &identity, &env.config.local_path)?;
+            // An extension may force a reset after its parent was already analysed.
+            // Retain the same version even for an initially unchanged parent.
+            let version = match generated {
+                Some(xml) => xml,
+                None => capture(env, &sources)?,
+            };
+            let mut files = BTreeMap::new();
             let load = if reset.is_none() && slots.contains(&slot) {
-                match analyze(env.context, &env.config.work_path, &sources)? {
+                match analyze(env.context, &env.config.work_path, &sources, &version)? {
                     AnalysisOutcome::NoChanges => Load::Skip,
                     AnalysisOutcome::Changes { changes, prepared } => {
-                        match partial_load::decide_build(
-                            &changes,
-                            sources.path(),
-                            RunnerDirs::of(env.config),
-                        ) {
+                        files = version.hashes();
+                        match partial_load::decide_selected(&changes, &sources, &files) {
                             LoadDecision::Partial(paths) => Load::Partial(paths, prepared),
                             LoadDecision::Full => Load::Full,
                         }
@@ -374,6 +396,8 @@ impl BuildSession {
                 context: sources,
                 slot,
                 load,
+                version,
+                files,
             });
         }
 
@@ -403,19 +427,7 @@ impl BuildSession {
             });
         }
 
-        // Capture before dispatch. A user edit while the utility is working must not become
-        // the recorded state. Remove readiness before changing the DB or any loaded snapshot.
-        let snapshots = loads
-            .iter()
-            .map(|item| match item.load {
-                Load::Full => {
-                    analyzer::prepare_source_snapshot(&item.context, &env.config.work_path)
-                        .map(Some)
-                        .map_err(memory_error)
-                }
-                _ => Ok(None),
-            })
-            .collect::<Result<Vec<Option<FullSnapshot>>, AppError>>()?;
+        // Remove readiness before changing the DB or any loaded snapshot.
         if let Some(error) = interruption_before_safe_point(env.context, "build infobase update") {
             return Err(error);
         }
@@ -438,31 +450,37 @@ impl BuildSession {
             }
             warnings.extend(created);
         }
-        for (item, snapshot) in loads.into_iter().zip(snapshots) {
-            if matches!(item.load, Load::Skip) {
-                continue;
-            }
+        for mut item in loads {
+            let paths = match &item.load {
+                Load::Partial(paths, _) => Some(paths.as_slice()),
+                Load::Full => None,
+                Load::Skip => continue,
+            };
             if let Some(error) = interruption_before_safe_point(env.context, "sources load") {
                 return Err(error);
             }
+            if item.files.is_empty() {
+                item.files = item.version.hashes();
+            }
+            let inputs =
+                LoadInputs::prepare(env.context, env.config, &item.context, paths, &item.files)?;
             let ((), notes) = collecting_deferrals(|deferrals| {
-                let load_result = match item.load {
-                    Load::Skip => return Ok(()),
-                    Load::Full => base.load_full(
+                let load_result = match inputs.partial_paths() {
+                    None => base.load_full(
                         env.context,
                         env.runner,
-                        item.context.path(),
+                        inputs.root(),
                         item.extension,
                         log_file.clone(),
                         InterruptionSafetyClass::GracefulThenKill,
                     )?,
-                    Load::Partial(ref paths, _) => match env.builder.provider {
+                    Some(paths) => match env.builder.provider {
                         Provider::Designer => {
                             let list =
                                 partial_list_file(&env.config.work_path).map_err(|error| {
                                     io_failure("prepare partial list", &root, error)
                                 })?;
-                            partial_load::write_list_file(paths, item.context.path(), list.path())
+                            partial_load::write_list_file(paths, inputs.root(), list.path())
                                 .map_err(|error| {
                                     io_failure("write partial list", list.path(), error)
                                 })?;
@@ -473,15 +491,11 @@ impl BuildSession {
                                 log_file.clone(),
                                 InterruptionSafetyClass::GracefulThenKill,
                             )
-                            .load_config_from_files_partial(
-                                item.context.path(),
-                                &list,
-                                item.extension,
-                            )
+                            .load_config_from_files_partial(inputs.root(), &list, item.extension)
                             .map_err(AppError::from)?
                         }
                         Provider::Ibcmd => {
-                            let relative = partial_load::relative_paths(paths, item.context.path())
+                            let relative = partial_load::relative_paths(paths, inputs.root())
                                 .map_err(|error| {
                                     io_failure("resolve partial paths", item.context.path(), error)
                                 })?;
@@ -490,7 +504,7 @@ impl BuildSession {
                                 env.runner,
                                 InterruptionSafetyClass::GracefulThenKill,
                             )
-                            .config_import_partial(item.context.path(), &relative, item.extension)
+                            .config_import_partial(inputs.root(), &relative, item.extension)
                             .map_err(|error| match error {
                                 IbcmdError::PartialImportCommandLineTooLong { file_count } => {
                                     AppError::SourceLoadNotStarted(format!(
@@ -518,9 +532,8 @@ impl BuildSession {
             warnings.extend(notes);
             if let Load::Partial(_, prepared) = item.load {
                 analyzer::commit_success(&item.context, &root, &prepared).map_err(memory_error)?;
-            }
-            if let Some(snapshot) = snapshot {
-                analyzer::commit_full_snapshot(&item.context, &root, &snapshot)
+            } else {
+                analyzer::commit_full_snapshot(&item.context, &root, &item.version)
                     .map_err(memory_error)?;
             }
             slots.insert(item.slot);
@@ -629,7 +642,7 @@ fn sources_in_xml(
     root: &Path,
     set: &SourceSetConfig,
     force_export: bool,
-) -> Result<(PathBuf, String, Vec<String>), AppError> {
+) -> Result<(PathBuf, String, Vec<String>, Option<FullSnapshot>), AppError> {
     let input = SourceSetInventory::new(env.config).source_path(set);
     let identity = format!(
         "{:?}:{}:{}:{}",
@@ -639,7 +652,7 @@ fn sources_in_xml(
         stable_path_identity(&canonical(&input)?)
     );
     if env.config.format == SourceFormat::Designer {
-        return Ok((input, identity, Vec::new()));
+        return Ok((input, identity, Vec::new(), None));
     }
     // The XML is the output of this EDT: its installation is part of what the memory describes.
     let identity = format!("{identity}:{}", edt_identity(env.config));
@@ -667,21 +680,22 @@ fn sources_in_xml(
         &identity,
         local_path,
     )?;
+    let prepared = capture(env, &edt)?;
     if !force_export
         && target.join("Configuration.xml").is_file()
         && matches!(
-            analyze(env.context, &env.config.work_path, &edt)?,
-            AnalysisOutcome::NoChanges
-        )
-        && matches!(
-            analyze(env.context, &env.config.work_path, &xml)?,
+            analyze(env.context, &env.config.work_path, &edt, &prepared)?,
             AnalysisOutcome::NoChanges
         )
     {
-        return Ok((target, identity, Vec::new()));
+        let generated = capture(env, &xml)?;
+        if matches!(
+            analyze(env.context, &env.config.work_path, &xml, &generated)?,
+            AnalysisOutcome::NoChanges
+        ) {
+            return Ok((target, identity, Vec::new(), Some(generated)));
+        }
     }
-    let prepared =
-        analyzer::prepare_source_snapshot(&edt, &env.config.work_path).map_err(memory_error)?;
     let edt_memory = edt
         .storage_path(root)
         .ok_or_else(|| AppError::Runtime("build cache has no EDT snapshot path".to_owned()))?;
@@ -698,10 +712,10 @@ fn sources_in_xml(
         &target,
         EdtConversion::OneShot { timeout },
     )?;
-    let generated = analyzer::prepare_full_snapshot(&xml, &target).map_err(memory_error)?;
+    let generated = capture(env, &xml)?;
     analyzer::commit_full_snapshot(&xml, root, &generated).map_err(memory_error)?;
     analyzer::commit_full_snapshot(&edt, root, &prepared).map_err(memory_error)?;
-    Ok((target, identity, warnings))
+    Ok((target, identity, warnings, Some(generated)))
 }
 
 pub(super) fn ensure_platform_success(

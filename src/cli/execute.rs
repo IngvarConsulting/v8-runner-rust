@@ -305,6 +305,7 @@ pub fn execute_command(
         Command::Status(args) => execute_status(
             config,
             args,
+            command_line,
             presenter,
             clean_before_execution,
             cancellation,
@@ -416,6 +417,7 @@ fn render_platforms_text(
 fn execute_status(
     config: &AppConfig,
     args: &crate::cli::args::StatusArgs,
+    command_line: &CommandLineTarget,
     presenter: &Presenter,
     clean_before_execution: bool,
     cancellation: CancellationToken,
@@ -428,12 +430,9 @@ fn execute_status(
         (false, true) => StatusScope::All,
         (false, false) => StatusScope::Selected,
     };
-    let context = cli_context(config, CommandName::Status, cancellation);
-    let context = super::source_history::attach(
-        context,
-        presenter,
-        matches!(args.source_history_stdio, Some(Some(_))),
-    );
+    let context = cli_context(config, CommandName::Status, cancellation)
+        .with_command_line(command_line.clone());
+    let context = super::source_history::attach(context, presenter);
     with_cli_workspace_lock(
         config,
         presenter,
@@ -1533,11 +1532,7 @@ fn execute_build(
     let context = cli_context(config, CommandName::Build, cancellation)
         .with_command_line(command_line.clone())
         .with_sessions(sessions);
-    let context = super::source_history::attach(
-        context,
-        presenter,
-        matches!(args.source_history_stdio, Some(Some(_))),
-    );
+    let context = super::source_history::attach(context, presenter);
     let mut context = context;
     if args.prepare_launch {
         if !presenter.is_json()
@@ -2970,11 +2965,7 @@ fn execute_test(
     // Прогон собирает проект: совет отказа сборки несёт глобальные ключи этого вызова.
     let context = cli_context(&effective_config, CommandName::Test, cancellation)
         .with_command_line(command_line.clone());
-    let context = super::source_history::attach(
-        context,
-        presenter,
-        matches!(args.source_history_stdio, Some(Some(_))),
-    );
+    let context = super::source_history::attach(context, presenter);
     with_cli_workspace_lock(
         &effective_config,
         presenter,
@@ -7213,7 +7204,7 @@ mod tests {
         let request = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: None,
+                source_history_stdio: false,
                 full: true,
                 no_build: false,
                 client_mode: None,
@@ -7247,7 +7238,7 @@ mod tests {
         let request = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: None,
+                source_history_stdio: false,
                 full: false,
                 no_build: true,
                 client_mode: None,
@@ -7272,7 +7263,7 @@ mod tests {
         let work = tempdir().expect("tempdir");
         let config = sample_config(work.path());
         let mut args = TestArgs {
-            source_history_stdio: None,
+            source_history_stdio: false,
             full: false,
             no_build: false,
             client_mode: Some("thin".into()),
@@ -7328,7 +7319,7 @@ mod tests {
         let error = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: None,
+                source_history_stdio: false,
                 full: false,
                 no_build: false,
                 client_mode: None,
@@ -7380,7 +7371,7 @@ mod tests {
         let request = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: None,
+                source_history_stdio: false,
                 full: false,
                 no_build: false,
                 client_mode: None,
@@ -7399,7 +7390,7 @@ mod tests {
         let no_build_request = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: None,
+                source_history_stdio: false,
                 full: false,
                 no_build: true,
                 client_mode: None,
@@ -8095,7 +8086,7 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Test(TestArgs {
-                source_history_stdio: None,
+                source_history_stdio: false,
                 full: false,
                 no_build: false,
                 client_mode: None,
@@ -8235,7 +8226,7 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Test(TestArgs {
-                source_history_stdio: None,
+                source_history_stdio: false,
                 full: false,
                 no_build: false,
                 client_mode: None,

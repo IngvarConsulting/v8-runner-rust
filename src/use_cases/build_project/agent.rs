@@ -13,11 +13,11 @@ use crate::change_detection::runner_dirs::RunnerDirs;
 use crate::domain::progress::ProgressPhase;
 use crate::platform::agent::WaitPolicy;
 use crate::platform::locator::UtilityLocation;
-use crate::support::error::EnvironmentLayer;
+use crate::support::error::{CancelledAt, EnvironmentLayer};
 use crate::use_cases::agent_session::{
-    argument, collect_into_dir, connect, generation_id, make_output_dir, run_critical, run_id,
-    stage_dir, stage_dir_partially, tidy, transcript_log, unstage, wait_policy, write_bytes,
-    AgentHandle, EarlyAgent, EarlySession, Exchange,
+    argument, collect_into_dir, connect, expose_dir, generation_id, make_output_dir, run_critical,
+    run_id, tidy, transcript_log, unstage, wait_policy, write_bytes, AgentHandle, EarlyAgent,
+    EarlySession, Exchange,
 };
 use crate::use_cases::interruption::Deferrals;
 
@@ -234,6 +234,7 @@ impl SourceSetLoader for AgentLoader {
         partial_paths: Option<&[PathBuf]>,
         commit: &StepCommit,
         apply: ApplyPolicy,
+        attempted: &mut bool,
     ) -> Result<Loaded, AppError> {
         // Всё, что идёт после отложенной отмены, — провал следующей команды, безопасная
         // точка, фиксация состояния, — выходит через учёт, который её называет.
@@ -255,57 +256,32 @@ impl SourceSetLoader for AgentLoader {
             let (handle, wait) = self.handle(context, config)?;
             let exchange = handle.exchange(config)?;
             let relative = format!("build/{run}/{step_index:02}-{}", source_set.name);
-            // По SFTP модуль без описаний владельца не замерен: туда список и файлы идут
-            // с описаниями, как раньше
-            // (`INV.USE-CASES.A-CHANGED-MODULE-LOADS-WITHOUT-ITS-DESCRIPTION`).
-            let with_descriptors;
-            let partial_paths = match (partial_paths, &exchange) {
-                (Some(paths), Exchange::Sftp) => {
-                    with_descriptors = partial_load::with_module_descriptors(paths, source_context)
-                        .map_err(|error| {
-                            AppError::SourceLoadNotStarted(match error {
-                                partial_load::DescriptorWidening::Missing(path) => format!(
-                                    "'{}' of the partial load for source-set '{}' was \
-                                         removed after the load was planned",
-                                    path.display(),
-                                    source_set.name
-                                ),
-                                partial_load::DescriptorWidening::Rejected(path) => format!(
-                                    "descriptor '{}' of the partial load for source-set \
-                                         '{}' failed the path check",
-                                    path.display(),
-                                    source_set.name
-                                ),
-                            })
-                        })?;
-                    Some(with_descriptors.as_slice())
+            // Keep the local directory alive while the agent follows its link.
+            // SFTP sends verified buffers, including required module descriptors.
+            let local;
+            let remote;
+            let (exposed, root, partial_paths) = match &exchange {
+                Exchange::Dir(user_dir) => {
+                    local = LoadInputs::selected(context, config, source_context, partial_paths)?;
+                    let exposed =
+                        expose_dir(user_dir, &relative, local.root(), RunnerDirs::of(config))
+                            .inspect_err(|_| unstage(handle, &exchange, &relative))?;
+                    (exposed, local.root(), local.partial_paths())
                 }
-                (paths, _) => paths,
-            };
-            // Недоставленные исходники (канал отверг запись) не оставляют на стороне точки
-            // входа и половины каталога.
-            let staged = match partial_paths {
-                Some(paths) => stage_dir_partially(
-                    handle,
-                    &exchange,
-                    &relative,
-                    source_context,
-                    paths,
-                    RunnerDirs::of(config),
-                ),
-                None => stage_dir(
-                    handle,
-                    &exchange,
-                    &relative,
-                    source_context,
-                    RunnerDirs::of(config),
-                ),
-            };
-            let exposed = match staged {
-                Ok(exposed) => exposed,
-                Err(error) => {
-                    unstage(handle, &exchange, &relative);
-                    return Err(error);
+                Exchange::Sftp => {
+                    if partial_paths.is_none() {
+                        make_output_dir(handle, &exchange, &relative)?;
+                    }
+                    remote = inputs::send_selected(
+                        context,
+                        source_context,
+                        partial_paths,
+                        |name, bytes| {
+                            write_bytes(handle, &exchange, &format!("{relative}/{name}"), bytes)
+                        },
+                    )
+                    .inspect_err(|_| unstage(handle, &exchange, &relative))?;
+                    (relative, source_context.path(), remote.as_deref())
                 }
             };
             let extension = extension_name(source_set);
@@ -318,17 +294,18 @@ impl SourceSetLoader for AgentLoader {
                 &exchange,
                 &exposed,
                 source_set,
-                source_context,
+                root,
                 extension,
                 partial_paths,
                 apply,
                 deferrals,
+                attempted,
             );
             unstage(handle, &exchange, &exposed);
             let apply = outcome?;
 
             if apply.applied() {
-                commit_step_state(source_set, source_context, &config.work_path, commit)?;
+                commit_step_state(context, source_context, &config.work_path, commit)?;
             }
             Ok(apply)
         })
@@ -404,11 +381,12 @@ fn load_and_update(
     exchange: &Exchange,
     exposed: &str,
     source_set: &SourceSetConfig,
-    source_context: &SourceSetContext,
+    root: &Path,
     extension: Option<&str>,
     partial_paths: Option<&[PathBuf]>,
     apply: ApplyPolicy,
     deferrals: &mut Deferrals,
+    attempted: &mut bool,
 ) -> Result<AfterLoad, AppError> {
     // Обе команды меняют базу: загрузка переписывает конфигурацию, а `update-db-cfg`
     // перестраивает таблицы; загрузка идёт через `run_critical`, применение — через
@@ -421,11 +399,11 @@ fn load_and_update(
         // лежит в каталоге пользователя агента; пути в нём — относительно каталога
         // загрузки.
         let list_relative = format!("{exposed}.list.txt");
-        let list =
-            partial_load::list_file_bytes(paths, source_context.path()).map_err(|error| {
-                AppError::Runtime(format!("failed to write partial load list: {error}"))
-            })?;
-        write_bytes(handle, exchange, &list_relative, &list)?;
+        let list = partial_load::selected_list_file_bytes(paths, root).map_err(|error| {
+            AppError::SourceLoadNotStarted(format!("failed to write partial load list: {error}"))
+        })?;
+        write_bytes(handle, exchange, &list_relative, &list)
+            .inspect_err(|_| tidy(handle, exchange, &list_relative))?;
         load.push_str(&format!(
             " --partial --list-file={}",
             argument(&list_relative)
@@ -447,7 +425,18 @@ fn load_and_update(
     if let Some(extension) = extension {
         load.push_str(&format!(" --extension={}", argument(extension)));
     }
-    let loaded = run_critical(handle, "load", &load, wait, deferrals);
+    let loaded = match interruption_before_safe_point(context, "before agent import".into()) {
+        Some(error) => Err(error),
+        None => {
+            let outcome = run_critical(handle, "load", &load, wait, deferrals);
+            // Cancellation can still win between the safe point and the agent send.
+            *attempted = !matches!(
+                &outcome,
+                Err(error) if error.cancellation() == Some(CancelledAt::Boundary)
+            );
+            outcome
+        }
+    };
     if partial_paths.is_some() {
         tidy(handle, exchange, &format!("{exposed}.list.txt"));
     }

@@ -375,6 +375,45 @@ mod scoped {
     }
 
     #[test]
+    fn nonempty_git_blob_requires_a_full_plan_without_granting_force() {
+        use redb::{Database, TableDefinition};
+        const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
+        let p = Project::with_name("origin");
+        let memory = p.0.path().join(".local/infobases/origin/hashes/main.redb");
+        let kind = || {
+            let db = Database::open(&memory).unwrap();
+            let read = db.begin_read().unwrap();
+            let meta = read.open_table(META).unwrap();
+            let value = meta.get("hash_kind").unwrap().unwrap().value();
+            value
+        };
+        assert_eq!(kind(), 2);
+        {
+            let db = Database::open(&memory).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(META).unwrap().insert("hash_kind", 1).unwrap();
+            tx.commit().unwrap();
+        }
+        p.denied(&p.frame().to_string(), "mode");
+        assert_eq!(kind(), 1);
+        let preview = p.run("origin", &["push", "main", "--dry-run"]);
+        assert_eq!(preview["data"]["steps"][0]["mode"], "full", "{preview}");
+        assert_eq!(kind(), 1);
+        let other = p.run("qa", &["push", "main", "--dry-run"]);
+        assert!(
+            other["data"]["steps"][0]["mode"].get("partial").is_some(),
+            "{other}"
+        );
+        let migrated = p.run("origin", &["push", "main"]);
+        assert_eq!(migrated["ok"], true, "{migrated}");
+        assert_eq!(migrated["data"]["steps"][0]["mode"], "full");
+        assert!(p.calls().contains("generation-id"));
+        assert_eq!(kind(), 2);
+        let next = p.run("origin", &["push", "main", "--dry-run"]);
+        assert_eq!(next["data"]["steps"][0]["mode"], "skipped", "{next}");
+    }
+
+    #[test]
     fn guarded_push_pins_the_route_but_allows_exclusive_database_access() {
         let p = Project::with_name("origin");
         let frame = p.frame();
@@ -625,7 +664,7 @@ mod scoped {
                     "main",
                     "--prepare-launch",
                     "--require-scope-stdin",
-                    "--source-history-stdio=project",
+                    "--source-history-stdio",
                 ],
             )
             .stdin(Stdio::piped())
@@ -640,7 +679,7 @@ mod scoped {
         assert_eq!(query["phase"], "request", "{query}");
         let local = p.0.path().join("v8project.local.yaml");
         assert!(fs::write(&local, "{}").is_err());
-        writeln!(input,"{}",json!({"version":1,"phase":"history","binding":query["binding"],"nonce":query["nonce"],"epoch":"one","from":0,"to":0,"complete":false,"events":[]})).unwrap();
+        writeln!(input,"{}",json!({"version":2,"phase":"unavailable","binding":query["binding"],"nonce":query["nonce"]})).unwrap();
         drop(input);
         let terminal: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(terminal["phase"], "terminal");

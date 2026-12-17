@@ -227,6 +227,23 @@ impl HashStorage {
 
     /// Load the current snapshot from storage.
     pub fn load_snapshot(&self) -> Result<StorageSnapshot, StorageError> {
+        let _time = crate::support::timing::detail("memory.full");
+        self.read_snapshot(None)
+    }
+
+    pub(super) fn load_keys(
+        &self,
+        keys: &std::collections::BTreeSet<String>,
+        count: usize,
+    ) -> Option<StorageSnapshot> {
+        let _time = crate::support::timing::detail("memory.keys");
+        self.read_snapshot(Some((keys, count))).ok()
+    }
+
+    fn read_snapshot(
+        &self,
+        selection: Option<(&std::collections::BTreeSet<String>, usize)>,
+    ) -> Result<StorageSnapshot, StorageError> {
         if !self.path.exists() {
             return Ok(StorageSnapshot::default());
         }
@@ -243,6 +260,12 @@ impl HashStorage {
         let hash_exists = hash_tbl.is_some();
         if !mtime_exists || !hash_exists {
             if !mtime_exists && !hash_exists {
+                if selection.is_some_and(|(_, count)| count != 0) {
+                    return Err(StorageError::Recoverable {
+                        path: self.path.clone(),
+                        reason: "missing file tables for anchored memory".into(),
+                    });
+                }
                 return Ok(StorageSnapshot {
                     identity,
                     entries: HashMap::new(),
@@ -261,48 +284,79 @@ impl HashStorage {
         };
 
         let mut entries = HashMap::new();
-        for item in mtime_tbl
-            .iter()
-            .map_err(|e| map_storage_error(&self.path, "iterate mtime table", e))?
-        {
-            let (k, mtime) =
-                item.map_err(|e| map_storage_error(&self.path, "read mtime row", e))?;
-            row_audit::read();
-            let rel = k.value().to_owned();
-            row_audit::read();
-            let hash = hash_tbl
-                .get(rel.as_str())
-                .map_err(|e| map_storage_error(&self.path, "read hash row", e))?
-                .map(|v| v.value().to_owned())
-                .ok_or_else(|| StorageError::Recoverable {
-                    path: self.path.clone(),
-                    reason: format!("missing hash for key '{rel}'"),
-                })?;
-            entries.insert(
-                rel,
-                StoredFileState {
-                    mtime_ns: mtime.value(),
-                    hash,
-                },
-            );
-        }
+        if let Some((keys, count)) = selection {
+            use redb::ReadableTableMetadata;
+            let inconsistent = || StorageError::Recoverable {
+                path: self.path.clone(),
+                reason: "selected rows do not match the anchored memory".into(),
+            };
+            if mtime_tbl.len().ok() != Some(count as u64)
+                || hash_tbl.len().ok() != Some(count as u64)
+            {
+                return Err(inconsistent());
+            }
+            for key in keys {
+                let mtime = mtime_tbl.get(key.as_str()).map_err(|_| inconsistent())?;
+                let hash = hash_tbl.get(key.as_str()).map_err(|_| inconsistent())?;
+                let (mtime, hash) = match (mtime, hash) {
+                    (Some(mtime), Some(hash)) => (mtime, hash),
+                    // A project addition has no corresponding row in this base yet.
+                    (None, None) => continue,
+                    _ => return Err(inconsistent()),
+                };
+                row_audit::read();
+                row_audit::read();
+                entries.insert(
+                    key.clone(),
+                    StoredFileState {
+                        mtime_ns: mtime.value(),
+                        hash: hash.value().to_owned(),
+                    },
+                );
+            }
+        } else {
+            for item in mtime_tbl
+                .iter()
+                .map_err(|e| map_storage_error(&self.path, "iterate mtime table", e))?
+            {
+                let (k, mtime) =
+                    item.map_err(|e| map_storage_error(&self.path, "read mtime row", e))?;
+                row_audit::read();
+                let rel = k.value().to_owned();
+                row_audit::read();
+                let hash = hash_tbl
+                    .get(rel.as_str())
+                    .map_err(|e| map_storage_error(&self.path, "read hash row", e))?
+                    .map(|v| v.value().to_owned())
+                    .ok_or_else(|| StorageError::Recoverable {
+                        path: self.path.clone(),
+                        reason: format!("missing hash for key '{rel}'"),
+                    })?;
+                entries.insert(
+                    rel,
+                    StoredFileState {
+                        mtime_ns: mtime.value(),
+                        hash,
+                    },
+                );
+            }
 
-        // Detect hash-only orphan rows.
-        for item in hash_tbl
-            .iter()
-            .map_err(|e| map_storage_error(&self.path, "iterate hash table", e))?
-        {
-            let (k, _) = item.map_err(|e| map_storage_error(&self.path, "read hash row", e))?;
-            row_audit::read();
-            let rel = k.value().to_owned();
-            if !entries.contains_key(&rel) {
-                return Err(StorageError::Recoverable {
-                    path: self.path.clone(),
-                    reason: format!("missing mtime for key '{rel}'"),
-                });
+            // Detect hash-only orphan rows.
+            for item in hash_tbl
+                .iter()
+                .map_err(|e| map_storage_error(&self.path, "iterate hash table", e))?
+            {
+                let (k, _) = item.map_err(|e| map_storage_error(&self.path, "read hash row", e))?;
+                row_audit::read();
+                let rel = k.value().to_owned();
+                if !entries.contains_key(&rel) {
+                    return Err(StorageError::Recoverable {
+                        path: self.path.clone(),
+                        reason: format!("missing mtime for key '{rel}'"),
+                    });
+                }
             }
         }
-
         Ok(StorageSnapshot {
             identity,
             entries,
@@ -982,6 +1036,51 @@ mod tests {
         (0..files)
             .map(|n| (format!("f{n}.xml"), state(n, "same")))
             .collect()
+    }
+
+    #[test]
+    fn anchored_memory_reads_only_named_rows_and_rejects_mismatches() {
+        use std::collections::BTreeSet;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = HashStorage::new(dir.path().join("base.redb"));
+        storage
+            .commit_snapshot_with_identity(&many(200), super::HashKind::GitBlob, 5, 0, Some("base"))
+            .unwrap();
+        row_audit::take();
+        let empty = storage.load_keys(&BTreeSet::new(), 200).unwrap();
+        assert!(empty.entries.is_empty());
+        assert_eq!(empty.identity.as_deref(), Some("base"));
+        assert_eq!(row_audit::take().read, 0);
+        let keys = BTreeSet::from(["f7.xml".to_owned()]);
+        let picked = storage.load_keys(&keys, 200).unwrap();
+        assert_eq!(picked.generation, empty.generation);
+        assert_eq!(picked.entries["f7.xml"].mtime_ns, 7);
+        assert_eq!(row_audit::take().read, 2);
+        assert!(storage.load_keys(&keys, 199).is_none());
+        assert!(storage
+            .load_keys(&BTreeSet::from(["new.xml".to_owned()]), 200)
+            .unwrap()
+            .entries
+            .is_empty());
+    }
+
+    #[test]
+    fn anchored_memory_rejects_two_lost_tables_even_with_a_valid_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = HashStorage::new(dir.path().join("base.redb"));
+        storage
+            .commit_snapshot_with_identity(&many(2), super::HashKind::RawBlob, 5, 0, Some("base"))
+            .unwrap();
+        let generation = storage.current_generation().unwrap();
+        {
+            let db = Database::open(storage.path()).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.delete_table(FILES_MTIME).unwrap();
+            tx.delete_table(super::FILES_HASH).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(storage.current_generation().unwrap(), generation);
+        assert!(storage.load_keys(&Default::default(), 2).is_none());
     }
 
     /// After a change of one file and the removal of another the delta commit reads and writes

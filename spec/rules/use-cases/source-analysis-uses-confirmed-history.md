@@ -1,40 +1,37 @@
 ---
 id: INV.USE-CASES.SOURCE-ANALYSIS-USES-CONFIRMED-HISTORY
 check:
-  - tests/cli_source_history.rs::project_history_empty_interval_cannot_hide_a_disk_edit
-  - tests/cli_source_history.rs::project_history_keeps_git_detection_and_ignore_refusals
-  - tests/cli_source_history.rs::confirmed_history_reuses_unchanged_files_and_preserves_unpushed_edits
+  - tests/cli_source_history.rs::project_history_shares_a_cursor_across_bases_with_independent_memory
+  - tests/cli_source_history.rs::project_history_observes_late_edits_only_in_the_next_publication
+  - tests/cli_source_history.rs::project_accepts_empty_snapshot_zero_length_and_eviction
+  - tests/cli_source_history.rs::explicit_unavailable_forces_independent_detection
+  - tests/cli_source_history.rs::repeated_push_preview_checks_the_event_without_advancing_the_index
+  - tests/cli_source_history.rs::cold_preview_leaves_no_index_for_the_next_process
   - tests/cli_source_history.rs::push_confirms_the_infobase_only_after_a_successful_import
-  - tests/cli_source_history.rs::history_does_not_replace_git_or_hide_its_refusals
-  - tests/cli_source_history.rs::moving_and_removing_a_directory_replaces_its_whole_subtree
-  - src/change_detection/project_index.rs::new_epoch_and_missing_numbers_force_a_walk
+  - tests/cli_source_history.rs::root_replaced_during_request_cannot_reuse_the_previous_cursor
+  - src/use_cases/build_project.rs::selected_full_and_partial_imports_survive_a_late_edit_and_remember_only_the_import
+  - src/use_cases/build_project.rs::root_dependencies_and_sftp_descriptors_are_taken_from_the_selected_version
+  - src/change_detection/hash_storage.rs::anchored_memory_reads_only_named_rows_and_rejects_mismatches
 ---
 
-# Анализ исходников использует подтверждённую историю рабочей области
+# Анализ использует проверенную версию проекта
 
-При наличии модели Unica раннер может пропустить поиск по дереву только для подтверждённого
-интервала от состояния конкретной пары «набор — база» до названной ревизии той же рабочей
-копии и набора. История включает добавления, изменения, удаления и внешние правки.
-Совпадение `workspace_epoch` само по себе полноту не доказывает.
+Поставщика выбирает владелец локального запуска. Канал [истории](../wire/source-history.md)
+не открывается через MCP. Привязка зависит от рабочей копии, физического корня,
+`workPath`, набора, назначения, формата и отбора. Память ИБ в неё не входит.
+`status --all` использует общий состав, сохраняя различия каждой ИБ. Без пригодной
+опоры запрашивается полный состав. Для разницы требуются точная основа, та же эпоха
+и отсутствие уменьшения номера. При равных номерах разница пуста.
+Полный состав может сменить эпоху, уменьшать номер в пределах эпохи нельзя.
 
-Без модели, при пропуске событий, неподходящей привязке или неизвестной ревизии действует
-[самостоятельная проверка](changes-are-detected-on-demand.md) через пригодный Git,
-иначе через файловую систему. Нельзя сравнивать несовместимые хеши. Ревизия не заменяет
-поколение базы. Чтение истории не подтверждает обмен. Нельзя сдвинуть позицию за пределы
-успешно обработанных изменений или потерять неотправленную правку.
+После проверки имён, хешей, количества и корреляции раннер сравнивает принятый
+состав с памятью ИБ без обхода дерева. Изменения до подтверждения загрузки остаются
+различиями. Позиция и строки публикуются вместе при совпадении прежней опоры.
+Просмотр ничего не публикует. Самостоятельное чтение при выбранном канале допустимо
+только по явному `unavailable`.
 
-В [канале истории](../wire/source-history.md) раннер принимает позицию от доверенного
-поставщика до проверки дерева. Повтор по событиям доступен файловому анализу DESIGNER с привязкой к ИБ.
-В режиме `=project` положение в истории общее для совместимого набора рабочей копии.
-Оно не освобождает от независимой сверки. Файловый анализ перечисляет дерево,
-может переиспользовать только хеши с надёжными признаками и сравнивает их
-с памятью выбранной базы.
-Готовый Git сохраняет проверку игнорирования и свой способ определения изменений.
-Пустой подтверждённый интервал сохраняет неотправленные изменения. Превью
-оставляет прежнюю позицию. Позиция и файлы индекса записываются одной транзакцией.
-Поддержка поставщика описана в
-[Unica #3671](https://github.com/IngvarConsulting/unica/issues/3671).
-
-## Проверка сценария
-
-Сравните план с полным анализом для двух баз на одной копии при полной и потерянной истории. Проверьте внешнюю правку, пропущенное удаление, смену корня и перезапуск.
+Исполнителю передают проверенные входы выбранной версии, включая нужные описания и
+зависимости. Для прямого чтения готовится отдельный каталог. При SFTP проверяются
+отправляемые байты до команды импорта. Поздняя правка рабочего дерева не меняет
+память уже выполненной загрузки. При расхождении до импорта загрузка прекращается.
+Повторный запуск для восстановления запрещён.

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Terminal<'a, T: Serialize> {
-    #[schemars(range(min = 1, max = 1))]
+    #[schemars(range(min = 2, max = 2))]
     version: u32,
     #[schemars(regex(pattern = "^terminal$"))]
     phase: &'static str,
@@ -203,14 +203,18 @@ impl Presenter {
         let analyses = history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if JsonPresenter::write_frame(&Terminal {
-            version: 1,
+        let terminal = Terminal {
+            version: 2,
             phase: "terminal",
             analyses: &analyses,
             result: envelope,
-        })
-        .is_err()
-        {
+        };
+        if crate::output::events::is_open() {
+            match serde_json::to_string(&terminal) {
+                Ok(line) => crate::output::events::finish(&line),
+                Err(_) => eprintln!("Cannot encode source history result"),
+            }
+        } else if JsonPresenter::write_frame(&terminal).is_err() {
             eprintln!("Cannot write source history result");
         }
     }

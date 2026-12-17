@@ -893,8 +893,7 @@ fn a_partial_push_after_a_pull_with_unknown_removals_leaves_the_copy_and_says_so
     let before = project.calls().len();
     fs::write(
         project.sources.join("Configuration.xml"),
-        "<Configuration edited=\"1\"/>
-",
+        "<MetaDataObject><Configuration edited=\"1\"><ChildObjects/></Configuration></MetaDataObject>\n",
     )
     .expect("edit the root");
 

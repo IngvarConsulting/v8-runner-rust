@@ -56,9 +56,6 @@ pub enum UseCaseErrorKind {
     LiveAgentOff,
     /// `agent hold` в Job, из которого сторож не может выйти.
     LiveAgentJob,
-    /// Правило игнорирования git прячет файл набора: изменения набора берутся у git, и
-    /// спрятанный файл не загрузился бы (`INV.USE-CASES.A-SET-HIDDEN-BY-A-GIT-IGNORE-RULE-IS-REFUSED`).
-    SourceSetIgnoredByGit,
     /// Каталог набора и `workPath` на разных томах: промежуточный каталог выгрузки лежит в
     /// `workPath`, и публикация не была бы переименованием
     /// (`INV.USE-CASES.THE-DUMP-STAGE-LIES-IN-THE-WORK-PATH-ON-THE-SET-VOLUME`).
@@ -90,10 +87,9 @@ impl UseCaseErrorKind {
             | Self::InfobaseDesignerBusy => RUNTIME_EXIT_CODE,
             Self::NonFastForward | Self::UntrackedBase => RUNTIME_EXIT_CODE,
             Self::InvalidOutput | Self::Cancelled(_) | Self::TimedOut => PLATFORM_EXIT_CODE,
-            Self::Validation
-            | Self::SourceSetIgnoredByGit
-            | Self::WorkPathOnAnotherVolume
-            | Self::TargetExists => VALIDATION_EXIT_CODE,
+            Self::Validation | Self::WorkPathOnAnotherVolume | Self::TargetExists => {
+                VALIDATION_EXIT_CODE
+            }
             Self::Runtime => RUNTIME_EXIT_CODE,
             Self::Platform
             | Self::ConnectionFailed
@@ -178,7 +174,6 @@ impl UseCaseErrorKind {
             Self::AgentLimit => "agent_limit",
             Self::LiveAgentOff => "live_agent_off",
             Self::LiveAgentJob => "live_agent_job",
-            Self::SourceSetIgnoredByGit => "source_set_ignored_by_git",
             Self::WorkPathOnAnotherVolume => "work_path_on_another_volume",
             Self::TargetExists => "target_exists",
             Self::InvalidOutput => "invalid_output",
@@ -211,7 +206,6 @@ impl UseCaseErrorKind {
             | Self::AgentLimit
             | Self::LiveAgentOff
             | Self::LiveAgentJob
-            | Self::SourceSetIgnoredByGit
             | Self::WorkPathOnAnotherVolume
             | Self::TargetExists
             | Self::Validation
@@ -237,7 +231,6 @@ impl UseCaseErrorKind {
             Self::AgentLimit => "live agent limit",
             Self::LiveAgentOff => "live agent off",
             Self::LiveAgentJob => "live agent impossible in this job",
-            Self::SourceSetIgnoredByGit => "source set ignored by git",
             Self::WorkPathOnAnotherVolume => "workPath on another volume",
             Self::TargetExists => "target already exists",
             Self::InvalidOutput => "invalid output",

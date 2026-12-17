@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.PUSH-DATA
-version: 9
+version: 10
 artifact: docs/schemas/command-data/push.schema.json
 check:
   - tests/cli_linked_launch.rs::guarded_push_pins_the_route_but_allows_exclusive_database_access
@@ -29,6 +29,11 @@ check:
 ---
 
 # `data` команды `push`
+
+Источник состава в `detection` принимает `{"path":"project"}` или `{"path":"scan"}`.
+При явном отказе поставщика дать версию у `scan` указано `reason=project_unavailable`.
+Для самостоятельной проверки EDT допустимо `edt_format`. Без анализа поле отсутствует.
+
 
 Сборка идёт по наборам исходников, и форма отчитывается по каждому: какой набор, каким
 режимом загружен и почему. Режим выбирают правила частичной загрузки, а не вызывающий,

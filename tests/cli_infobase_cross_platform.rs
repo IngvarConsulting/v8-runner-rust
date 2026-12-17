@@ -841,8 +841,7 @@ tools:
             "{case}: {preview}",
         );
         assert_eq!(
-            preview["data"]["detection"]["main"]["path"],
-            if git { "git" } else { "scan" },
+            preview["data"]["detection"]["main"]["path"], "scan",
             "{case}: {preview}",
         );
         assert_eq!(

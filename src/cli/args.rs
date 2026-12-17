@@ -295,9 +295,9 @@ pub struct AgentKeeperArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct StatusArgs {
-    /// Request source history over stdin/stdout and emit a JSONL result
-    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
-    pub source_history_stdio: Option<Option<String>>,
+    /// Request project versions over stdin/stdout and emit a JSONL v2 result
+    #[arg(long)]
+    pub source_history_stdio: bool,
 
     /// Ask the platform: the configuration generation of every source-set, the extensions
     /// installed in the infobase, and the working copies that hold a file infobase
@@ -686,9 +686,9 @@ pub struct BuildArgs {
     pub require_scope_stdin: bool,
     #[arg(skip)]
     pub(crate) scope: Option<std::sync::Arc<crate::use_cases::linked_launch::scope::PushScope>>,
-    /// Request source history over stdin/stdout and emit a JSONL result
-    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
-    pub source_history_stdio: Option<Option<String>>,
+    /// Request project versions over stdin/stdout and emit a JSONL v2 result
+    #[arg(long)]
+    pub source_history_stdio: bool,
 
     /// Clear change cache and send everything anew
     #[arg(long = "full", alias = "full-rebuild")]
@@ -903,9 +903,9 @@ pub struct ExtensionActivateArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct TestArgs {
-    /// Request source history during test preparation and return a JSONL result
-    #[arg(long, num_args=0..=1, require_equals=true, value_parser=["project"])]
-    pub source_history_stdio: Option<Option<String>>,
+    /// Request project versions during test preparation and return a JSONL v2 result
+    #[arg(long)]
+    pub source_history_stdio: bool,
     #[arg(long, global = true)]
     pub full: bool,
 

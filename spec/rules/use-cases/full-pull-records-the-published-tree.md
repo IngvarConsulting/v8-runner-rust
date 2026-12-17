@@ -12,7 +12,6 @@ check:
   - src/use_cases/dump_config.rs::full_publication_rechecks_that_the_target_does_not_contain_work_path
   - src/change_detection/analyzer.rs::publishing_a_prepared_snapshot_does_not_absorb_a_later_user_edit
   - tests/architecture_guardrails.rs::a_full_pull_records_the_staged_tree_it_publishes
-  - src/use_cases/source_changes.rs::a_full_pull_remembers_the_published_tree_as_git_add_would_store_it
   - src/use_cases/source_changes.rs::an_edit_after_a_full_pull_was_published_stays_a_change
 ---
 
@@ -25,14 +24,10 @@ check:
 `push` без правок пропускает загрузку. Полная выгрузка агента не пропускается по
 журналу поколений: она восстанавливает и дерево, и хеш-память.
 
-Хеши готовятся по staging до публикации, сохраняются после её успеха. Допускается
-[отложить обновление индекса](a-full-pull-can-defer-git-refresh.md).
-Сейчас у набора в рабочей копии git после публикации раннер спрашивает git по корню набора (`git status` с
-необязательной блокировкой): переписанные файлы git перечитывает и обновляет индекс в этой
-команде, а не в следующей, и хеши берутся такими, какими их сохранил бы `git add` (#575).
-Запоминается файл, время которого то же, что было в staging: публикация переносит файлы, не
-переписывая их, и правка после публикации остаётся изменением. Коммиты, ветки и содержимое
-индекса не меняются; отказ git выгрузку не отменяет — тогда пишутся хеши байтов staging.
+Хеши RawBlob готовятся по промежуточному дереву до публикации и сохраняются после успеха.
+Изменение после публикации останется изменением. Обновление индекса Git
+[оставлено Git](a-full-pull-can-defer-git-refresh.md).
+
 Превью ничего не публикует и индекса не трогает. Привязка соответствует получившемуся
 каталогу, в том числе когда публикация заменяет символическую ссылку каталогом; сам раннер
 опубликованное дерево заново не обходит. Отказ публикации

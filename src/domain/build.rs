@@ -18,9 +18,7 @@ pub struct BuildResult {
     pub provider_dispatched: bool,
     pub steps: Vec<BuildStep>,
     pub duration_ms: u64,
-    /// Каким путём найдены изменения каждого разобранного набора: у git (`git`,
-    /// `git+fsmonitor`) или чтением файлов (`scan`) с причиной. Нет поля — команда изменений не
-    /// разбирала: полная отправка, превью без разбора, отказ до него.
+    /// Источник состава набора. При отсутствии анализа поле опущено.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub detection: std::collections::BTreeMap<String, crate::domain::git_worktree::ChangeDetection>,
     /// Исход `--sessions force`: завершённые сеансы, блокировка начала сеансов и сообщение;

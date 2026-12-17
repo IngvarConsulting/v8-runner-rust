@@ -374,8 +374,10 @@ fn a_build_travels_through_sftp() {
 fn a_full_push_of_the_project_root_through_sftp_sends_only_dump_files() {
     let mut harness = harness_with_channel(Channel::Sftp);
     let sources = harness.dir.path().join("mixed-project");
-    fs::create_dir_all(sources.join("Ext/build/target")).expect("nested dump directory");
+    fs::create_dir_all(sources.join("Ext/assets/data")).expect("nested dump directory");
 
+    fs::create_dir_all(sources.join("Ext/build/target")).expect("ignored tree");
+    fs::write(sources.join("Ext/build/target/Resource.bin"), b"ignored").unwrap();
     let original = fs::read_to_string(&harness.config_path).expect("stand config");
     let sets = "    path: project/configuration\n  - name: Зонд\n    type: EXTENSION\n    path: project/ext\n";
     assert!(
@@ -397,15 +399,15 @@ fn a_full_push_of_the_project_root_through_sftp_sends_only_dump_files() {
         b"// module",
     )
     .expect("module");
-    fs::write(sources.join("Ext/build/Template.txt"), b"template").expect("nested text resource");
-    fs::write(sources.join("Ext/build/target/Resource.bin"), b"binary").expect("nested binary");
+    fs::write(sources.join("Ext/assets/Template.txt"), b"template").expect("nested text resource");
+    fs::write(sources.join("Ext/assets/data/Resource.bin"), b"binary").expect("nested binary");
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink("Template.txt", sources.join("Ext/build/Linked.txt"))
+        std::os::unix::fs::symlink("Template.txt", sources.join("Ext/assets/Linked.txt"))
             .expect("nested source link");
         std::os::unix::fs::symlink(
             "../../v8project.local.yaml",
-            sources.join("Ext/build/LocalAlias.txt"),
+            sources.join("Ext/assets/LocalAlias.txt"),
         )
         .expect("link to a project file");
     }
@@ -422,15 +424,12 @@ fn a_full_push_of_the_project_root_through_sftp_sends_only_dump_files() {
         .collect::<Vec<_>>();
     sent.sort_unstable();
 
-    let mut expected = vec![
+    let expected = [
         "Configuration.xml",
         "Ext/ManagedApplicationModule.bsl",
-        "Ext/build/Template.txt",
-        "Ext/build/target/Resource.bin",
+        "Ext/assets/Template.txt",
+        "Ext/assets/data/Resource.bin",
     ];
-    #[cfg(unix)]
-    expected.push("Ext/build/Linked.txt");
-    expected.sort_unstable();
     assert_eq!(sent, expected, "{writes:?}");
 }
 
@@ -898,6 +897,12 @@ fn a_read_only_sftp_gate_refuses_uploads() {
     assert_eq!(payload["error"]["kind"], "platform", "{payload}");
     assert!(
         error_message(&payload).contains("sftp exchange"),
+        "{payload}"
+    );
+    assert!(
+        !payload
+            .to_string()
+            .contains("is not recorded after the failed load"),
         "{payload}"
     );
     assert!(

@@ -1492,6 +1492,8 @@ for argument in "$@"; do
 done
 case " $* " in
   *" create "*) mkdir -p "$db"; printf 'database' > "$db/1Cv8.1CD" ;;
+  *" import files "*) ;;
+  *" config import "*) cp "$last/Configuration.xml" "$root/imported.xml" || exit 17 ;;
   *" save "*) printf 'package' > "$last" ;;
   *" export "*) mkdir -p "$last"; printf '<Configuration />' > "$last/Configuration.xml" ;;
 esac
@@ -1603,8 +1605,12 @@ fn convert_a_set_to_a_package_builds_it_with_ibcmd_in_the_build_infobase() {
     assert!(calls[0].ends_with(" create"), "{calls:?}");
     assert!(calls[1].contains(" config import "), "{calls:?}");
     assert!(
-        calls[1].ends_with(&project.root.join("src/sales").display().to_string()),
+        calls[1].contains(&project.root.join("work/stage/load-").display().to_string()),
         "{calls:?}"
+    );
+    assert_eq!(
+        fs::read(project.root.join("platform/imported.xml")).unwrap(),
+        fs::read(project.root.join("src/sales/Configuration.xml")).unwrap()
     );
     assert!(calls[2].contains(" config save "), "{calls:?}");
     assert!(!calls[2].contains("--db "), "{calls:?}");
@@ -2014,9 +2020,23 @@ fn convert_an_edt_set_to_a_package_goes_through_xml_in_the_build_infobase() {
         .expect("import call");
     let xml = fs::canonicalize(work_path.join("temp/build-infobase/xml")).expect("XML cache");
     let imported = import.split_whitespace().last().expect("imported XML");
-    let imported = fs::canonicalize(imported).expect("imported XML directory");
-    assert!(imported.starts_with(&xml), "{import}");
-    assert!(imported.join("Configuration.xml").is_file(), "{import}");
+    let stage = fs::canonicalize(work_path.join("stage")).expect("load stage");
+    assert_eq!(
+        fs::canonicalize(Path::new(imported).parent().unwrap()).unwrap(),
+        stage,
+        "{import}"
+    );
+    assert!(!Path::new(imported).exists());
+    let cached = fs::read_dir(xml)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("Configuration.xml"))
+        .find(|path| path.is_file())
+        .expect("XML cache entry");
+    assert_eq!(
+        fs::read(base_path.join("platform/imported.xml")).unwrap(),
+        fs::read(cached).unwrap()
+    );
 }
 
 impl PackageProject {

@@ -32,6 +32,9 @@ target=''
 file=''
 previous=''
 for arg in "$@"; do
+  if [ "$previous" = '/LoadConfigFromFiles' ]; then
+    test -f "$arg/Configuration.xml" && test -f "$arg/Module.bsl" || exit 17
+  fi
   if [ "$previous" = '/Out' ]; then out="$arg"; fi
   if [ "$previous" = '/DumpConfigToFiles' ]; then target="$arg"; fi
   case "$previous" in /DumpDBCfg|/DumpCfg|/DumpIB) file="$arg" ;; esac
@@ -317,7 +320,7 @@ fn the_designer_leads_the_chain_when_both_gates_are_declared() {
 }
 
 /// По прямому шлюзу файлы остаются у раннера: Конфигуратор получает пути машины раннера —
-/// исходники проекта, каталог выгрузки рядом с ними и журнал `/Out` под `workPath`, — и
+/// копию входных файлов, каталог выгрузки рядом с проектом и журнал `/Out` под `workPath`, — и
 /// канал обмена ему не нужен. Журналы, которые называет ответ, лежат под `workPath`, а не
 /// на стороне цели.
 #[test]
@@ -335,7 +338,11 @@ fn the_designer_by_the_direct_gate_keeps_the_files_on_the_runner_side() {
         .find(|call| call.contains("/LoadConfigFromFiles"))
         .unwrap_or_else(|| panic!("{calls:?}"));
     let sources = path_after(load, "/LoadConfigFromFiles");
-    assert!(sources.is_absolute() && sources.is_dir(), "{load}");
+    assert!(
+        sources.is_absolute() && under(&sources, &work.join("stage")),
+        "{load}"
+    );
+    assert!(!sources.exists(), "{load}");
     let dump = calls
         .iter()
         .find(|call| call.contains("/DumpConfigToFiles"))

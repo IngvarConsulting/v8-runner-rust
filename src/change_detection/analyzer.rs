@@ -1,23 +1,16 @@
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::change_detection::file_state::mtime_nanos;
-use crate::change_detection::git_ignore::{
-    dump_samples, CheckInput, CheckRecord, HiddenBy, IgnoreRules, MemoryStamp,
-};
-use crate::change_detection::git_tree::{
-    in_runner_dir, BlobHashError, BlobHasher, GitSource, ObserveError, ObservedFile, Spelling,
-};
 use crate::change_detection::hash_storage::{
     HashKind, HashStorage, StorageDelta, StorageError, StorageSnapshot, StorageSummary,
     StoredFileState,
 };
 use crate::change_detection::runner_dirs::{runner_dirs_inside, RunnerDirs};
 use crate::change_detection::scanner::{self, ScanError, ScanScope};
-use crate::domain::git_worktree::{ChangeDetection, GitWorktree, ScanReason};
+use crate::domain::git_worktree::ChangeDetection;
 use crate::domain::source_set::SourceSetContext;
 
 /// A single detected file change.
@@ -44,15 +37,6 @@ pub struct PreparedStateUpdate {
     pub scanned_files: usize,
     pub scan_started_at: u64,
     pub observed_generation: u64,
-}
-
-/// Where the changes of a set come from (#575).
-pub enum ChangeSource<'v, 'h> {
-    /// Every file is read; the reason is named when the caller knows why git is not asked.
-    Scan(Option<ScanReason>),
-    Indexed(ScanReason, &'v mut super::project_index::ProjectIndex),
-    /// Git names the files and their blob ids.
-    Git(GitSource<'v, 'h>),
 }
 
 /// Result of analyzing one source-set against its persisted snapshot.
@@ -110,569 +94,105 @@ pub enum ChangeDetectionError {
         expected: u64,
         actual: u64,
     },
-
-    /// A git ignore rule can hide a file the platform writes into the set: git would not report
-    /// it, and its change would never be loaded
-    /// (`INV.USE-CASES.A-SET-HIDDEN-BY-A-GIT-IGNORE-RULE-IS-REFUSED`).
-    #[error("{}", hidden_message(source_set, hidden))]
-    HiddenByGit {
-        source_set: String,
-        hidden: Box<HiddenBy>,
-    },
 }
 
-fn hidden_message(source_set: &str, hidden: &HiddenBy) -> String {
-    let paths = if hidden.paths == ["."] {
-        "the set root itself".to_owned()
-    } else {
-        hidden
-            .paths
-            .iter()
-            .map(|path| format!("'{path}'"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    format!(
-        "the git ignore rule '{}' at {}:{} hides files of source-set '{source_set}' ({paths}): git does not report a change of an ignored file, so it would never be loaded. Anchor the rule to the place it is meant for, for example '/build/' instead of 'build/', or remove it",
-        hidden.rule,
-        hidden.file.display(),
-        hidden.line,
-    )
-}
-
-/// Analyze one source-set context by reading every file and produce either concrete changes
-/// or a safe fallback.
+/// Compare a disk version with the selected base. Callers that also transmit the
+/// inputs keep the version and invoke compare_snapshot on it instead.
 pub fn analyze_context(
     context: &SourceSetContext,
     work_path: &Path,
     interrupted: &mut dyn FnMut() -> bool,
 ) -> ContextAnalysis {
-    analyze_context_from(context, work_path, ChangeSource::Scan(None), interrupted)
-}
-
-/// What one analysis found, before the final interruption check.
-struct Found {
-    outcome: Result<AnalysisOutcome, ChangeDetectionError>,
-    detection: Option<ChangeDetection>,
-}
-
-impl Found {
-    fn early(outcome: Result<AnalysisOutcome, ChangeDetectionError>) -> Self {
-        Self {
-            outcome,
-            detection: None,
-        }
-    }
-}
-
-/// The memory of one set, read apart from its analysis: a caller reads it while git answers
-/// (#645). It is what [`analyze_context_from`] would read itself.
-pub struct Memory(Result<Option<StorageSnapshot>, ChangeDetectionError>);
-
-/// Reads the memory of `context`: [`Memory`].
-pub fn read_memory(context: &SourceSetContext, work_path: &Path) -> Memory {
-    let started = std::time::Instant::now();
-    let snapshot = match context.storage_path(work_path) {
-        None => Ok(Some(StorageSnapshot::default())),
-        Some(path) => load_bound_snapshot(context, &HashStorage::new(path)),
-    };
-    tracing::debug!(
-        source_set = %context.name(),
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "the memory of the set was read"
-    );
-    Memory(snapshot)
-}
-
-/// Analyze one source-set context with its changes taken from `source` (#575): git names the
-/// files and their blob ids, or every file is read and hashed the way git hashes a file without
-/// filters. Memory written before #575 compares with nothing and gives a full load.
-pub fn analyze_context_from(
-    context: &SourceSetContext,
-    work_path: &Path,
-    source: ChangeSource<'_, '_>,
-    interrupted: &mut dyn FnMut() -> bool,
-) -> ContextAnalysis {
-    analyze_remembered(
-        context,
-        work_path,
-        || read_memory(context, work_path),
-        source,
-        interrupted,
-    )
-}
-
-/// [`analyze_context_from`] with the memory `memory` gives; it is not asked after a
-/// cancellation.
-pub fn analyze_remembered(
-    context: &SourceSetContext,
-    work_path: &Path,
-    memory: impl FnOnce() -> Memory,
-    source: ChangeSource<'_, '_>,
-    interrupted: &mut dyn FnMut() -> bool,
-) -> ContextAnalysis {
-    // All outcomes, including storage and IO fallback, cross the same final
-    // interruption check. No early return can turn cancellation into a full load.
-    let found = if interrupted() {
-        Found::early(Err(ChangeDetectionError::Interrupted))
-    } else {
-        match memory().0 {
-            Ok(Some(snapshot)) => {
-                analyze_snapshot(context, work_path, &snapshot, source, interrupted)
-            }
-            Ok(None) => Found::early(Ok(AnalysisOutcome::Fallback)),
-            Err(error) => Found::early(Err(error)),
-        }
-    };
-    let interrupted_now = interrupted();
+    let outcome = scan_disk(context, work_path, interrupted)
+        .and_then(|current| compare_snapshot(context, work_path, &current, interrupted));
     ContextAnalysis {
         context: context.clone(),
-        outcome: if interrupted_now {
-            Err(ChangeDetectionError::Interrupted)
-        } else {
-            found.outcome
-        },
-        detection: found.detection,
+        outcome,
+        detection: None,
     }
 }
 
-fn analyze_snapshot(
+/// A project version is independent of the base. Its rows never authorize
+/// creating or replacing the memory of another base.
+pub(crate) fn compare_snapshot(
     context: &SourceSetContext,
     work_path: &Path,
-    snapshot: &StorageSnapshot,
-    source: ChangeSource<'_, '_>,
+    current: &FullSnapshot,
     interrupted: &mut dyn FnMut() -> bool,
-) -> Found {
-    // A memory of another hasher compares with nothing: the set loads whole (#575).
-    let other_kind = |kind: HashKind| !snapshot.entries.is_empty() && snapshot.hash_kind != kind;
-    let mut index = None;
-    let reason = match source {
-        ChangeSource::Indexed(reason, cache) => {
-            index = Some(cache);
-            Some(reason)
-        }
-        ChangeSource::Scan(reason) => reason,
-        ChangeSource::Git(mut git) => {
-            let runner_dirs = runner_dirs_below(context, work_path);
-            let checked = IgnoreCheck {
-                context,
-                work_path,
-                view: git.view,
-                root: &git.root,
-                runner_dirs: &runner_dirs,
-                record: git.record_ignore_check,
-            };
-            if let Some(hidden) = checked.hidden(MemoryStamp::of_snapshot(snapshot), || {
-                Cow::Borrowed(snapshot)
-            }) {
-                return Found::early(Err(ChangeDetectionError::HiddenByGit {
-                    source_set: context.name().to_owned(),
-                    hidden: Box::new(hidden),
-                }));
-            }
-            let detection = ChangeDetection::git(git.view.fsmonitor);
-            let started = std::time::Instant::now();
-            let spelling = Spelling::new(&snapshot.entries, git.view.ignore_case);
-            match observe_by_git(
-                context,
-                snapshot,
-                &spelling,
-                &runner_dirs,
-                &mut git,
-                interrupted,
-            ) {
-                // Память хешей байтов — например, записанная до того, как каталог стал
-                // рабочей копией git, — сравнивается тем же хешером, чтением файлов: полная
-                // загрузка из-за смены хешера была бы ложной. Хешами git её заменит полная
-                // выгрузка или отправка.
-                Ok(_) if other_kind(HashKind::GitBlob) => Some(ScanReason::BytesMemory),
-                Ok((observed, matched)) => {
-                    let observed_ms = started.elapsed().as_millis() as u64;
-                    let changes = git_changes(context, &observed, snapshot, &matched);
-                    let outcome = if changes.is_empty() {
-                        AnalysisOutcome::NoChanges
-                    } else {
-                        AnalysisOutcome::Changes {
-                            changes,
-                            prepared: git_prepared_state(&observed, snapshot, &matched),
-                        }
-                    };
-                    tracing::debug!(
-                        source_set = %context.name(),
-                        files = observed.len(),
-                        observed_ms,
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        "the set was compared with git's answer"
-                    );
-                    return Found {
-                        outcome: Ok(outcome),
-                        detection: Some(detection),
-                    };
-                }
-                Err(ObserveError::Interrupted) => {
-                    return Found::early(Err(ChangeDetectionError::Interrupted))
-                }
-                Err(ObserveError::Unusable { reason, detail }) => {
-                    tracing::warn!(
-                        source_set = %context.name(),
-                        reason = ?reason,
-                        detail,
-                        "git cannot describe the set; its files are read"
-                    );
-                    Some(reason)
-                }
-            }
-        }
+) -> Result<AnalysisOutcome, ChangeDetectionError> {
+    if interrupted() {
+        return Err(ChangeDetectionError::Interrupted);
+    }
+    let memory = match context.storage_path(work_path) {
+        Some(path) => load_bound_snapshot(context, &HashStorage::new(path)),
+        None => Ok(Some(StorageSnapshot::default())),
     };
-    let detection = reason.map(ChangeDetection::scan);
-    if other_kind(HashKind::RawBlob) {
-        return Found {
-            outcome: Ok(AnalysisOutcome::Fallback),
-            detection,
-        };
-    }
-    let mut found = scan_snapshot(context, work_path, snapshot, index, interrupted);
-    found.detection = detection;
-    found
-}
-
-/// The rule of an ignore file that can hide a file of the set: one of the remembered files —
-/// those a dump wrote — or, with nothing remembered, one of the files a dump writes. Files in
-/// the runner directories `runner_dirs` are no sources: the rule `*` that `localPath` hides
-/// itself with hides nothing of the set.
-fn hidden_by_git(
-    view: &GitWorktree,
-    root: &str,
-    snapshot: &StorageSnapshot,
-    runner_dirs: &[String],
-) -> Option<HiddenBy> {
-    let rules = IgnoreRules::read(&view.ignore_sources, view.ignore_case);
-    let source = |path: &&str| !in_runner_dir(path, runner_dirs, view.ignore_case);
-    if snapshot.entries.is_empty() {
-        let samples = dump_samples();
-        rules.hiding(root, samples.iter().map(String::as_str).filter(source))
-    } else {
-        let mut remembered: Vec<&str> = snapshot
-            .entries
-            .keys()
-            .map(String::as_str)
-            .filter(source)
-            .collect();
-        remembered.sort_unstable();
-        rules.hiding(root, remembered)
-    }
-}
-
-/// The ignore check of one set, not repeated while its input stays (#645): a check that hid
-/// nothing is recorded under `workPath` with its [`CheckInput`], and the same input next time
-/// is answered from the record. A refusal is never recorded: it is found again.
-struct IgnoreCheck<'a> {
-    context: &'a SourceSetContext,
-    work_path: &'a Path,
-    view: &'a GitWorktree,
-    root: &'a str,
-    runner_dirs: &'a [String],
-    /// Whether a check that hid nothing may be recorded: a preview writes nothing.
-    record: bool,
-}
-
-impl IgnoreCheck<'_> {
-    /// `memory` describes the snapshot `snapshot` gives; the snapshot is taken only when the
-    /// record does not answer.
-    fn hidden<'s>(
-        &self,
-        memory: MemoryStamp,
-        snapshot: impl FnOnce() -> Cow<'s, StorageSnapshot>,
-    ) -> Option<HiddenBy> {
-        let started = std::time::Instant::now();
-        let (input, settled) = CheckInput::of(
-            &self.view.ignore_sources,
-            self.root,
-            self.runner_dirs,
-            self.view.ignore_case,
-            memory,
-        );
-        let input = input.with_project_root_designer(self.context.is_project_root_designer());
-        let place = self
-            .context
-            .storage_path(self.work_path)
-            .unwrap_or_else(|| self.context.path().to_path_buf());
-        let record = CheckRecord::at(self.work_path, &place);
-        if record.holds(&input) {
-            tracing::debug!(
-                source_set = %self.context.name(),
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "the ignore rules and the memory are as checked before; the check is not repeated"
-            );
-            return None;
-        }
-        #[cfg(test)]
-        ignore_check_audit::ran();
-        let snapshot = snapshot();
-        let input = input.with_memory(MemoryStamp::of_snapshot(&snapshot));
-        let hidden = hidden_by_git(self.view, self.root, &snapshot, self.runner_dirs);
-        if hidden.is_none() && settled && self.record {
-            record.keep(&input);
-        }
-        tracing::debug!(
-            source_set = %self.context.name(),
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            hidden = hidden.is_some(),
-            "the ignore rules were checked"
-        );
-        hidden
-    }
-}
-
-/// Ignore checks the current thread ran rather than took from a record, so a test can prove a
-/// check was or was not repeated (#645). Counted where the rules are tried, never by timing.
-#[cfg(test)]
-pub(crate) mod ignore_check_audit {
-    use std::cell::Cell;
-
-    thread_local! {
-        static RAN: Cell<u64> = const { Cell::new(0) };
-    }
-
-    pub(super) fn ran() {
-        RAN.with(|ran| ran.set(ran.get() + 1));
-    }
-
-    /// The checks run since the previous call; the count starts again.
-    pub(crate) fn take() -> u64 {
-        RAN.with(|ran| ran.replace(0))
-    }
-}
-
-/// Whether a git ignore rule can hide a file of the set at `root` of the working tree `view`:
-/// one of the remembered files, or with no memory of the base — memory of another pair, of an
-/// old runner, unreadable — one of the files a dump writes
-/// (`INV.USE-CASES.A-SET-HIDDEN-BY-A-GIT-IGNORE-RULE-IS-REFUSED`). For commands that compare
-/// nothing: a full pull, `push --full`, `make`. The memory is read whole only when the check
-/// runs: its summary says whether the recorded check still answers (#645). `record` — whether
-/// a check that hid nothing may be recorded; a preview writes nothing.
-pub fn hidden_by_git_rules(
-    context: &SourceSetContext,
-    work_path: &Path,
-    view: &GitWorktree,
-    root: &str,
-    record: bool,
-) -> Result<(), ChangeDetectionError> {
-    let storage = context.storage_path(work_path).map(HashStorage::new);
-    let summary = storage
-        .as_ref()
-        .and_then(|storage| load_bound_summary(context, storage).ok().flatten());
-    let runner_dirs = runner_dirs_below(context, work_path);
-    let checked = IgnoreCheck {
-        context,
-        work_path,
-        view,
-        root,
-        runner_dirs: &runner_dirs,
-        record,
-    };
-    let hidden = checked.hidden(MemoryStamp::of_summary(summary.as_ref()), || {
-        Cow::Owned(
-            storage
-                .as_ref()
-                .and_then(|storage| load_bound_snapshot(context, storage).ok().flatten())
-                .unwrap_or_default(),
-        )
+    let outcome = memory.map(|memory| match memory {
+        Some(stored) => compare_rows(context, current, &stored),
+        None => AnalysisOutcome::Fallback,
     });
-    match hidden {
-        Some(hidden) => Err(ChangeDetectionError::HiddenByGit {
-            source_set: context.name().to_owned(),
-            hidden: Box::new(hidden),
-        }),
-        None => Ok(()),
-    }
-}
-
-/// Git's listing matched against the memory once (#645): the remembered key of each listed
-/// file, in the order of the listing, and the remembered keys git lists.
-struct Matched<'m> {
-    keys: Vec<Option<&'m str>>,
-    seen: HashSet<&'m str>,
-}
-
-impl<'m> Matched<'m> {
-    fn new(observed: &[ObservedFile], spelling: &Spelling<'m>) -> Self {
-        let keys: Vec<Option<&'m str>> = observed
-            .iter()
-            .map(|file| spelling.of(&file.rel_path))
-            .collect();
-        let seen = keys.iter().flatten().copied().collect();
-        Self { keys, seen }
-    }
-}
-
-/// The set's files as git lists them, checked against the memory: a remembered file git does
-/// not list but the disk still holds means git's answer misses it, and the set is read. A
-/// remembered file in a runner directory is no source: it is gone, as for the walk.
-fn observe_by_git<'m>(
-    context: &SourceSetContext,
-    snapshot: &'m StorageSnapshot,
-    spelling: &Spelling<'m>,
-    runner_dirs: &[String],
-    git: &mut GitSource<'_, '_>,
-    interrupted: &mut dyn FnMut() -> bool,
-) -> Result<(Vec<ObservedFile>, Matched<'m>), ObserveError> {
-    let observed = git.observe(context.path(), ScanScope::for_context(context), interrupted)?;
-    let matched = Matched::new(&observed, spelling);
-    for relative in snapshot.entries.keys() {
-        if matched.seen.contains(relative.as_str())
-            || in_runner_dir(relative, runner_dirs, git.view.ignore_case)
-        {
-            continue;
-        }
-        let path = context.path().join(relative);
-        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
-            return Err(ObserveError::Unusable {
-                reason: ScanReason::GitFailed,
-                detail: format!(
-                    "'{}' is on disk, but git lists no such file",
-                    path.display()
-                ),
-            });
-        }
-    }
-    Ok((observed, matched))
-}
-
-/// Changes between git's listing and the memory of blob ids.
-fn git_changes(
-    context: &SourceSetContext,
-    observed: &[ObservedFile],
-    snapshot: &StorageSnapshot,
-    matched: &Matched<'_>,
-) -> Vec<FileChange> {
-    let mut changes: Vec<FileChange> = observed
-        .iter()
-        .zip(&matched.keys)
-        .filter_map(|(file, key)| {
-            let kind = match key.and_then(|key| snapshot.entries.get(key)) {
-                None => ChangeKind::Added,
-                Some(stored) if file.hash.as_deref() != Some(stored.hash.as_str()) => {
-                    ChangeKind::Modified
-                }
-                Some(_) => return None,
-            };
-            Some(FileChange {
-                path: context.path().join(&file.rel_path),
-                kind,
-            })
-        })
-        .collect();
-    changes.extend(
-        snapshot
-            .entries
-            .keys()
-            .filter(|relative| !matched.seen.contains(relative.as_str()))
-            .map(|relative| FileChange {
-                path: context.path().join(relative),
-                kind: ChangeKind::Deleted,
-            }),
-    );
-    changes
-}
-
-/// Git's listing as rows of blob ids that differ from `stored`. A file whose id is unknown is
-/// neither remembered anew nor forgotten. A file is remembered under the key the memory
-/// already spells it with.
-fn git_prepared_state(
-    observed: &[ObservedFile],
-    stored: &StorageSnapshot,
-    matched: &Matched<'_>,
-) -> PreparedStateUpdate {
-    let mut upserts = HashMap::new();
-    for (file, key) in observed.iter().zip(&matched.keys) {
-        let Some(hash) = &file.hash else {
-            continue;
-        };
-        let differs = key
-            .and_then(|key| stored.entries.get(key))
-            .is_none_or(|entry| entry.mtime_ns != 0 || &entry.hash != hash);
-        if differs {
-            upserts.insert(
-                key.unwrap_or(file.rel_path.as_str()).to_owned(),
-                StoredFileState {
-                    // Git answers for the time; the memory of blob ids keeps none.
-                    mtime_ns: 0,
-                    hash: hash.clone(),
-                },
-            );
-        }
-    }
-    let removals = stored
-        .entries
-        .keys()
-        .filter(|key| !matched.seen.contains(key.as_str()))
-        .cloned()
-        .collect();
-    PreparedStateUpdate {
-        delta: StorageDelta {
-            upserts,
-            removals,
-            hash_kind: HashKind::GitBlob,
-        },
-        scanned_files: observed.len(),
-        scan_started_at: now_ns(),
-        observed_generation: stored.generation,
-    }
-}
-
-fn now_ns() -> u64 {
-    mtime_nanos(std::time::SystemTime::now(), Path::new(".")).unwrap_or(0)
-}
-
-/// The analysis by reading every file: SHA-256 against the memory.
-fn scan_snapshot(
-    context: &SourceSetContext,
-    work_path: &Path,
-    snapshot: &StorageSnapshot,
-    index: Option<&mut super::project_index::ProjectIndex>,
-    interrupted: &mut dyn FnMut() -> bool,
-) -> Found {
-    let excluded = runner_dirs(context, work_path);
-    let result = match index {
-        Some(cache) => cache.scan(context, &excluded, interrupted),
-        None => scan_sources(context, context.path(), &excluded, interrupted),
-    };
-    let scan = match result {
-        Ok(scan) => scan,
-        Err(ScanError::Interrupted) => return Found::early(Err(ChangeDetectionError::Interrupted)),
-        Err(error) => {
-            tracing::warn!(source_set = %context.name(), error = %error, "scan failed, switching to fallback mode");
-            return Found::early(Ok(AnalysisOutcome::Fallback));
-        }
-    };
-    if scan.has_untracked_links {
-        return Found::early(Ok(AnalysisOutcome::Fallback));
-    }
-    let mut changes = detect_changes(&scan.files, &snapshot.entries);
-    let seen_rel: HashSet<&str> = scan
-        .files
-        .iter()
-        .map(|file| file.rel_path.as_str())
-        .collect();
-    changes.extend(
-        snapshot
-            .entries
-            .iter()
-            .filter(|(relative, _)| !seen_rel.contains(relative.as_str()))
-            .map(|(relative, _)| FileChange {
-                path: context.path().join(relative),
-                kind: ChangeKind::Deleted,
-            }),
-    );
-    Found::early(Ok(if changes.is_empty() {
-        AnalysisOutcome::NoChanges
+    if interrupted() {
+        Err(ChangeDetectionError::Interrupted)
     } else {
-        AnalysisOutcome::Changes {
-            changes,
-            prepared: build_prepared_state(&scan, snapshot),
+        outcome
+    }
+}
+
+/// Both maps must cover the same keys, including additions and removals.
+/// A caller comparing a slice must account separately for untouched files.
+pub(crate) fn compare_rows(
+    context: &SourceSetContext,
+    current: &FullSnapshot,
+    stored: &StorageSnapshot,
+) -> AnalysisOutcome {
+    if current.has_untracked_links
+        || current.hash_kind != HashKind::RawBlob
+        || (stored.hash_kind != HashKind::RawBlob && !stored.entries.is_empty())
+    {
+        return AnalysisOutcome::Fallback;
+    }
+    let mut changes = Vec::new();
+    let mut delta = StorageDelta::default();
+    for (relative, file) in &current.snapshot {
+        let kind = match stored.entries.get(relative) {
+            Some(previous) if previous.hash == file.hash => continue,
+            Some(_) => ChangeKind::Modified,
+            None => ChangeKind::Added,
+        };
+        changes.push(FileChange {
+            path: context.path().join(relative),
+            kind,
+        });
+        delta.upserts.insert(relative.clone(), file.clone());
+    }
+    let scope = ScanScope::for_context(context);
+    let aliases = scanner::RootServiceAliases::for_scope(context.path(), scope);
+    for relative in stored.entries.keys() {
+        // Older memories may include Git control files or project files alongside
+        // Configuration.xml. Narrowing selection must not delete them from the base.
+        if !current.snapshot.contains_key(relative)
+            && scanner::is_push_source_rel_path(relative, scope, aliases)
+        {
+            changes.push(FileChange {
+                path: context.path().join(relative),
+                kind: ChangeKind::Deleted,
+            });
+            delta.removals.push(relative.clone());
         }
-    }))
+    }
+    if changes.is_empty() {
+        return AnalysisOutcome::NoChanges;
+    }
+    changes.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    AnalysisOutcome::Changes {
+        changes,
+        prepared: PreparedStateUpdate {
+            delta,
+            scanned_files: current.snapshot.len(),
+            scan_started_at: current.scan_started_at,
+            observed_generation: stored.generation,
+        },
+    }
 }
 
 /// Load the snapshot and check that it describes this context's base and sources.
@@ -681,7 +201,7 @@ fn load_bound_snapshot(
     context: &SourceSetContext,
     storage: &HashStorage,
 ) -> Result<Option<StorageSnapshot>, ChangeDetectionError> {
-    let Some(mut snapshot) = readable(context, storage, storage.load_snapshot())? else {
+    let Some(snapshot) = readable(context, storage, storage.load_snapshot())? else {
         return Ok(None);
     };
     check_bound(
@@ -693,16 +213,6 @@ fn load_bound_snapshot(
     // Memory written before #575 compares with nothing (`INV.USE-CASES.WHAT-COUNTS-AS-MEMORY-OF-THE-BASE`).
     if snapshot.is_legacy() {
         return Ok(None);
-    }
-    if context.is_project_root_designer() {
-        // Older runners could have stored project files as sources. Narrowing the
-        // selection is not a deletion from the configuration; do not plan a load
-        // or rewrite memory simply because those entries are no longer sources.
-        let scope = ScanScope::for_context(context);
-        let aliases = scanner::RootServiceAliases::for_scope(context.path(), scope);
-        snapshot
-            .entries
-            .retain(|relative, _| scanner::is_push_source_rel_path(relative, scope, aliases));
     }
     Ok(Some(snapshot))
 }
@@ -722,7 +232,9 @@ fn load_bound_summary(
         summary.is_blank(),
         summary.identity.as_deref(),
     )?;
-    Ok(Some(summary).filter(|summary| !summary.is_legacy()))
+    // An incremental dump cannot establish the state of untouched files.
+    // Preserve incompatible memory intact until a complete exchange replaces it.
+    Ok(Some(summary).filter(|s| !s.is_legacy() && s.hash_kind == HashKind::RawBlob))
 }
 
 /// `Ok(None)` for a recoverable storage problem, a refusal for a hard one.
@@ -812,6 +324,7 @@ pub fn commit_empty_snapshot(
         work_path,
         &FullSnapshot {
             snapshot: HashMap::new(),
+            has_untracked_links: false,
             hash_kind: HashKind::RawBlob,
             scan_started_at: 0,
         },
@@ -830,7 +343,6 @@ pub fn commit_success(
     let storage = HashStorage::new(path);
     commit_delta(
         context,
-        work_path,
         &storage,
         &prepared.delta,
         prepared.scan_started_at,
@@ -838,12 +350,9 @@ pub fn commit_success(
     )
 }
 
-/// Commits `delta` against the memory of `generation` and carries the recorded ignore check
-/// over to the new memory (#645): a commit after a push or a pull by changes writes a few rows,
-/// and only they are checked again.
+/// Commit only against the generation observed during analysis.
 fn commit_delta(
     context: &SourceSetContext,
-    work_path: &Path,
     storage: &HashStorage,
     delta: &StorageDelta,
     watermark: u64,
@@ -851,15 +360,7 @@ fn commit_delta(
 ) -> Result<(), ChangeDetectionError> {
     storage
         .commit_delta_with_identity(delta, watermark, generation, context.storage_identity())
-        .map_err(|e| map_commit_error(context, storage.path(), e))?;
-    if let Ok(summary) = storage.load_summary() {
-        CheckRecord::at(work_path, storage.path()).carry(
-            generation,
-            MemoryStamp::of_summary(Some(&summary)),
-            delta.upserts.keys().map(String::as_str),
-        );
-    }
-    Ok(())
+        .map_err(|e| map_commit_error(context, storage.path(), e))
 }
 
 /// Re-scan the source-set from scratch and replace the stored snapshot.
@@ -874,152 +375,14 @@ pub fn rescan_and_commit_full(
     commit_full_snapshot(context, work_path, &prepared)
 }
 
-/// [`rescan_and_commit_full`] with the files and their ids taken from `source`: under git the
-/// memory is written as blob ids, so the next analysis asks git (#575). When git cannot
-/// describe the set, every file is read.
-pub fn rescan_and_commit_full_from(
+/// Capture a cancellable version for planning and subsequent transfer.
+pub(crate) fn scan_disk(
     context: &SourceSetContext,
     work_path: &Path,
-    source: ChangeSource<'_, '_>,
-) -> Result<(), ChangeDetectionError> {
-    if !context.persists_snapshot() {
-        return Ok(());
-    }
-    if let ChangeSource::Git(git) = source {
-        if commit_full_from_git(context, work_path, git)? {
-            return Ok(());
-        }
-    }
-    let prepared = prepare_source_snapshot(context, work_path)?;
-    commit_full_snapshot(context, work_path, &prepared)
-}
-
-/// Replaces the memory of the set with the blob ids git gives its tree now; a file whose id is
-/// unknown — it moved while it was hashed — is not remembered and stays a change. `Ok(false)`:
-/// git cannot describe the set, and nothing is written.
-pub fn commit_full_from_git(
-    context: &SourceSetContext,
-    work_path: &Path,
-    mut git: GitSource<'_, '_>,
-) -> Result<bool, ChangeDetectionError> {
-    if !context.persists_snapshot() {
-        return Ok(true);
-    }
-    let observed = match git.observe(context.path(), ScanScope::for_context(context), &mut || {
-        false
-    }) {
-        Ok(observed) => observed,
-        Err(ObserveError::Interrupted) => return Err(ChangeDetectionError::Interrupted),
-        Err(ObserveError::Unusable { reason, detail }) => {
-            tracing::warn!(source_set = %context.name(), reason = ?reason, detail, "git cannot describe the set; its files are read");
-            return Ok(false);
-        }
-    };
-    let prepared = FullSnapshot {
-        snapshot: observed
-            .into_iter()
-            .filter_map(|file| {
-                Some((
-                    file.rel_path,
-                    StoredFileState {
-                        mtime_ns: 0,
-                        hash: file.hash?,
-                    },
-                ))
-            })
-            .collect(),
-        hash_kind: HashKind::GitBlob,
-        scan_started_at: now_ns(),
-    };
-    commit_full_snapshot(context, work_path, &prepared).map(|()| true)
-}
-
-/// The tree a full pull staged and then published into the set, as git would store it (#575).
-/// Git names the ids of the published files; a row of `prepared` keeps only when the published
-/// file still carries the time it had in staging — publication moves files, it does not
-/// rewrite them, — so an edit made after publication stays a change. `None`: git cannot
-/// describe the set, and the caller remembers `prepared` as read.
-pub fn full_snapshot_by_git(
-    context: &SourceSetContext,
-    prepared: &FullSnapshot,
-    mut git: GitSource<'_, '_>,
-) -> Result<Option<FullSnapshot>, ChangeDetectionError> {
-    let observed = match git.observe(context.path(), ScanScope::for_context(context), &mut || {
-        false
-    }) {
-        Ok(observed) => observed,
-        Err(ObserveError::Interrupted) => return Err(ChangeDetectionError::Interrupted),
-        Err(ObserveError::Unusable { reason, detail }) => {
-            tracing::warn!(source_set = %context.name(), reason = ?reason, detail, "git cannot describe the published set; it is remembered as read");
-            return Ok(None);
-        }
-    };
-    let ids: HashMap<String, String> = observed
-        .into_iter()
-        .filter_map(|file| Some((file.rel_path, file.hash?)))
-        .collect();
-    let snapshot = prepared
-        .snapshot
-        .iter()
-        .filter_map(|(rel_path, staged)| {
-            let path = context.path().join(rel_path);
-            let published = std::fs::metadata(&path)
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|modified| mtime_nanos(modified, &path).ok());
-            (published == Some(staged.mtime_ns)).then_some(())?;
-            Some((
-                rel_path.clone(),
-                StoredFileState {
-                    mtime_ns: staged.mtime_ns,
-                    hash: ids.get(rel_path)?.clone(),
-                },
-            ))
-        })
-        .collect();
-    Ok(Some(FullSnapshot {
-        snapshot,
-        hash_kind: HashKind::GitBlob,
-        scan_started_at: prepared.scan_started_at,
-    }))
-}
-
-/// The tree of the set as `source` names it: under git the ids `git add` would store, else the
-/// ids of the bytes. A file whose id is unknown is not remembered (#575).
-pub fn prepare_source_snapshot_from(
-    context: &SourceSetContext,
-    work_path: &Path,
-    source: ChangeSource<'_, '_>,
+    interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<FullSnapshot, ChangeDetectionError> {
-    if let ChangeSource::Git(mut git) = source {
-        match git.observe(context.path(), ScanScope::for_context(context), &mut || {
-            false
-        }) {
-            Ok(observed) => {
-                return Ok(FullSnapshot {
-                    snapshot: observed
-                        .into_iter()
-                        .filter_map(|file| {
-                            Some((
-                                file.rel_path,
-                                StoredFileState {
-                                    mtime_ns: 0,
-                                    hash: file.hash?,
-                                },
-                            ))
-                        })
-                        .collect(),
-                    hash_kind: HashKind::GitBlob,
-                    scan_started_at: now_ns(),
-                })
-            }
-            Err(ObserveError::Interrupted) => return Err(ChangeDetectionError::Interrupted),
-            Err(ObserveError::Unusable { reason, detail }) => {
-                tracing::warn!(source_set = %context.name(), reason = ?reason, detail, "git cannot describe the set; its files are read");
-            }
-        }
-    }
-    prepare_source_snapshot(context, work_path)
+    let excluded = runner_dirs(context, work_path);
+    prepare_snapshot(context, context.path(), &excluded, interrupted)
 }
 
 /// Hash the source-set directory itself, which can hold `workPath`.
@@ -1027,8 +390,7 @@ pub fn prepare_source_snapshot(
     context: &SourceSetContext,
     work_path: &Path,
 ) -> Result<FullSnapshot, ChangeDetectionError> {
-    let excluded = runner_dirs(context, work_path);
-    prepare_snapshot(context, context.path(), &excluded)
+    scan_disk(context, work_path, &mut || false)
 }
 
 /// Hash an exported tree before publishing it; does not open or mutate storage.
@@ -1036,17 +398,16 @@ pub fn prepare_full_snapshot(
     context: &SourceSetContext,
     source_path: &Path,
 ) -> Result<FullSnapshot, ChangeDetectionError> {
-    prepare_snapshot(context, source_path, &[])
+    prepare_snapshot(context, source_path, &[], &mut || false)
 }
 
 fn prepare_snapshot(
     context: &SourceSetContext,
     source_path: &Path,
     excluded: &[std::path::PathBuf],
+    interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<FullSnapshot, ChangeDetectionError> {
-    // The caller records an already successful load/publication: cancellation must not
-    // leave its memory describing the preceding database/tree.
-    let scan = scan_sources(context, source_path, excluded, &mut || false)
+    let scan = scan_sources(context, source_path, excluded, interrupted)
         .map_err(|error| map_scan_error(context, error))?;
     Ok(FullSnapshot {
         snapshot: scan
@@ -1062,6 +423,7 @@ fn prepare_snapshot(
                 )
             })
             .collect(),
+        has_untracked_links: scan.has_untracked_links,
         hash_kind: HashKind::RawBlob,
         scan_started_at: scan.scan_started_at,
     })
@@ -1144,14 +506,14 @@ pub fn commit_full_snapshot(
 }
 
 /// Каталоги раннера под корнем набора: `workPath` запуска и `localPath` проекта набора.
-fn runner_dirs(context: &SourceSetContext, work_path: &Path) -> Vec<std::path::PathBuf> {
+pub(super) fn runner_dirs(context: &SourceSetContext, work_path: &Path) -> Vec<PathBuf> {
     runner_dirs_inside(
         context.path(),
         RunnerDirs::new(work_path, context.local_path()),
     )
 }
 
-/// [`runner_dirs`] from the set root, `/`-separated: how git's answer names them (#575).
+/// Exclusions relative to the root of the source set, separated by forward slashes.
 pub(crate) fn runner_dirs_below(context: &SourceSetContext, work_path: &Path) -> Vec<String> {
     runner_dirs(context, work_path)
         .iter()
@@ -1408,7 +770,6 @@ pub(crate) struct DumpTransfers {
     // Только для оставленных на месте файлов. Память хранит фактическое
     // время оригинала, а режим отвечает о том, что выгрузила платформа.
     staged_times: HashMap<PathBuf, u64>,
-    git: Option<HashMap<String, String>>,
     removed: Vec<String>,
 }
 
@@ -1460,76 +821,52 @@ impl DumpTransfers {
     /// Сверяем результат до подтверждения описи, пока ещё есть резерв. После
     /// этого ни удаление, ни возврат старых байтов не меняют снимка выгрузки.
     /// Для оставленных оригиналов первая сверка после перемещений уже открыла
-    /// файл. Используем этот штамп как начало проверки Git до чтения байтов.
+    /// файл. Сохраняем прежний штамп до конца проверки всех назначений.
     pub(crate) fn seal(
         &mut self,
         directory: &Path,
-        blobs: Option<(&str, &mut BlobHasher<'_>)>,
         checked: HashMap<&Path, crate::support::path::FileStamp>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        let verify_bytes = |files: &mut HashMap<String, StoredFileState>| {
-            for (key, staged) in files {
-                let path = directory.join(key);
-                let actual =
-                    scanner::hash_file(&path, &mut || interrupted()).map_err(|e| e.to_string())?;
-                if actual != staged.hash {
-                    return Err(format!("'{}' changed during publication", path.display()));
-                }
-                if self.staged_times.contains_key(Path::new(key)) {
-                    let modified = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .map_err(|e| format!("'{}': {e}", path.display()))?;
-                    staged.mtime_ns = mtime_nanos(modified, &path).map_err(|e| e.to_string())?;
-                }
-            }
-            Ok(())
-        };
-        let Some((root, hash)) = blobs.filter(|_| !self.written.is_empty()) else {
-            return verify_bytes(&mut self.written);
-        };
-        let keys: Vec<_> = self.written.keys().cloned().collect();
-        let names: Vec<_> = keys
-            .iter()
-            .map(|key| {
-                if root.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{root}/{key}")
-                }
-            })
-            .collect();
-        // Git читает файлы по имени. Если во время чтения файл заменили
-        // или переписали и вернули исходные байты, сырого хеша недостаточно.
         let stamp = |key: &Path| {
             let path = directory.join(key);
             crate::support::path::file_stamp(&path)
                 .map_err(|error| format!("'{}': {error}", path.display()))
         };
-        let mut before = checked;
-        for key in &keys {
-            let path = Path::new(key);
-            if let std::collections::hash_map::Entry::Vacant(slot) = before.entry(path) {
-                slot.insert(stamp(path)?);
+        let mut checked: HashMap<_, _> = checked
+            .into_iter()
+            .map(|(path, stamp)| (path.to_owned(), stamp))
+            .collect();
+        for key in self.written.keys() {
+            let relative = Path::new(key);
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                checked.entry(relative.to_owned())
+            {
+                slot.insert(stamp(relative)?);
             }
         }
-        let ids = hash(&names, &mut || interrupted()).map_err(|err| match err {
-            BlobHashError::Interrupted => "interrupted".to_owned(),
-            BlobHashError::Failed(reason) => reason,
-        })?;
-        if ids.len() != keys.len() {
-            return Err("incomplete Git response".to_owned());
+        for (key, staged) in &mut self.written {
+            let path = directory.join(key);
+            let actual =
+                scanner::hash_file(&path, &mut || interrupted()).map_err(|e| e.to_string())?;
+            if actual != staged.hash {
+                return Err(format!("'{}' changed during publication", path.display()));
+            }
+            if self.staged_times.contains_key(Path::new(key)) {
+                let modified = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .map_err(|e| format!("'{}': {e}", path.display()))?;
+                staged.mtime_ns = mtime_nanos(modified, &path).map_err(|e| e.to_string())?;
+            }
         }
-        verify_bytes(&mut self.written)?;
-        for (key, original) in before {
-            if stamp(key)? != original {
+        for (key, original) in checked {
+            if stamp(&key)? != original {
                 return Err(format!(
-                    "'{}' changed while Git was reading it",
+                    "'{}' changed during publication",
                     directory.join(key).display()
                 ));
             }
         }
-        self.git = Some(keys.into_iter().zip(ids).collect());
         Ok(())
     }
 
@@ -1554,25 +891,12 @@ impl DumpTransfers {
         let excluded = runner_dirs_below(context, work_path);
         let selected = |key: &str| {
             scanner::is_push_source_rel_path(key, scope, aliases)
-                && !in_runner_dir(key, &excluded, cfg!(windows))
+                && !scanner::in_runner_dir(key, &excluded)
         };
         self.written.retain(|key, _| selected(key));
         self.removed.retain(|key| selected(key));
         if self.written.is_empty() && self.removed.is_empty() {
             return Ok(writes(None));
-        }
-        let hash_kind = summary.hash_kind;
-        if hash_kind == HashKind::GitBlob && !self.written.is_empty() {
-            let Some(mut git) = self.git else {
-                return Ok(writes(None));
-            };
-            for (key, file) in &mut self.written {
-                let Some(id) = git.remove(key) else {
-                    return Ok(writes(None));
-                };
-                file.hash = id;
-                file.mtime_ns = 0;
-            }
         }
         let upserts = self.written;
         Ok(writes(Some((
@@ -1580,7 +904,7 @@ impl DumpTransfers {
             StorageDelta {
                 upserts,
                 removals: self.removed,
-                hash_kind,
+                hash_kind: HashKind::RawBlob,
             },
         ))))
     }
@@ -1610,17 +934,12 @@ pub struct DumpWrites {
 /// whose time moved while it was hashed stays a change too. An edit made while the dump ran
 /// cannot be told from the platform's writes and is remembered (#170). `listed` is the tree
 /// after the dump ([`list_after_dump`]).
-///
-/// Under git `blobs` hashes the written files, named from the set root `root` of the working
-/// tree, as `git add` stores them; without git they are hashed in-process the same way
-/// without filters (#575).
 pub fn observe_dump_writes(
     context: &SourceSetContext,
     work_path: &Path,
     watch: &DumpWatch,
     ended: Option<DumpStart>,
     listed: DumpListing,
-    blobs: Option<(&str, &mut BlobHasher<'_>)>,
     interrupted: &(dyn Fn() -> bool + Sync),
 ) -> Result<DumpWrites, ChangeDetectionError> {
     let writes = |rows| DumpWrites {
@@ -1671,76 +990,27 @@ pub fn observe_dump_writes(
         return Ok(writes(None));
     }
     // Файл, время которого сдвинулось, пока его читали, в ответ не попадает и остаётся изменением.
-    // Записанное хешируется тем же хешером, что записал память: id двух хешеров в одной
-    // памяти не встречаются (#575). Память хешами git без git ничего не запоминает.
-    let upserts = match (summary.hash_kind, blobs) {
-        (HashKind::GitBlob, None) => return Ok(writes(None)),
-        (HashKind::GitBlob, Some((root, hash_blobs))) => {
-            blob_ids_unmoved(context, root, written, hash_blobs, interrupted)?
-        }
-        _ => scanner::hash_listed_unmoved(written, &mut || interrupted())
-            .map_err(|error| map_scan_error(context, error))?
-            .into_iter()
-            .map(|file| {
-                (
-                    file.rel_path,
-                    StoredFileState {
-                        mtime_ns: file.mtime_ns,
-                        hash: file.hash,
-                    },
-                )
-            })
-            .collect(),
-    };
-    let hash_kind = summary.hash_kind;
+    let upserts = scanner::hash_listed_unmoved(written, &mut || interrupted())
+        .map_err(|error| map_scan_error(context, error))?
+        .into_iter()
+        .map(|file| {
+            (
+                file.rel_path,
+                StoredFileState {
+                    mtime_ns: file.mtime_ns,
+                    hash: file.hash,
+                },
+            )
+        })
+        .collect();
     Ok(writes(Some((
         summary,
         StorageDelta {
             upserts,
             removals: removed,
-            hash_kind,
+            hash_kind: HashKind::RawBlob,
         },
     ))))
-}
-
-/// Blob ids of `written` files whose time stayed put while they were hashed.
-fn blob_ids_unmoved(
-    context: &SourceSetContext,
-    root: &str,
-    written: Vec<scanner::Candidate>,
-    hash_blobs: &mut BlobHasher<'_>,
-    interrupted: &(dyn Fn() -> bool + Sync),
-) -> Result<HashMap<String, StoredFileState>, ChangeDetectionError> {
-    let names: Vec<String> = written
-        .iter()
-        .map(|file| {
-            if root.is_empty() {
-                file.rel_path.clone()
-            } else {
-                format!("{root}/{}", file.rel_path)
-            }
-        })
-        .collect();
-    let ids = hash_blobs(&names, &mut || interrupted()).map_err(|error| match error {
-        BlobHashError::Interrupted => ChangeDetectionError::Interrupted,
-        BlobHashError::Failed(reason) => ChangeDetectionError::StorageHard {
-            source_set: context.name().to_owned(),
-            storage_path: context.path().to_path_buf(),
-            reason: format!("git hash-object failed: {reason}"),
-        },
-    })?;
-    Ok(written
-        .into_iter()
-        .zip(ids)
-        .filter(|(file, _)| {
-            std::fs::metadata(&file.path)
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|modified| mtime_nanos(modified, &file.path).ok())
-                == Some(file.mtime_ns)
-        })
-        .map(|(file, hash)| (file.rel_path, StoredFileState { mtime_ns: 0, hash }))
-        .collect())
 }
 
 impl DumpWrites {
@@ -1757,7 +1027,6 @@ impl DumpWrites {
         let storage = HashStorage::new(path);
         commit_delta(
             context,
-            work_path,
             &storage,
             &delta,
             summary.watermark.unwrap_or(0).max(self.started_ns),
@@ -1774,85 +1043,27 @@ pub fn record_dump_changes(
     watch: &DumpWatch,
 ) -> Result<(), ChangeDetectionError> {
     let listed = list_after_dump(context, work_path, &|| false)?;
-    observe_dump_writes(context, work_path, watch, None, listed, None, &|| false)?
+    observe_dump_writes(context, work_path, watch, None, listed, &|| false)?
         .commit(context, work_path)
 }
 
-fn detect_changes(
-    candidates: &[scanner::HashedFile],
-    stored: &HashMap<String, StoredFileState>,
-) -> Vec<FileChange> {
-    candidates
-        .iter()
-        .filter_map(|candidate| {
-            let kind = match stored.get(&candidate.rel_path) {
-                None => ChangeKind::Added,
-                Some(existing) if existing.hash != candidate.hash => ChangeKind::Modified,
-                Some(_) => return None,
-            };
-            Some(FileChange {
-                path: candidate.path.clone(),
-                kind,
-            })
-        })
-        .collect()
-}
-
-/// The scan as rows that differ from `stored`: a file new or with another time or hash is
-/// written, a remembered file the scan did not find is forgotten. This filter only keeps the
-/// delta small; the commit's `write_row` compares each named row again inside its write
-/// transaction, against what is committed then.
-fn build_prepared_state(
-    scan: &scanner::ScanSnapshot,
-    stored: &StorageSnapshot,
-) -> PreparedStateUpdate {
-    let upserts = scan
-        .files
-        .iter()
-        .filter(|file| {
-            stored
-                .entries
-                .get(&file.rel_path)
-                .is_none_or(|entry| entry.mtime_ns != file.mtime_ns || entry.hash != file.hash)
-        })
-        .map(|file| {
-            (
-                file.rel_path.clone(),
-                StoredFileState {
-                    mtime_ns: file.mtime_ns,
-                    hash: file.hash.clone(),
-                },
-            )
-        })
-        .collect();
-    let scanned: HashSet<&str> = scan
-        .files
-        .iter()
-        .map(|file| file.rel_path.as_str())
-        .collect();
-    let removals = stored
-        .entries
-        .keys()
-        .filter(|rel_path| !scanned.contains(rel_path.as_str()))
-        .cloned()
-        .collect();
-    PreparedStateUpdate {
-        delta: StorageDelta {
-            upserts,
-            removals,
-            hash_kind: HashKind::RawBlob,
-        },
-        scanned_files: scan.files.len(),
-        scan_started_at: scan.scan_started_at,
-        observed_generation: stored.generation,
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FullSnapshot {
-    snapshot: HashMap<String, StoredFileState>,
-    hash_kind: HashKind,
-    scan_started_at: u64,
+    pub(crate) snapshot: HashMap<String, StoredFileState>,
+    /// Build inputs may be read by EDT through links absent from the regular-file map.
+    #[serde(skip)]
+    pub(crate) has_untracked_links: bool,
+    pub(crate) hash_kind: HashKind,
+    pub(crate) scan_started_at: u64,
+}
+
+impl FullSnapshot {
+    pub(crate) fn hashes(&self) -> std::collections::BTreeMap<String, String> {
+        self.snapshot
+            .iter()
+            .map(|(path, state)| (path.clone(), state.hash.clone()))
+            .collect()
+    }
 }
 
 fn map_storage_hard(
@@ -1885,7 +1096,7 @@ fn map_commit_error(
     }
 }
 
-fn map_scan_error(context: &SourceSetContext, err: ScanError) -> ChangeDetectionError {
+pub(super) fn map_scan_error(context: &SourceSetContext, err: ScanError) -> ChangeDetectionError {
     if matches!(err, ScanError::Interrupted) {
         return ChangeDetectionError::Interrupted;
     }
@@ -1910,9 +1121,144 @@ mod tests {
     use std::time::SystemTime;
     use tempfile::tempdir;
 
+    #[test]
+    fn disk_changes_are_independent_of_git_tracking_and_exclusions() {
+        use crate::platform::test_git::{init_git_repo, run_git};
+        use std::fs;
+        let dir = tempdir().unwrap();
+        let project = dir.path();
+        let root = project.join("src");
+        let work = project.join("work");
+        fs::create_dir_all(root.join("Modules")).unwrap();
+        let set = SourceSetContext::new("main", root.clone(), "designer-main")
+            .with_infobase_memory(&project.join(".local"), "origin", "base".to_owned());
+        for name in ["Modules/A.bsl", "icon.png"] {
+            fs::write(root.join(name), b"before\r\n").unwrap();
+        }
+        let outcome = || analyze_context(&set, &work, &mut || false).outcome.unwrap();
+        rescan_and_commit_full(&set, &work).unwrap();
+        assert!(matches!(outcome(), AnalysisOutcome::NoChanges));
+        init_git_repo(project);
+        for paths in [
+            &["add", "src/Modules/A.bsl"][..],
+            &["add", "src"],
+            &["rm", "-qr", "--cached", "src"],
+        ] {
+            run_git(project, paths);
+            assert!(matches!(outcome(), AnalysisOutcome::NoChanges));
+        }
+        fs::write(project.join(".gitignore"), "/src/\n").unwrap();
+        fs::write(project.join(".git/info/exclude"), "Modules/\n").unwrap();
+        let excludes = project.join("excludes");
+        fs::write(&excludes, "*.png\n").unwrap();
+        run_git(
+            project,
+            &["config", "core.excludesFile", excludes.to_str().unwrap()],
+        );
+        fs::write(project.join(".gitattributes"), "*.bsl text eol=lf\n").unwrap();
+        fs::write(project.join("unrelated.bsl"), b"outside").unwrap();
+        assert!(matches!(outcome(), AnalysisOutcome::NoChanges));
+        let check = |expected: &[(&str, ChangeKind)]| {
+            let AnalysisOutcome::Changes { changes, prepared } = outcome() else {
+                panic!("changes expected")
+            };
+            assert_eq!(changes.len(), expected.len());
+            for &(name, kind) in expected {
+                assert!(
+                    changes
+                        .iter()
+                        .any(|item| item.path == root.join(name) && item.kind == kind),
+                    "{name}"
+                );
+            }
+            super::commit_success(&set, &work, &prepared).unwrap();
+            assert!(matches!(outcome(), AnalysisOutcome::NoChanges));
+        };
+        use ChangeKind::{Added, Deleted, Modified};
+        fs::write(root.join("Modules/A.bsl"), b"before\n").unwrap();
+        fs::write(root.join("icon.png"), [0, 255]).unwrap();
+        check(&[("Modules/A.bsl", Modified), ("icon.png", Modified)]);
+        fs::write(project.join(".gitignore"), "").unwrap();
+        for (from, to) in [
+            ("Modules/A.bsl", "Modules/New.bsl"),
+            ("icon.png", "new.png"),
+        ] {
+            fs::rename(root.join(from), root.join(to)).unwrap();
+            check(&[(from, Deleted), (to, Added)]);
+            fs::remove_file(root.join(to)).unwrap();
+            check(&[(to, Deleted)]);
+            fs::write(root.join(from), b"new").unwrap();
+            check(&[(from, Added)]);
+        }
+    }
+
+    #[test]
+    fn partial_pull_preserves_incompatible_memory_and_local_edits() {
+        use super::{DumpTransfers, HashKind, HashStorage, SnapshotMemory};
+        use std::fs;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("src");
+        let work = dir.path().join("work");
+        fs::create_dir(&root).unwrap();
+        let set = SourceSetContext::new("main", root.clone(), "designer-main")
+            .with_infobase_memory(&dir.path().join(".local"), "origin", "base".to_owned());
+        let storage = HashStorage::new(set.storage_path(&work).unwrap());
+        for name in ["A.bsl", "B.bsl"] {
+            fs::write(root.join(name), "before").unwrap();
+        }
+        let baseline = super::prepare_source_snapshot(&set, &work).unwrap();
+        storage
+            .commit_snapshot_with_identity(
+                &baseline.snapshot,
+                HashKind::GitBlob,
+                1,
+                0,
+                set.storage_identity(),
+            )
+            .unwrap();
+        let old = storage.load_snapshot().unwrap();
+        fs::write(root.join("B.bsl"), "local edit").unwrap();
+        let start = mark_dump_start(&root).unwrap();
+        fs::write(root.join("A.bsl"), "platform\r\n").unwrap();
+        let partial = || {
+            let mut transfers = DumpTransfers::default();
+            transfers
+                .record("A.bsl".as_ref(), Some(&root.join("A.bsl")), &|| false)
+                .unwrap();
+            transfers.observe(&set, &work, start).unwrap()
+        };
+        partial().commit(&set, &work).unwrap();
+        let unchanged = storage.load_snapshot().unwrap();
+        assert_eq!(unchanged.generation, old.generation);
+        assert_eq!(unchanged.hash_kind, HashKind::GitBlob);
+        for name in ["A.bsl", "B.bsl"] {
+            assert_eq!(unchanged.entries[name].hash, old.entries[name].hash);
+        }
+        assert_eq!(super::snapshot_memory(&set, &work), SnapshotMemory::Own);
+        let outcome = || analyze_context(&set, &work, &mut || false).outcome.unwrap();
+        assert!(matches!(outcome(), AnalysisOutcome::Fallback));
+
+        // A compatible baseline permits a delta. Remember A only, preserving the edit of B.
+        super::commit_full_snapshot(&set, &work, &baseline).unwrap();
+        let stale = partial();
+        partial().commit(&set, &work).unwrap();
+        assert!(stale.commit(&set, &work).is_err());
+        assert!(matches!(outcome(), AnalysisOutcome::Changes { changes, .. }
+            if changes.len() == 1 && changes[0].path == root.join("B.bsl")));
+        rescan_and_commit_full(&set, &work).unwrap();
+        assert_eq!(
+            storage.load_snapshot().unwrap().hash_kind,
+            HashKind::RawBlob
+        );
+        assert!(matches!(outcome(), AnalysisOutcome::NoChanges));
+        fs::write(root.join("A.bsl"), "platform\n").unwrap();
+        assert!(matches!(outcome(), AnalysisOutcome::Changes { changes, .. }
+            if changes.len() == 1 && changes[0].path == root.join("A.bsl")));
+    }
+
     /// Память, которую записал раннер до #575 (хеши SHA-256, вида хеша в ней нет), — не память
     /// о базе: `push` откажет `untracked_base`, анализ грузит набор целиком, а запись новой
-    /// памяти поверх неё — уже память хешами git.
+    /// памяти поверх неё содержит хеши фактических байтов.
     #[test]
     fn memory_written_before_git_ids_is_no_memory_of_the_base() {
         use super::{snapshot_memory, SnapshotMemory};
@@ -2279,7 +1625,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_file_replaced_before_git_cannot_reset_the_checked_stamp() {
+    fn a_kept_file_replaced_before_verification_cannot_reset_the_checked_stamp() {
         let dir = tempfile::tempdir().unwrap();
         let relative = std::path::Path::new("nested/Module.bsl");
         let path = dir.path().join(relative);
@@ -2288,24 +1634,17 @@ mod tests {
         let mut transfer = super::DumpTransfers::default();
         transfer.record(relative, Some(&path), &|| false).unwrap();
         let checked = crate::support::path::file_stamp(&path).unwrap();
-        // Редактор заменил файл после проверки соседа, но до запуска Git.
+        // Редактор заменил файл после проверки соседа, до сверки байтов.
         std::fs::rename(&path, dir.path().join("old")).unwrap();
         std::fs::write(&path, "platform").unwrap();
-        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| Ok(vec!["id".to_owned()]);
         let err = transfer
-            .seal(
-                dir.path(),
-                Some(("", &mut hash)),
-                [(relative, checked)].into(),
-                &|| false,
-            )
+            .seal(dir.path(), [(relative, checked)].into(), &|| false)
             .unwrap_err();
         assert!(err.contains("Module.bsl"), "{err}");
-        assert!(transfer.git.is_none());
     }
 
     #[test]
-    fn a_git_id_from_a_transient_replacement_is_rejected() {
+    fn a_transient_replacement_during_verification_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Module.bsl");
         std::fs::write(&path, "platform").unwrap();
@@ -2313,27 +1652,24 @@ mod tests {
         transfer
             .record(std::path::Path::new("Module.bsl"), Some(&path), &|| false)
             .unwrap();
-        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| {
-            std::fs::rename(&path, dir.path().join("old")).unwrap();
-            std::fs::write(&path, "temporary").unwrap();
-            let id = crate::change_detection::scanner::hash_file(&path, &mut || false).unwrap();
-            std::fs::write(&path, "platform").unwrap();
-            Ok(vec![id])
+        let changed = std::cell::Cell::new(false);
+        let replace = || {
+            if !changed.replace(true) {
+                std::fs::rename(&path, dir.path().join("old")).unwrap();
+                std::fs::write(&path, "temporary").unwrap();
+                std::fs::write(&path, "platform").unwrap();
+            }
+            false
         };
         let err = transfer
-            .seal(
-                dir.path(),
-                Some(("", &mut hash)),
-                Default::default(),
-                &|| false,
-            )
+            .seal(dir.path(), Default::default(), &replace)
             .unwrap_err();
         assert!(err.contains("Module.bsl"), "{err}");
         assert_eq!(std::fs::read(path).unwrap(), b"platform");
     }
 
     #[test]
-    fn restoring_the_staged_bytes_after_git_read_an_edit_rejects_the_id() {
+    fn restoring_the_staged_bytes_during_verification_rejects_the_edit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Module.bsl");
         let staged = dir.path().join("saved");
@@ -2343,29 +1679,18 @@ mod tests {
             .record(std::path::Path::new("Module.bsl"), Some(&staged), &|| false)
             .unwrap();
         std::fs::write(&path, "edit").unwrap();
-        let hashed = std::cell::Cell::new(false);
-        let mut hash = |_: &[String], _: &mut dyn FnMut() -> bool| {
-            let id = crate::change_detection::scanner::hash_file(&path, &mut || false).unwrap();
-            hashed.set(true);
-            Ok(vec![id])
-        };
+        let restored = std::cell::Cell::new(false);
         let restore = || {
-            if hashed.replace(false) {
+            if !restored.replace(true) {
                 std::fs::rename(&staged, &path).unwrap();
             }
             false
         };
         let err = transfer
-            .seal(
-                dir.path(),
-                Some(("", &mut hash)),
-                Default::default(),
-                &restore,
-            )
+            .seal(dir.path(), Default::default(), &restore)
             .unwrap_err();
         assert!(err.contains("Module.bsl"), "{err}");
         assert_eq!(std::fs::read(path).unwrap(), b"platform");
-        assert!(transfer.git.is_none());
     }
 
     /// An edit saved after the dump ended stays a change, not a write of the platform (#170).
@@ -2401,12 +1726,10 @@ mod tests {
             .expect("later mtime");
 
         let listed = super::list_after_dump(&context, &work, &|| false).expect("listing");
-        super::observe_dump_writes(&context, &work, &watch, Some(ended), listed, None, &|| {
-            false
-        })
-        .expect("observe")
-        .commit(&context, &work)
-        .expect("commit");
+        super::observe_dump_writes(&context, &work, &watch, Some(ended), listed, &|| false)
+            .expect("observe")
+            .commit(&context, &work)
+            .expect("commit");
 
         let analysis = analyze_context(&context, &work, &mut || false);
         let Ok(AnalysisOutcome::Changes { changes, .. }) = analysis.outcome else {
@@ -2686,7 +2009,7 @@ mod tests {
         std::fs::write(root.join("M9.bsl"), "from the base").expect("written");
         let listed = super::list_after_dump(&context, &work, &|| false).expect("listing");
         row_audit::take();
-        super::observe_dump_writes(&context, &work, &watch, None, listed, None, &|| false)
+        super::observe_dump_writes(&context, &work, &watch, None, listed, &|| false)
             .expect("observe")
             .commit(&context, &work)
             .expect("pull commit");

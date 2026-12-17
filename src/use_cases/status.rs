@@ -126,23 +126,13 @@ fn from_memory(
             Some((set, context, memory, sources))
         })
         .collect();
-    // Изменения ищутся одним разбором на все наборы с памятью: git спрашивается один раз на
-    // рабочую копию (#575). Набор без памяти не сравнивается, но правило игнорирования,
-    // которое прячет его файл, отказывает и ему.
+    // Для базы без памяти нет сравнения и запроса состава.
     let compared: Vec<SourceSetContext> = sets
         .iter()
         .filter(|(_, _, memory, _)| *memory == MemoryState::Remembered)
         .filter_map(|(_, _, _, sources)| sources.cloned())
         .collect();
     let mut analyses = changed_files(execution, config, &compared)?;
-    if config.format == SourceFormat::Designer {
-        let unread: Vec<SourceSetContext> = sets
-            .iter()
-            .filter(|(_, _, memory, _)| *memory != MemoryState::Remembered)
-            .map(|(_, context, _, _)| (*context).clone())
-            .collect();
-        crate::use_cases::source_changes::refuse_hidden_sets(&unread, &config.work_path, false)?;
-    }
     let source_sets = sets
         .into_iter()
         .map(|(set, context, memory, sources)| {

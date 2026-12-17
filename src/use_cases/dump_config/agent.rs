@@ -218,8 +218,6 @@ fn dump_through(
         DumpMode::Incremental => "dump: incremental",
         DumpMode::Partial => "dump: partial",
     };
-    // Индекс git для хешера записанного читается, пока идёт выгрузка в каталог (#574).
-    let mut hashing = None;
     let (transcript, mut cleanup) = match plan {
         DumpPlan::Full => {
             let out_relative = format!("dump/{run}");
@@ -311,11 +309,7 @@ fn dump_through(
                             stage_name,
                             "[агент] exporting configuration files",
                         );
-                        let (outcome, prepared) = beside(
-                            "dump-hashing",
-                            || watch.as_ref().and(set).map(DumpHashing::of),
-                            || run_command(handle, &command, wait),
-                        );
+                        let outcome = run_command(handle, &command, wait);
                         let started = std::time::Instant::now();
                         withdraw_dir(user_dir, &target_relative);
                         tidy_run_path(user_dir, &info_relative);
@@ -323,7 +317,7 @@ fn dump_through(
                             elapsed_ms = started.elapsed().as_millis() as u64,
                             "the local agent dump paths were withdrawn"
                         );
-                        outcome.map(|transcript| (transcript, prepared))
+                        outcome
                     }
                     // По сети стадия целиком не возится: точке входа хватает описи, чтобы
                     // выгрузить только изменённое; обратно приходят изменённые файлы и новая
@@ -375,13 +369,11 @@ fn dump_through(
                         tidy(handle, &exchange, &target_relative);
                         let transcript = outcome?;
                         collected.transpose()?;
-                        Ok((transcript, None))
+                        Ok(transcript)
                     }
                 },
             )?;
-            let (transcript, prepared) = dumped;
-            hashing = prepared;
-            (transcript, landed)
+            (dumped, landed)
         }
         DumpPlan::Partial => {
             let objects = objects.ok_or_else(|| {
@@ -483,7 +475,6 @@ fn dump_through(
                 mark.as_ref()
                     .map(|start| (start, cleanup.transfer.as_ref())),
                 watch.as_ref(),
-                hashing,
                 &|| crate::use_cases::interruption::interruption_pending(context),
                 || {
                     let mut handle = session

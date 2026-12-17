@@ -754,9 +754,6 @@ fn under_git(project: &Project, ignore: &str) {
     git(root, &["commit", "-qm", "sources"]);
 }
 
-/// `status` и `push` называют, каким путём найдены изменения набора: вне рабочей копии git —
-/// чтением файлов (`scan`, причина `no_repository`), в ней — у git (#575). Память, записанная
-/// чтением файлов, годится и для git: оба дают хеш blob git.
 #[test]
 fn status_and_push_name_how_the_changes_were_found() {
     let project = Project::new();
@@ -766,7 +763,7 @@ fn status_and_push_name_how_the_changes_were_found() {
     let main = set(&status["data"]["infobases"][0], "main");
     assert_eq!(
         main["detection"],
-        serde_json::json!({"path": "scan", "reason": "no_repository"}),
+        serde_json::json!({"path": "scan"}),
         "{status}"
     );
 
@@ -775,17 +772,17 @@ fn status_and_push_name_how_the_changes_were_found() {
     let status = succeeded(&project.run(&["status"]));
     assert_eq!(
         set(&status["data"]["infobases"][0], "main")["detection"],
-        serde_json::json!({"path": "scan", "reason": "bytes_memory"}),
+        serde_json::json!({"path": "scan"}),
         "{status}"
     );
-    // Полная отправка под git пишет память хешами git.
+    // Включение Git не меняет способ сравнения.
     project.remember(FIRST);
     let status = succeeded(&project.run(&["status"]));
     assert_data_matches_its_command_form(&status, "status");
     let main = set(&status["data"]["infobases"][0], "main");
     assert_eq!(
         main["detection"],
-        serde_json::json!({"path": "git"}),
+        serde_json::json!({"path": "scan"}),
         "{status}"
     );
     assert_eq!(main["changed_files"], 0, "{status}");
@@ -806,47 +803,33 @@ fn status_and_push_name_how_the_changes_were_found() {
     assert_data_matches_its_command_form(&push, "push");
     assert_eq!(
         push["data"]["detection"]["main"],
-        serde_json::json!({"path": "git"}),
+        serde_json::json!({"path": "scan"}),
         "{push}"
     );
 }
 
-/// Правило `.gitignore`, которое прячет файл набора, — отказ `source_set_ignored_by_git` рода
-/// `validation` с кодом выхода 2 у `status`, полной отправки, полной выгрузки и `make`; правило с привязкой вне корня
-/// набора отказа не даёт (`INV.USE-CASES.A-SET-HIDDEN-BY-A-GIT-IGNORE-RULE-IS-REFUSED`).
 #[test]
-fn a_git_ignore_rule_hiding_a_set_file_refuses_the_command() {
+fn ignored_sources_remain_visible_to_status_and_push() {
     let project = Project::new();
+    under_git(&project, "/work/\n/bin/\n");
+    fs::write(project.root().join(".gitignore"), "/work/\n/bin/\n*.bsl\n").unwrap();
+    let before = succeeded(&project.run(&["status"]));
+    assert!(set(&before["data"]["infobases"][0], "main")["detection"].is_null());
     project.remember(FIRST);
-    under_git(&project, "/work/\n/bin/\n/docs/*.bsl\n");
-    succeeded(&project.run(&["status"]));
-
-    fs::write(project.root().join(".gitignore"), "/work/\n/bin/\n*.bsl\n").expect("rules");
+    fs::write(project.root().join("sources/Other.bsl"), "new").unwrap();
+    let status = succeeded(&project.run(&["status"]));
+    assert_eq!(
+        set(&status["data"]["infobases"][0], "main")["changed_files"],
+        1
+    );
     for args in [
-        &["status"][..],
-        &["push", "--full", "--dry-run"][..],
-        &["pull", "main", "--force"][..],
-        &["make", "main", "--output", "main.cf"][..],
+        &["push", "main", "--dry-run"][..],
+        &["push", "main", "--full", "--dry-run"][..],
     ] {
-        let output = project.run(args);
-        let answer = envelope(&output);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {answer}");
+        let result = succeeded(&project.run(args));
         assert_eq!(
-            answer["error"]["code"], "source_set_ignored_by_git",
-            "{answer}"
+            result["data"]["detection"]["main"],
+            serde_json::json!({"path":"scan"})
         );
-        assert_eq!(answer["error"]["kind"], "validation", "{answer}");
-        let message = answer["error"]["message"].as_str().expect("message");
-        assert!(message.contains("'*.bsl'"), "{args:?}: {message}");
-        assert!(message.contains(".gitignore:3"), "{args:?}: {message}");
-        // `make` собирает в своей базе: память `origin` не его, и правило сверяется с
-        // образцами путей выгрузки; остальные команды сверяют его с запомненными файлами.
-        let hidden = if args[0] == "make" {
-            "Configuration.bsl"
-        } else {
-            "Module.bsl"
-        };
-        assert!(message.contains(hidden), "{args:?}: {message}");
     }
-    assert!(project.calls().is_empty(), "{}", project.calls());
 }

@@ -683,10 +683,6 @@ const NORMATIVE_NUMERALS: &[(&str, &str)] = &[
         "оба",
     ),
     (
-        "use-cases/a-set-hidden-by-a-git-ignore-rule-is-refused.md",
-        "пяти,трёх",
-    ),
-    (
         "use-cases/an-untracked-directory-is-refused-not-replaced.md",
         "двадцать",
     ),

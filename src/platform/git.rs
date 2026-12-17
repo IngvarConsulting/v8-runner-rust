@@ -358,22 +358,17 @@ fn is_unrecoverable(index: u8, worktree: u8) -> bool {
 /// Почему вопрос к git о рабочей копии не дал ответа.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitQueryError {
-    /// Команду отменили; процесс git завершён или, если он мог держать блокировку индекса,
-    /// дождался своего конца.
+    /// Команду отменили, процесс git завершён.
     Interrupted,
     /// Git не запустился: его нет на машине или он не исполняется.
     Unavailable(String),
-    /// Git отказал или ответил так, что ответ не разобрать. `code` — код выхода, если git
-    /// вышел сам.
-    Failed { code: Option<i32>, reason: String },
+    /// Git отказал или ответил так, что ответ не разобрать.
+    Failed(String),
 }
 
 impl GitQueryError {
     fn failed(reason: impl Into<String>) -> Self {
-        Self::Failed {
-            code: None,
-            reason: reason.into(),
-        }
+        Self::Failed(reason.into())
     }
 }
 
@@ -381,7 +376,7 @@ impl std::fmt::Display for GitQueryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Interrupted => f.write_str("git query interrupted"),
-            Self::Unavailable(reason) | Self::Failed { reason, .. } => f.write_str(reason),
+            Self::Unavailable(reason) | Self::Failed(reason) => f.write_str(reason),
         }
     }
 }
@@ -396,11 +391,7 @@ pub enum Placement {
     /// Git внутри рабочей копии отказал.
     Failed(String),
     /// В рабочей копии с корнем `toplevel`.
-    Inside {
-        toplevel: PathBuf,
-        /// `.git/info/exclude` этой рабочей копии.
-        info_exclude: PathBuf,
-    },
+    Inside { toplevel: PathBuf },
 }
 
 /// Что делать с git, если команду отменили, пока он работает.
@@ -410,39 +401,31 @@ enum OnCancel {
     Kill,
     /// A bounded read owns its launcher and helpers until both output streams reach EOF.
     KillTree,
-    /// Дождаться конца: git мог взять `.git/index.lock`, а завершённый принудительно он его
-    /// не снимает (#575).
-    Finish,
 }
 
 /// Как часто спрашивается отмена, пока git работает.
 const GIT_INTERRUPTION_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 
-/// Запускает git и ждёт его, спрашивая отмену. Отменённый git завершается или, при
-/// [`OnCancel::Finish`], доходит до конца, и ответ — [`GitQueryError::Interrupted`].
+/// При отмене завершает git и возвращает `GitQueryError::Interrupted`.
 /// Ненулевой выход — [`GitQueryError::Failed`] с кодом выхода и первой строкой stderr;
 /// предупреждения при нулевом выходе ответа не отменяют
 /// (`INV.USE-CASES.A-GIT-WARNING-DOES-NOT-CANCEL-ITS-ANSWER`).
 fn run_git_query(
     command: Command,
     stdin: Option<Vec<u8>>,
-    on_cancel: OnCancel,
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>, GitQueryError> {
-    let output = git_query_output(command, stdin, on_cancel, interrupted)?;
+    let output = git_query_output(command, stdin, OnCancel::Kill, interrupted)?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
         let exit = match output.status.code() {
             Some(code) => format!("git exited with {code}"),
             None => "git was terminated by a signal".to_owned(),
         };
-        return Err(GitQueryError::Failed {
-            code: output.status.code(),
-            reason: match first_line(&stderr) {
-                Some(line) => format!("{exit}: {line}"),
-                None => exit,
-            },
-        });
+        return Err(GitQueryError::Failed(match first_line(&stderr) {
+            Some(line) => format!("{exit}: {line}"),
+            None => exit,
+        }));
     }
     if let Some(warning) = first_line(&stderr) {
         tracing::debug!(warning, "git warning on a successful query");
@@ -494,7 +477,6 @@ fn git_query_output(
         });
         let out = scope.spawn(move || read_all(stdout.as_mut().map(|s| s as &mut dyn Read)));
         let err = scope.spawn(move || read_all(stderr.as_mut().map(|s| s as &mut dyn Read)));
-        let mut cancelled = false;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status))
@@ -503,15 +485,12 @@ fn git_query_output(
                 {
                     break Ok(status)
                 }
-                Ok(_) if !cancelled && interrupted() => {
-                    cancelled = true;
-                    if on_cancel != OnCancel::Finish {
-                        if on_cancel == OnCancel::Kill {
-                            let _ = child.start_kill();
-                            let _ = child.wait();
-                        }
-                        break Err(GitQueryError::Interrupted);
+                Ok(_) if interrupted() => {
+                    if on_cancel == OnCancel::Kill {
+                        let _ = child.start_kill();
+                        let _ = child.wait();
                     }
+                    break Err(GitQueryError::Interrupted);
                 }
                 Ok(_) => std::thread::sleep(GIT_INTERRUPTION_POLL),
                 Err(error) => {
@@ -534,9 +513,6 @@ fn git_query_output(
         let stdout = out.join().map_err(|_| panicked())?;
         let stderr = err.join().map_err(|_| panicked())?;
         let status = status?;
-        if cancelled {
-            return Err(GitQueryError::Interrupted);
-        }
         let stdout = if status.success() {
             written.map_err(|error| GitQueryError::failed(format!("git input failed: {error}")))?;
             stdout.map_err(|error| GitQueryError::failed(format!("git output failed: {error}")))?
@@ -566,21 +542,14 @@ fn git() -> Command {
     command
 }
 
-/// `git` с каталогом и настройками, которые раннер задаёт каждому вопросу о рабочей копии:
-/// без `GIT_OPTIONAL_LOCKS=0` git обновляет сведения о файлах в индексе, как обычный
-/// `git status`; превью их не обновляет (`INV.CLI.PREVIEW-LEAVES-NO-TRACE`). Fsmonitor и
-/// кэш неотслеживаемых раннер не включает: работает то, что настроено в репозитории.
-/// Переменные, которые подменили бы репозиторий или индекс, из окружения раннера не
-/// наследуются.
-fn git_in(dir: &Path, optional_locks: bool) -> Command {
+/// Запросы к индексу не обновляют рабочую копию и не наследуют подмену репозитория.
+fn git_in(dir: &Path) -> Command {
     let mut command = git();
     command.arg("-C").arg(dir);
     for variable in ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"] {
         command.env_remove(variable);
     }
-    if !optional_locks {
-        command.env("GIT_OPTIONAL_LOCKS", "0");
-    }
+    command.env("GIT_OPTIONAL_LOCKS", "0");
     command
 }
 
@@ -596,21 +565,17 @@ pub fn placement_of(
             root.display()
         )));
     }
-    let mut command = git_in(root, false);
-    // Без `--path-format=absolute`: его нет у git старше 2.31, а путь от каталога вопроса
-    // раннер дополняет сам.
+    let mut command = git_in(root);
     command.args([
         "rev-parse",
-        "--git-path",
-        "info/exclude",
         "--show-toplevel",
         "--show-superproject-working-tree",
     ]);
-    let stdout = match run_git_query(command, None, OnCancel::Kill, interrupted) {
+    let stdout = match run_git_query(command, None, interrupted) {
         Ok(stdout) => stdout,
         Err(GitQueryError::Interrupted) => return Err(GitQueryError::Interrupted),
         Err(GitQueryError::Unavailable(reason)) => return Ok(Placement::Outside(reason)),
-        Err(GitQueryError::Failed { reason, .. }) => {
+        Err(GitQueryError::Failed(reason)) => {
             return Ok(if inside_a_worktree(root) {
                 Placement::Failed(reason)
             } else {
@@ -620,7 +585,7 @@ pub fn placement_of(
     };
     let text = String::from_utf8_lossy(&stdout);
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let (Some(info_exclude), Some(toplevel)) = (lines.next(), lines.next()) else {
+    let Some(toplevel) = lines.next() else {
         // `--show-toplevel` молчит в каталоге `.git` и в голом репозитории.
         return Ok(Placement::Outside(format!(
             "'{}' is not in a working tree",
@@ -634,277 +599,20 @@ pub fn placement_of(
     }
     Ok(Placement::Inside {
         toplevel: PathBuf::from(toplevel),
-        info_exclude: root.join(info_exclude),
     })
 }
 
-/// Путь от корня рабочей копии как pathspec git: буквально, без шаблонов.
-fn literal_pathspec(relative: &str, exclude: bool) -> String {
-    let magic = if exclude {
-        "top,exclude,literal"
-    } else {
-        "top,literal"
-    };
-    // An empty suffix selects the worktree root. A literal dot would select
-    // an entry named "." and yield an empty answer for the whole project.
-    format!(":({magic}){relative}")
-}
-
-/// Настройки и файлы правил игнорирования рабочей копии `toplevel` — без её файлов: что нужно,
-/// чтобы проверить правила игнорирования, не спрашивая `git status`. Два вызова: `config` и
-/// `ls-files` отслеживаемых `.gitignore`; неотслеживаемый `.gitignore` в каталогах над корнями
-/// `roots` и в самих корнях раннер находит на диске.
-pub fn ignore_view(
-    toplevel: &Path,
-    info_exclude: &Path,
-    roots: &[String],
-    interrupted: &mut dyn FnMut() -> bool,
-) -> Result<crate::domain::git_worktree::GitWorktree, GitQueryError> {
-    use crate::domain::git_worktree::GitWorktree;
-
-    // Ничего не пишут: необязательные блокировки не нужны.
-    let mut config = git_in(toplevel, false);
-    config.args([
-        "config",
-        "-z",
-        "--type=path",
-        "--get-regexp",
-        r"^(core\.(fsmonitor|ignorecase|excludesfile)|extensions\.objectformat)$",
-    ]);
-    // Код 1 — ни одного ключа: настройки по умолчанию.
-    let config = match run_git_query(config, None, OnCancel::Kill, interrupted) {
-        Ok(stdout) => stdout,
-        Err(GitQueryError::Failed { code: Some(1), .. }) => Vec::new(),
-        Err(error) => return Err(error),
-    };
-    let mut view = GitWorktree {
-        toplevel: toplevel.to_path_buf(),
-        ..GitWorktree::default()
-    };
-    let mut excludes_file = None;
-    for record in config
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty())
-    {
-        let record = String::from_utf8_lossy(record);
-        let (key, value) = record.split_once('\n').unwrap_or((&record, "true"));
-        match key {
-            "core.fsmonitor" => view.fsmonitor = !is_false(value),
-            "core.ignorecase" => view.ignore_case = !is_false(value),
-            // Относительный путь git считает от корня рабочей копии.
-            "core.excludesfile" => excludes_file = Some(toplevel.join(value)),
-            "extensions.objectformat" => view.sha256 = value.trim().eq_ignore_ascii_case("sha256"),
-            _ => {}
-        }
-    }
-
-    let mut ls_files = git_in(toplevel, false);
-    ls_files.args([
-        "ls-files",
-        "-z",
-        "--full-name",
-        "--",
-        ":(top,glob)**/.gitignore",
-    ]);
-    let listed = run_git_query(ls_files, None, OnCancel::Kill, interrupted)?;
-    let mut gitignores: Vec<String> = listed
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty())
-        .map(|record| String::from_utf8_lossy(record).into_owned())
-        .collect();
-    for root in roots {
-        let mut dir = String::new();
-        let mut candidates = vec![".gitignore".to_owned()];
-        for part in root.split('/').filter(|part| !part.is_empty()) {
-            dir = if dir.is_empty() {
-                part.to_owned()
-            } else {
-                format!("{dir}/{part}")
-            };
-            candidates.push(format!("{dir}/.gitignore"));
-        }
-        gitignores.extend(
-            candidates
-                .into_iter()
-                .filter(|path| toplevel.join(path).is_file()),
-        );
-    }
-    view.ignore_sources = ignore_sources(toplevel, info_exclude, excludes_file, gitignores);
-    Ok(view)
-}
-
-/// Файлы правил в порядке возрастания силы: `core.excludesFile`, `.git/info/exclude`, затем
-/// `.gitignore` от мелких каталогов к глубоким.
-fn ignore_sources(
-    toplevel: &Path,
-    info_exclude: &Path,
-    excludes_file: Option<PathBuf>,
-    mut gitignores: Vec<String>,
-) -> Vec<crate::domain::git_worktree::GitIgnoreSource> {
-    use crate::domain::git_worktree::GitIgnoreSource;
-
-    gitignores.sort_by(|a, b| {
-        a.matches('/')
-            .count()
-            .cmp(&b.matches('/').count())
-            .then_with(|| a.cmp(b))
-    });
-    gitignores.dedup();
-    let mut sources = Vec::new();
-    if let Some(file) = excludes_file.or_else(default_excludes_file) {
-        sources.push(GitIgnoreSource {
-            file,
-            base: String::new(),
-        });
-    }
-    sources.push(GitIgnoreSource {
-        file: info_exclude.to_path_buf(),
-        base: String::new(),
-    });
-    sources.extend(gitignores.into_iter().map(|path| {
-        GitIgnoreSource {
-            file: toplevel.join(&path),
-            base: path
-                .rsplit_once('/')
-                .map_or(String::new(), |(dir, _)| dir.to_owned()),
-        }
-    }));
-    sources
-}
-
-/// Спрашивает git о файлах под `roots` рабочей копии `toplevel`: к [`ignore_view`] добавляются
-/// `ls-files` — хеши и флаги индекса — и `status` — что разошлось с индексом и что вне его.
-/// `excluded` — каталоги раннера под корнями (`workPath`, `localPath`), о которых не спрашивают. Пути — от корня
-/// рабочей копии. `optional_locks` разрешает git обновить сведения о файлах в индексе; такой
-/// `status` при отмене доходит до конца, чтобы не оставить `.git/index.lock`.
-pub fn worktree_under(
-    toplevel: &Path,
-    info_exclude: &Path,
-    roots: &[String],
-    excluded: &[String],
-    optional_locks: bool,
-    interrupted: &mut dyn FnMut() -> bool,
-) -> Result<crate::domain::git_worktree::GitWorktree, GitQueryError> {
-    let started = std::time::Instant::now();
-    let mut status = status_command(toplevel, optional_locks);
-    status.args([
-        "--porcelain=v2",
-        "-z",
-        "--untracked-files=all",
-        "--no-renames",
-        "--",
-    ]);
-    status.args(roots.iter().map(|root| literal_pathspec(root, false)));
-    status.args(excluded.iter().map(|path| literal_pathspec(path, true)));
-    let on_cancel = if optional_locks {
-        OnCancel::Finish
-    } else {
-        OnCancel::Kill
-    };
-    // `git status` — самый долгий вопрос — идёт рядом с остальными (#645): они только читают
-    // индекс и настройки, а сведения о файлах, которые обновляет `status`, хешей индекса не
-    // меняют. Индекс читается первым: `status` заменяет его в самом конце, и на Windows замена
-    // файла, который ещё читают, откладывается. Отмену ему передаёт этот поток.
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let (others, answer) = std::thread::scope(|scope| {
-        let stop = &stop;
-        let status = scope.spawn(move || {
-            let mut stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
-            let answer = run_git_query(status, None, on_cancel, &mut stopped);
-            (answer, started.elapsed().as_millis() as u64)
-        });
-        let others = index_entries_under(toplevel, roots, interrupted).and_then(|index| {
-            let index_ms = started.elapsed().as_millis() as u64;
-            let view = ignore_view(toplevel, info_exclude, roots, interrupted)?;
-            Ok((view, index, started.elapsed().as_millis() as u64, index_ms))
-        });
-        if others.is_err() {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        while !status.is_finished() {
-            if interrupted() {
-                stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            std::thread::sleep(GIT_INTERRUPTION_POLL);
-        }
-        let answer = status.join().unwrap_or_else(|_| {
-            (
-                Err(GitQueryError::failed("a thread asking git panicked")),
-                0,
-            )
-        });
-        (others, answer)
-    });
-    let (mut view, index, ignore_ms, index_ms) = others?;
-    let (answer, status_ms) = answer;
-    view.index = index;
-    (view.worktree_changed, view.untracked) = parse_status_v2(&answer?)?;
-    tracing::debug!(
-        toplevel = %toplevel.display(),
-        index = view.index.len(),
-        changed = view.worktree_changed.len(),
-        untracked = view.untracked.len(),
-        ignore_ms,
-        index_ms,
-        status_ms,
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "git described the working tree"
-    );
-    // Неотслеживаемый `.gitignore` внутри набора git применяет так же, как отслеживаемый.
-    let untracked_gitignores: Vec<String> = view
-        .untracked
-        .iter()
-        .filter(|path| path.rsplit('/').next() == Some(".gitignore"))
-        .cloned()
-        .collect();
-    if !untracked_gitignores.is_empty() {
-        let mut gitignores: Vec<String> = view
-            .ignore_sources
-            .iter()
-            .filter(|source| source.file.file_name() == Some(std::ffi::OsStr::new(".gitignore")))
-            .filter_map(|source| {
-                source
-                    .file
-                    .strip_prefix(toplevel)
-                    .ok()
-                    .map(|path| path.to_string_lossy().replace('\\', "/"))
-            })
-            .collect();
-        gitignores.extend(untracked_gitignores);
-        let excludes = view
-            .ignore_sources
-            .first()
-            .filter(|source| source.file != info_exclude)
-            .map(|source| source.file.clone());
-        view.ignore_sources = ignore_sources(toplevel, info_exclude, excludes, gitignores);
-    }
-    Ok(view)
-}
-
-/// Записи индекса под `roots`: `git ls-files -s -v`.
+/// Записи индекса под `roots` для проверки перезаписываемых путей.
 pub fn index_entries_under(
     toplevel: &Path,
     roots: &[String],
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<crate::domain::git_worktree::GitIndexEntry>, GitQueryError> {
-    let mut ls_files = git_in(toplevel, false);
-    ls_files.args(["ls-files", "-s", "-v", "-z", "--full-name", "--"]);
-    ls_files.args(roots.iter().map(|root| literal_pathspec(root, false)));
-    parse_ls_files(&run_git_query(ls_files, None, OnCancel::Kill, interrupted)?)
-}
-
-/// `git status` с доверием отметкам времени, как его задаёт раннер (#575): для файла, который
-/// git считает неизменным по размеру и времени, раннер верит git.
-fn status_command(toplevel: &Path, optional_locks: bool) -> Command {
-    let mut status = git_in(toplevel, optional_locks);
-    status.args([
-        "-c",
-        "core.checkStat=default",
-        "-c",
-        "core.trustctime=true",
-        "status",
-    ]);
-    status
+    let mut ls_files = git_in(toplevel);
+    ls_files.args(["ls-files", "-s", "-z", "--full-name", "--"]);
+    // Пустой суффикс выбирает корень, а буквальная точка не выбрала бы ничего.
+    ls_files.args(roots.iter().map(|root| format!(":(top,literal){root}")));
+    parse_ls_files(&run_git_query(ls_files, None, interrupted)?)
 }
 
 /// Каталог git рабочей копии `toplevel`: `.git`, если это каталог, иначе — что называет сам git
@@ -915,9 +623,9 @@ fn git_dir_of(
 ) -> Result<PathBuf, GitQueryError> {
     // Каталог называет git, а не `toplevel.join(".git")`: путь вершины может нести приставку
     // `\\?\`, которой git не принимает, а снимать её вне запуска процесса нельзя.
-    let mut command = git_in(toplevel, false);
+    let mut command = git_in(toplevel);
     command.args(["rev-parse", "--absolute-git-dir"]);
-    let named = run_git_query(command, None, OnCancel::Kill, interrupted)?;
+    let named = run_git_query(command, None, interrupted)?;
     let dir = PathBuf::from(String::from_utf8_lossy(&named).trim());
     if dir.is_dir() {
         Ok(dir)
@@ -983,7 +691,7 @@ pub fn blob_ids_as_added(
         .map_err(|error| GitQueryError::failed(format!("temporary index: {error}")))?;
     let index = temp.path().join("index");
     let in_temp_index = || {
-        let mut command = git_in(toplevel, false);
+        let mut command = git_in(toplevel);
         command.env("GIT_INDEX_FILE", &index).args([
             "-c",
             "core.fsmonitor=false",
@@ -1008,7 +716,7 @@ pub fn blob_ids_as_added(
         }
         let mut command = in_temp_index();
         command.args(["update-index", "-z", "--index-info"]);
-        run_git_query(command, Some(info), OnCancel::Kill, interrupted)?;
+        run_git_query(command, Some(info), interrupted)?;
     }
     let mut listed = Vec::new();
     for path in paths {
@@ -1024,10 +732,10 @@ pub fn blob_ids_as_added(
         "-z",
         "--stdin",
     ]);
-    run_git_query(command, Some(listed), OnCancel::Kill, interrupted)?;
+    run_git_query(command, Some(listed), interrupted)?;
     let mut command = in_temp_index();
-    command.args(["ls-files", "-s", "-v", "-z", "--full-name"]);
-    let entries = parse_ls_files(&run_git_query(command, None, OnCancel::Kill, interrupted)?)?;
+    command.args(["ls-files", "-s", "-z", "--full-name"]);
+    let entries = parse_ls_files(&run_git_query(command, None, interrupted)?)?;
     let ids: std::collections::HashMap<&str, &str> = entries
         .iter()
         .filter(|entry| entry.stage == 0)
@@ -1043,29 +751,7 @@ pub fn blob_ids_as_added(
         .collect()
 }
 
-fn is_false(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "false" | "no" | "off" | "0" | ""
-    )
-}
-
-/// `core.excludesFile` по умолчанию: `$XDG_CONFIG_HOME/git/ignore`, иначе
-/// `~/.config/git/ignore`.
-fn default_excludes_file() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .filter(|value| !value.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(base.join("git").join("ignore"))
-}
-
-/// Разбирает `git ls-files -s -v -z`: `<метка> <вид> <хеш> <ступень>\t<путь>`.
+/// Разбирает `git ls-files -s -z` с полями `<вид> <хеш> <ступень>\t<путь>`.
 fn parse_ls_files(
     stdout: &[u8],
 ) -> Result<Vec<crate::domain::git_worktree::GitIndexEntry>, GitQueryError> {
@@ -1080,69 +766,18 @@ fn parse_ls_files(
             .map_err(|_| GitQueryError::failed("git ls-files named a path that is not UTF-8"))?;
         let (head, path) = record.split_once('\t').ok_or_else(|| malformed(record))?;
         let mut fields = head.split(' ');
-        let (Some(tag), Some(mode), Some(oid), Some(stage)) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
+        let (Some(mode), Some(oid), Some(stage)) = (fields.next(), fields.next(), fields.next())
         else {
             return Err(malformed(record));
         };
-        let tag = tag.chars().next().ok_or_else(|| malformed(record))?;
         entries.push(crate::domain::git_worktree::GitIndexEntry {
             path: path.to_owned(),
             mode: u32::from_str_radix(mode, 8).map_err(|_| malformed(record))?,
             oid: oid.to_owned(),
             stage: stage.parse().map_err(|_| malformed(record))?,
-            flagged: tag.is_ascii_lowercase() || tag == 'S',
         });
     }
     Ok(entries)
-}
-
-/// Разбирает `git status --porcelain=v2 -z --no-renames`: пути, у которых рабочее дерево
-/// разошлось с индексом, и файлы вне индекса.
-fn parse_status_v2(
-    stdout: &[u8],
-) -> Result<(std::collections::HashSet<String>, Vec<String>), GitQueryError> {
-    let mut changed = std::collections::HashSet::new();
-    let mut untracked = Vec::new();
-    let mut records = stdout
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty());
-    while let Some(record) = records.next() {
-        let record = std::str::from_utf8(record)
-            .map_err(|_| GitQueryError::failed("git status named a path that is not UTF-8"))?;
-        let malformed =
-            || GitQueryError::failed(format!("unexpected git status record '{record}'"));
-        match record.as_bytes()[0] {
-            b'1' => {
-                let fields: Vec<&str> = record.splitn(9, ' ').collect();
-                let (Some(xy), Some(path)) = (fields.get(1), fields.get(8)) else {
-                    return Err(malformed());
-                };
-                if xy.as_bytes().get(1) != Some(&b'.') {
-                    changed.insert((*path).to_owned());
-                }
-            }
-            b'2' => {
-                // Переименований `--no-renames` не даёт; запись разобрана на случай чужой
-                // настройки: за ней идёт отдельным полем прежнее имя.
-                let fields: Vec<&str> = record.splitn(10, ' ').collect();
-                let path = fields.get(9).ok_or_else(malformed)?;
-                changed.insert((*path).to_owned());
-                if let Some(original) = records.next() {
-                    changed.insert(String::from_utf8_lossy(original).into_owned());
-                }
-            }
-            b'u' => {
-                let fields: Vec<&str> = record.splitn(11, ' ').collect();
-                changed.insert((*fields.get(10).ok_or_else(malformed)?).to_owned());
-            }
-            b'?' => untracked.push(record.get(2..).ok_or_else(malformed)?.to_owned()),
-            // Игнорируемых без `--ignored` нет; заголовков без `--branch` тоже.
-            b'!' | b'#' => {}
-            _ => return Err(malformed()),
-        }
-    }
-    Ok((changed, untracked))
 }
 
 #[cfg(test)]
@@ -1407,16 +1042,15 @@ mod tests {
         );
     }
 
-    /// Отмена во время вопроса к git завершает git, и ответ — отмена, а не отказ git, после
-    /// которого раннер читал бы файлы сам (`INV.USE-CASES.CHANGES-ARE-DETECTED-ON-DEMAND`).
+    /// Отмена запроса к Git отличается от ошибки чтения индекса.
     #[test]
     fn a_cancelled_git_query_ends_git_and_answers_interrupted() {
         let repo = repo_with_committed_source();
-        let mut command = git_in(repo.path(), false);
+        let mut command = git_in(repo.path());
         command.args(["-c", "alias.wait=!sleep 3", "wait"]);
         let mut asked = 0;
         let started = std::time::Instant::now();
-        let answer = run_git_query(command, None, OnCancel::Kill, &mut || {
+        let answer = run_git_query(command, None, &mut || {
             asked += 1;
             asked > 1
         });
@@ -1505,42 +1139,30 @@ mod tests {
         );
     }
 
-    /// Ответ git о рабочей копии: хеш индекса, флаги, правка, файл вне индекса и отслеживаемый
-    /// `.gitignore` как источник правил.
+    /// Сторож различает содержимое индекса и файлы, которые пропадут при замене.
     #[test]
-    fn the_worktree_answer_is_parsed_from_ls_files_and_status() {
+    fn pull_distinguishes_index_entries_from_local_changes() {
         let repo = repo_with_committed_source();
         fs::write(repo.path().join(".gitignore"), "/.work/\n").expect("gitignore");
         run_git(repo.path(), &["add", ".gitignore"]);
         run_git(repo.path(), &["commit", "-qm", "rules"]);
         fs::write(source_dir(&repo).join("Configuration.xml"), "edited\n").expect("edit");
         fs::write(source_dir(&repo).join("New.xml"), "new\n").expect("new");
-        let (toplevel, info_exclude) = match placement_of(&source_dir(&repo), &mut || false) {
-            Ok(Placement::Inside {
-                toplevel,
-                info_exclude,
-            }) => (toplevel, info_exclude),
-            other => panic!("expected a working tree, got {other:?}"),
+        let Ok(Placement::Inside { toplevel }) = placement_of(&source_dir(&repo), &mut || false)
+        else {
+            panic!("expected a working tree");
         };
-
-        let view = worktree_under(
-            &toplevel,
-            &info_exclude,
-            &["src/cf".to_owned()],
-            &[],
-            false,
-            &mut || false,
-        )
-        .expect("answer");
-        assert_eq!(view.index.len(), 1);
-        assert_eq!(view.index[0].path, "src/cf/Configuration.xml");
-        assert_eq!(view.index[0].oid.len(), 40);
-        assert!(view.worktree_changed.contains("src/cf/Configuration.xml"));
-        assert_eq!(view.untracked, ["src/cf/New.xml"]);
-        assert!(view
-            .ignore_sources
-            .iter()
-            .any(|source| source.file.ends_with(".gitignore") && source.base.is_empty()));
+        let index =
+            index_entries_under(&toplevel, &["src/cf".to_owned()], &mut || false).expect("index");
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].path, "src/cf/Configuration.xml");
+        assert_eq!(index[0].stage, 0);
+        assert_eq!(index[0].oid.len(), 40);
+        let UncommittedWork::AtRisk(paths) = uncommitted_work_in(&source_dir(&repo), &[]) else {
+            panic!("expected a local edit and an untracked file");
+        };
+        assert!(paths.contains(&PathBuf::from("src/cf/Configuration.xml")));
+        assert!(paths.contains(&PathBuf::from("src/cf/New.xml")));
         let ids = blob_ids_as_added(&toplevel, &["src/cf/New.xml".to_owned()], &[], &mut || {
             false
         })
@@ -1548,34 +1170,21 @@ mod tests {
         assert_eq!(ids.len(), 1);
     }
 
-    /// `git status`, которому разрешено обновить индекс, при отмене доходит до конца:
-    /// принудительно завершённый, он оставил бы `.git/index.lock`, и следующая команда git в
-    /// рабочей копии отказала бы.
+    /// Сторож читает статус без обновления индекса, поэтому отмена не оставляет блокировку.
     #[test]
     fn a_cancelled_status_leaves_no_index_lock() {
         let repo = repo_with_committed_source();
         fs::write(source_dir(&repo).join("Configuration.xml"), "conf\n").expect("same bytes");
-        let (toplevel, info_exclude) = match placement_of(&source_dir(&repo), &mut || false) {
-            Ok(Placement::Inside {
-                toplevel,
-                info_exclude,
-            }) => (toplevel, info_exclude),
-            other => panic!("expected a working tree, got {other:?}"),
-        };
-        // Отмена приходит, когда git status уже запущен: раньше спрашивают config и ls-files.
         let mut asked = 0;
-        let answer = worktree_under(
-            &toplevel,
-            &info_exclude,
-            &["src/cf".to_owned()],
+        let answer = uncommitted_work_until(
+            &source_dir(&repo),
             &[],
-            true,
-            &mut || {
+            Some(&mut || {
                 asked += 1;
-                asked > 4
-            },
+                asked > 2
+            }),
         );
-        assert_eq!(answer.err(), Some(GitQueryError::Interrupted));
+        assert!(answer.is_none());
         assert!(
             !repo.path().join(".git").join("index.lock").exists(),
             "a cancelled status left the index locked"

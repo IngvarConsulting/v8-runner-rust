@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::capability::SessionEndpoint;
-use crate::domain::source_history::{Analysis, Interval, Query};
+use crate::domain::source_history::{Analysis, Project, Query};
 use crate::platform::process::{
     GateProbes, ProcessExecutionPolicy, ProcessInterruptionSafety, WorkGiven,
 };
@@ -400,14 +400,11 @@ impl Drop for OperatorInsistence {
 /// The caller may provide a confirmed interval for a source set and receive
 /// the outcome of each analysis. No channel means independent analysis.
 pub(crate) trait HistoryChannel: Send + Sync + std::fmt::Debug {
-    fn project(&self) -> bool {
-        false
-    }
     fn request(
         &self,
         query: &Query,
-        interrupted: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<Interval>, crate::support::error::AppError>;
+        interrupted: &mut dyn FnMut() -> Option<crate::support::error::AppError>,
+    ) -> Result<Option<Project>, crate::support::error::AppError>;
     fn record(&self, analysis: Analysis);
 }
 
@@ -431,7 +428,8 @@ pub struct ExecutionContext {
     /// клон для другой команды унаследовал бы отметку.
     session: std::sync::Arc<std::sync::Mutex<Option<SessionEndpoint>>>,
     /// Глобальные ключи командной строки, которые ведут к той же цели.
-    command_line: CommandLineTarget,
+    pub(super) command_line: CommandLineTarget,
+    pub(super) selections: super::source_changes::Selections,
     pub(crate) prepare_launch: bool,
     pub(crate) push_scope: Option<std::sync::Arc<super::linked_launch::scope::PushScope>>,
     history: Option<std::sync::Arc<dyn HistoryChannel>>,
@@ -463,6 +461,7 @@ impl ExecutionContext {
             prepare_launch: false,
             push_scope: None,
             history: None,
+            selections: Default::default(),
             full_pull: None,
             detections: std::sync::Arc::default(),
             sessions: super::apply::sessions::SessionsGate::default(),

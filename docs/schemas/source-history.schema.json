@@ -17,7 +17,7 @@
           ]
         },
         "hashed": {
-          "format": "uint",
+          "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
@@ -25,7 +25,7 @@
           "$ref": "#/$defs/Mode"
         },
         "reused": {
-          "format": "uint",
+          "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
@@ -499,7 +499,7 @@
         },
         {
           "const": "source_set_ignored_by_git",
-          "description": "Правило игнорирования git прячет файл набора; род `validation`.",
+          "description": "Зарезервировано схемой конверта 12. Состав исходников больше не зависит от Git.",
           "type": "string"
         },
         {
@@ -536,24 +536,6 @@
           "type": "string"
         }
       ]
-    },
-    "Event": {
-      "additionalProperties": false,
-      "properties": {
-        "number": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "path": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "number",
-        "path"
-      ],
-      "type": "object"
     },
     "ExecutionError": {
       "additionalProperties": false,
@@ -734,10 +716,9 @@
     },
     "Mode": {
       "enum": [
-        "git",
+        "project",
         "scan",
         "metadata",
-        "history",
         "unavailable"
       ],
       "type": "string"
@@ -818,6 +799,8 @@
       "additionalProperties": false,
       "properties": {
         "epoch": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "number": {
@@ -832,45 +815,61 @@
       ],
       "type": "object"
     },
-    "Reply": {
+    "ProjectResponse": {
       "additionalProperties": false,
       "properties": {
+        "base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "binding": {
           "type": "string"
         },
-        "complete": {
-          "type": "boolean"
-        },
-        "epoch": {
-          "type": "string"
-        },
-        "events": {
-          "items": {
-            "$ref": "#/$defs/Event"
-          },
-          "type": "array"
-        },
-        "from": {
+        "count": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "entries": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "pattern": "^[0-9a-f]{40}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
         },
         "nonce": {
           "type": "string"
         },
         "phase": {
-          "pattern": "^history$",
+          "pattern": "^project$",
           "type": "string"
         },
-        "to": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+        "position": {
+          "$ref": "#/$defs/Position"
         },
         "version": {
           "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         }
       },
@@ -879,11 +878,10 @@
         "phase",
         "nonce",
         "binding",
-        "epoch",
-        "from",
-        "to",
-        "complete",
-        "events"
+        "position",
+        "entries",
+        "count",
+        "base"
       ],
       "type": "object"
     },
@@ -910,13 +908,20 @@
             }
           ]
         },
+        "root": {
+          "type": "string"
+        },
+        "scope": {
+          "pattern": "^(Push|ProjectRootPush|Build)$",
+          "type": "string"
+        },
         "source_set": {
           "type": "string"
         },
         "version": {
           "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         }
       },
@@ -926,6 +931,8 @@
         "nonce",
         "binding",
         "source_set",
+        "root",
+        "scope",
         "position"
       ],
       "type": "object"
@@ -1168,8 +1175,8 @@
         },
         "version": {
           "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         }
       },
@@ -1178,6 +1185,34 @@
         "phase",
         "analyses",
         "result"
+      ],
+      "type": "object"
+    },
+    "Unavailable": {
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "phase": {
+          "pattern": "^unavailable$",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 2,
+          "minimum": 2,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "phase",
+        "nonce",
+        "binding"
       ],
       "type": "object"
     }
@@ -1189,11 +1224,14 @@
       "$ref": "#/$defs/Request"
     },
     {
-      "$ref": "#/$defs/Reply"
+      "$ref": "#/$defs/ProjectResponse"
+    },
+    {
+      "$ref": "#/$defs/Unavailable"
     },
     {
       "$ref": "#/$defs/Terminal"
     }
   ],
-  "title": "v8-runner source history v1"
+  "title": "v8-runner source history v2"
 }

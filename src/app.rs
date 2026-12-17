@@ -91,9 +91,9 @@ fn render_startup_refusal(
 
 fn source_history_requested(command: &Command) -> bool {
     match command {
-        Command::Build(args) => args.source_history_stdio.is_some(),
-        Command::Status(args) => args.source_history_stdio.is_some(),
-        Command::Test(args) => args.source_history_stdio.is_some(),
+        Command::Build(args) => args.source_history_stdio,
+        Command::Status(args) => args.source_history_stdio,
+        Command::Test(args) => args.source_history_stdio,
         _ => false,
     }
 }

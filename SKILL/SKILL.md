@@ -43,7 +43,7 @@ Useful global flags:
 - `--workdir <WORKDIR>` overrides `workPath`, including a value from `v8project.local.yaml`. On Windows, an existing file before `..` is refused before the directory is created, including in preview.
 - `--infobase <NAME|CONNECTION>` to work with another declared infobase or an ad hoc connection string; defaults to `origin`. An ad hoc string carries nothing the output masks: `Usr=`, `Pwd=`, `Wsn=`, `Wsp=`, `Wsppwd=`, `Password=`, `WspUser=`, `/N`, `/P`, `/WSN`, `/WSP`, `/UC`, `/AccessToken`, a user or password in a `ws=`/`/WS` address — anywhere in it, glued forms included (so `/Proxy` is refused as `/P`) — is refused with `invalid_argument`; declare the base with `user`/`password` under `infobases.<name>` in `v8project.local.yaml` and pass its name.
 - `--clean-before-execution` to clear logs before execution.
-- Use `--source-history-stdio` on `status`, `push` or `test` only with a trusted JSONL v1 client tracking external edits. Report gaps, retain events until `stored` advances, and check `terminal.result`. Preview never persists the index.
+- For DESIGNER use `--json-message --source-history-stdio` on `status`, `push` or `test` only with a trusted [JSONL v2 client](../docs/source-history.md). Return a full project, an exact delta or explicit `unavailable`. Never retry a lost write automatically.
 - Use `-v` / `--verbose` to trace exchange steps on stderr alongside JSON. Read the final platform, client wait and remaining wall time separately. Nested steps overlap.
 - `--log-level <error|warn|info|debug|trace>` for diagnostics.
 - `--no-color` for plain text output.
@@ -160,7 +160,7 @@ v8-runner infobase create
   Repeat/combine selectors for explicit targets; neither selector means all configured extensions.
   Append `--dry-run` to preview without platform calls. Apply disables safe mode and unsafe action protection.
 - Infobase changes need to become Git-visible files: check `git status`, then run the relevant `v8-runner pull ...` command.
-- In a git working tree a DESIGNER set takes its changes from git: `git config core.untrackedCache true` speeds it up; on Windows `core.fsmonitor true` made it slower in measurements, because the runner asks git for untracked files too. The runner never sets either itself. After upgrading to a runner with git-based change detection, run `pull <SET> --force` once per set: older hash memory is not memory (`push` refuses `untracked_base`, `status` says `unreadable`). A `.gitignore` rule that hides a file the platform writes into a set refuses `status`/`push`/`pull`/`make` with `source_set_ignored_by_git`: anchor the rule (`/build/`, not `build/`) or remove it.
+- DESIGNER compares actual bytes, including ignored files and line endings. Git still protects local edits during pull. Nonempty GitBlob memory requires a full plan for that set. Do not infer permission to force.
 - Need a CF/CFE package of the state currently stored in the infobase: use
   `v8-runner download <SET> [--state db] --output <file.cf|file.cfe>` (without `--state` the working configuration, `db` the database one),
   or `--extension <name>` with a `.cfe`. Both selectors support dotted extension names such as `Demo.Document`.
@@ -357,7 +357,7 @@ v8-runner infobase create
   Every subcommand of this family, reads included, accepts `--dry-run`: reading the composition
   starts the platform, authenticates and leaves a journal trace, so it is an action. The preview names the
   target infobase, the account and the utility, and never echoes the connection string.
-- With `--source-history-stdio=project` the runner still checks Git or disk. With `--json-message --events -`, answer v1 history requests only, read v2 progress, then one v1 terminal frame.
+- With `--events -` distinguish progress by `event`, reply to each project request once and wait for the v2 terminal. A guarded push reads its separate `push_scope` first.
 - For a single named file base and one main configuration, pass `data.launch_receipt` from a successful JSON `push main --prepare-launch` to `launch thin --after-push <id>` within five minutes. Never retry a lost result or fall back to an unconditional launch.
 - For an already bound Windows ibcmd target, [guard a linked push](../docs/CAPABILITIES.md#допуск-связанной-загрузки) with `--require-scope-stdin`. Send the private scope line before history. Do not replace the database during the command. The runner rechecks the file but releases it for ibcmd. Only a clean skip or confirmed application with a successful receipt permits launch.
 - Need a 1C UI session: use `v8-runner launch designer`, `launch thin`, `launch thick`, or `launch ordinary`.

@@ -76,7 +76,7 @@ pub enum ErrorCode {
     LiveAgentOff,
     /// `agent hold` в Job, из которого сторож не может выйти.
     LiveAgentJob,
-    /// Правило игнорирования git прячет файл набора; род `validation`.
+    /// Зарезервировано схемой конверта 12. Состав исходников больше не зависит от Git.
     SourceSetIgnoredByGit,
     /// Каталог набора и `workPath` на разных томах: выгрузка не начинается; род `validation`.
     WorkPathOnAnotherVolume,
@@ -656,11 +656,6 @@ mod schema_tests {
                 "environment",
             ),
             (
-                UseCaseErrorKind::SourceSetIgnoredByGit,
-                "source_set_ignored_by_git",
-                "validation",
-            ),
-            (
                 UseCaseErrorKind::TargetExists,
                 "target_exists",
                 "validation",
@@ -739,7 +734,7 @@ mod schema_tests {
         // производителя. Иначе набор растёт молча: порождение схемы повторяет типы и само
         // этого не ловит.
         const RESERVED_KINDS: &[&str] = &[];
-        const RESERVED_CODES: &[&str] = &[];
+        const RESERVED_CODES: &[&str] = &["source_set_ignored_by_git"];
         for kind in ErrorKind::ALL {
             let name = kind.as_str();
             assert_eq!(
