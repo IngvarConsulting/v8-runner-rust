@@ -269,6 +269,16 @@ fn run_launch(
         });
     }
 
+    if args.target == LaunchTargetRequest::Designer {
+        super::infobase_lock::release_idle_connections(config, context.command().as_str(), None)
+            .map_err(UseCaseFailure::without_payload)?;
+        if let Some(error) =
+            super::interruption::pending_interruption_error(context, "before launching Designer")
+        {
+            return Err(UseCaseFailure::without_payload(error));
+        }
+    }
+
     debug!("[Запуск] Приложение: {}", mode_label(args.target));
     log_live_stage(
         ProgressPhase::Launch,

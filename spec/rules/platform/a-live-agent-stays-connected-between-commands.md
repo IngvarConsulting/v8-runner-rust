@@ -1,6 +1,9 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS
 check:
+  - tests/cli_live_agent_portable.rs::only_a_designer_launch_disconnects_the_idle_agent
+  - tests/cli_live_agent_portable.rs::skipped_push_finishes_its_attach_before_launch
+  - tests/cli_live_agent_portable.rs::skipped_push_keeps_an_already_finished_attach_until_launch
   - tests/cli_live_agent_portable.rs::a_single_use_agent_cannot_prepare_a_linked_launch_or_change_the_database
   - tests/cli_live_agent_portable.rs::releasing_the_agent_invalidates_a_linked_launch
   - src/platform/agent_keeper/server.rs::same_generation_does_not_restore_authority_after_another_command
@@ -50,12 +53,17 @@ check:
   занят командой. Это выход для чужого Конфигуратора и чужой монопольной операции: агент
   держит сеанс Конфигуратора базы, у файловой базы — `1Cv8.cgr`, и сеанс лицензии;
 - когда базой займётся не он. Команда, выбравшая для операции другого исполнителя (пакетный
-  Конфигуратор, `ibcmd`, разовый или подключённый агент), и команда, открывающая базу
-  клиентом 1С (`test`, `launch`), сначала отключают от неё простаивающих живых агентов этой
-  базы, кроме связанного запуска ниже. Свой живой агент отключает агентов этой базы с другим ключом. `infobase restore` и
+  Конфигуратор, `ibcmd`, разовый или подключённый агент), и `launch designer` перед запуском
+  Конфигуратора отключают от базы её простаивающих живых агентов. Свой живой агент отключает
+  агентов этой базы с другим ключом. `infobase restore` и
   пересоздание базы снимают простаивающих агентов, подключённых или нет. Остановка и
   перезапуск кластера раннера и его СУБД отключают агентов серверных баз. Так отключаются и
   обновление с реструктуризацией другим исполнителем, и `--sessions force`, и `reset`.
+
+Запуск Предприятия (`launch thin|thick|ordinary|mcp|web` и клиент `test`) сохраняет
+подключение без дополнительных ключей. Это относится и к `launch_app` по MCP. Если перед
+тестом нужна загрузка, для неё действуют правила выбранного исполнителя.
+Превью `launch designer` также сохраняет подключение.
 
 Агента, занятого командой или сессией другой команды, не отключают: команда, которой нужна
 база, получает отказ `infobase_busy` (`INV.PLATFORM.ANOTHER-LAUNCH-MODE-WAITS-ONLY-FOR-A-BUSY-AGENT`).
@@ -98,4 +106,4 @@ check:
 Сторож подтверждает применение и поколение на этом подключении. Держать сессию
 до выдачи ссылки, а при запуске повторно проверить поколение и подтверждение
 того же применения. При разрыве или потере подтверждения отказать до старта.
-Самостоятельный запуск сохраняет обычный порядок отключения.
+Самостоятельный запуск сохраняет подключение без проверки применённой версии.

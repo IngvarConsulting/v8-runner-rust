@@ -221,8 +221,11 @@ MCP — [`mcp/server.rs`](../../../src/mcp/server.rs):
    Полная выгрузка в формате Designer готовит хеши staging и после публикации записывает
    их в память именованной базы через общий `dump_config::publish_full_dump`. После отмены поколение не спрашивается и не
    записывается.
-7. Закрытие: свой агент [отпускают `common disconnect-ib` и снимают, не дожидаясь выхода](../../../spec/rules/platform/a-managed-agent-is-released-and-removed.md);
-   от чужого и от шлюза раннер отключается.
+7. После команды сторож [сохраняет подключение живого агента](../../../spec/rules/platform/a-live-agent-stays-connected-between-commands.md).
+   На границе `launch` и `test` проверяют занятость агента. Запуск Предприятия сохраняет
+   подключение, а перед запуском Конфигуратора [`launch_app`](../../../src/use_cases/launch_app.rs)
+   освобождает базу. Разового агента [отключают и снимают, не дожидаясь выхода](../../../spec/rules/platform/a-managed-agent-is-released-and-removed.md).
+   От чужого агента и от шлюза раннер отключается.
 
 Правила: [готовность — аутентификация](../../../spec/rules/platform/agent-readiness-is-authentication.md),
 [свой агент закреплён на отданном ключе](../../../spec/rules/platform/a-managed-agent-is-pinned-to-a-one-time-key.md),
