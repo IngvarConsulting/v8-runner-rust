@@ -7,7 +7,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 use super::{
-    checked_output, cluster_auth, name, rac_call, Backend, Endpoint, Request, BASE_CREDENTIALS,
+    checked_output, cluster_auth, name, Backend, Endpoint, Request, BASE_CREDENTIALS,
     CLUSTER_CREDENTIALS,
 };
 use crate::domain::sessions::SessionsLockResult;
@@ -52,23 +52,7 @@ pub(crate) fn verify_transfer_code(
             "maintenance transfers require a cluster infobase",
         ));
     };
-    let connection = config.v8_connection();
-    if connection
-        .user
-        .as_deref()
-        .is_none_or(|user| user.trim().is_empty())
-    {
-        return Err(AppError::environment(BASE_CREDENTIALS));
-    }
-    let target = InfobaseTarget {
-        cluster: admin.cluster(),
-        id: base,
-        cluster_auth: cluster_auth(config),
-        infobase_auth: Credentials {
-            user: connection.user.as_deref(),
-            password: connection.password.as_deref(),
-        },
-    };
+    let target = backend.maintenance_target(admin, base)?;
     let path = config
         .local_dir()
         .path()
@@ -95,7 +79,7 @@ pub(crate) fn verify_transfer_code(
             "RAC could not confirm the maintenance window".to_owned(),
         ));
     }
-    let lock = rac::lock_info(&result.stdout, base).ok_or_else(foreign_lock)?;
+    let lock = rac::lock_info(&result.stdout, &target).ok_or_else(foreign_lock)?;
     if !intent.owns(&lock) {
         return Err(foreign_lock());
     }
@@ -341,6 +325,37 @@ fn foreign_lock() -> AppError {
 }
 
 impl Backend<'_> {
+    fn maintenance_target<'a>(
+        &'a self,
+        admin: &'a super::ClusterAdmin,
+        base: &'a str,
+    ) -> Result<InfobaseTarget<'a>, AppError> {
+        let credentials = Credentials {
+            user: self
+                .config
+                .infobase
+                .user
+                .as_deref()
+                .filter(|user| !user.trim().is_empty()),
+            password: self.config.infobase.password.as_deref(),
+        };
+        let policy = self.context.process_policy(
+            InterruptionSafetyClass::GracefulThenKill,
+            Some(super::TIMEOUT),
+        );
+        let auth = rac::maintenance_auth(self.runner, admin.rac(), &policy, credentials)?
+            .ok_or_else(|| AppError::environment("RAC must support infobase authentication or versioned cluster maintenance on 8.5.4"))?;
+        if matches!(auth, rac::MaintenanceAuth::Infobase(_)) && credentials.user.is_none() {
+            return Err(AppError::environment(BASE_CREDENTIALS));
+        }
+        Ok(InfobaseTarget {
+            cluster: admin.cluster(),
+            id: base,
+            cluster_auth: cluster_auth(self.config),
+            auth,
+        })
+    }
+
     pub(super) fn change_lock(
         &self,
         operation: Request<'_>,
@@ -363,40 +378,8 @@ impl Backend<'_> {
         let Endpoint::Cluster { admin, base } = &self.endpoint else {
             unreachable!("maintenance only accepts a cluster endpoint");
         };
-        let cluster_auth = cluster_auth(self.config);
-        let connection = self.config.v8_connection();
-        let user = connection
-            .user
-            .as_deref()
-            .filter(|user| !user.trim().is_empty());
-        if user.is_none() {
-            return Err(AppError::environment(BASE_CREDENTIALS));
-        }
-        let help = rac_call(
-            self.context,
-            self.config,
-            self.runner,
-            &rac::infobase_help(admin.rac()),
-            "rac help infobase",
-            None,
-        )?;
-        if !["--infobase-user=", "--infobase-pwd=", "--denied-parameter="]
-            .iter()
-            .all(|key| help.contains(key))
-        {
-            return Err(AppError::environment(
-                "this rac version cannot authenticate the infobase user level for sessions deny or allow; use a version with --infobase-user and --infobase-pwd",
-            ));
-        }
-        let target = InfobaseTarget {
-            cluster: admin.cluster(),
-            id: base,
-            cluster_auth,
-            infobase_auth: Credentials {
-                user,
-                password: connection.password.as_deref(),
-            },
-        };
+        let target = self.maintenance_target(admin, base)?;
+        let cluster_auth = target.cluster_auth;
         let read = |after_update: bool| {
             let command = rac::infobase_info(admin.rac(), admin.address(), &target);
             let mut policy = if after_update {
@@ -420,7 +403,7 @@ impl Backend<'_> {
                     AppError::Platform(message)
                 });
             }
-            rac::lock_info(&result.stdout, base).ok_or_else(|| {
+            rac::lock_info(&result.stdout, &target).ok_or_else(|| {
                 AppError::InvalidOutput(
                     "rac did not report the infobase maintenance state".to_owned(),
                 )
@@ -434,14 +417,15 @@ impl Backend<'_> {
             let _guard = lock_maintenance_operation(&path)?;
             ensure_no_pending_restore(&path.with_extension("restore-pending"))?;
             let before = read(false)?;
-            let mut update = |change: LockUpdate<'_>| {
+            let mut update = |current: &LockInfo, change: LockUpdate<'_>| {
                 // On allow RAC can echo the code being removed.
                 let code = Some(if change.sessions_denied {
                     change.permission_code
                 } else {
                     before.code.as_str()
                 });
-                let command = rac::infobase_update(admin.rac(), admin.address(), &target, change);
+                let command =
+                    rac::infobase_update(admin.rac(), admin.address(), &target, current, change);
                 // Killing the client does not cancel a dispatched server update.
                 let policy = self
                     .context
@@ -546,13 +530,16 @@ impl Backend<'_> {
                     if has_foreign_settings(&current) || current.jobs_denied != before.jobs_denied {
                         return Err(foreign_lock());
                     }
-                    update(LockUpdate {
-                        sessions_denied: true,
-                        jobs_denied: intent.changed_jobs.then_some(true),
-                        marker: intent.window.token(),
-                        message,
-                        permission_code: code,
-                    })?;
+                    update(
+                        &current,
+                        LockUpdate {
+                            sessions_denied: true,
+                            jobs_denied: intent.changed_jobs.then_some(true),
+                            marker: intent.window.token(),
+                            message,
+                            permission_code: code,
+                        },
+                    )?;
                     let after = read(true)?;
                     if !intent.owns(&after) {
                         return Err(AppError::Platform(
@@ -566,13 +553,16 @@ impl Backend<'_> {
                         .filter(|intent| intent.owns(&before))
                         .ok_or_else(foreign_lock)?;
                     intent.prepare_allow(&path)?;
-                    update(LockUpdate {
-                        sessions_denied: false,
-                        jobs_denied: intent.changed_jobs.then_some(intent.previous_jobs),
-                        marker: "",
-                        message: "",
-                        permission_code: "",
-                    })?;
+                    update(
+                        &before,
+                        LockUpdate {
+                            sessions_denied: false,
+                            jobs_denied: intent.changed_jobs.then_some(intent.previous_jobs),
+                            marker: "",
+                            message: "",
+                            permission_code: "",
+                        },
+                    )?;
                     let after = read(true)?;
                     if has_foreign_settings(&after)
                         || after.jobs_denied

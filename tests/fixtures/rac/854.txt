@@ -1,0 +1,17 @@
+    info
+        --infobase=<uuid>
+        --get-data-version
+    summary
+            update
+                --data-version=<version>
+    create
+        --denied-parameter=<string>
+    update
+        --infobase=<uuid>
+        --denied-parameter=<string>
+        --denied-message=<msg>
+        --permission-code=<string>
+        --sessions-deny=on|off
+        --scheduled-jobs-deny=on|off
+        --data-version=<version>
+    drop
