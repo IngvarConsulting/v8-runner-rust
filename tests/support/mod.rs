@@ -122,6 +122,24 @@ pub fn write_shell_script(path: &Path, body: &str) {
 }
 
 #[cfg(unix)]
+pub fn write_edt_script(path: &Path, calls_log: &Path) {
+    let body = format!(
+        "args=\"$*\"\ntarget=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--configuration-files\" ]; then target=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$target\" ]; then mkdir -p \"$target\"; printf '<Configuration />\\n' > \"$target/Configuration.xml\"; fi\nprintf '%s\\n' \"$args\" >> \"{}\"\nexit 0",
+        calls_log.display()
+    );
+    let info = r#"if [ "$4" = project-info ]; then
+  case "$5" in
+    client_mcp) dir=exts/client-mcp ;;
+    client-mcp-project) dir=tools/client-mcp ;;
+    *) dir="$5" ;;
+  esac
+  printf 'Name %s\nLocation %s\n' "$5" "$(dirname "$0")/../project/$dir"
+  exit 0
+fi"#;
+    write_shell_script(path, &format!("{info}\n{body}"));
+}
+
+#[cfg(unix)]
 pub fn write_empty_cluster_rac(path: &Path) {
     write_shell_script(
         path,

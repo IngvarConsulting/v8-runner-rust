@@ -67,14 +67,6 @@ fn write_build_script(path: &Path, calls_log: &Path, fail: bool) {
     write_script(path, &body);
 }
 
-fn write_edt_script(path: &Path, calls_log: &Path) {
-    let body = format!(
-        "args=\"$*\"\ntarget=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--configuration-files\" ]; then target=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$target\" ]; then mkdir -p \"$target\"; printf '<Configuration />\\n' > \"$target/Configuration.xml\"; fi\nprintf '%s\\n' \"$args\" >> \"{}\"\nexit 0",
-        calls_log.display()
-    );
-    write_script(path, &body);
-}
-
 fn remove_file_if_exists(path: &Path) {
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -1550,7 +1542,7 @@ fn test_module_refuses_unforced_designer_extension_load_before_enterprise_launch
         0,
         None,
     );
-    write_edt_script(&edt_cli_path, &edt_calls);
+    support::write_edt_script(&edt_cli_path, &edt_calls);
 
     let config = format!(
         "workPath: '{}'\nformat: EDT\ntests:\n  execution_timeout_seconds: 5\nsource-set:\n  - name: configuration\n    type: CONFIGURATION\n    path: configuration\n  - name: client_mcp\n    type: EXTENSION\n    path: exts/client-mcp\ntools:\n  platform:\n    path: '{}'\n  edt_cli:\n    path: '{}'\n",
@@ -1641,7 +1633,7 @@ fn repeated_test_skips_unchanged_source_backed_tool_extension_build() {
         0,
         None,
     );
-    write_edt_script(&edt_cli_path, &edt_calls);
+    support::write_edt_script(&edt_cli_path, &edt_calls);
 
     let config = format!(
         "workPath: '{}'\nformat: EDT\ntests:\n  execution_timeout_seconds: 5\nsource-set:\n  - name: configuration\n    type: CONFIGURATION\n    path: configuration\ntools:\n  platform:\n    path: '{}'\n  edt_cli:\n    path: '{}'\n  client_mcp:\n    extension:\n      name: client_mcp\n      source:\n        path: '{}'\n        format: EDT\n",
