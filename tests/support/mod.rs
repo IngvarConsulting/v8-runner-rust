@@ -33,7 +33,7 @@ pub fn temp_workspace() -> TempDir {
 #[must_use]
 pub fn hold_workspace_lock(work: &Path) -> fs::File {
     fs::create_dir_all(work).expect("work");
-    let file = fs::File::create(work.join(".v8-runner.workspace.lock.system")).expect("lock file");
+    let file = fs::File::create(work.join(".v8-runner.workspace.lock")).expect("lock file");
     file.try_lock().expect("hold workspace lock");
     file
 }

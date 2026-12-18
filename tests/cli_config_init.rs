@@ -1289,7 +1289,6 @@ fn init_with_a_nested_config_ignores_the_lock_of_every_source_set() {
     assert!(!dir.path().join("config").join(".gitignore").exists());
     for probe in [
         "src/configuration/.dump-main.lock",
-        "src/configuration/.dump-main.lock.system",
         "config/v8project.local.yaml",
     ] {
         let status = std::process::Command::new("git")

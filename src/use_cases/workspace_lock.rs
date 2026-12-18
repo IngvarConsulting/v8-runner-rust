@@ -3,17 +3,16 @@ use std::path::{Path, PathBuf};
 
 use crate::config::model::AppConfig;
 use crate::support::error::AppError;
+use crate::support::fs::AdvisoryLockGuard;
 use crate::support::path::nearest_existing_canonical_path;
-use crate::use_cases::command_lock::{command_lock_holder, take_command_lock, CommandLockGuard};
+use crate::use_cases::command_lock::{command_lock_holder, take_command_lock};
 
 const WORKSPACE_LOCK_FILE_NAME: &str = ".v8-runner.workspace.lock";
-#[cfg(test)]
-const WORKSPACE_LOCK_SIDECAR_FILE_NAME: &str = ".v8-runner.workspace.lock.json";
 
 pub(crate) fn acquire_workspace_lock(
     config: &AppConfig,
     command_name: &str,
-) -> Result<CommandLockGuard, AppError> {
+) -> Result<AdvisoryLockGuard, AppError> {
     // Замок — первый писатель в `workPath`: каталог появляется вместе с `.gitignore`
     // (`INV.USE-CASES.THE-WORK-PATH-IGNORES-ITSELF`).
     crate::support::local_dir::prepare_work_dir(&config.work_path).map_err(|error| {
@@ -52,7 +51,7 @@ pub(crate) fn acquire_workspace_lock(
 pub(crate) fn acquire_local_lock(
     config: &AppConfig,
     command_name: &str,
-) -> Result<CommandLockGuard, AppError> {
+) -> Result<AdvisoryLockGuard, AppError> {
     let local = config.local_dir();
     local.prepare().map_err(|error| {
         AppError::Runtime(format!(
@@ -68,7 +67,7 @@ pub(crate) fn acquire_local_lock(
             ErrorKind::WouldBlock | ErrorKind::AlreadyExists => {
                 let holder = match command_lock_holder(&lock_path) {
                     Some(holder) => format!(
-                        "is already locked by '{}' of workspace '{}' (pid {}, started at {})",
+                        "is already locked. Last recorded command '{}' in workspace '{}' (pid {}, started at {})",
                         holder.command,
                         holder.canonical_work_path.display(),
                         holder.pid,
@@ -99,7 +98,7 @@ pub(crate) fn acquire_local_lock(
 pub(crate) fn acquire_memory_lock(
     config: &AppConfig,
     command_name: &str,
-) -> Result<Option<CommandLockGuard>, AppError> {
+) -> Result<Option<AdvisoryLockGuard>, AppError> {
     let Some(memory) =
         crate::change_detection::source_sets::SourceSetsService::new(config).base_memory_dir()
     else {
@@ -124,7 +123,7 @@ pub(crate) fn acquire_memory_lock(
             ErrorKind::WouldBlock | ErrorKind::AlreadyExists => {
                 let holder = match command_lock_holder(&lock_path) {
                     Some(holder) => format!(
-                        "is already locked by '{}' of workspace '{}' (pid {}, started at {})",
+                        "is already locked. Last recorded command '{}' in workspace '{}' (pid {}, started at {})",
                         holder.command,
                         holder.canonical_work_path.display(),
                         holder.pid,
@@ -133,7 +132,7 @@ pub(crate) fn acquire_memory_lock(
                     None => "is already in use by another command".to_owned(),
                 };
                 AppError::WorkspaceBusy(format!(
-                    "cannot start {command_name}: the memory of the infobase '{}' {holder}; retry when it finishes; {error}",
+                    "cannot start {command_name}: the memory of the infobase '{}' {holder}. Retry when the lock is free. {error}",
                     memory.display()
                 ))
             }
@@ -153,17 +152,14 @@ pub(crate) fn workspace_lock_path(work_path: &Path) -> PathBuf {
     work_path.join(WORKSPACE_LOCK_FILE_NAME)
 }
 
-/// Файл, который заводит сам замок `workPath`: файл замка и всё, что названо от него, —
-/// системный файл блокировки, sidecar с описанием владельца и их временные копии.
 pub(crate) fn is_workspace_lock_file(name: &std::ffi::OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|name| name.starts_with(WORKSPACE_LOCK_FILE_NAME))
+    name == WORKSPACE_LOCK_FILE_NAME
 }
 
 fn render_busy_message(command_name: &str, canonical_work_path: &Path, lock_path: &Path) -> String {
     match command_lock_holder(lock_path) {
         Some(holder) => format!(
-            "cannot start {command_name}: workspace '{}' is already locked by '{}' (pid {}, started at {})",
+            "cannot start {command_name}: workspace '{}' is already locked. Last recorded command '{}' (pid {}, started at {})",
             canonical_work_path.display(),
             holder.command,
             holder.pid,
@@ -178,14 +174,10 @@ fn render_busy_message(command_name: &str, canonical_work_path: &Path, lock_path
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        acquire_workspace_lock, workspace_lock_path, CommandLockGuard,
-        WORKSPACE_LOCK_SIDECAR_FILE_NAME,
-    };
+    use super::{acquire_workspace_lock, workspace_lock_path, AdvisoryLockGuard};
     use crate::config::model::{
         AppConfig, SourceFormat, SourceSetConfig, SourceSetPurpose, TestsConfig, ToolsConfig,
     };
-    use crate::support::fs::acquire_advisory_lock;
     use std::fs;
     use std::path::{Path, PathBuf};
     use tempfile::tempdir;
@@ -231,13 +223,13 @@ mod tests {
         }
     }
 
-    fn hold_lock(config: &AppConfig, command_name: &str) -> CommandLockGuard {
+    fn hold_lock(config: &AppConfig, command_name: &str) -> AdvisoryLockGuard {
         acquire_workspace_lock(config, command_name).expect("workspace lock")
     }
 
     #[cfg(unix)]
     #[test]
-    fn conflicts_use_canonical_workspace_path_and_sidecar_metadata() {
+    fn conflicts_use_canonical_workspace_path_and_command_metadata() {
         let dir = tempdir().expect("tempdir");
         let real_work = dir.path().join("real-work");
         fs::create_dir_all(&real_work).expect("work dir");
@@ -262,116 +254,62 @@ mod tests {
         assert!(message.contains("started at"));
     }
 
-    #[cfg(windows)]
     #[test]
-    fn locked_diagnostics_cannot_attribute_a_new_command_to_the_previous_holder() {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-
+    fn one_file_holds_the_lock_and_current_command() {
         let work = tempdir().unwrap();
         let config = sample_config(work.path());
-        let first = hold_lock(&config, "previous");
-        let read_only = |path| {
-            fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .open(path)
-                .unwrap()
-        };
-        let record = read_only(workspace_lock_path(work.path()));
-        let sidecar = read_only(work.path().join(WORKSPACE_LOCK_SIDECAR_FILE_NAME));
-        drop(first);
-
-        let refusal = acquire_workspace_lock(&config, "next").unwrap_err();
-        assert!(
-            matches!(refusal, crate::support::error::AppError::Runtime(_)),
-            "{refusal}"
-        );
-        assert!(!refusal.to_string().contains("previous"), "{refusal}");
-
-        drop((record, sidecar));
-        let _next = hold_lock(&config, "next");
+        let path = workspace_lock_path(work.path());
+        fs::write(&path, r#" {"pid":42,"command":"previous","started_at":"2026-01-01T00:00:00Z","canonical_work_path":"old"}"#).unwrap();
+        let guard = hold_lock(&config, "next");
         let busy = acquire_workspace_lock(&config, "third").unwrap_err();
-        assert!(busy.to_string().contains("'next'"), "{busy}");
+        assert!(
+            busy.to_string().contains("Last recorded command 'next'"),
+            "{busy}"
+        );
+        assert!(!busy.to_string().contains("previous"), "{busy}");
+        assert!(path.is_file());
+        assert_eq!(fs::read_dir(work.path()).unwrap().count(), 2); // .gitignore and the lock
+        drop(guard);
+        assert!(!path.exists());
     }
 
     #[test]
-    fn stale_sidecar_metadata_falls_back_to_generic_busy_message() {
-        let dir = tempdir().expect("tempdir");
-        let work = dir.path().join("work");
-        fs::create_dir_all(&work).expect("work dir");
-        let config = sample_config(&work);
-        let canonical_work = std::fs::canonicalize(&work).expect("canonical");
-        let lock_path = workspace_lock_path(&canonical_work);
-        let _guard = acquire_advisory_lock(&lock_path).expect("workspace lock");
-        let sidecar_path = canonical_work.join(WORKSPACE_LOCK_SIDECAR_FILE_NAME);
-        fs::write(
-            &sidecar_path,
-            r#"{"pid":999999,"command":"push","started_at":"2026-01-01T00:00:00Z","canonical_work_path":"/tmp/stale"}"#,
-        )
-        .expect("sidecar");
-
-        let error = acquire_workspace_lock(&config, "test").expect_err("busy workspace");
-        let message = error.to_string();
-
-        assert!(message.contains("already in use by another command"));
-        assert!(!message.contains("999999"));
-        assert!(!message.contains("'build'"));
-    }
-
-    #[test]
-    fn next_lock_acquisition_cleans_stale_sidecar_temp_files() {
-        let dir = tempdir().expect("tempdir");
-        let work = dir.path().join("work");
-        fs::create_dir_all(&work).expect("work dir");
-        let config = sample_config(&work);
-        let canonical_work = std::fs::canonicalize(&work).expect("canonical");
-        let stale_temp =
-            canonical_work.join(format!("{WORKSPACE_LOCK_SIDECAR_FILE_NAME}.tmp.stale"));
-        fs::write(&stale_temp, b"stale").expect("stale temp");
-
-        let _guard = hold_lock(&config, "build");
-
-        assert!(!stale_temp.exists());
-    }
-
-    /// Замок — файл ОС; sidecar — диагностика. Невозможность записать sidecar не
-    /// отменяет владение каталогом: второй запуск всё равно получает «занято».
-    #[test]
-    fn an_unwritable_sidecar_does_not_release_the_lock() {
-        let work = tempdir().expect("work");
+    fn incomplete_diagnostics_fall_back_to_generic_busy_message() {
+        use std::io::{Seek, SeekFrom, Write};
+        let work = tempdir().unwrap();
         let config = sample_config(work.path());
-        let canonical =
-            crate::support::path::nearest_existing_canonical_path(work.path()).expect("canonical");
-        // Каталог на месте sidecar: переименовать поверх него файл нельзя.
-        std::fs::create_dir_all(canonical.join(WORKSPACE_LOCK_SIDECAR_FILE_NAME)).expect("blocker");
+        let _guard = hold_lock(&config, "build");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(workspace_lock_path(work.path()))
+            .unwrap();
+        file.seek(SeekFrom::Start(1)).unwrap();
+        file.write_all(b"!").unwrap();
+        let busy = acquire_workspace_lock(&config, "dump").unwrap_err();
+        assert!(
+            busy.to_string()
+                .contains("already in use by another command"),
+            "{busy}"
+        );
+        assert!(!busy.to_string().contains("'build'"), "{busy}");
+    }
 
-        let guard = acquire_workspace_lock(&config, "build")
-            .expect("the OS lock is taken even when the sidecar cannot be written");
-        let busy = acquire_workspace_lock(&config, "dump").expect_err("second owner is refused");
+    #[test]
+    fn diagnostics_failure_does_not_release_the_lock() {
+        let work = tempdir().unwrap();
+        let config = sample_config(work.path());
+        let path = workspace_lock_path(work.path());
+        fs::write(&path, r#" {"pid":42,"command":"previous","started_at":"2026-01-01T00:00:00Z","canonical_work_path":"old"}"#).unwrap();
+        // JSON cannot represent a sequence as an object key.
+        let invalid = std::collections::BTreeMap::from([(vec![1], 1)]);
+        let guard = crate::support::fs::try_acquire_lock_with_metadata(&path, &invalid).unwrap();
+        let busy = acquire_workspace_lock(&config, "dump").unwrap_err();
         assert!(
             matches!(busy, crate::support::error::AppError::WorkspaceBusy(_)),
             "{busy}"
         );
+        assert!(!busy.to_string().contains("previous"), "{busy}");
         drop(guard);
-
-        acquire_workspace_lock(&config, "dump").expect("released after the first owner is gone");
-    }
-
-    #[test]
-    fn drop_removes_sidecar_file() {
-        let dir = tempdir().expect("tempdir");
-        let work = dir.path().join("work");
-        fs::create_dir_all(&work).expect("work dir");
-        let config = sample_config(&work);
-        let canonical_work = std::fs::canonicalize(&work).expect("canonical");
-        let sidecar = canonical_work.join(".v8-runner.workspace.lock.json");
-
-        let guard = hold_lock(&config, "build");
-        assert!(workspace_lock_path(&canonical_work).exists());
-        assert!(sidecar.exists());
-        drop(guard);
-
-        assert!(!sidecar.exists());
+        let _next = hold_lock(&config, "dump");
     }
 }

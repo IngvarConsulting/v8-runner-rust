@@ -758,7 +758,7 @@ mod tests {
         let plan = written_plan(dir.path());
         let local = plan.config().local_dir();
         local.prepare().expect("prepared");
-        for lock in [".lock", ".lock.json", ".db.v8-runner.infobase.lock"] {
+        for lock in [".lock", ".db.v8-runner.infobase.lock"] {
             std::fs::write(local.path().join(lock), "").expect("lock file");
         }
         refuse_a_non_empty_project_dir(&plan.paths, plan.config(), false)

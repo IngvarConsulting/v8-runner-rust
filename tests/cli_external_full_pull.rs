@@ -1270,12 +1270,7 @@ fn snapshot_only_refuses_an_unavailable_base_lock_before_platform() {
     project.seed_baseline();
     let owner = project.owner();
     let baseline = project.baseline();
-    fs::create_dir(
-        project
-            .config
-            .with_file_name(".ib.v8-runner.infobase.lock.system"),
-    )
-    .unwrap();
+    fs::create_dir(project.config.with_file_name(".ib.v8-runner.infobase.lock")).unwrap();
     let (status, terminal) = Session::start(&mut project.snapshot_command()).finish();
     assert!(!status.success(), "{terminal}");
     assert_eq!(

@@ -2,7 +2,7 @@
 //!
 //! Лежит рядом с каталогом базы, а не в нём: копия каталога базы его не уносит. Берётся
 //! после замка `workPath` на той же границе адаптера и без ожидания: занятая база —
-//! отказ `InfobaseBusy`, который называет команду-владельца и её рабочую копию. Замок —
+//! отказ `InfobaseBusy` с последней доступной записью о команде и её рабочей копии. Замок —
 //! тот же замок команды, что у `workPath` ([`take_command_lock`]); живёт он, пока жив
 //! процесс: после `kill -9` следующая команда заменяет запись умершего владельца.
 
@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use crate::config::model::AppConfig;
 use crate::platform::agent_keeper::protocol::Holder;
 use crate::support::error::AppError;
+use crate::support::fs::AdvisoryLockGuard;
 use crate::support::path::nearest_existing_canonical_path;
-use crate::use_cases::command_lock::{command_lock_holder, take_command_lock, CommandLockGuard};
+use crate::use_cases::command_lock::{command_lock_holder, take_command_lock};
 use crate::use_cases::request::LaunchTargetRequest;
 
 /// Что команда делает с файловой базой — от этого зависит, берёт ли она замок базы и что
@@ -59,7 +60,7 @@ pub(crate) fn file_infobase_dir(config: &AppConfig) -> Option<PathBuf> {
 pub(crate) struct InfobaseLock {
     #[cfg(target_os = "macos")]
     _standalone_file: Option<std::fs::File>,
-    _guard: Option<CommandLockGuard>,
+    _guard: Option<AdvisoryLockGuard>,
     warning: Option<String>,
 }
 
@@ -575,22 +576,17 @@ fn infobase_lock_path(base_dir: &Path) -> Option<PathBuf> {
     Some(parent.join(lock_name))
 }
 
-/// Файл замка какой-нибудь файловой базы этого каталога — сам замок или его сосед.
+/// Файл замка файловой базы этого каталога.
 pub(crate) fn is_infobase_lock_file(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
-    let lock = crate::support::local_dir::LOCK_COMPANIONS
-        .iter()
-        .find_map(|companion| name.strip_suffix(companion))
-        .unwrap_or(name);
-    lock.strip_suffix(INFOBASE_LOCK_SUFFIX)
+    name.strip_suffix(INFOBASE_LOCK_SUFFIX)
         .and_then(|base| base.strip_prefix('.'))
         .is_some_and(|base| !base.is_empty())
 }
 
-/// Отказ занятой базы называет владельца, если запись о нём относится к нынешней
-/// блокировке, и сохраняет причину отказа системного замка.
+/// Отказ сохраняет причину ошибки системного замка и последнюю доступную запись.
 fn render_busy_message(
     command_name: &str,
     base_dir: &Path,
@@ -599,7 +595,7 @@ fn render_busy_message(
 ) -> String {
     match command_lock_holder(lock_path) {
         Some(holder) => format!(
-            "cannot start {command_name}: infobase '{}' is in use by '{}' of the working copy with workPath '{}' (pid {}, started at {}); retry when it finishes; {error}",
+            "cannot start {command_name}: infobase '{}' is in use. Last recorded command '{}' with workPath '{}' (pid {}, started at {}). Retry when the lock is free. {error}",
             base_dir.display(),
             holder.command,
             holder.canonical_work_path.display(),
@@ -774,21 +770,11 @@ mod tests {
                 .expect("an untouched command held nothing");
     }
 
-    /// Замок, который не взять не из-за другой команды: имя его системного файла занято
-    /// каталогом. Команда записи отказывает с каталогом и причиной, команда чтения идёт
-    /// дальше с предупреждением.
     #[test]
     fn the_lock_files_of_a_base_are_told_by_their_names() {
-        for name in [
-            ".db.v8-runner.infobase.lock",
-            ".db.v8-runner.infobase.lock.json",
-            ".db.v8-runner.infobase.lock.system",
-        ] {
-            assert!(
-                super::is_infobase_lock_file(std::ffi::OsStr::new(name)),
-                "{name}"
-            );
-        }
+        assert!(super::is_infobase_lock_file(std::ffi::OsStr::new(
+            ".db.v8-runner.infobase.lock"
+        )));
         for name in [
             ".v8-runner.infobase.lock",
             "db",
@@ -808,9 +794,7 @@ mod tests {
         fs::create_dir_all(&base).expect("base");
         let lock_path =
             infobase_lock_path(&fs::canonicalize(&base).expect("canonical")).expect("lock path");
-        let mut system = lock_path.into_os_string();
-        system.push(".system");
-        fs::create_dir(&system).expect("blocker");
+        fs::create_dir(&lock_path).expect("blocker");
         let config = file_base(dir.path(), &base);
         let beside = fs::canonicalize(dir.path()).expect("canonical dir");
 
