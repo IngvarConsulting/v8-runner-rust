@@ -470,7 +470,7 @@ Reintroduction guard: HTML конкретной команды владеет п
 `src/platform/locator.rs`, `agent.rs`, `git.rs`, `browser.rs`,
 `src/use_cases/provider_selection.rs`, `tools_download.rs`, `run_tests.rs`,
 `client_mcp_readiness.rs` и целевыми схемами. Git — реальный вызов процесса;
-SSH/SFTP — встроенные клиенты. rac/ras и ibcmd-rs сохраняют «План».
+SSH/SFTP — встроенные клиенты. rac и ras сохраняют «План».
 
 Reintroduction guard: причина неоднозначности — название компонента на схеме
 без определения его роли и отношения к раннеру. При добавлении интеграции

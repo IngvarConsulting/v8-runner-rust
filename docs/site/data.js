@@ -14,7 +14,6 @@ window.RUNNER_DATA = (function () {
                   return ctx.tools.agent && (ctx.target === 'standalone' || ctx.tools.designer);
                 } },
     ibcmd:    { key: 'ibcmd',    name: 'ibcmd',    cls: 'ibcmd', needs: 'ibcmd' },
-    rs:       { key: 'ibcmd-rs', name: 'ibcmd-rs', cls: 'rs',    needs: 'rs' },
     edt:      { key: 'edt-cli',  name: 'EDT CLI',  cls: 'neutral', needs: 'edt' },
     client:   { key: 'client',   name: 'клиент 1С', cls: 'neutral', needs: 'designer' },
     webinst:  { key: 'webinst',  name: 'webinst',   cls: 'neutral', needs: 'web' },
@@ -43,7 +42,6 @@ window.RUNNER_DATA = (function () {
       { id: 'ibcmd',    label: 'ibcmd', short: 'ibcmd', def: true },
       { id: 'edt',      label: 'EDT и 1cedtcli', short: 'EDT', def: false },
       { id: 'agent',    label: 'агентский режим', short: 'агент', def: true },
-      { id: 'rs',       label: 'ibcmd-rs', short: 'ibcmd-rs', def: false },
       { id: 'web',      label: 'веб-сервер Apache или IIS', short: 'веб-сервер', def: false },
       { id: 'rac',      label: 'rac и сервер администрирования кластера', short: 'rac', def: false }
     ]
@@ -312,7 +310,7 @@ window.RUNNER_DATA = (function () {
       cmd: function (ctx) { return 'v8-runner convert'; },
       applies: function (ctx) { return null; },
       target: function (ctx) {
-        return { chain: [P.edt, P.ibcmd, P.rs], config: ['format', 'source-set[]'], note: 'EDT ↔ XML делает 1cedtcli; пакет ↔ XML — ibcmd или ibcmd-rs без базы' };
+        return { chain: [P.edt, P.ibcmd], config: ['format', 'source-set[]'], note: 'EDT ↔ XML делает 1cedtcli; пакет ↔ XML — ibcmd в базе раннера' };
       }
     }
   ];

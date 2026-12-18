@@ -36,7 +36,7 @@ CLI help, доверяйте текущему коду и затем синхр�
 | `pull` | у файловой базы цепочка `agent` → `designer` → `ibcmd`, а без ключа `providers.pull` у полной выгрузки (`--force` или выгрузка без годного файла версий) — `agent` → `ibcmd` → `designer` (квитанция: `reason: whole`); у кластера `agent` → `designer`; при `format=EDT` агент в обмене исходниками не участвует; у автономного сервера — `agent` через SSH-шлюз → `designer` по прямому шлюзу | Инкрементальная (без ключей), object-scoped partial (`--object`) или полная (`--force`) выгрузка; у `ibcmd` `partial` деградирует в incremental с warning; обычный `pull` DESIGNER по описи в Git проверяет назначения и удаления после выгрузки в стадию. Соседние правки сохраняются. При совпадении сравнимого поколения и подтверждённых удалениях выгрузка пропускается (`up_to_date`). Без годной описи, вне Git, при выборке и замене EDT проверяется весь каталог до выгрузки. `pull --force` заменяет дерево. Превью и полная замена сообщают точный счёт потерь и до 20 имён в `data.losses`. [Резерв и восстановление](#pull) |
 | `download` | у файловой базы цепочка `agent` → `designer` → `ibcmd`, у кластера `agent` → `designer`; `--state db` — те же без `agent`; у автономного сервера (`infobase.standalone`) — `agent` через SSH-шлюз → `designer` по прямому шлюзу, `--state db` — только `designer` | Выгружает working/database configuration в `.cf` или named extension в `.cfe`; раннер берёт первого готового до spawn, квитанция называет пропущенных; конфигурацию базы данных (`--state db`) выгружают `designer` (`/DumpDBCfg`) и `ibcmd` (`config save --db`), а `providers.download: agent` при ней отказывает с `capability_unavailable` до запуска; у `agent` только `working` (`config dump-cfg`), файл пишется в каталог агента и переносится в staging |
 | `infobase dump` | цепочка `agent` → `designer`; у файловой базы `ibcmd` только по `providers.infobase.dump`; у автономного сервера (`infobase.standalone`) — только `designer` по прямому шлюзу (`/DumpIB`): через SSH-шлюз `dump-ib` роняет `ibsrv` 8.3.27 | Выгружает полную ИБ в переносимый `.dt`; это не backup; `ibcmd` на POSIX перед запуском проверяет блокировку `1Cv8.1CD` (`F_GETLK`): открытый сеанс — `infobase_busy` с PID держателя (или «неизвестный держатель» у OFD-блокировки) без запуска утилиты; на Windows он отказывает до запуска, пока признак сеансов там не замерен; у `agent` — `infobase-tools dump-ib` в каталог агента и перенос в staging |
-| `convert` | EDT ↔ XML — `1cedtcli`; EPF/ERF → XML — пакетный Конфигуратор; направления с пакетом — `ibcmd`; `ibcmd-rs` после замера [#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413) | Наборы в `.cf`/`.cfe` собираются в общей базе сборки `make`; файл пакета разбирается в XML во временной базе прогона. База проекта не нужна |
+| `convert` | EDT ↔ XML — `1cedtcli`; EPF/ERF → XML — пакетный Конфигуратор; направления с пакетом — `ibcmd` | Наборы в `.cf`/`.cfe` собираются в общей базе сборки `make`; файл пакета разбирается в XML во временной базе прогона. База проекта не нужна |
 | `upload` | `format=DESIGNER`, провайдер только `designer`; у автономного сервера — по прямому шлюзу | Загрузка `.cf` / `.cfe` артефактов в ИБ. Перед `.cfe` у кластера и автономного сервера список читает исполнитель `extensions list`, секция `infobase.dbms` не нужна. Если выбранный агент не поднялся, команда отказывает с родом `environment` до загрузки |
 | `make` / `artifacts` | Конфигуратор → `ibcmd`; `.epf`/`.erf` — Конфигуратор; любой формат | Собирает пакеты из исходников в постоянной базе `workPath/temp/build-infobase/`; при повторе переводит и загружает только необходимое; `--full` пересоздаёт базу |
 | `check` | `format=DESIGNER` или `format=EDT`; у автономного сервера — `designer` по прямому шлюзу | Designer checks для `DESIGNER`, EDT `validate` для `EDT` |
@@ -2007,7 +2007,6 @@ v8-runner convert <FILE.epf|FILE.erf> [--to xml] --output <NEW_DIR> [--dry-run]
   Разбор пакета выполняет `config export --file` во временной базе прогона
   под `workPath/temp/throwaway-infobases/`. Без `ibcmd` команда возвращает
   `environment` и называет причину пропуска исполнителя в квитанции.
-  `ibcmd-rs` в цепочку войдёт после замера ([#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413)).
   Разбор во временной базе замерен на 8.3.27: XML из `.cf` и `.cfe` по содержимому равен
   выгрузке Конфигуратора; у `.cfe` файл версий не пишется.
 - `--to package` без набора берёт основную конфигурацию и расширения порядком обхода; набор
@@ -2306,8 +2305,7 @@ v8-runner artifacts [<SET>] --output <TARGET> [--extension <NAME>] [--dry-run]
 - Отмена останавливает сборку на безопасной точке: перед созданием базы, перед загрузкой,
   перед выгрузкой и перед публикацией. Начатое создание или загрузка базы
   завершается, после чего команда останавливается. Выгрузку можно прервать.
-- `providers.make: ibcmd-rs` пока отказывает: замера `ibcmd-rs` нет
-  ([#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413)).
+- Валидация отклоняет `providers.make: ibcmd-rs` до запуска и перечисляет доступных исполнителей `designer` и `ibcmd`.
 - **Несовместимо с прежним `make`:**
   - пакет собирается из того, что лежит в исходниках, а не в базе разработки: правки,
     сделанные в Конфигураторе и не выгруженные, в пакет не попадают — для них есть `pull` и
@@ -2590,11 +2588,9 @@ v8-runner launch mcp [va] [--mode <thin|thick|ordinary>] [--via <web|connection>
 - `infobase restore` через `ibcmd` на кластерной базе.
 - `upload` через `ibcmd`.
 - `check` через `ibcmd`.
-- `make` через `ibcmd-rs`: сборка пакета из XML без базы только по ключу `providers.make: ibcmd-rs` ([#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413)).
 - `extensions` через `designer` на файловой базе.
 - `extensions` через `ibcmd` на кластерной базе.
 - `convert` через `designer`.
-- `convert` через `ibcmd-rs`: пакет ↔ XML без платформы ([#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413)).
 - `convert` файла пакета в `edt` и внешних наборов в пакет.
 - Переименование расширения на месте по совпавшему внутреннему идентификатору и
   `push --delete` с отключением перед удалением ([#218](https://github.com/IngvarConsulting/v8-runner-rust/issues/218)).

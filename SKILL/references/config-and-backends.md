@@ -33,7 +33,7 @@ settings before CLI overrides.
 There is no global backend switch. The executor is chosen per operation from a capability
 matrix, and `providers.<operation>` names one explicitly.
 
-- Executors are `designer`, `agent`, `ibcmd`, `ibcmd-rs`, and `webinst`.
+- Executors are `designer`, `agent`, `ibcmd`, and `webinst`. The runner recognizes `ibcmd-rs` but has no adapter for it.
 - The key is accepted only where the matrix gives this target more than one executor. On a file
   or cluster infobase that means `infobase.create`, `push`, `pull`, `extensions`,
   `download`, `infobase.dump`, `infobase.restore`, and `make`. Naming an
