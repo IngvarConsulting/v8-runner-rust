@@ -12,6 +12,7 @@ use tracing::{debug, warn};
 use crate::platform::secrets::render_masked_command;
 
 mod capture;
+mod terminal;
 
 const EXECUTABLE_BUSY_MAX_RETRIES: usize = 5;
 const EXECUTABLE_BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
@@ -556,6 +557,22 @@ pub trait ProcessRunner {
         policy: &ProcessExecutionPolicy,
     ) -> Result<ProcessResult, ProcessError>;
 
+    /// Run an already confirmed destructive operation in a private terminal.
+    /// The terminal answers only the platform's `[y/n]` prompt, once.
+    fn run_with_terminal_confirmation(
+        &self,
+        request: &ProcessRequest,
+        _policy: &ProcessExecutionPolicy,
+    ) -> Result<ProcessResult, ProcessError> {
+        Err(ProcessError::SpawnFailed {
+            cmd: render_command(request),
+            source: std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "terminal confirmation is not supported by this runner",
+            ),
+        })
+    }
+
     /// Execute a captured process and send bytes to stdin before closing the pipe.
     /// Input stays separate from the request so it cannot appear in command diagnostics.
     fn run_with_input(
@@ -619,6 +636,23 @@ impl ProcessExecutor {
 pub struct ProcessExecutor;
 
 impl ProcessRunner for ProcessExecutor {
+    fn run_with_terminal_confirmation(
+        &self,
+        request: &ProcessRequest,
+        policy: &ProcessExecutionPolicy,
+    ) -> Result<ProcessResult, ProcessError> {
+        let rendered = render_command(request);
+        let line = crate::support::path::child_line(&request.args, request.workdir.as_deref())
+            .map_err(|source| ProcessError::UnexpressiblePath {
+                cmd: rendered.clone(),
+                source,
+            })?;
+        let mut normalized = request.clone();
+        normalized.args = line.args.into_iter().map(Cow::into_owned).collect();
+        normalized.workdir = line.workdir.map(Cow::into_owned);
+        terminal::run(&normalized, policy)
+    }
+
     fn run_with_policy(
         &self,
         request: &ProcessRequest,

@@ -140,6 +140,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "extensions set",
+        preview: Preview::Runs,
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "extensions activate",
         preview: Preview::Runs,
         base: Base::Resolves,

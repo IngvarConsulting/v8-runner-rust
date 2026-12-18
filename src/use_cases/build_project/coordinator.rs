@@ -2,10 +2,56 @@ use super::helpers::{fail_with_remaining_steps, AnalysisByName};
 use super::*;
 use crate::domain::capability::{Operation, Provider};
 use crate::domain::progress::ProgressPhase;
+use crate::domain::source_set::SourceSetPurpose;
 use crate::use_cases::context::shell_word;
 use crate::use_cases::exchange_guard::{BeforeLoad, GenerationGate};
 use crate::use_cases::request::ApplyPolicy;
 use crate::use_cases::version_file::{RunnerVersionFile, VERSION_FILE_NAME};
+
+/// Validate every extension that will be written before the first database load.
+fn preflight_extensions(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    sets: &[&SourceSetConfig],
+    loading: &[&SourceSetContext],
+    read: impl FnOnce() -> Result<Vec<String>, AppError>,
+) -> Result<(), (String, AppError)> {
+    let mut targets = std::collections::HashMap::new();
+    for set in sets.iter().filter(|set| {
+        set.purpose == SourceSetPurpose::Extension
+            && loading.iter().any(|context| context.name() == set.name)
+    }) {
+        if let Some(name) =
+            extension_name(context, config, set).map_err(|error| (set.name.clone(), error))?
+        {
+            targets.insert(set.name.clone(), name);
+        }
+    }
+    let Some(first) = loading.iter().find(|set| targets.contains_key(set.name())) else {
+        return Ok(());
+    };
+    let installed = read().map_err(|error| (first.name().to_owned(), error))?;
+    for set in loading {
+        let alias = set.name();
+        let Some(name) = targets.get(alias) else {
+            continue;
+        };
+        if !SourceSetInventory::has_installed_extension(&installed, name) {
+            let message = format!(
+                "extension '{name}' of source-set '{alias}' is not installed; run extensions create --source-set {} before push",
+                shell_word(alias)
+            );
+            return Err((alias.to_owned(), AppError::Validation(message)));
+        }
+    }
+    context.extension_targets.set(targets).map_err(|_| {
+        (
+            first.name().to_owned(),
+            AppError::Runtime("extension targets already selected".into()),
+        )
+    })?;
+    Ok(())
+}
 
 fn generation_gate<'a>(
     context: &'a ExecutionContext,
@@ -27,6 +73,12 @@ fn generation_gate<'a>(
 /// платформу не запускает.
 pub(super) trait SourceSetLoader {
     fn locate(&mut self) -> Result<(), AppError>;
+
+    fn installed_extensions(
+        &mut self,
+        context: &ExecutionContext,
+        config: &AppConfig,
+    ) -> Result<Vec<String>, AppError>;
 
     /// Инструмент, которым читается и записывается поколение.
     fn tool(&self) -> Provider;
@@ -112,6 +164,26 @@ impl SourceSetLoader for DesignerLoader {
         Provider::Designer
     }
 
+    fn installed_extensions(
+        &mut self,
+        context: &ExecutionContext,
+        config: &AppConfig,
+    ) -> Result<Vec<String>, AppError> {
+        self.locate()?;
+        crate::use_cases::installed_extensions::read_installed_extensions(
+            context,
+            config,
+            Operation::Build,
+            crate::use_cases::installed_extensions::InventorySource::Selected {
+                tool: crate::use_cases::generation_reader::LocatedTool {
+                    provider: Provider::Designer,
+                    binary: self.binary.as_deref(),
+                },
+                utilities: &self.utilities,
+            },
+        )
+    }
+
     fn read_generation(
         &mut self,
         context: &ExecutionContext,
@@ -177,7 +249,10 @@ impl SourceSetLoader for DesignerLoader {
             "dump-info",
             InterruptionSafetyClass::GracefulThenKill,
         )?
-        .dump_config_dump_info_only(into, extension_name(source_set))
+        .dump_config_dump_info_only(
+            into,
+            extension_name(context, config, source_set)?.as_deref(),
+        )
         .map_err(AppError::from)?;
         ensure_platform_success("dump_info", source_set, &result)
     }
@@ -199,7 +274,10 @@ impl SourceSetLoader for DesignerLoader {
                 runner: self.utilities.runner_for(UtilityType::V8),
                 log_file: designer_log_file(config, &source_set.name, step_index, "update")?,
             },
-            &apply_subject(source_set),
+            &apply_subject(
+                source_set,
+                extension_name(context, config, source_set)?.as_deref(),
+            ),
             deferrals,
         )
     }
@@ -303,6 +381,12 @@ fn run_build_with(
     let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
         loads_into_the_base(set, args.load, analysis_by_name.as_ref())
     });
+    preflight_extensions(context, config, &ordered_source_sets, &loading, || {
+        loader.installed_extensions(context, config)
+    })
+    .map_err(|(alias, error)| {
+        refused_before_the_loads(started, &ordered_source_sets, &alias, error)
+    })?;
     gate.check_foreign(&loading, tool).map_err(|(set, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &set, error)
     })?;
@@ -633,6 +717,29 @@ pub(super) fn run_build_ibcmd(
     let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
         loads_into_the_base(set, args.load, analysis_by_name.as_ref())
     });
+    preflight_extensions(context, config, &ordered_source_sets, &loading, || {
+        let binary = locate_designer_loader(
+            Provider::Ibcmd,
+            &mut utilities,
+            &mut None,
+            &mut ibcmd_binary,
+        )?;
+        crate::use_cases::installed_extensions::read_installed_extensions(
+            context,
+            config,
+            Operation::Build,
+            crate::use_cases::installed_extensions::InventorySource::Selected {
+                tool: crate::use_cases::generation_reader::LocatedTool {
+                    provider: Provider::Ibcmd,
+                    binary: Some(&binary),
+                },
+                utilities: &utilities,
+            },
+        )
+    })
+    .map_err(|(alias, error)| {
+        refused_before_the_loads(started, &ordered_source_sets, &alias, error)
+    })?;
     gate.check_foreign(&loading, Provider::Ibcmd)
         .map_err(|(set, error)| {
             refused_before_the_loads(started, &ordered_source_sets, &set, error)
@@ -1032,6 +1139,29 @@ pub(super) fn run_build_edt(
         ) {
             return Err(BuildExecutionFailure::without_payload(error));
         }
+        preflight_extensions(context, config, &ordered_source_sets, &loading, || {
+            let binary = locate_designer_loader(
+                provider,
+                &mut utilities,
+                &mut designer_binary,
+                &mut ibcmd_binary,
+            )?;
+            crate::use_cases::installed_extensions::read_installed_extensions(
+                context,
+                config,
+                Operation::Build,
+                crate::use_cases::installed_extensions::InventorySource::Selected {
+                    tool: crate::use_cases::generation_reader::LocatedTool {
+                        provider,
+                        binary: Some(&binary),
+                    },
+                    utilities: &utilities,
+                },
+            )
+        })
+        .map_err(|(alias, error)| {
+            refused_before_the_loads(started, &ordered_source_sets, &alias, error)
+        })?;
         gate.check_foreign(&loading, provider)
             .map_err(|(set, error)| {
                 refused_before_the_loads(started, &ordered_source_sets, &set, error)
@@ -1911,7 +2041,7 @@ fn version_file_after_load(
             return Some(not_refreshed(
                 set,
                 "the configuration generation after the load is unknown",
-            ))
+            ));
         }
         None => return None,
     };
@@ -2295,7 +2425,8 @@ fn confirm_current_test_sources(
     };
 
     let name = set.name();
-    let extension = extension_of(config, set);
+    let extension_name = extension_of(context, config, set)?;
+    let extension = extension_name.as_deref();
     let mut utilities = PlatformUtilities::from_config(config);
     let confirm_generation = |utilities: &mut PlatformUtilities| match read_with_record_tool(
         context,
@@ -2403,7 +2534,9 @@ fn settle_unapplied(
             true,
             append_warnings(
                 if previously_applied {
-                    format!("{message}; applied the tracked configuration after its working and database saves differed")
+                    format!(
+                        "{message}; applied the tracked configuration after its working and database saves differed"
+                    )
                 } else {
                     format!("{message}; applied the configuration loaded earlier without apply")
                 },
@@ -2430,7 +2563,10 @@ fn ibcmd_unapplied_op(
             context,
             config,
             crate::use_cases::apply::act::Applier::Ibcmd { binary, runner },
-            &apply_subject(source_set),
+            &apply_subject(
+                source_set,
+                extension_name(context, config, source_set)?.as_deref(),
+            ),
             deferrals,
         )
         .map(|()| None),
@@ -2459,7 +2595,10 @@ fn designer_unapplied_op(
                 runner,
                 log_file: designer_log_file(config, &source_set.name, step_index, "update")?,
             },
-            &apply_subject(source_set),
+            &apply_subject(
+                source_set,
+                extension_name(context, config, source_set)?.as_deref(),
+            ),
             deferrals,
         )
         .map(|()| None),
@@ -2478,6 +2617,13 @@ pub(super) fn generation_after_load(
     read: Result<Option<String>, AppError>,
 ) -> Result<(Vec<String>, Option<String>), AppError> {
     match read {
+        Ok(None)
+            if set.purpose == Some(SourceSetPurpose::Extension)
+                && gate.generation_after_load_decides(set) =>
+        {
+            warnings.push(format!("extension of source-set '{}' was loaded, but its generation was not confirmed; no generation confirmation is kept", set.name()));
+            Ok((warnings, None))
+        }
         Ok(token) => Ok((warnings, token)),
         Err(error) if error.cancellation().is_some() => {
             warnings.extend(
@@ -2497,6 +2643,9 @@ pub(super) fn generation_after_load(
         }
         Err(error) => {
             debug!(%error, "the generation after the load is not known");
+            if set.purpose == Some(SourceSetPurpose::Extension) {
+                warnings.push(format!("extension of source-set '{}' was loaded, but its generation was not confirmed: {error}; no generation confirmation is kept", set.name()));
+            }
             Ok((warnings, None))
         }
     }

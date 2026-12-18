@@ -163,7 +163,12 @@ impl FakeExtension {
     fn gate_record(&self) -> String {
         format!(
             "{{\"body\":{{\"active\":\"\",\"hash-sum\":\"{:x}\",\"name\":\"{}\",\"purpose\":\"{}\",\"safe-mode\":{},\"scope\":\"infobase\",\"security-profile-name\":\"\",\"unsafe-action-protection\":{},\"used-in-distributed-infobase\":false,\"version\":{}}},\"type\":\"extension-properties\"}}",
-            self.name.len(), self.name, self.purpose, self.safe_mode, self.unsafe_action_protection, self.active
+            self.name.len(),
+            self.name,
+            self.purpose,
+            self.safe_mode,
+            self.unsafe_action_protection,
+            self.active
         )
     }
 

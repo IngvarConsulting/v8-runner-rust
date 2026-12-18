@@ -848,6 +848,8 @@ pub enum ExtensionsCommand {
     Create(ExtensionCreateArgs),
     /// Remove an extension from the infobase
     Delete(ExtensionNameArgs),
+    /// Change only the supplied properties of an installed extension
+    Set(ExtensionSetArgs),
     /// Turn an installed extension on or off without removing it
     Activate(ExtensionActivateArgs),
 }
@@ -863,13 +865,17 @@ pub struct ExtensionNameArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct ExtensionCreateArgs {
+    /// Read Name, NamePrefix and ConfigurationExtensionPurpose from Configuration.xml
+    #[arg(long, conflicts_with_all = ["name", "name_prefix", "purpose", "synonym"])]
+    pub source_set: Option<String>,
+
     /// Extension name as the platform will know it
-    #[arg(long)]
-    pub name: String,
+    #[arg(long, required_unless_present = "source_set")]
+    pub name: Option<String>,
 
     /// Name prefix for objects the extension adds
-    #[arg(long = "name-prefix")]
-    pub name_prefix: String,
+    #[arg(long, required_unless_present = "source_set")]
+    pub name_prefix: Option<String>,
 
     /// Synonym in `NStr()` format
     #[arg(long)]
@@ -878,6 +884,22 @@ pub struct ExtensionCreateArgs {
     /// Extension purpose
     #[arg(long, value_parser = ["customization", "add-on", "patch"])]
     pub purpose: Option<String>,
+}
+
+#[derive(Args, Debug)]
+#[command(next_help_heading = "Command options")]
+#[command(group(clap::ArgGroup::new("properties").required(true).multiple(true)
+    .args(["active", "safe_mode", "unsafe_action_protection"])))]
+pub struct ExtensionSetArgs {
+    /// Installed extension name
+    #[arg(long)]
+    pub name: String,
+    #[arg(long, value_parser = ["yes", "no"])]
+    pub active: Option<String>,
+    #[arg(long, value_parser = ["yes", "no"])]
+    pub safe_mode: Option<String>,
+    #[arg(long, value_parser = ["yes", "no"])]
+    pub unsafe_action_protection: Option<String>,
 }
 
 #[derive(Args, Debug)]

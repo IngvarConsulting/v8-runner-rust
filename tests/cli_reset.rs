@@ -139,7 +139,7 @@ impl Project {
                 fs::write(sources.join("Alpha").join("Module.bsl"), "// module").expect("module");
             } else {
                 fs::create_dir_all(&sources).expect("sources");
-                fs::write(sources.join("Configuration.xml"), "<Configuration/>\n").expect("source");
+                fs::write(sources.join("Configuration.xml"), format!("<MetaDataObject><Configuration><Properties><Name>{name}</Name></Properties></Configuration></MetaDataObject>\n")).expect("source");
                 fs::write(sources.join("Module.bsl"), "Procedure A()\nEndProcedure\n")
                     .expect("module");
             }

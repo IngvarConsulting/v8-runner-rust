@@ -35,6 +35,7 @@ for arg in "$@"; do
   previous="$arg"
 done
 case "$*" in
+  *'/DumpDBCfgList'*) echo ext > "$out"; exit 0 ;;
   *'/GetConfigGenerationID'*)
     file='{token}'
     case "$*" in *'-Extension ext'*) file='{token}-ext' ;; esac
@@ -77,7 +78,7 @@ impl Project {
         fs::write(sources.join("Module.bsl"), "Procedure A()\nEndProcedure\n").expect("module");
         let ext = root.join("ext");
         fs::create_dir_all(&ext).expect("extension sources");
-        fs::write(ext.join("Configuration.xml"), "<Configuration/>\n").expect("extension");
+        fs::write(ext.join("Configuration.xml"), "<MetaDataObject><Configuration><Properties><Name>ext</Name></Properties></Configuration></MetaDataObject>\n").expect("extension");
         fs::write(ext.join("Module.bsl"), "Procedure B()\nEndProcedure\n").expect("module");
         write_shell_script(&root.join("1cv8"), &platform(root));
         let config = root.join("v8project.yaml");
@@ -211,10 +212,7 @@ fn an_apply_without_a_set_uses_one_managed_agent_session() {
         &base_dir_file,
     );
     fs::create_dir(root.join("absent")).expect("absent extension directory");
-    fs::copy(
-        root.join("ext/Configuration.xml"),
-        root.join("absent/Configuration.xml"),
-    )
+    fs::write(root.join("absent/Configuration.xml"), "<MetaDataObject><Configuration><Properties><Name>absent</Name></Properties></Configuration></MetaDataObject>")
     .expect("absent extension sources");
     let config = fs::read_to_string(&project.config)
         .expect("config")

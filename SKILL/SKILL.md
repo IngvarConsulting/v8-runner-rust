@@ -155,6 +155,13 @@ v8-runner infobase create
   Use the verified file at `data.artifact.path` and its checksum at `data.artifact.sha256`.
   For `runtime_failure`, use `error.download_reason` when present. Keep the failure generic when it is absent.
 - Vanessa Automation debugging or scenario authoring: use `v8-runner launch mcp va --wait-ready ...` to start the client MCP server with VA loaded and verify the VA MCP tools before driving `.feature` workflows.
+- For a Designer extension, run `extensions create --source-set sales` once, then `push sales`.
+  The set selects sources. The installed target must match XML `Name`, even with `--force`.
+  Never infer a rename from UUID. Rename in Designer. Check generation warnings before retrying.
+  Inspect with `extensions list` or `extensions info --name <NAME>`. Use `extensions set --name <NAME>`
+  with one or more of `--active`, `--safe-mode`, `--unsafe-action-protection` (yes/no).
+  Only `extensions delete --name <NAME>` removes an extension. Requires ibcmd and explicit confirmation
+  before deactivation and irreversible data loss. Never confirm on a user's behalf without authorization.
 - Extension security properties: use `extensions --name <SOURCE_SET>` or
   `extensions --installed-name <PLATFORM_NAME>` for a separately loaded CFE such as YAXUNIT.
   Repeat/combine selectors for explicit targets; neither selector means all configured extensions.

@@ -4,6 +4,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::model::{InfobaseConfig, MissingDbmsField};
+use crate::domain::extensions::ExtensionSettings;
 use crate::domain::infobase_export::RestoreTargetMode;
 use crate::platform::connection::{file_infobase, name_the_account, V8Connection};
 use crate::platform::process::{
@@ -539,19 +540,25 @@ impl<'a> IbcmdDsl<'a> {
         safe_mode: bool,
         unsafe_action_protection: Option<bool>,
     ) -> Result<PlatformCommandResult, IbcmdError> {
+        self.infobase_extension_set_properties(
+            name,
+            ExtensionSettings {
+                safe_mode: Some(safe_mode),
+                unsafe_action_protection,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn infobase_extension_set_properties(
+        &self,
+        name: &str,
+        settings: ExtensionSettings,
+    ) -> Result<PlatformCommandResult, IbcmdError> {
         let mut args = self.authenticated_infobase_args(&["config", "extension", "update"]);
         push_option_value(&mut args, "--name", name);
-        push_option_value(
-            &mut args,
-            "--safe-mode",
-            if safe_mode { "yes" } else { "no" },
-        );
-        if let Some(protected) = unsafe_action_protection {
-            push_option_value(
-                &mut args,
-                "--unsafe-action-protection",
-                if protected { "yes" } else { "no" },
-            );
+        for (flag, value) in settings.options() {
+            push_option_value(&mut args, flag, value);
         }
         self.run(&args)
     }
@@ -608,10 +615,13 @@ impl<'a> IbcmdDsl<'a> {
         name: &str,
         active: bool,
     ) -> Result<PlatformCommandResult, IbcmdError> {
-        let mut args = self.authenticated_infobase_args(&["config", "extension", "update"]);
-        push_option_value(&mut args, "--name", name);
-        push_option_value(&mut args, "--active", if active { "yes" } else { "no" });
-        self.run(&args)
+        self.infobase_extension_set_properties(
+            name,
+            ExtensionSettings {
+                active: Some(active),
+                ..Default::default()
+            },
+        )
     }
 
     /// Imports a partial file list into the target infobase.
@@ -852,28 +862,32 @@ impl<'a> IbcmdDsl<'a> {
             args_with_data.insert(1, "--data".to_owned());
         }
         let _timing = crate::support::timing::platform(|| ibcmd_operation(args));
-        let process = self
-            .runner
-            .run_with_policy(
-                &ProcessRequest {
-                    program: self.binary.clone(),
-                    args: args_with_data,
-                    workdir: None,
-                    stdout_log_path: None,
-                    stderr_log_path: None,
-                    startup_probe: None,
-                    windows_verbatim_args: Vec::new(),
-                },
-                // Ввод у ibcmd закрыт: вопрос о пользователе он повторяет без конца.
-                &policy.stopping_a_repeated_question(),
-            )
-            .map_err(|error| match error {
-                ProcessError::RepeatedQuestion { question, .. } => IbcmdError::UnansweredQuestion {
-                    target: self.connection.describe_target(),
-                    question: question.trim().to_owned(),
-                },
-                error => IbcmdError::Spawn(error),
-            })?;
+        let request = ProcessRequest {
+            program: self.binary.clone(),
+            args: args_with_data,
+            workdir: None,
+            stdout_log_path: None,
+            stderr_log_path: None,
+            startup_probe: None,
+            windows_verbatim_args: Vec::new(),
+        };
+        let execution = if args
+            .windows(3)
+            .any(|words| words == ["config", "extension", "delete"])
+        {
+            self.runner.run_with_terminal_confirmation(&request, policy)
+        } else {
+            // Ввод у ibcmd закрыт: вопрос о пользователе он повторяет без конца.
+            self.runner
+                .run_with_policy(&request, &policy.stopping_a_repeated_question())
+        };
+        let process = execution.map_err(|error| match error {
+            ProcessError::RepeatedQuestion { question, .. } => IbcmdError::UnansweredQuestion {
+                target: self.connection.describe_target(),
+                question: question.trim().to_owned(),
+            },
+            error => IbcmdError::Spawn(error),
+        })?;
 
         Ok(PlatformCommandResult {
             process,

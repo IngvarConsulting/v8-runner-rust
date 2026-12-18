@@ -441,7 +441,7 @@ fn every_scenario_is_dispatched_under_the_workspace_lock() {
     );
     // Проверка и принятие baseline делят один вызов под замком.
     assert_eq!(
-        report.accepted, 41,
+        report.accepted, 42,
         "the number of locked dispatches changed: update it when a command is added or removed, \
          or find the dispatch that moved out of the guard's sight"
     );
@@ -6150,8 +6150,11 @@ fn installed_extensions_are_matched_in_one_place() {
     ] {
         let tokens = production_tokens(&repo_path(walk));
         assert!(
-            tokens.contains(".installed_packages(")
-                && tokens.contains("installed_extensions::read_installed_extensions("),
+            tokens.contains(if walk.ends_with("/reset.rs") {
+                "SourceSetInventory::has_installed_extension("
+            } else {
+                ".installed_packages("
+            }) && tokens.contains("installed_extensions::read_installed_extensions("),
             "{walk} must match through installed_packages and read through the shared reader"
         );
     }

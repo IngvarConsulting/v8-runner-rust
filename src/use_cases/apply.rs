@@ -108,7 +108,7 @@ fn run(
             return crate::use_cases::provider_selection::attach(
                 Err(ApplyFailure::with_payload(error, empty(started))),
                 &receipt,
-            )
+            );
         }
     };
     let mut executor = Executor::new(
@@ -125,7 +125,7 @@ fn run(
 struct Target<'a> {
     name: String,
     purpose: SourceSetPurpose,
-    extension: Option<&'a str>,
+    extension: Option<String>,
     /// Контекст памяти набора; у расширения-инструмента записи поколения нет.
     memory: Option<&'a SourceSetContext>,
     /// Почему шаг пропускается, если пропускается.
@@ -242,7 +242,7 @@ fn targets<'a>(
         Some("") => {
             return Err(AppError::Validation(
                 "apply source-set requires a non-empty name".to_owned(),
-            ))
+            ));
         }
         Some(name) => vec![inventory.named(name)?],
         None => inventory.ordered_source_sets(),
@@ -288,26 +288,30 @@ fn targets<'a>(
     };
     let mut targets: Vec<Target<'a>> = sets
         .into_iter()
-        .map(|set| Target {
-            name: set.name.clone(),
-            purpose: set.purpose,
-            extension: (set.purpose == SourceSetPurpose::Extension).then_some(set.name.as_str()),
-            memory: inventory.designer_context(&set.name),
-            skip: if set.purpose.is_external() {
-                Some("external files are not loaded into the infobase".to_owned())
-            } else if not_installed.contains(&set.name.as_str()) {
-                Some("the extension is not installed in the infobase".to_owned())
-            } else {
-                None
-            },
+        .map(|set| {
+            Ok(Target {
+                name: set.name.clone(),
+                purpose: set.purpose,
+                extension: crate::use_cases::extension_identity::resolved_extension_name(
+                    config, set,
+                )?,
+                memory: inventory.designer_context(&set.name),
+                skip: if set.purpose.is_external() {
+                    Some("external files are not loaded into the infobase".to_owned())
+                } else if not_installed.contains(&set.name.as_str()) {
+                    Some("the extension is not installed in the infobase".to_owned())
+                } else {
+                    None
+                },
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, AppError>>()?;
     if let Some(extension) = tool_extension {
         let key = extension_name_key(&extension.name);
         targets.push(Target {
             name: format!("tool:{}", extension.name),
             purpose: SourceSetPurpose::Extension,
-            extension: Some(extension.name.as_str()),
+            extension: Some(extension.name.clone()),
             memory: None,
             skip: (reads_installed
                 && !installed.iter().any(|name| extension_name_key(name) == key))
@@ -446,11 +450,11 @@ fn applied(
             act::SubjectKind::ToolExtension
         },
         // Набор называется своим именем, расширение-инструмент — именем расширения.
-        name: match (target.memory, target.extension) {
+        name: match (target.memory, target.extension.as_deref()) {
             (None, Some(extension)) => extension,
             (Some(_), _) | (None, None) => target.name.as_str(),
         },
-        extension: target.extension,
+        extension: target.extension.as_deref(),
         timeline: &target.name,
     };
     collecting_deferrals(|deferrals| executor.apply(context, config, &subject, index, deferrals))
@@ -592,7 +596,8 @@ impl Executor {
                 return Ok(None);
             }
             let (handle, wait) = self.session(context, config)?;
-            return agent_session::generation_id(handle, target.extension, wait).map(Some);
+            return agent_session::generation_id(handle, target.extension.as_deref(), wait)
+                .map(Some);
         }
         read_by_record_tool(
             context,
@@ -604,7 +609,7 @@ impl Executor {
             },
             &mut self.utilities,
             &format!("apply-{index:02}-{}-generation", target.name),
-            target.extension,
+            target.extension.as_deref(),
         )
     }
 

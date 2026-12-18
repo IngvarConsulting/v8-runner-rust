@@ -14,8 +14,8 @@ use crate::domain::capability::{
     Operation, Provider, ProviderPlan, ProviderReceipt, SkippedProvider,
 };
 use crate::domain::extensions::{
-    ExtensionInventoryEntry, ExtensionInventoryResult, ExtensionsResult, ExtensionsStep,
-    InstalledExtension, RequestedInventory,
+    ExtensionInventoryEntry, ExtensionInventoryResult, ExtensionSettings, ExtensionsResult,
+    ExtensionsStep, InstalledExtension, RequestedInventory,
 };
 use crate::platform::agent::WaitPolicy;
 use crate::platform::extension_inventory::{
@@ -642,7 +642,12 @@ impl Executor {
 /// caller that means create and a caller that means update must fail differently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtensionChangeRequest {
+    Set {
+        name: String,
+        settings: ExtensionSettings,
+    },
     Create {
+        source_set: Option<String>,
         name: String,
         name_prefix: String,
         synonym: Option<String>,
@@ -660,20 +665,56 @@ pub enum ExtensionChangeRequest {
 impl ExtensionChangeRequest {
     fn target(&self) -> &str {
         match self {
-            Self::Create { name, .. } | Self::Delete { name } | Self::SetActive { name, .. } => {
-                name
-            }
+            Self::Set { name, .. }
+            | Self::Create { name, .. }
+            | Self::Delete { name }
+            | Self::SetActive { name, .. } => name,
         }
     }
 
     fn action(&self) -> &'static str {
         match self {
+            Self::Set { .. } => "set",
             Self::Create { .. } => "create",
             Self::Delete { .. } => "delete",
             Self::SetActive { active: true, .. } => "activate",
             Self::SetActive { active: false, .. } => "deactivate",
         }
     }
+}
+
+pub(crate) fn create_from_set(
+    config: &AppConfig,
+    alias: &str,
+) -> Result<ExtensionChangeRequest, AppError> {
+    let set = config
+        .source_sets
+        .iter()
+        .find(|set| {
+            set.name == alias && set.purpose == crate::config::model::SourceSetPurpose::Extension
+        })
+        .ok_or_else(|| AppError::Validation(format!("unknown extension source-set '{alias}'")))?;
+    if config.format != crate::config::model::SourceFormat::Designer {
+        return Err(AppError::Validation(
+            "extensions create --source-set requires Designer Configuration.xml".to_owned(),
+        ));
+    }
+    let path = super::extension_identity::extension_descriptor_path(config, set);
+    let descriptor = read_applied_extension_descriptor(&path).map_err(|error| {
+        AppError::Validation(format!("cannot create extension from '{alias}': {error}"))
+    })?;
+    if !is_extension_identifier(&descriptor.name) {
+        return Err(AppError::Validation(format!(
+            "invalid extension Name in '{alias}'"
+        )));
+    }
+    Ok(ExtensionChangeRequest::Create {
+        source_set: Some(alias.to_owned()),
+        name: descriptor.name,
+        name_prefix: descriptor.name_prefix,
+        purpose: Some(descriptor.purpose),
+        synonym: None,
+    })
 }
 
 /// Applies one change to the extension composition of the configured infobase.
@@ -683,9 +724,13 @@ pub fn change(
     config: &AppConfig,
     request: &ExtensionChangeRequest,
     dry_run: bool,
+    confirm_delete: impl FnOnce(&str) -> bool,
 ) -> UseCaseResult<ExtensionsResult> {
     stamp_dispatch(
-        stamp_session(run_change(context, config, request, dry_run), context),
+        stamp_session(
+            run_change(context, config, request, dry_run, confirm_delete),
+            context,
+        ),
         context.work(),
     )
 }
@@ -695,6 +740,7 @@ fn run_change(
     config: &AppConfig,
     request: &ExtensionChangeRequest,
     dry_run: bool,
+    confirm_delete: impl FnOnce(&str) -> bool,
 ) -> UseCaseResult<ExtensionsResult> {
     debug!(
         command = context.command().as_str(),
@@ -703,11 +749,24 @@ fn run_change(
     );
     let started = Instant::now();
     let mut utilities = PlatformUtilities::from_config(config);
-    let selected = select_executor(
-        config,
-        &mut utilities,
-        ExtensionAction::RequiresAgentOrIbcmd(request.action()),
-    )
+    if !is_extension_identifier(request.target()) {
+        return Err(UseCaseFailure::without_payload(AppError::Validation(
+            "--name must be a non-empty 1C identifier".to_owned(),
+        )));
+    }
+    let selected = if matches!(request, ExtensionChangeRequest::Delete { .. }) {
+        let mut plan = config.provider_plan(Operation::Extensions);
+        if !plan.candidates().contains(&Provider::Ibcmd) {
+            return Err(UseCaseFailure::without_payload(AppError::capability(
+                "extensions delete requires ibcmd; agent and designer cannot safely delete extensions".to_owned())));
+        }
+        if let ProviderPlan::Default { chain } = &mut plan {
+            chain.retain(|provider| *provider == Provider::Ibcmd);
+        }
+        provider_selection::select_from(config, &mut utilities, Operation::Extensions, plan)
+    } else {
+        select_executor(config, &mut utilities, ExtensionAction::RequiresAgentOrIbcmd(request.action()))
+    }
     .map_err(|(error, _receipt)| UseCaseFailure::without_payload(error))?;
     let receipt = selected.receipt;
     let executor = Executor::of(selected.provider, selected.location, config)
@@ -734,6 +793,14 @@ fn run_change(
         });
     }
 
+    if let ExtensionChangeRequest::Delete { name } = request {
+        if !confirm_delete(name) {
+            return Err(UseCaseFailure::without_payload(AppError::Validation(
+                "extension deletion was not confirmed; no changes made".to_owned(),
+            )));
+        }
+    }
+
     // Подпись действия одна для обоих исполнителей: ею предупреждение называет отмену,
     // которую запись отложила и пережила.
     let action = format!("extension {}", request.action());
@@ -747,6 +814,7 @@ fn run_change(
                     name_prefix,
                     synonym,
                     purpose,
+                    ..
                 } => agent.create(
                     &action,
                     name,
@@ -755,7 +823,10 @@ fn run_change(
                     purpose.as_deref(),
                     deferrals,
                 ),
-                ExtensionChangeRequest::Delete { name } => agent.delete(&action, name, deferrals),
+                ExtensionChangeRequest::Delete { .. } => unreachable!("deletion requires ibcmd"),
+                ExtensionChangeRequest::Set { name, settings } => {
+                    agent.set_properties(&action, name, *settings, deferrals)
+                }
                 ExtensionChangeRequest::SetActive { name, active } => {
                     agent.set_active(&action, name, *active, deferrals)
                 }
@@ -777,13 +848,27 @@ fn run_change(
                     name_prefix,
                     synonym,
                     purpose,
+                    ..
                 } => dsl.infobase_extension_create(
                     name,
                     name_prefix,
                     synonym.as_deref(),
                     purpose.as_deref(),
                 ),
-                ExtensionChangeRequest::Delete { name } => dsl.infobase_extension_delete(name),
+                ExtensionChangeRequest::Set { name, settings } => {
+                    dsl.infobase_extension_set_properties(name, *settings)
+                }
+                ExtensionChangeRequest::Delete { name } => {
+                    let disabled = dsl.infobase_extension_set_active(name, false)?;
+                    deferrals.note_result("extension deactivate", &disabled);
+                    validate_change("deactivate", &disabled)?;
+                    return dsl.infobase_extension_delete(name).map_err(AppError::from)
+                        .and_then(|result| {
+                            deferrals.note_result(&action, &result);
+                            validate_change("delete", &result)
+                        }).map_err(|error| AppError::Runtime(format!(
+                            "extension '{name}' was deactivated; deletion was not confirmed: {error}")));
+                }
                 ExtensionChangeRequest::SetActive { name, active } => {
                     dsl.infobase_extension_set_active(name, *active)
                 }
@@ -797,19 +882,40 @@ fn run_change(
     let step_duration = started.elapsed().as_millis() as u64;
     match outcome {
         // Отмену, которую запись отложила и пережила, называет сообщение шага.
-        Ok(((), warnings)) => Ok(ExtensionsResult {
-            provider: Some(receipt.clone()),
-            ok: true,
-            provider_dispatched: false,
-            steps: vec![ExtensionsStep {
-                target: request.target().to_owned(),
-                action: request.action().to_owned(),
+        Ok(((), mut warnings)) => {
+            if let ExtensionChangeRequest::Create {
+                source_set: Some(alias),
+                name,
+                ..
+            } = request
+            {
+                if let Err(error) = super::exchange_guard::remember_created_extension(
+                    context,
+                    config,
+                    alias,
+                    name,
+                    selected.provider,
+                ) {
+                    warnings.push(format!(
+                        "extension created; generation was not confirmed: {error}"
+                    ));
+                }
+            }
+            Ok(ExtensionsResult {
+                provider: Some(receipt.clone()),
                 ok: true,
-                message: (!warnings.is_empty()).then(|| append_warnings(String::new(), &warnings)),
-                duration_ms: step_duration,
-            }],
-            duration_ms: started.elapsed().as_millis() as u64,
-        }),
+                provider_dispatched: false,
+                steps: vec![ExtensionsStep {
+                    target: request.target().to_owned(),
+                    action: request.action().to_owned(),
+                    ok: true,
+                    message: (!warnings.is_empty())
+                        .then(|| append_warnings(String::new(), &warnings)),
+                    duration_ms: step_duration,
+                }],
+                duration_ms: started.elapsed().as_millis() as u64,
+            })
+        }
         Err(error) => {
             let payload = ExtensionsResult {
                 provider: Some(receipt.clone()),
@@ -890,6 +996,7 @@ mod tests {
                 .expect("chmod");
             let config = config_with_ibcmd(dir.path(), &ibcmd);
             let request = ExtensionChangeRequest::Create {
+                source_set: None,
                 name: "Проба".to_owned(),
                 name_prefix: "Пр_".to_owned(),
                 synonym: None,
@@ -903,6 +1010,7 @@ mod tests {
                     &config,
                     &request,
                     false,
+                    |_| false,
                 )
             });
 

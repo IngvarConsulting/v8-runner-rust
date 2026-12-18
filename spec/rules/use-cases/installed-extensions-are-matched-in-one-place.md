@@ -12,4 +12,7 @@ check:
 (`installed_extensions::read_installed_extensions`) и сопоставляют наборы проекта с ним одним
 методом (`SourceSetInventory::installed_packages`): по имени расширения без учёта регистра.
 Набор расширения, исходники которого называют другое установленное расширение, — отказ и `pull --all`, и
-`download` до первой выгрузки (#218).
+`download` до первой выгрузки.
+
+Именованный `reset` и проверка перед `push` сверяют имя из исходников через
+`SourceSetInventory::has_installed_extension` без учёта регистра.

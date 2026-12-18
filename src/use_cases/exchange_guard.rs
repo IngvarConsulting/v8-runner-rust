@@ -294,7 +294,10 @@ pub(crate) fn require_memory(
     {
         return Err(UseCaseError::new(
             UseCaseErrorKind::NonFastForward,
-            format!("the working merge baseline for '{}' was not fully saved; retry acceptance or pull again", set.name()),
+            format!(
+                "the working merge baseline for '{}' was not fully saved; retry acceptance or pull again",
+                set.name()
+            ),
         ));
     }
     let forgotten: Vec<&SourceSetContext> = contexts
@@ -346,6 +349,17 @@ pub(crate) fn require_memory(
             ));
         }
         WayOut::PushForce => message.push_str(&format!(". To load the sources run {overwrite}")),
+    }
+    for set in &forgotten {
+        if extension_set(config, set).is_some() {
+            message.push_str(&format!(
+                ". If the extension is not installed, first run {}",
+                context.advised_command(&format!(
+                    "extensions create --source-set {}",
+                    shell_word(set.name())
+                ))
+            ));
+        }
     }
     message.push('.');
     message.push_str(&standing.caveats());
@@ -436,15 +450,27 @@ pub(crate) fn token_scope(config: &AppConfig, set: &SourceSetContext) -> TokenSc
 }
 
 /// Имя расширения набора для вопроса о поколении: у набора расширения — его имя.
-pub(crate) fn extension_of<'a>(config: &AppConfig, set: &'a SourceSetContext) -> Option<&'a str> {
-    config
-        .source_sets
-        .iter()
-        .any(|source_set| {
-            source_set.name == set.name()
-                && source_set.purpose == crate::config::model::SourceSetPurpose::Extension
-        })
-        .then(|| set.name())
+fn extension_set<'a>(
+    config: &'a AppConfig,
+    set: &SourceSetContext,
+) -> Option<&'a crate::config::model::SourceSetConfig> {
+    config.source_sets.iter().find(|source_set| {
+        source_set.name == set.name()
+            && source_set.purpose == crate::config::model::SourceSetPurpose::Extension
+    })
+}
+
+pub(crate) fn extension_of(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    set: &SourceSetContext,
+) -> Result<Option<String>, AppError> {
+    match extension_set(config, set) {
+        Some(source_set) => {
+            crate::use_cases::extension_identity::build_extension_name(context, config, source_set)
+        }
+        None => Ok(None),
+    }
 }
 
 /// Admission for a protected extension load. The compared value must be the
@@ -643,7 +669,10 @@ impl<'a> GenerationGate<'a> {
         {
             return Err(AppError::Refused(Box::new(UseCaseError::new(
                 UseCaseErrorKind::NonFastForward,
-                format!("the working merge for '{}' cannot be loaded partially; review the changes before a full replacement", set.name()),
+                format!(
+                    "the working merge for '{}' cannot be loaded partially; review the changes before a full replacement",
+                    set.name()
+                ),
             ))));
         }
         Ok(())
@@ -666,7 +695,7 @@ impl<'a> GenerationGate<'a> {
             return Ok(BeforeLoad::Unchecked);
         }
         let record = recorded_generation(set);
-        let extension = extension_of(self.config, set).is_some();
+        let extension = extension_set(self.config, set).is_some();
         if extension {
             if let Some(reason) = extension_generation_blocker(tool, record.as_ref()) {
                 return Err(self.refuse_extension_load(set.name(), reason));
@@ -742,7 +771,7 @@ impl<'a> GenerationGate<'a> {
             return Ok(());
         }
         for set in sets {
-            if extension_of(self.config, set).is_some() {
+            if extension_set(self.config, set).is_some() {
                 if let Some(reason) =
                     extension_generation_blocker(tool, recorded_generation(set).as_ref())
                 {
@@ -809,12 +838,12 @@ impl<'a> GenerationGate<'a> {
             utilities,
             record.tool,
             &format!("push-{}-record-generation", set.name()),
-            extension_of(self.config, set),
+            extension_of(self.context, self.config, set)?.as_deref(),
         )?;
         let token = match answer {
             RecordToolAnswer::Token(token) => token,
             RecordToolAnswer::NoAnswer(why) => {
-                return Err(self.unanswered(set.name(), record, &why))
+                return Err(self.unanswered(set.name(), record, &why));
             }
         };
         match predict(
@@ -1275,6 +1304,59 @@ pub(crate) fn empty_hash_memory_before_reset(
         SnapshotMemory::Nothing | SnapshotMemory::Foreign | SnapshotMemory::Unreadable => {
             Ok(HashMemoryFate::Absent)
         }
+    }
+}
+
+/// Remember the observed empty registration without claiming the source tree was loaded.
+/// A successful create can replace an old registration under the same name, so its own
+/// previous hash snapshot must become empty before the new generation is remembered.
+pub(crate) fn remember_created_extension(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    alias: &str,
+    name: &str,
+    provider: Provider,
+) -> Result<(), AppError> {
+    use crate::use_cases::generation_reader::{read_with_record_tool, RecordToolAnswer};
+    let inventory = crate::use_cases::source_inventory::SourceSetInventory::new(config);
+    let memory = inventory.designer_context(alias).ok_or_else(|| {
+        AppError::Runtime(format!(
+            "extension created, but source-set '{alias}' has no exchange context"
+        ))
+    })?;
+    let ledger = GenerationLedger::of(memory).ok_or_else(|| {
+        AppError::Runtime(
+            "extension created, but this infobase cannot retain exchange memory; use push --force"
+                .into(),
+        )
+    })?;
+    // Creation replaced the old registration. Invalidate its proof before asking a
+    // platform process, which can fail or be cancelled after successful creation.
+    ledger.forget()?;
+    empty_hash_memory_before_reset(memory, &config.work_path)?;
+    if let Some(edt) = inventory
+        .edt_contexts()
+        .iter()
+        .find(|memory| memory.name() == alias)
+    {
+        empty_hash_memory_before_reset(edt, &config.work_path)?;
+    }
+    let mut utilities = PlatformUtilities::from_config(config);
+    let answer = read_with_record_tool(
+        context,
+        config,
+        &mut utilities,
+        provider,
+        &format!("extension-{alias}-created-generation"),
+        Some(name),
+    )?;
+    match answer {
+        RecordToolAnswer::Token(token) => {
+            ledger.record_as(provider, &token, GenerationAfter::Build, ApplyMark::Applied)
+        }
+        RecordToolAnswer::NoAnswer(reason) => Err(AppError::Runtime(format!(
+            "extension created, but its generation was not confirmed: {reason}; use push --force"
+        ))),
     }
 }
 

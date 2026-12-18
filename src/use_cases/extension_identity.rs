@@ -6,7 +6,7 @@ use crate::support::error::AppError;
 
 /// Extension name passed to platform commands (`-Extension` / `--name`).
 ///
-/// The configured source-set name is the extension identity for both Designer and EDT.
+/// Bulk exports still address extensions by their configured set name.
 /// EDT `.project` name is a workspace/project identity and must not override it.
 pub fn platform_extension_name(source_set: &SourceSetConfig) -> &str {
     debug_assert_eq!(source_set.purpose, SourceSetPurpose::Extension);
@@ -23,10 +23,7 @@ pub fn extension_name_key(name: &str) -> String {
 /// Имя расширения, которое называют исходники набора: `Name` в `Configuration.xml`
 /// (у EDT — в `src/Configuration/Configuration.mdo`); `None`, пока описания нет.
 ///
-/// Платформе раннер называет расширение по имени набора ([`platform_extension_name`]), а
-/// сайт обещает имя набора псевдонимом (#218). Пока обещание не выполнено, это имя служит
-/// только сверке: набор, исходники которого называют другое расширение, не должен молча
-/// считаться набором ни того, ни другого.
+/// При отправке это имя определяет цель. Массовая выгрузка проверяет совпадение с именем набора.
 pub fn source_extension_name(
     format: SourceFormat,
     root: &Path,
@@ -45,9 +42,83 @@ pub fn source_extension_name(
     )
 }
 
+/// Native metadata marker for the configured format; the set remains an alias.
+pub(crate) fn extension_descriptor_path(
+    config: &AppConfig,
+    set: &SourceSetConfig,
+) -> std::path::PathBuf {
+    let root = set.root_in(&config.base_path);
+    match config.format {
+        SourceFormat::Designer => root.join("Configuration.xml"),
+        SourceFormat::Edt => edt_project::ordinary_root_marker_path(&root),
+    }
+}
+
+pub(crate) fn build_extension_name(
+    context: &super::context::ExecutionContext,
+    config: &AppConfig,
+    set: &SourceSetConfig,
+) -> Result<Option<String>, AppError> {
+    if let Some(name) = context
+        .extension_targets
+        .get()
+        .and_then(|names| names.get(&set.name))
+    {
+        return Ok(Some(name.clone()));
+    }
+    resolved_extension_name(config, set)
+}
+
+pub(crate) fn check_load_target(
+    context: &super::context::ExecutionContext,
+    set: &SourceSetConfig,
+    root: &Path,
+) -> Result<(), AppError> {
+    if let Some(name) = context
+        .extension_targets
+        .get()
+        .and_then(|names| names.get(&set.name))
+    {
+        if let Some(actual) = source_extension_name(SourceFormat::Designer, root)? {
+            if actual != *name {
+                return Err(AppError::Validation(format!(
+                    "extension Name for '{}' changed from '{name}' to '{actual}' before import",
+                    set.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve only by the declared metadata name. XML UUIDs never choose an installed instance.
+pub(crate) fn resolved_extension_name(
+    config: &AppConfig,
+    set: &SourceSetConfig,
+) -> Result<Option<String>, AppError> {
+    if set.purpose != SourceSetPurpose::Extension {
+        return Ok(None);
+    }
+    let root = set.root_in(&config.base_path);
+    let name = source_extension_name(config.format, &root)?.ok_or_else(|| {
+        AppError::Validation(format!(
+            "source-set '{}' requires an extension Name in '{}'",
+            set.name,
+            extension_descriptor_path(config, set).display()
+        ))
+    })?;
+    if !crate::platform::extension_inventory::is_extension_identifier(&name) {
+        return Err(AppError::Validation(format!(
+            "source-set '{}' has an invalid extension Name '{name}'",
+            set.name
+        )));
+    }
+    Ok(Some(name))
+}
+
 /// Имя расширения в базе для `upload --ref <NAME>`.
 ///
-/// Набор `EXTENSION` с именем `NAME` называет расширение так же, как у `push`, — по
+/// Набор `EXTENSION` с именем `NAME` называет расширение по
 /// имени набора ([`platform_extension_name`]); `Name` из его `Configuration.xml` не читается.
 /// Без такого набора `NAME` и есть имя расширения в базе.
 pub(super) fn upload_extension_name(config: &AppConfig, reference: String) -> String {

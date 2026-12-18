@@ -459,6 +459,9 @@ fn run_build_selected(
     purpose: BuildPurpose,
 ) -> UseCaseResult<BuildResult> {
     let started = Instant::now();
+    let mut build = context.clone();
+    build.extension_targets = Default::default();
+    let context = &build;
     let mut result = if config.format == SourceFormat::Edt {
         coordinator::run_build_edt(context, config, args, provider, purpose)?
     } else {
@@ -483,7 +486,7 @@ fn run_build_selected(
             other => {
                 return Err(refused_before_work(
                     crate::use_cases::unimplemented_provider(Operation::Build, other),
-                ))
+                ));
             }
         }
     };
@@ -880,6 +883,7 @@ fn execute_source_set_step(
         crate::platform::locator::platform_version_of(UtilityType::V8, binary).as_ref(),
     )?;
     let inputs = LoadInputs::selected(context, config, load_context, partial_paths)?;
+    crate::use_cases::extension_identity::check_load_target(context, source_set, inputs.root())?;
     let partial_paths = inputs.partial_paths();
     collecting_deferrals(|deferrals| {
         if let Some(error) = interruption_before_safe_point(
@@ -925,7 +929,7 @@ fn execute_source_set_step(
                     .load_config_from_files_partial(
                         inputs.root(),
                         &list_file,
-                        extension_name(source_set),
+                        extension_name(context, config, source_set)?.as_deref(),
                     )
                     .map_err(AppError::from)
             })
@@ -952,7 +956,10 @@ fn execute_source_set_step(
             )?;
             *attempted = true;
             let result = designer_dsl
-                .load_config_from_files_full(inputs.root(), extension_name(source_set))
+                .load_config_from_files_full(
+                    inputs.root(),
+                    extension_name(context, config, source_set)?.as_deref(),
+                )
                 .map_err(AppError::from)?;
             deferrals.note_result("load", &result);
             ensure_platform_success("load", source_set, &result).map_err(|error| {
@@ -969,7 +976,10 @@ fn execute_source_set_step(
                     runner,
                     log_file: designer_log_file(config, &source_set.name, step_index, "update")?,
                 },
-                &apply_subject(source_set),
+                &apply_subject(
+                    source_set,
+                    extension_name(context, config, source_set)?.as_deref(),
+                ),
                 deferrals,
             ))
         } else {
@@ -1065,6 +1075,7 @@ fn execute_source_set_step_ibcmd(
         crate::platform::locator::platform_version_of(UtilityType::Ibcmd, binary).as_ref(),
     )?;
     let inputs = LoadInputs::selected(context, config, load_context, partial_paths)?;
+    crate::use_cases::extension_identity::check_load_target(context, source_set, inputs.root())?;
     let partial_paths = inputs.partial_paths();
     collecting_deferrals(|deferrals| {
         if let Some(error) = interruption_before_safe_point(
@@ -1092,7 +1103,8 @@ fn execute_source_set_step_ibcmd(
             runner,
             InterruptionSafetyClass::CriticalNonAbortable,
         )?;
-        let extension = extension_name(source_set);
+        let resolved_extension = extension_name(context, config, source_set)?;
+        let extension = resolved_extension.as_deref();
         let load_result = if let Some(paths) = partial_paths {
             let rel_paths =
                 partial_load::relative_paths(paths, inputs.root()).map_err(|error| {
@@ -1130,7 +1142,10 @@ fn execute_source_set_step_ibcmd(
                 context,
                 config,
                 crate::use_cases::apply::act::Applier::Ibcmd { binary, runner },
-                &apply_subject(source_set),
+                &apply_subject(
+                    source_set,
+                    extension_name(context, config, source_set)?.as_deref(),
+                ),
                 deferrals,
             ))
         } else {
@@ -1419,6 +1434,7 @@ mod tests {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create dirs");
         }
+        let body = body.replace("exit 0", "case \"$*\" in *DumpDBCfgList*) printf 'ext\\nclient_mcp\\n' > \"$out\" ;; esac\nexit 0");
         fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
         make_executable(path);
     }
@@ -1446,8 +1462,47 @@ mod tests {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create dirs");
         }
+        let body = body.replace(
+            "exit 0",
+            r#"case "$*" in *'extension list'*) cat <<'INVENTORY'
+name : "ext"
+version :
+active : yes
+purpose : add-on
+safe-mode : yes
+security-profile-name :
+unsafe-action-protection : yes
+used-in-distributed-infobase : no
+scope : infobase
+hash-sum : "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+name : "client_mcp"
+version :
+active : yes
+purpose : add-on
+safe-mode : yes
+security-profile-name :
+unsafe-action-protection : yes
+used-in-distributed-infobase : no
+scope : infobase
+hash-sum : "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+INVENTORY
+;; esac
+exit 0"#,
+        );
         fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
         make_executable(path);
+    }
+
+    #[cfg(unix)]
+    fn create_edt_extension(base: &Path) {
+        let dir = base.join("exts/client-mcp/src/Configuration");
+        fs::create_dir_all(&dir).expect("ext dir");
+        fs::write(
+            dir.join("Configuration.mdo"),
+            "<Configuration><name>client_mcp</name></Configuration>",
+        )
+        .unwrap();
     }
 
     #[cfg(unix)]
@@ -1822,6 +1877,11 @@ fi
         fs::create_dir_all(&work).expect("work");
         fs::write(base.join("main").join("Catalogs.xml"), "<Catalogs />").expect("catalog");
         let held = HeldCommand::in_dir(dir.path());
+        fs::write(
+            base.join("ext/Configuration.xml"),
+            "<Configuration><Properties><Name>ext</Name></Properties></Configuration>",
+        )
+        .unwrap();
         write_ibcmd_script_with(&ibcmd, &calls_log, &held.script_branch("config import", 0));
         let config = build_config(
             &base,
@@ -2265,6 +2325,7 @@ fi
         fs::create_dir_all(base_path.join("ext").join("src").join("Configuration"))
             .expect("ext edt marker dir");
         fs::create_dir_all(base_path.join("ext").join("CommonModules")).expect("ext dir");
+        fs::write(base_path.join("ext/Configuration.xml"), "<Configuration><Properties><Name>ext</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties></Configuration>").expect("extension descriptor");
         fs::write(
             base_path.join("ext").join(".project"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<projectDescription>\n  <name>ext</name>\n  <natures>\n    <nature>com._1c.g5.v8.dt.core.V8ExtensionNature</nature>\n  </natures>\n</projectDescription>\n",
@@ -2281,7 +2342,7 @@ fi
                 .join("src")
                 .join("Configuration")
                 .join("Configuration.mdo"),
-            "<Configuration />\n",
+            "<Configuration><name>ext</name></Configuration>\n",
         )
         .expect("ext edt marker");
         fs::write(
@@ -3572,7 +3633,7 @@ done"#;
         let designer_calls = dir.path().join("designer-calls.log");
         let edt_calls = dir.path().join("edt-calls.log");
         create_source_tree(&base);
-        fs::create_dir_all(base.join("exts").join("client-mcp")).expect("ext dir");
+        create_edt_extension(&base);
         fs::write(
             base.join("exts").join("client-mcp").join(".project"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<projectDescription>\n  <name>client_mcp</name>\n</projectDescription>\n",
@@ -3661,7 +3722,11 @@ exit 22
         let outcome = run_build(&config, &forced_build_args());
         assert!(format!("{outcome:?}").contains(expected), "{outcome:?}");
         assert!(!dir.path().join("1cedtcli.unexpected").exists());
-        assert!(!designer_calls.exists());
+        let calls = fs::read_to_string(designer_calls).unwrap_or_default();
+        assert!(
+            calls.lines().all(|line| line.contains("/DumpDBCfgList")),
+            "{calls}"
+        );
     }
 
     #[cfg(unix)]
@@ -3674,7 +3739,7 @@ exit 22
         let edt_script = dir.path().join("edt").join("1cedtcli");
         let designer_calls = dir.path().join("designer-calls.log");
         let edt_calls = dir.path().join("edt-calls.log");
-        fs::create_dir_all(base.join("exts").join("client-mcp")).expect("ext dir");
+        create_edt_extension(&base);
         fs::write(
             base.join("exts").join("client-mcp").join("Module.bsl"),
             "procedure Test()\n  // changed ext\nendprocedure",
@@ -3717,7 +3782,7 @@ exit 22
         let edt_script = dir.path().join("edt").join("1cedtcli");
         let designer_calls = dir.path().join("designer-calls.log");
         let edt_calls = dir.path().join("edt-calls.log");
-        fs::create_dir_all(base.join("exts").join("client-mcp")).expect("ext dir");
+        create_edt_extension(&base);
         fs::write(
             base.join("exts").join("client-mcp").join(".project"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<projectDescription>\n  <name>client_mcp</name>\n</projectDescription>\n",
@@ -3791,7 +3856,7 @@ exit 22
         let edt_script = dir.path().join("edt").join("1cedtcli");
         let ibcmd_calls = dir.path().join("ibcmd-calls.log");
         let edt_calls = dir.path().join("edt-calls.log");
-        fs::create_dir_all(base.join("exts").join("client-mcp")).expect("ext dir");
+        create_edt_extension(&base);
         fs::write(
             base.join("exts").join("client-mcp").join(".project"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<projectDescription>\n  <name>client_mcp</name>\n</projectDescription>\n",
@@ -3854,7 +3919,7 @@ exit 22
         let edt_script = dir.path().join("edt").join("1cedtcli");
         let designer_calls = dir.path().join("designer-calls.log");
         let edt_calls = dir.path().join("edt-calls.log");
-        fs::create_dir_all(base.join("exts").join("client-mcp")).expect("ext dir");
+        create_edt_extension(&base);
         fs::write(
             base.join("exts").join("client-mcp").join(".project"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<projectDescription>\n  <name>client_mcp</name>\n</projectDescription>\n",

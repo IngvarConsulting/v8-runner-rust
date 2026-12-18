@@ -3,7 +3,7 @@
 mod support;
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
@@ -791,7 +791,7 @@ fn extensions_info_that_fails_after_the_platform_ran_answers_in_its_form() {
 }
 
 #[test]
-fn extensions_create_delete_and_activate_reach_the_platform_verbs() {
+fn extensions_create_and_activate_reach_the_platform_verbs() {
     for (arguments, expected) in [
         (
             vec![
@@ -809,10 +809,6 @@ fn extensions_create_delete_and_activate_reach_the_platform_verbs() {
                 "--name-prefix Пр_",
                 "--purpose add-on",
             ],
-        ),
-        (
-            vec!["delete", "--name", "Проба"],
-            vec!["extension delete", "--name Проба"],
         ),
         (
             vec!["activate", "--name", "Проба", "--active", "no"],
@@ -836,6 +832,156 @@ fn extensions_create_delete_and_activate_reach_the_platform_verbs() {
             assert!(calls.contains(fragment), "{fragment} missing from {calls}");
         }
     }
+}
+
+#[test]
+fn extensions_create_uses_the_descriptor_instead_of_the_set_alias() {
+    let (_dir, config_path, calls_log, _) = setup_extensions_project();
+    let config = fs::read_to_string(&config_path).expect("config");
+    fs::write(
+        &config_path,
+        config
+            .replace("format: EDT", "format: DESIGNER")
+            .replace("name: tests", "name: sales"),
+    )
+    .expect("project");
+    fs::write(
+        config_path
+            .parent()
+            .unwrap()
+            .join("tests/Configuration.xml"),
+        include_str!("fixtures/designer/extension/Configuration.xml"),
+    )
+    .expect("descriptor");
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(&config_path)
+        .args(["extensions", "create", "--source-set", "sales"])
+        .output()
+        .expect("create");
+    assert!(output.status.success(), "{output:?}");
+    let calls = fs::read_to_string(calls_log).expect("calls");
+    let create = calls
+        .lines()
+        .find(|line| line.contains("extension create"))
+        .expect("create call");
+    for flag in [
+        "--name Расширение1",
+        "--name-prefix Расш1_",
+        "--purpose customization",
+    ] {
+        assert!(create.contains(flag), "{flag} missing from {create}");
+    }
+    assert!(!create.contains("--name sales"), "{create}");
+}
+
+#[test]
+fn extensions_set_changes_only_the_requested_installed_properties() {
+    for properties in [
+        &["--active", "no"][..],
+        &["--safe-mode", "yes", "--unsafe-action-protection", "no"],
+        &[
+            "--active",
+            "yes",
+            "--safe-mode",
+            "no",
+            "--unsafe-action-protection",
+            "yes",
+        ],
+    ] {
+        let (_dir, config_path, calls_log, _) = setup_extensions_project();
+        let output = v8_runner_command()
+            .arg("--config")
+            .arg(&config_path)
+            .args(["extensions", "set", "--name", "Проба"])
+            .args(properties)
+            .output()
+            .expect("set");
+        assert!(output.status.success(), "{output:?}");
+        let calls = fs::read_to_string(calls_log).expect("calls");
+        let updates: Vec<_> = calls
+            .lines()
+            .filter(|line| line.contains("extension update"))
+            .collect();
+        assert_eq!(updates.len(), 1, "{calls}");
+        let update = updates[0];
+        assert!(update.contains("--name Проба"), "{calls}");
+        for key in ["--active", "--safe-mode", "--unsafe-action-protection"] {
+            if let Some(index) = properties.iter().position(|arg| *arg == key) {
+                assert!(
+                    update.contains(&format!("{key} {}", properties[index + 1])),
+                    "{calls}"
+                );
+            } else {
+                assert!(!update.contains(key), "{calls}");
+            }
+        }
+    }
+}
+
+fn delete_with_input(config_path: &Path, input: &[u8]) -> std::process::Output {
+    let mut child = v8_runner_command()
+        .arg("--config")
+        .arg(config_path)
+        .args(["--no-color", "extensions", "delete", "--name", "Проба"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start delete");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input)
+        .expect("answer");
+    child.wait_with_output().expect("delete output")
+}
+
+#[test]
+fn extensions_delete_refuses_before_any_write_without_confirmation() {
+    for input in [b"n\n".as_slice(), b"", b"maybe\n"] {
+        let (_dir, config_path, calls_log, _) = setup_extensions_project();
+        let output = delete_with_input(&config_path, input);
+        assert!(!output.status.success(), "{output:?}");
+        let warning = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(warning.contains("Проба"), "{warning}");
+        let message = warning.to_lowercase();
+        assert!(
+            message.contains("data") || message.contains("данн"),
+            "{warning}"
+        );
+        assert!(
+            !calls_log.exists(),
+            "unconfirmed delete reached the platform"
+        );
+    }
+}
+
+#[test]
+fn extensions_delete_deactivates_before_deleting_the_confirmed_target() {
+    let (_dir, config_path, calls_log, _) = setup_extensions_project();
+    let output = delete_with_input(&config_path, b"y\n");
+    assert!(output.status.success(), "{output:?}");
+    let calls = fs::read_to_string(calls_log).expect("calls");
+    let writes: Vec<_> = calls
+        .lines()
+        .filter(|line| line.contains("extension update") || line.contains("extension delete"))
+        .collect();
+    assert_eq!(writes.len(), 2, "{calls}");
+    assert!(
+        writes[0].contains("extension update") && writes[0].contains("--active no"),
+        "{calls}"
+    );
+    assert!(writes[1].contains("extension delete"), "{calls}");
+    assert!(
+        writes.iter().all(|line| line.contains("--name Проба")),
+        "{calls}"
+    );
 }
 
 #[test]

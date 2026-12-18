@@ -225,6 +225,12 @@ impl<'a> SourceSetInventory<'a> {
         Err(error)
     }
 
+    /// Named rollback uses the same name comparison as inventory walks.
+    pub(crate) fn has_installed_extension(installed: &[String], name: &str) -> bool {
+        let key = extension_name_key(name);
+        installed.iter().any(|item| extension_name_key(item) == key)
+    }
+
     /// Пакеты конфигурации проекта по составу базы: набор расширения есть в базе, когда в
     /// `installed` есть его расширение ([`extension_name_key`]: 1С регистр в именах не
     /// различает). Сопоставление одно на все обходы по составу базы — `pull --all` и

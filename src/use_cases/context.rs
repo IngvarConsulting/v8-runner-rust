@@ -424,6 +424,8 @@ pub struct ExecutionContext {
     /// Пробы прямого шлюза, пройденные этой командой: следующий шаг к тому же шлюзу их не
     /// повторяет.
     gate_probes: GateProbes,
+    /// Installed names verified before the first load of this build.
+    pub(super) extension_targets: std::sync::OnceLock<std::collections::HashMap<String, String>>,
     /// Точка входа сессии агента, которую открыла эта команда; отмечает подключение,
     /// читает квитанция исполнителя. Клоны контекста делят этот слот, как и `work`:
     /// клон для другой команды унаследовал бы отметку.
@@ -455,6 +457,7 @@ impl ExecutionContext {
             abandonment: CancellationToken::new(),
             work: WorkGiven::for_command(),
             gate_probes: GateProbes::for_command(),
+            extension_targets: Default::default(),
             session: std::sync::Arc::default(),
             command_line: CommandLineTarget::default(),
             history: None,

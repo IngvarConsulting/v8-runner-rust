@@ -1110,6 +1110,8 @@ v8-runner extensions --name TESTS --installed-name YAXUNIT
 ```bash
 v8-runner extensions list [--dry-run]
 v8-runner extensions info --name <NAME> [--dry-run]
+v8-runner extensions create --source-set <SET> [--dry-run]
+v8-runner extensions set --name <NAME> [--active yes|no] [--safe-mode yes|no] [--unsafe-action-protection yes|no] [--dry-run]
 v8-runner extensions create --name <NAME> --name-prefix <PREFIX> [--synonym <NSTR>] [--purpose <customization|add-on|patch>] [--dry-run]
 v8-runner extensions delete --name <NAME> [--dry-run]
 v8-runner extensions activate --name <NAME> --active <yes|no> [--dry-run]
@@ -1125,6 +1127,16 @@ v8-runner extensions activate --name <NAME> --active <yes|no> [--dry-run]
   подключённый готов всегда. Ошибка запуска уже выбранного агента завершает команду.
   Для `info`, `create`, `delete`, `activate` и правки свойств явный выбор `designer` даёт
   `capability_unavailable` с указанием агента.
+- `extensions create --source-set sales` создаёт пустое расширение по полям `Name`,
+  `NamePrefix` и `ConfigurationExtensionPurpose` из `Configuration.xml` набора Designer.
+  Для защищённой отправки выберите `providers.push: ibcmd` и выполните `push sales`. Перед записью раннер ищет установленное расширение
+  по имени из исходников даже с `--force`. UUID у разных экземпляров может совпадать.
+  Для переименования используйте Конфигуратор. Если после записи поколение не удалось
+  подтвердить, проверьте состояние базы перед повторной отправкой.
+- `set` меняет только указанные свойства. Укажите хотя бы одно.
+- `delete` требует `ibcmd`. При необходимости задайте `providers.extensions: ibcmd`.
+  **Данные расширения теряются безвозвратно.** Только после ответа `y` раннер отключает
+  расширение и удаляет его. Если удаление завершилось ошибкой, проверьте активность через `info`.
 - `create`: `--synonym` — строка в форме `NStr()` (`ru='Проба'`) или простой текст. Через агента
   простой текст и синоним по умолчанию (имя расширения) уходят с языками `ru` и `en`, а если какого-то
   из них в конфигурации нет — с тем, что есть. Нет ни одного — отказ: задайте `--synonym` с языком
@@ -1750,7 +1762,7 @@ v8-runner pull --all [--dry-run] [--force]
   назначения, и возможность дописать `source-set:` (потоковая запись — отказ с записями для
   ручного внесения). Набор, исходники которого (`Name` в `Configuration.xml`) называют
   установленное расширение иначе, чем имя набора, — отказ с просьбой переименовать набор:
-  имя набора пока не псевдоним ([#218](https://github.com/IngvarConsulting/v8-runner-rust/issues/218)).
+  для массовой выгрузки имя набора должно совпадать с именем расширения.
 - Сбой между выгрузкой нового набора и его объявлением оставляет каталог `src/ext/<Name>`
   без записи. Следующий `pull --all` снова планирует его: зафиксированное в каталоге
   выгружается заново и объявляется, незафиксированное сторож без `--force` не заменяет, и
@@ -2085,7 +2097,7 @@ v8-runner download [--state db] --output <DIR> [--dry-run]
   расширение есть в базе, в `<DIR>/<SET>.cfe`. Набор расширения, которого в базе нет, не
   выгружается и назван в `data.not_installed`; наборы внешних файлов не берутся. Набор,
   исходники которого называют другое установленное расширение, — отказ до выгрузки, как у
-  `pull --all` (#218). Отказ набора останавливает обход. `data.output` — разрешённый каталог. Ответ — форма `CTR.WIRE.DOWNLOAD-ALL-DATA`: `sets[]` формы
+  `pull --all`. Отказ набора останавливает обход. `data.output` — разрешённый каталог. Ответ — форма `CTR.WIRE.DOWNLOAD-ALL-DATA`: `sets[]` формы
   `download <SET>`, `not_installed`, у превью — `if_installed` (превью базу не читает и
   выгружает план только набору конфигурации).
 - **Несовместимо с 0.12.0:** путь к файлу без набора (`download --output main.cf`) больше не
@@ -2643,8 +2655,6 @@ v8-runner mcp serve http
 - `convert` через `designer`.
 - `convert` через `ibcmd-rs`: пакет ↔ XML без платформы ([#413](https://github.com/IngvarConsulting/v8-runner-rust/issues/413)).
 - `convert` файла пакета в `edt` и внешних наборов в пакет.
-- Переименование расширения на месте по совпавшему внутреннему идентификатору и
-  `push --delete` с отключением перед удалением ([#218](https://github.com/IngvarConsulting/v8-runner-rust/issues/218)).
 - Отдельная пользовательская настройка EDT `working-directory`.
 
 ## История исходников

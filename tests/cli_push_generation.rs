@@ -31,6 +31,7 @@ for arg in "$@"; do
   previous="$arg"
 done
 case "$*" in
+  *'/DumpDBCfgList'*) printf 'ext\n' > "$out"; exit 0 ;;
   *'/GetConfigGenerationID'*)
     file='{token}'
     case "$*" in *'-Extension ext'*) if [ -f '{token}-ext' ]; then file='{token}-ext'; fi ;; esac
@@ -47,7 +48,10 @@ case "$*" in
     fi ;;
   *'/DumpConfigToFiles'*)
     mkdir -p "$target"
-    printf '<Configuration/>\n' > "$target/Configuration.xml"
+    case "$*" in
+      *'-Extension ext'*) printf '<Configuration><Properties><Name>ext</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties></Configuration>\n' > "$target/Configuration.xml" ;;
+      *) printf '<Configuration/>\n' > "$target/Configuration.xml" ;;
+    esac
     printf '<ConfigDumpInfo version="2.17"/>\n' > "$target/ConfigDumpInfo.xml"
     if [ -f '{drift}' ]; then cp '{drift}' '{token}'; fi
     exit 0 ;;
@@ -139,7 +143,7 @@ impl Project {
     fn with_extension(self) -> Self {
         let ext = self.root().join("ext");
         fs::create_dir_all(&ext).expect("extension sources");
-        fs::write(ext.join("Configuration.xml"), "<Configuration/>\n").expect("extension");
+        fs::write(ext.join("Configuration.xml"), "<Configuration><Properties><Name>ext</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties></Configuration>\n").expect("extension");
         fs::write(ext.join("Module.bsl"), "Procedure B()\nEndProcedure\n").expect("module");
         fs::write(
             &self.config,
@@ -567,6 +571,19 @@ fn ibcmd(root: &Path) -> String {
     format!(
         r#"printf '%s\n' "$*" >> '{calls}'
 case "$*" in
+  *'extension list'*) cat <<'INVENTORY'
+name : "ext"
+version :
+active : yes
+purpose : add-on
+safe-mode : yes
+security-profile-name :
+unsafe-action-protection : yes
+used-in-distributed-infobase : no
+scope : infobase
+hash-sum : "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+INVENTORY
+    exit 0 ;;
   *'generation-id'*'--extension'*)
     if [ -f '{token}-ext' ]; then cat '{token}-ext'; else cat '{token}'; fi
     exit 0 ;;

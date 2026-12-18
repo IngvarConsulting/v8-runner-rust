@@ -759,9 +759,9 @@ fn extensions_create_does_not_rewrite_a_synonym_with_named_languages() {
     assert!(commands[0].contains("--synonym=uk='Проба'"), "{commands:?}");
 }
 
-/// Создание, выключение и удаление: синоним уходит в форме NStr(), как требует агент.
+/// Агент принимает синоним в форме NStr() и меняет активность. Удаление требует ibcmd.
 #[test]
-fn extensions_create_activate_and_delete_reach_the_agent_verbs() {
+fn extensions_create_and_activate_reach_the_agent_but_delete_is_refused() {
     let harness = harness();
 
     let (code, payload) = run(
@@ -810,16 +810,22 @@ fn extensions_create_activate_and_delete_reach_the_agent_verbs() {
         "{payload}"
     );
 
+    let before_delete = commands(&harness);
     let (code, payload) = run(&harness, &["extensions", "delete", "--name", "Проба"]);
-    assert_eq!(code, 0, "{payload}");
+    assert_ne!(code, 0, "{payload}");
+    assert_eq!(
+        payload["error"]["code"], "capability_unavailable",
+        "{payload}"
+    );
+    assert_eq!(commands(&harness), before_delete, "{payload}");
     let (code, payload) = run(&harness, &["extensions", "list"]);
     assert_eq!(code, 0, "{payload}");
-    assert_eq!(
+    assert!(
         payload["data"]["extensions"]
             .as_array()
-            .map(Vec::len)
-            .unwrap_or_default(),
-        1,
+            .expect("inventory")
+            .iter()
+            .any(|extension| extension["name"] == "Проба"),
         "{payload}"
     );
 }
@@ -1148,7 +1154,7 @@ fn a_managed_agent_is_released_and_removed_whatever_its_version() {
 fn a_refused_release_keeps_the_outcome_and_still_removes_the_agent() {
     for (arguments, succeeds) in [
         (&["extensions", "list"][..], true),
-        (&["extensions", "delete", "--name", "Нет"][..], false),
+        (&["extensions", "info", "--name", "Нет"][..], false),
     ] {
         let marks = temp_workspace();
         let held = hold(&marks, "common disconnect-ib", HoldReply::Error);
