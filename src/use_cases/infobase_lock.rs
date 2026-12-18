@@ -28,8 +28,8 @@ pub enum BaseAccess {
     ReadsWithLock,
     /// Read while also locking the selected infobase's local exchange memory.
     ReadsWithMemory,
-    /// Запуск требует замка файловой ИБ и обходится без замка памяти обмена.
-    Launch,
+    /// Для файловой ИБ замок обязателен. Память обмена не блокируется.
+    FileLockOnly,
     /// Создаёт, меняет или заменяет базу либо работает в ней: без замка отказывает.
     Writes,
     /// Locks the admitted parent and leaf spelling without following the final path.
@@ -133,7 +133,7 @@ pub(crate) fn acquire_infobase_lock(
     let writes = match access {
         BaseAccess::Untouched => return Ok(InfobaseLock::default()),
         BaseAccess::Reads | BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory => false,
-        BaseAccess::Writes | BaseAccess::Launch | BaseAccess::CreatesNewFile => true,
+        BaseAccess::Writes | BaseAccess::FileLockOnly | BaseAccess::CreatesNewFile => true,
     };
     let connection = config.v8_connection();
     let base_dir = if access == BaseAccess::CreatesNewFile {
@@ -762,7 +762,10 @@ mod tests {
         let config = file_base(dir.path(), &base);
         let beside = fs::canonicalize(dir.path()).expect("canonical dir");
 
-        for (command, access) in [("push", BaseAccess::Writes), ("launch", BaseAccess::Launch)] {
+        for (command, access) in [
+            ("push", BaseAccess::Writes),
+            ("launch", BaseAccess::FileLockOnly),
+        ] {
             let refused = acquire_infobase_lock(&config, command, access)
                 .expect_err("the command needs the file lock");
             assert!(matches!(refused, AppError::Runtime(_)), "{refused}");

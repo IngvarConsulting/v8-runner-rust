@@ -119,7 +119,7 @@ impl McpUseCasePort for DefaultMcpUseCasePort {
         config: &AppConfig,
         request: &LaunchRequest,
     ) -> PortAnswer<LaunchResult> {
-        with_workspace_lock(context, config, BaseAccess::Launch, || {
+        with_workspace_lock(context, config, BaseAccess::FileLockOnly, || {
             launch_app::execute(context, config, request)
         })
     }

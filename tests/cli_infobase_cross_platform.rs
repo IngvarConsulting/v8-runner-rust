@@ -1404,6 +1404,63 @@ fn designer_configuration_and_dt_exports_publish_through_native_cli() {
 }
 
 #[test]
+fn designer_check_skips_memory_but_keeps_workspace_and_file_base_locks() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = write_config(root, &compile_fake_designer(&root.join("platform")));
+    with_main_set(&config);
+    let calls = root.join("calls");
+    let check = || {
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args(["--infobase", "dev", "--json-message", "check"])
+            .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &calls)
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), result["ok"], "{result}");
+        result
+    };
+
+    let memory = root.join(".local/infobases/dev");
+    fs::create_dir_all(&memory).unwrap();
+    let lock = fs::File::create(memory.join(".lock")).unwrap();
+    lock.try_lock().unwrap();
+    for connection in ["Srvr=test;Ref=sample", "File=./ib"] {
+        fs::write(
+            root.join("v8project.local.yaml"),
+            format!("infobases:\n  dev:\n    connection: '{connection}'\n"),
+        )
+        .unwrap();
+        let result = check();
+        assert_eq!(result["ok"], true, "{connection}: {result}");
+    }
+    drop(lock);
+
+    let path = root.join(".ib.v8-runner.infobase.lock");
+    let base = fs::File::create(&path).unwrap();
+    base.try_lock().unwrap();
+    assert_eq!(check()["error"]["code"], "infobase_busy");
+    drop(base);
+
+    // A lock that cannot be opened must also stop the check.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(check()["error"]["code"], "runtime_failure");
+
+    let _work = support::hold_workspace_lock(&root.join("work"));
+    assert_eq!(check()["error"]["code"], "workspace_busy");
+    assert_eq!(
+        fs::read_to_string(calls)
+            .unwrap()
+            .matches("/CheckConfig")
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn designer_dt_restore_authenticates_only_existing_targets() {
     const USER: &str = "fixture-restore-user";
     const PASSWORD: &str = "fixture-restore-password";
