@@ -276,7 +276,7 @@ fn setup_edt_project() -> (
 #[test]
 fn dry_run_neither_takes_nor_waits_for_the_workspace_lock() {
     let (_dir, config_path, _binary_path, work_path, _base_path, _calls_log) = setup_project();
-    hold_workspace_lock(&work_path);
+    let _workspace_lock = hold_workspace_lock(&work_path);
 
     let preview = v8_runner_command()
         .args([

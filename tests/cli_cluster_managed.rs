@@ -42,7 +42,7 @@ fn run(dir: &Path, arguments: &[&str]) -> (i32, Value) {
 fn status_answers_while_another_command_holds_the_work_path() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
-    hold_workspace_lock(&dir.path().join("work"));
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let (code, answer) = run(dir.path(), &["cluster", "status"]);
     assert_eq!(code, 0, "{answer}");
     assert_eq!(answer["command"], "cluster status");

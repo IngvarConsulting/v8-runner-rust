@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.CONCURRENT-PROCESSES-ARE-SERIALIZED
 check:
+  - src/use_cases/workspace_lock.rs::locked_diagnostics_cannot_attribute_a_new_command_to_the_previous_holder
   - tests/cli_infobase_cross_platform.rs::concurrent_native_cli_processes_observe_the_workspace_lock
   - src/use_cases/workspace_lock.rs::conflicts_use_canonical_workspace_path_and_sidecar_metadata
   - src/use_cases/workspace_lock.rs::stale_sidecar_metadata_falls_back_to_generic_busy_message

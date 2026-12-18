@@ -139,7 +139,7 @@ fn prepare_requires_owner_pid() {
 #[test]
 fn prepare_refuses_an_explicit_external_cluster_debugger_without_falling_back() {
     let dir = temp_workspace();
-    hold_workspace_lock(&dir.path().join("work"));
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let owner = std::process::id().to_string();
     let prepare = |url: &str, expected: &str| {
         project_with_external_debugger(dir.path(), url);
@@ -220,7 +220,7 @@ fn stop_answers_while_another_command_holds_the_work_path() {
         "<MetaDataObject/>",
     )
     .expect("set");
-    hold_workspace_lock(&dir.path().join("work"));
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let (code, answer) = run(dir.path(), &["debug-server", "stop", SESSION]);
     assert_eq!(code, 0, "{answer}");
     assert_eq!(answer["command"], "debug-server stop");
@@ -235,7 +235,7 @@ fn status_reports_an_unknown_session_without_waiting_for_the_work_path() {
     let dir = temp_workspace();
     project(dir.path());
     fs::create_dir_all(dir.path().join("work")).expect("work");
-    hold_workspace_lock(&dir.path().join("work"));
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
 
     let (code, answer) = run(dir.path(), &["debug-server", "status", SESSION]);
     assert_eq!(code, 0, "{answer}");

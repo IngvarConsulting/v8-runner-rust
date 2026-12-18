@@ -1309,11 +1309,9 @@ fn extensions_parent_preview_is_read_only_and_redacts_credentials() {
 fn extensions_parent_preview_bypasses_a_live_workspace_lock_but_apply_does_not() {
     let (dir, config_path, calls_log, _ibcmd_path) = setup_extensions_project();
     let lock_path = dir.path().join("work/.v8-runner.workspace.lock");
-    let lock = format!(
-        "{{\"tool\":\"v8-runner\",\"pid\":{},\"owner_id\":\"another-owner\",\"created_at\":\"2026-09-13T00:00:00Z\"}}",
-        std::process::id()
-    );
-    fs::write(&lock_path, &lock).expect("live workspace lock");
+    let _workspace_lock = support::hold_workspace_lock(&dir.path().join("work"));
+    let lock = "existing record";
+    fs::write(&lock_path, lock).expect("live workspace lock");
     for preview in [true, false] {
         let mut command = v8_runner_command();
         command.arg("--config").arg(&config_path).args([

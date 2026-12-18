@@ -1534,6 +1534,34 @@ fn infobase_dry_run_is_non_executing_on_the_host_platform() {
 }
 
 #[test]
+fn stale_workspace_and_base_records_do_not_block_a_cli_dump() {
+    let root = tempdir().expect("workspace");
+    let platform = compile_fake_designer(&root.path().join("platform"));
+    let config = write_config(root.path(), &platform);
+    let work = root.path().join("work/.v8-runner.workspace.lock");
+    let base = root.path().join(".ib.v8-runner.infobase.lock");
+    let mut record = serde_json::json!({
+        "tool":"v8-runner", "owner_id":"previous", "pid":std::process::id(),
+        "created_at":"2026-09-02T00:00:00Z"
+    });
+    fs::write(&work, record.to_string()).unwrap();
+    record["system_lock"] = true.into();
+    record["host"] = "another-machine".into();
+    fs::write(&base, record.to_string()).unwrap();
+
+    run_json(
+        &config,
+        &["infobase", "dump", "--output", "project/export.dt"],
+    );
+
+    assert_eq!(
+        fs::read(root.path().join("project/export.dt")).unwrap(),
+        b"payload"
+    );
+    assert!(!work.exists() && !base.exists());
+}
+
+#[test]
 fn concurrent_native_cli_processes_observe_the_workspace_lock() {
     let root = tempdir().expect("tempdir");
     let platform = compile_fake_designer(&root.path().join("platform"));

@@ -143,36 +143,6 @@ fn write_config_with_builder_and_infobase(
     fs::write(path, config).expect("config");
 }
 
-fn write_live_workspace_lock(work_path: &Path, command: &str) {
-    let canonical_work = fs::canonicalize(work_path).expect("canonical work");
-    let lock_owner = "integration-test-lock-owner";
-    let started_at = chrono::Utc::now().to_rfc3339();
-
-    fs::write(
-        canonical_work.join(".v8-runner.workspace.lock"),
-        serde_json::json!({
-            "tool": "v8-runner",
-            "pid": std::process::id(),
-            "owner_id": lock_owner,
-            "created_at": started_at,
-        })
-        .to_string(),
-    )
-    .expect("workspace lock");
-    fs::write(
-        canonical_work.join(".v8-runner.workspace.lock.json"),
-        serde_json::json!({
-            "pid": std::process::id(),
-            "lock_owner": lock_owner,
-            "command": command,
-            "started_at": started_at,
-            "canonical_work_path": canonical_work,
-        })
-        .to_string(),
-    )
-    .expect("workspace lock sidecar");
-}
-
 /// Память о базе `File=ib` проекта в `dir`, как после её создания раннером: тесты ниже
 /// начинают не с первого знакомства.
 fn remember(dir: &Path, sets: &[support::memory::Set<'_>]) {
@@ -1151,7 +1121,7 @@ fn build_text_highlights_timeline_detail_prefixes() {
 #[test]
 fn build_text_workspace_lock_conflict_prints_single_error() {
     let (_dir, config_path, _binary_path, work_path) = setup_project();
-    write_live_workspace_lock(&work_path, "build");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
 
     let output = v8_runner_command()
         .args([

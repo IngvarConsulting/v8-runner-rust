@@ -262,6 +262,39 @@ mod tests {
         assert!(message.contains("started at"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn locked_diagnostics_cannot_attribute_a_new_command_to_the_previous_holder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let work = tempdir().unwrap();
+        let config = sample_config(work.path());
+        let first = hold_lock(&config, "previous");
+        let read_only = |path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(path)
+                .unwrap()
+        };
+        let record = read_only(workspace_lock_path(work.path()));
+        let sidecar = read_only(work.path().join(WORKSPACE_LOCK_SIDECAR_FILE_NAME));
+        drop(first);
+
+        let refusal = acquire_workspace_lock(&config, "next").unwrap_err();
+        assert!(
+            matches!(refusal, crate::support::error::AppError::Runtime(_)),
+            "{refusal}"
+        );
+        assert!(!refusal.to_string().contains("previous"), "{refusal}");
+
+        drop((record, sidecar));
+        let _next = hold_lock(&config, "next");
+        let busy = acquire_workspace_lock(&config, "third").unwrap_err();
+        assert!(busy.to_string().contains("'next'"), "{busy}");
+    }
+
     #[test]
     fn stale_sidecar_metadata_falls_back_to_generic_busy_message() {
         let dir = tempdir().expect("tempdir");

@@ -267,7 +267,7 @@ fn a_busy_work_path_is_refused_before_the_base_lock() {
     let first = stand.copy("first");
     let second = stand.copy("second");
     let _holder = first.hold_the_base();
-    hold_workspace_lock(&second.work);
+    let _workspace_lock = hold_workspace_lock(&second.work);
 
     let refused = second.run(&["push"]);
 

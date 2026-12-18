@@ -929,7 +929,7 @@ async fn mcp_http_dump_config_partial_ibcmd_preserves_partial_mode_on_failure() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_http_dump_config_refuses_a_busy_workspace() {
     let (dir, config_path, url, calls_log) = setup_http_ibcmd_dump_project(None, 4, 900);
-    hold_workspace_lock(&dir.path().join("work"));
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let mut server = HttpServerProcess::spawn(&config_path, &url).await;
     let client = reqwest::Client::builder()
         .timeout(HTTP_CLIENT_TIMEOUT)

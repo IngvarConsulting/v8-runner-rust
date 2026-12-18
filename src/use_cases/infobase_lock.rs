@@ -577,8 +577,7 @@ pub(crate) fn is_infobase_lock_file(name: &std::ffi::OsStr) -> bool {
 }
 
 /// Отказ занятой базы называет владельца, если запись о нём относится к нынешней
-/// блокировке, и всегда — ответ общего механизма: для записи переиспользованного pid,
-/// записи с другой машины или от прежней версии только он говорит, что файл удаляют вручную.
+/// блокировке, и сохраняет причину отказа системного замка.
 fn render_busy_message(
     command_name: &str,
     base_dir: &Path,
@@ -716,37 +715,6 @@ mod tests {
         )
         .expect("a write creates the parent for its lock");
         assert!(dir.path().join("missing").is_dir());
-    }
-
-    /// Запись, которую общий механизм не заменяет (здесь — без отметки о замке ОС, как у
-    /// прежних версий), держит базу; отказ сохраняет его подсказку удалить файл вручную.
-    #[test]
-    fn a_record_left_for_manual_removal_is_named_in_the_refusal() {
-        let dir = tempdir().expect("tempdir");
-        let base = dir.path().join("ib");
-        fs::create_dir_all(&base).expect("base");
-        let lock_path =
-            infobase_lock_path(&fs::canonicalize(&base).expect("canonical")).expect("lock path");
-        fs::write(
-            &lock_path,
-            format!(
-                "{{\"tool\":\"v8-runner\",\"pid\":{},\"owner_id\":\"legacy\",\"created_at\":\"2026-09-02T00:00:00Z\"}}",
-                std::process::id()
-            ),
-        )
-        .expect("legacy record");
-
-        let busy = acquire_infobase_lock(&file_base(dir.path(), &base), "push", BaseAccess::Writes)
-            .expect_err("the record holds the base");
-
-        let AppError::InfobaseBusy(message) = &busy else {
-            panic!("a held base is InfobaseBusy: {busy}");
-        };
-        assert!(message.contains("remove this file manually"), "{message}");
-        assert!(
-            message.contains(&lock_path.display().to_string()),
-            "{message}"
-        );
     }
 
     #[cfg(unix)]

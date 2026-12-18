@@ -1659,7 +1659,7 @@ fn ibcmd_exports_working_configuration_without_designer_fallback() {
 #[test]
 fn invalid_suffix_is_rejected_before_workspace_lock_and_provider_dispatch() {
     let (_dir, config, base, calls) = setup("DESIGNER");
-    hold_workspace_lock(&base.join("../work"));
+    let _workspace_lock = hold_workspace_lock(&base.join("../work"));
     let output = base.join("dist/main.cfe");
     let command = v8_runner_command()
         .args([
@@ -1766,7 +1766,7 @@ fn workspace_lock_io_failure_is_reported_as_lock_acquisition() {
 #[test]
 fn ready_provider_reports_workspace_busy_without_dispatch() {
     let (dir, config, base, calls) = setup("DESIGNER");
-    hold_workspace_lock(&base.join("../work"));
+    let _workspace_lock = hold_workspace_lock(&base.join("../work"));
     let output = base.join("dist/main.cf");
 
     let command = v8_runner_command()
@@ -1807,7 +1807,7 @@ fn ready_provider_reports_workspace_busy_without_dispatch() {
 #[test]
 fn restore_on_a_busy_workspace_prints_one_envelope() {
     let (dir, config, base, calls) = setup("DESIGNER");
-    hold_workspace_lock(&base.join("../work"));
+    let _workspace_lock = hold_workspace_lock(&base.join("../work"));
     let input = write_dt(&dir.path().join("transfer/base.dt"));
 
     let command = v8_runner_command()
@@ -2202,7 +2202,7 @@ fn no_ready_provider_wins_over_workspace_contention_without_side_effects() {
         ),
     )
     .expect("config");
-    hold_workspace_lock(&work);
+    let _workspace_lock = hold_workspace_lock(&work);
     let output = base.join("dist/main.cf");
 
     let command = v8_runner_command()
