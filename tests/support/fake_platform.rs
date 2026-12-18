@@ -115,6 +115,10 @@ fn main() {
         eprintln!("Designer stderr rejected [{password}]");
         std::process::exit(1);
     }
+    if checking {
+        write_artifact(Path::new(platform_log.expect("Designer /Out")), b"");
+        return;
+    }
     if restoring {
         if let Some(platform_log) = platform_log {
             write_artifact(Path::new(platform_log), b"platform log");

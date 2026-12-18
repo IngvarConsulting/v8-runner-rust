@@ -459,12 +459,11 @@ pub struct SyntaxRequest {
 }
 
 impl SyntaxRequest {
-    /// Проверка Конфигуратором открывает базу и сверяет с ней исходники — команда записи;
-    /// проверка EDT базы не открывает.
+    /// Конфигуратор проверяет конфигурацию в ИБ. EDT проверяет проект без открытия ИБ.
     pub fn base_access(&self) -> crate::use_cases::infobase_lock::BaseAccess {
         use crate::use_cases::infobase_lock::BaseAccess;
         match self.target {
-            SyntaxTargetRequest::DesignerConfig(_) => BaseAccess::Writes,
+            SyntaxTargetRequest::DesignerConfig(_) => BaseAccess::FileLockOnly,
             SyntaxTargetRequest::Edt { .. } => BaseAccess::Untouched,
         }
     }

@@ -4535,7 +4535,7 @@ fn execute_launch(
         config,
         presenter,
         CommandName::Launch,
-        BaseAccess::Launch,
+        BaseAccess::FileLockOnly,
         clean_before_execution,
         dry_run,
         || match launch_app::execute(&context, config, &request) {
