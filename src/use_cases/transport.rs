@@ -283,8 +283,8 @@ fn acquire(
     } else {
         None
     };
-    // Память базы пишет только команда, которая пишет базу; чтение замка не берёт
-    // (`INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
+    // Запуск с квитанцией сверяет поколение в памяти. Прямой запуск тонкого клиента
+    // память не использует (`INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
     let memory_lock = if matches!(
         base,
         BaseAccess::Writes
@@ -428,10 +428,12 @@ mod tests {
             super::live_agents_at_the_boundary(CommandName::Build, BaseAccess::ScopedPush),
             LiveAgents::RequireDetached
         );
-        assert_eq!(
-            super::live_agents_at_the_boundary(CommandName::Launch, BaseAccess::ReadsWithMemory),
-            LiveAgents::Keep
-        );
+        for access in [BaseAccess::ThinLaunch, BaseAccess::ReadsWithMemory] {
+            assert_eq!(
+                super::live_agents_at_the_boundary(CommandName::Launch, access),
+                LiveAgents::Keep
+            );
+        }
         for command in [
             CommandName::Test,
             CommandName::Launch,

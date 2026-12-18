@@ -144,10 +144,82 @@ impl Project {
         receipt.to_owned()
     }
 
+    fn check_started_client(&self, started: &Value) {
+        assert_eq!(started["ok"], true, "{started}");
+        let pid = started["data"]["pid"].as_u64().unwrap();
+        let ready = self.0.path().join("dev").join(format!("ready-{pid}"));
+        assert!(support::wait_for_file(&ready, Duration::from_secs(5)));
+        assert_eq!(fs::read_to_string(&ready).unwrap(), APPLIED);
+        fs::remove_file(ready).unwrap();
+    }
+
     fn refused(&self, base: &str, receipt: &str) {
         let result = self.run(base, &["launch", "thin", "--after-push", receipt]);
         assert_eq!(result["error"]["code"], "non_fast_forward", "{result}");
     }
+}
+
+#[test]
+fn thin_launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
+    let project = Project::new();
+    let root = project.0.path();
+    let receipt = project.prepare();
+    let direct = ["launch", "thin"];
+    let linked = ["launch", "thin", "--after-push", &receipt];
+
+    let memory = fs::File::create(root.join(".local/infobases/dev/.lock.system")).unwrap();
+    memory.try_lock().unwrap();
+    for args in [&linked[..], &["launch", "thick"]] {
+        let result = project.run("dev", args);
+        assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+    }
+    let started = project.run("dev", &direct);
+    project.check_started_client(&started);
+    drop(memory);
+
+    let base = fs::File::create(root.join(".dev.v8-runner.infobase.lock.system")).unwrap();
+    base.try_lock().unwrap();
+    for args in [&direct[..], &linked[..]] {
+        let result = project.run("dev", args);
+        assert_eq!(result["error"]["code"], "infobase_busy", "{result}");
+    }
+    drop(base);
+    let _workspace = support::hold_workspace_lock(&root.join("work"));
+    let result = project.run("dev", &direct);
+    assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+}
+
+#[test]
+fn thin_launch_with_wait_skips_server_memory() {
+    let project = Project::new();
+    let root = project.0.path();
+    fs::write(
+        root.join("v8project.local.yaml"),
+        json!({"infobases":{"dev":{"connection":"Srvr=test;Ref=sample"}}}).to_string(),
+    )
+    .unwrap();
+    let memory = fs::File::create(root.join(".local/infobases/dev/.lock.system")).unwrap();
+    memory.try_lock().unwrap();
+    let result = project.run("dev", &["launch", "thick"]);
+    assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+    let result = project.run(
+        "dev",
+        &[
+            "launch",
+            "thin",
+            "--c=DoWork",
+            "--wait-for-exit",
+            "--wait-timeout-ms",
+            "10000",
+            "--stderr-output",
+            "client.err",
+            "--output",
+            "client.log",
+        ],
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["client_wait"]["exit_code"], 0, "{result}");
+    assert!(project.calls().contains("ENTERPRISE"));
 }
 
 #[test]
@@ -166,12 +238,7 @@ fn preview_and_later_source_edits_preserve_one_launch_of_the_applied_version() {
     )
     .unwrap();
     let started = project.run("dev", &["launch", "thin", "--after-push", &receipt]);
-    assert_eq!(started["ok"], true, "{started}");
-    let pid = started["data"]["pid"].as_u64().unwrap();
-    let ready = project.0.path().join("dev").join(format!("ready-{pid}"));
-    assert!(support::wait_for_file(&ready, Duration::from_secs(5)));
-    assert_eq!(fs::read_to_string(&ready).unwrap(), APPLIED);
-    fs::remove_file(ready).unwrap();
+    project.check_started_client(&started);
     project.refused("dev", &receipt);
     let calls = project.calls();
     assert_eq!(calls.matches("ENTERPRISE").count(), 1);

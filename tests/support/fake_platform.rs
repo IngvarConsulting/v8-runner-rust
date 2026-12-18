@@ -549,6 +549,9 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
     {
         return false;
     }
+    if client && option("/S") == Some(Path::new(r"test\sample")) {
+        return true;
+    }
     let db = if client {
         option("/IBConnectionString")
             .and_then(|value| value.to_str()?.strip_prefix("File="))

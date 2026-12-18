@@ -349,6 +349,8 @@ v8-runner infobase create
 - For an already bound Windows ibcmd target, [guard a linked push](../docs/CAPABILITIES.md#допуск-связанной-загрузки) with `--require-scope-stdin`. Send the private scope line before history. Do not replace the database during the command. The runner rechecks the file but releases it for ibcmd. Only a clean skip or confirmed application with a successful receipt permits launch.
 - Need a 1C UI session: use `v8-runner launch designer`, `launch thin`, `launch thick`, or `launch ordinary`.
   Launch uses the configured infobase and client settings; no source-set is required.
+- Direct `launch thin` skips the exchange memory lock unless you pass `--after-push`.
+  It still locks the workspace and any file infobase.
 - To leave login to 1C for one launch, use `launch thin --interactive-login` (also
   `thick` and `ordinary` without waiting). The runner omits the saved infobase credentials
   and disables OS auto-login for that client. 1C decides whether to show a dialog under its
