@@ -47,11 +47,10 @@ const IGNORED_PATTERNS: &[IgnoredPattern] = &[
         reach: Reach::BesideConfig,
     },
     // Замок выгрузки рядом с целью (#332): после сбоя он остаётся на диске и не
-    // должен уехать в коммит. Файла у замка два, и пользовательский `*.lock`
-    // покрывает только первый.
+    // должен уехать в коммит.
     IgnoredPattern {
         pattern: ".dump-*.lock*",
-        probes: &[".dump-main.lock", ".dump-main.lock.system"],
+        probes: &[".dump-main.lock"],
         reach: Reach::AnyDepth,
     },
 ];
@@ -288,11 +287,7 @@ mod tests {
             ALL_PATTERNS
         );
         assert!(!config_dir.join(".gitignore").exists());
-        for probe in [
-            "src/cf/.dump-main.lock",
-            "src/cf/.dump-main.lock.system",
-            "config/v8project.local.yaml",
-        ] {
+        for probe in ["src/cf/.dump-main.lock", "config/v8project.local.yaml"] {
             assert_eq!(
                 ignored_by_worktree_gitignore(dir.path(), Path::new(probe)),
                 Some(true),
@@ -344,7 +339,7 @@ mod tests {
             ALL_PATTERNS
         );
         for probe in [
-            "apps/erp/src/cf/.dump-main.lock.system",
+            "apps/erp/src/cf/.dump-main.lock",
             "apps/erp/v8project.local.yaml",
         ] {
             assert_eq!(
@@ -418,10 +413,8 @@ mod tests {
         );
     }
 
-    /// Пользовательский `*.lock` покрывает `.dump-main.lock`, но не его
-    /// `.system`-соседа: шаблон замка всё равно нужен.
     #[test]
-    fn a_lock_pattern_must_cover_both_lock_files() {
+    fn an_existing_lock_pattern_already_covers_the_dump_lock() {
         let dir = tempdir().expect("tempdir");
         init_git_repo(dir.path());
         fs::write(
@@ -436,7 +429,7 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(dir.path().join(".gitignore")).expect("read"),
-            "v8project.local.yaml\nConfigDumpInfo.xml\n*.lock\n.dump-*.lock*\n"
+            "v8project.local.yaml\nConfigDumpInfo.xml\n*.lock\n"
         );
     }
 }

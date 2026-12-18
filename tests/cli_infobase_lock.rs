@@ -304,7 +304,7 @@ fn refuse_the_lock_beside(stand: &Stand) -> impl Drop {
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).expect("chmod");
     if fs::write(&probe, "").is_ok() {
         fs::remove_file(&probe).expect("remove probe");
-        fs::create_dir(parent.join(".ib.v8-runner.infobase.lock.system")).expect("blocker");
+        fs::create_dir(parent.join(".ib.v8-runner.infobase.lock")).expect("blocker");
     }
     Restore(parent)
 }

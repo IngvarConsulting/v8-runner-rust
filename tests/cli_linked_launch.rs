@@ -167,7 +167,7 @@ fn thin_launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
     let direct = ["launch", "thin"];
     let linked = ["launch", "thin", "--after-push", &receipt];
 
-    let memory = fs::File::create(root.join(".local/infobases/dev/.lock.system")).unwrap();
+    let memory = fs::File::create(root.join(".local/infobases/dev/.lock")).unwrap();
     memory.try_lock().unwrap();
     for args in [&linked[..], &["launch", "thick"]] {
         let result = project.run("dev", args);
@@ -177,7 +177,7 @@ fn thin_launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
     project.check_started_client(&started);
     drop(memory);
 
-    let base = fs::File::create(root.join(".dev.v8-runner.infobase.lock.system")).unwrap();
+    let base = fs::File::create(root.join(".dev.v8-runner.infobase.lock")).unwrap();
     base.try_lock().unwrap();
     for args in [&direct[..], &linked[..]] {
         let result = project.run("dev", args);
@@ -198,7 +198,7 @@ fn thin_launch_with_wait_skips_server_memory() {
         json!({"infobases":{"dev":{"connection":"Srvr=test;Ref=sample"}}}).to_string(),
     )
     .unwrap();
-    let memory = fs::File::create(root.join(".local/infobases/dev/.lock.system")).unwrap();
+    let memory = fs::File::create(root.join(".local/infobases/dev/.lock")).unwrap();
     memory.try_lock().unwrap();
     let result = project.run("dev", &["launch", "thick"]);
     assert_eq!(result["error"]["code"], "workspace_busy", "{result}");

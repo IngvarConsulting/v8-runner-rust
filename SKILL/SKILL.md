@@ -211,12 +211,14 @@ v8-runner infobase create
   `infobase create`, …) also locks `<localPath>/infobases/<base>/.lock`, so two runs with
   different `workPath` (`--workdir`, an integration projection) cannot write one memory at once;
   `status --deep` and `diff --against` do not take it.
-- Use a filesystem that enforces OS file locks. A leftover lock record does not require
-  manual removal. Avoid concurrent use with versions that rely on file presence alone.
+- Use a filesystem that enforces OS file locks. Never remove an active `.lock` file.
+  The next command reuses it after a crash. Finish older runners before upgrading,
+  including those that lock a separate `.lock.system` file.
 - A file infobase is held for the whole command by a lock next to its directory, taken after the
   `workPath` lock: a second command on the same base — even from another working copy — answers
-  at once `error.code: infobase_busy` (kind `workspace`, step `infobase lock`, exit 3) and names
-  the holding command and its `workPath`; MCP answers `runtime_failure`. Retry when it finishes.
+  at once `error.code: infobase_busy` (kind `workspace`, step `infobase lock`, exit 3) and reports
+  the last recorded command and its `workPath` when available. MCP answers `runtime_failure`.
+  Retry when the lock is free.
   If the lock cannot be taken for another reason (the directory next to the base is read-only),
   a writing command refuses with the directory and the reason, and a reading one (`download`,
   `infobase dump`, `extensions list`) goes on with an `infobase lock …` warning. `make` takes no

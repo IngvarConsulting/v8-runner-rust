@@ -560,7 +560,7 @@ fn start_a_blocked_pull(project: &Project, release: &Path) -> RunnerGuard {
     assert!(
         dump_lock_files(project)
             .iter()
-            .any(|name| name.ends_with(".lock.system")),
+            .any(|name| name.ends_with(".lock")),
         "the dump runs under its lock: {:?}",
         dump_lock_files(project)
     );

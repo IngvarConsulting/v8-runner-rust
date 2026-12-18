@@ -1236,7 +1236,7 @@ fn a_recreate_of_a_held_base_is_refused_with_its_sessions_and_removes_nothing() 
 fn a_recreate_of_a_base_held_by_another_command_is_refused_as_busy() {
     let stand = Stand::new();
     let parent = fs::canonicalize(stand.root.path()).expect("canonical root");
-    let lock = fs::File::create(parent.join(".ib.v8-runner.infobase.lock.system")).unwrap();
+    let lock = fs::File::create(parent.join(".ib.v8-runner.infobase.lock")).unwrap();
     lock.try_lock().expect("held lock");
 
     let output = stand.run(&["--recreate"], false);

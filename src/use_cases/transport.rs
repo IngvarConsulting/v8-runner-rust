@@ -8,8 +8,8 @@ use crate::config::model::{default_project_file, AppConfig, InfobaseConfig};
 use crate::domain::infobase_export::InfobaseTransferPhase;
 use crate::domain::warning::Warning;
 use crate::platform::connection::V8Connection;
+use crate::support::fs::AdvisoryLockGuard;
 use crate::support::path::{nearest_existing_canonical_path, stable_path_identity};
-use crate::use_cases::command_lock::CommandLockGuard;
 use crate::use_cases::context::{CommandName, StandChange};
 use crate::use_cases::infobase_lock::{
     acquire_infobase_lock, file_infobase_dir, BaseAccess, InfobaseLock,
@@ -228,9 +228,9 @@ fn same_path(left: &Path, right: &Path) -> bool {
 /// Замки каталогов команды: память базы снимается раньше `localPath`, `localPath` — раньше
 /// `workPath`; порядок полей — порядок сброса.
 pub(crate) struct CommandLocks {
-    _memory: Option<CommandLockGuard>,
-    _local: Option<CommandLockGuard>,
-    _workspace: CommandLockGuard,
+    _memory: Option<AdvisoryLockGuard>,
+    _local: Option<AdvisoryLockGuard>,
+    _workspace: AdvisoryLockGuard,
 }
 
 /// Меняет ли команда стенд под `localPath` (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).

@@ -6,7 +6,7 @@ check:
   - src/use_cases/ignored_files.rs::a_nested_config_ignores_the_lock_from_the_project_dir
   - src/use_cases/ignored_files.rs::a_project_inside_a_larger_repository_keeps_the_root_gitignore_untouched
   - src/use_cases/ignored_files.rs::a_pattern_in_info_exclude_is_still_written
-  - src/use_cases/ignored_files.rs::a_lock_pattern_must_cover_both_lock_files
+  - src/use_cases/ignored_files.rs::an_existing_lock_pattern_already_covers_the_dump_lock
   - tests/cli_config_init.rs::init_ignores_project_local_files_once
   - tests/cli_config_init.rs::init_with_a_nested_config_ignores_the_lock_of_every_source_set
   - tests/cli_bootstrap.rs::clone_into_a_subdirectory_of_a_repository_writes_the_project_gitignore

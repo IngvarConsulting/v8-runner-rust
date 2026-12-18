@@ -1,10 +1,10 @@
 ---
 id: INV.CLI.CONCURRENT-PROCESSES-ARE-SERIALIZED
 check:
-  - src/use_cases/workspace_lock.rs::locked_diagnostics_cannot_attribute_a_new_command_to_the_previous_holder
+  - src/use_cases/workspace_lock.rs::one_file_holds_the_lock_and_current_command
   - tests/cli_infobase_cross_platform.rs::concurrent_native_cli_processes_observe_the_workspace_lock
-  - src/use_cases/workspace_lock.rs::conflicts_use_canonical_workspace_path_and_sidecar_metadata
-  - src/use_cases/workspace_lock.rs::stale_sidecar_metadata_falls_back_to_generic_busy_message
+  - src/use_cases/workspace_lock.rs::conflicts_use_canonical_workspace_path_and_command_metadata
+  - src/use_cases/workspace_lock.rs::incomplete_diagnostics_fall_back_to_generic_busy_message
   - tests/cli_infobase.rs::ready_provider_reports_workspace_busy_without_dispatch
 ---
 
@@ -12,6 +12,7 @@ check:
 
 Одновременно запущенные процессы раннера наблюдают одну блокировку и не работают с каталогом
 параллельно. Блокировка стоит на каноническом пути `workPath`: путь через символическую
-ссылку упирается в ту же блокировку, а отказ называет канонический путь и, когда запись о
-владельце относится к этой блокировке, того, кто её держит. Второй не ждёт: он отказывает
-сразу, исполнителя не запускает и цели не создаёт.
+ссылку упирается в ту же блокировку. Отказ называет канонический путь и последнюю
+записанную команду, если сведения доступны. После аварии до очистки файла новым
+держателем запись может относиться к предыдущей команде. Занятость определяет
+блокировка ОС. Второй процесс отказывает сразу, исполнителя не запускает и цели не создаёт.

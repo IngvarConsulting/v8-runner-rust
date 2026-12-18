@@ -1114,7 +1114,7 @@ fn a_directory_in_place_of_the_base_lock_refuses_push_and_warns_download() {
     let platform = compile_fake_designer(&root.path().join("platform"));
     let config = write_config(root.path(), &platform);
     with_main_set(&config);
-    let lock = root.path().join(".ib.v8-runner.infobase.lock.system");
+    let lock = root.path().join(".ib.v8-runner.infobase.lock");
     fs::create_dir(&lock).expect("directory at the lock path");
     let calls = root.path().join("platform.calls");
 
@@ -1563,6 +1563,15 @@ fn stale_workspace_and_base_records_do_not_block_a_cli_dump() {
 
 #[test]
 fn concurrent_native_cli_processes_observe_the_workspace_lock() {
+    check_concurrent_dump(false);
+}
+
+#[test]
+fn a_killed_runner_leaves_one_reusable_file_per_lock() {
+    check_concurrent_dump(true);
+}
+
+fn check_concurrent_dump(kill_holder: bool) {
     let root = tempdir().expect("tempdir");
     let platform = compile_fake_designer(&root.path().join("platform"));
     let config = write_config(root.path(), &platform);
@@ -1583,8 +1592,30 @@ fn concurrent_native_cli_processes_observe_the_workspace_lock() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn first v8-runner");
-    let first = BlockedProcess::new(first, release.clone());
+    let pid = first.id();
+    let mut first = BlockedProcess::new(first, release.clone());
     wait_for_file(&ready);
+
+    let locks = [
+        root.path().join("work/.v8-runner.workspace.lock"),
+        root.path().join(".ib.v8-runner.infobase.lock"),
+    ];
+    for lock in &locks {
+        let name = lock.file_name().unwrap().to_str().unwrap();
+        let count = fs::read_dir(lock.parent().unwrap())
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(name)
+            })
+            .count();
+        assert!(lock.is_file());
+        assert_eq!(count, 1, "{}", lock.display());
+    }
 
     let second = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
         .arg("--config")
@@ -1606,7 +1637,25 @@ fn concurrent_native_cli_processes_observe_the_workspace_lock() {
     assert_eq!(contender["steps"][0]["name"], "workspace lock");
     assert_eq!(contender["steps"][0]["kind"], "prepare_workspace");
     assert!(!second_dt.exists());
+    let message = contender["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Last recorded command 'infobase.dump'"),
+        "{message}"
+    );
+    assert!(message.contains(&format!("pid {pid},")), "{message}");
 
+    if kill_holder {
+        first.child.as_mut().unwrap().kill().unwrap();
+        assert!(!first.release_and_wait().status.success());
+        assert!(locks.iter().all(|lock| lock.is_file()));
+        run_json(
+            &config,
+            &["infobase", "dump", "--output", "project/dist/second.dt"],
+        );
+        assert_eq!(fs::read(second_dt).unwrap(), b"payload");
+        assert!(locks.iter().all(|lock| !lock.exists()));
+        return;
+    }
     let first_output = first.release_and_wait();
     assert!(
         first_output.status.success(),
@@ -1615,6 +1664,7 @@ fn concurrent_native_cli_processes_observe_the_workspace_lock() {
         String::from_utf8_lossy(&first_output.stderr)
     );
     assert_eq!(fs::read(first_dt).expect("first DT"), b"payload");
+    assert!(locks.iter().all(|lock| !lock.exists()));
 }
 
 #[cfg(windows)]

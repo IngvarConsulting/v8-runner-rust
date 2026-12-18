@@ -1432,7 +1432,7 @@ fn tools_download_cache_only_refuses_a_dangling_native_lock_symlink_before_netwo
     let contents = b"pinned YAxUnit CFE";
     let digest = pinned_sha256(contents);
     let key = pinned_sha256(format!("yaxunit\0{tag}\0{digest}").as_bytes());
-    let native_lock = pinned_cache.join(format!("{key}.lock.system"));
+    let native_lock = pinned_cache.join(format!("{key}.lock"));
     let outside = dir.path().join("must-not-be-created");
     std::os::unix::fs::symlink(&outside, &native_lock).expect("place dangling lock symlink");
 

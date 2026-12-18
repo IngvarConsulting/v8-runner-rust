@@ -102,19 +102,9 @@ pub fn prepare_work_dir(work_path: &Path) -> std::io::Result<()> {
     prepare_ignored_dir(work_path)
 }
 
-/// Расширения соседних файлов замка: файл блокировки ОС и запись о держателе.
-pub const LOCK_COMPANIONS: [&str; 2] = [".system", ".json"];
-
-/// Файл, который заводит сам каталог: его `.gitignore` и файлы замка `<localPath>/.lock` —
-/// сам замок и его соседи.
+/// Служебные файлы самого каталога.
 pub fn is_own_file(name: &std::ffi::OsStr) -> bool {
-    name.to_str().is_some_and(|name| {
-        name == LOCAL_DIR_GITIGNORE
-            || name == LOCAL_LOCK_FILE_NAME
-            || LOCK_COMPANIONS
-                .iter()
-                .any(|companion| name.strip_suffix(companion) == Some(LOCAL_LOCK_FILE_NAME))
-    })
+    name == LOCAL_DIR_GITIGNORE || name == LOCAL_LOCK_FILE_NAME
 }
 
 #[cfg(test)]
@@ -215,7 +205,7 @@ mod tests {
 
     #[test]
     fn only_the_gitignore_and_the_lock_files_are_its_own() {
-        for name in [".gitignore", ".lock", ".lock.json", ".lock.system"] {
+        for name in [".gitignore", ".lock"] {
             assert!(is_own_file(std::ffi::OsStr::new(name)), "{name}");
         }
         for name in [".lockdown", ".lock.bak", "db", "infobases", "notes.txt"] {

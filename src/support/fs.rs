@@ -1,5 +1,5 @@
-use std::fs::{File, Metadata, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -113,38 +113,17 @@ impl TempDirMetadata {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AdvisoryLockMetadata {
-    pub tool: String,
-    pub pid: u32,
-    pub owner_id: String,
-    pub created_at: DateTime<Utc>,
-}
-
-/// A held advisory lock: the OS lock on the `.system` file and the owner record next
-/// to it. Dropping the guard removes both files while the lock is still held and only
-/// then releases it, so no lock file outlives its command.
+/// The file handle holds the lock until it closes, after removal of its own name.
 #[derive(Debug)]
 pub struct AdvisoryLockGuard {
-    file: Option<File>,
-    system_path: PathBuf,
+    file: File,
     path: PathBuf,
-    metadata: AdvisoryLockMetadata,
 }
 
 impl Drop for AdvisoryLockGuard {
     fn drop(&mut self) {
-        if let Some(file) = self.file.take() {
-            if lock_file_owned_by(&self.path, &self.metadata.owner_id) {
-                let _ = std::fs::remove_file(&self.path);
-            }
-            // Only the holder removes the system file, and only while holding it: a
-            // waiter that opened this file before the removal takes a lock on an
-            // unnamed file, sees the name no longer refers to it and retries.
-            if file_still_named_by(&file, &self.system_path).unwrap_or(false) {
-                let _ = std::fs::remove_file(&self.system_path);
-            }
-            let _ = file.unlock();
+        if file_still_named_by(&self.file, &self.path).unwrap_or(false) {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -303,28 +282,85 @@ pub fn acquire_advisory_lock(path: &Path) -> std::io::Result<AdvisoryLockGuard> 
 /// still pending is waited out for up to about a second before the lock is reported
 /// busy.
 pub fn try_acquire_advisory_lock(path: &Path) -> std::io::Result<AdvisoryLockGuard> {
-    let parent = parent_dir(path).unwrap_or_else(|| Path::new("."));
-    ensure_dir(parent)?;
+    try_acquire_lock_with_metadata(
+        path,
+        &serde_json::json!({
+            "tool": TOOL_NAME,
+            "pid": std::process::id(),
+            "created_at": Utc::now(),
+        }),
+    )
+}
 
-    let metadata = AdvisoryLockMetadata {
-        tool: TOOL_NAME.to_owned(),
-        pid: std::process::id(),
-        owner_id: Uuid::new_v4().to_string(),
-        created_at: Utc::now(),
+pub(crate) fn try_acquire_lock_with_metadata(
+    path: &Path,
+    metadata: &impl Serialize,
+) -> std::io::Result<AdvisoryLockGuard> {
+    ensure_dir(parent_dir(path).unwrap_or_else(|| Path::new(".")))?;
+    let file = lock_named_system_file(path)?;
+    // Truncation through a hard link would overwrite another file.
+    if !crate::support::path::single_link(&file)? {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "lock file has multiple links",
+        ));
+    }
+    let mut guard = AdvisoryLockGuard {
+        file,
+        path: path.to_owned(),
     };
-    let encoded = serde_json::to_vec_pretty(&metadata)
-        .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
-    let system_path = advisory_system_lock_path(path)?;
-    let file = lock_named_system_file(path, &system_path)?;
-    let guard = AdvisoryLockGuard {
-        file: Some(file),
-        system_path,
-        path: path.to_path_buf(),
-        metadata,
-    };
-    // Replace the acquisition ID under the OS lock so stale diagnostics cannot match it.
-    publish_advisory_lock_metadata(path, parent, &encoded)?;
+    // A previous holder's record must be gone before we can run. An incomplete
+    // new record leaves contenders with the generic busy message.
+    guard.file.set_len(0)?;
+    let mut record = vec![b' '];
+    if let Err(error) = serde_json::to_writer(&mut record, metadata)
+        .map_err(std::io::Error::from)
+        .and_then(|()| write_advisory_lock_metadata(&mut guard.file, &record))
+    {
+        tracing::warn!(path = %path.display(), %error, "could not write lock diagnostics");
+    }
     Ok(guard)
+}
+
+#[cfg(not(windows))]
+fn try_lock_file(file: &File, path: &Path) -> std::io::Result<()> {
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => lock_already_held(path),
+        std::fs::TryLockError::Error(error) => error,
+    })
+}
+
+#[cfg(windows)]
+fn try_lock_file(file: &File, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::ERROR_LOCK_VIOLATION,
+        Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY},
+        System::IO::OVERLAPPED,
+    };
+
+    // File::try_lock would also prevent contenders from reading the JSON after byte 0.
+    let mut offset = OVERLAPPED::default();
+    // SAFETY: the handle is synchronous, and both it and the offset live through the call.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut offset,
+        )
+    };
+    if locked != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+        Err(lock_already_held(path))
+    } else {
+        Err(error)
+    }
 }
 
 /// How many times acquisition reopens the system file before it reports the error.
@@ -334,28 +370,28 @@ pub fn try_acquire_advisory_lock(path: &Path) -> std::io::Result<AdvisoryLockGua
 const SYSTEM_LOCK_REOPEN_ATTEMPTS: u32 = 200;
 const SYSTEM_LOCK_REOPEN_PAUSE: Duration = Duration::from_millis(5);
 
-/// Locks the file currently named `system_path`. The holder removes that file before
+/// Locks the file currently named `path`. The holder removes that file before
 /// releasing it, so a lock taken on a handle opened earlier may belong to a file that
 /// no longer has the name; such a lock is dropped and the name is opened again.
-fn lock_named_system_file(path: &Path, system_path: &Path) -> std::io::Result<File> {
+fn lock_named_system_file(path: &Path) -> std::io::Result<File> {
     let mut attempt = 0;
     loop {
         attempt += 1;
         let retry_allowed = attempt < SYSTEM_LOCK_REOPEN_ATTEMPTS;
         let mut options = OpenOptions::new();
         options.create(true).read(true).write(true).truncate(false);
-        let file = match open_regular_file_without_following_leaf(&mut options, system_path) {
+        let file = match open_regular_file_without_following_leaf(&mut options, path) {
             Ok(file) => file,
             Err(error) if is_pending_removal(&error) => {
                 // Windows also denies a file open when the name is a directory.
                 // Only a confirmed directory rules out a pending file removal.
                 #[cfg(windows)]
                 if error.raw_os_error() == i32::try_from(ERROR_ACCESS_DENIED).ok()
-                    && std::fs::metadata(system_path).is_ok_and(|metadata| metadata.is_dir())
+                    && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
                 {
                     return Err(std::io::Error::new(
                         ErrorKind::IsADirectory,
-                        format!("system lock path is a directory: {}", system_path.display()),
+                        format!("system lock path is a directory: {}", path.display()),
                     ));
                 }
                 if !retry_allowed {
@@ -367,12 +403,8 @@ fn lock_named_system_file(path: &Path, system_path: &Path) -> std::io::Result<Fi
             Err(error) => return Err(error),
         };
         run_system_lock_opened_hook();
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(lock_already_held(path)),
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-        if file_still_named_by(&file, system_path)? {
+        try_lock_file(&file, path)?;
+        if file_still_named_by(&file, path)? {
             return Ok(file);
         }
         if !retry_allowed {
@@ -494,43 +526,11 @@ fn pending_removal_access_error(error: std::io::Error) -> std::io::Error {
     }
 }
 
-fn advisory_system_lock_path(path: &Path) -> std::io::Result<PathBuf> {
-    let name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(
-            ErrorKind::InvalidInput,
-            format!("lock path has no file name: {}", path.display()),
-        )
-    })?;
-    let mut system_name = name.to_os_string();
-    system_name.push(".system");
-    Ok(path.with_file_name(system_name))
-}
-
-fn publish_advisory_lock_metadata(
-    path: &Path,
-    parent: &Path,
-    encoded: &[u8],
-) -> std::io::Result<()> {
-    // The candidate is named after the lock, so one left by a killed process still
-    // matches the lock's own name pattern (for a dump lock, `.dump-*.lock*`).
-    let mut candidate = candidate_next_to(path, None)?;
-    write_advisory_lock_metadata(candidate.as_file_mut(), encoded)?;
-    candidate.as_file().sync_all()?;
-
-    candidate.persist(path).map_err(|error| error.error)?;
-    let _ = best_effort_fsync_dir(parent);
-    Ok(())
-}
-
 fn lock_already_held(path: &Path) -> std::io::Error {
     std::io::Error::new(
         ErrorKind::WouldBlock,
         format!("lock is already held: {}", path.display()),
     )
-}
-
-pub fn advisory_lock_owner_id(guard: &AdvisoryLockGuard) -> &str {
-    &guard.metadata.owner_id
 }
 
 /// Читает журнал платформы, сам определяя кодировку.
@@ -615,9 +615,12 @@ fn decode_cp1251(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub fn read_advisory_lock_metadata(path: &Path) -> std::io::Result<AdvisoryLockMetadata> {
+pub(crate) fn read_advisory_lock_metadata<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> std::io::Result<T> {
     const MAX_LOCK_METADATA_BYTES: u64 = 64 * 1024;
-    let file = open_regular_file_without_following_leaf(OpenOptions::new().read(true), path)?;
+    let mut file = open_regular_file_without_following_leaf(OpenOptions::new().read(true), path)?;
+    file.seek(SeekFrom::Start(1))?;
     let mut raw = Vec::new();
     file.take(MAX_LOCK_METADATA_BYTES + 1)
         .read_to_end(&mut raw)?;
@@ -628,12 +631,6 @@ pub fn read_advisory_lock_metadata(path: &Path) -> std::io::Result<AdvisoryLockM
         ));
     }
     serde_json::from_slice(&raw).map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))
-}
-
-fn lock_file_owned_by(path: &Path, owner_id: &str) -> bool {
-    read_advisory_lock_metadata(path)
-        .map(|metadata| metadata.owner_id == owner_id)
-        .unwrap_or(false)
 }
 
 #[cfg(not(test))]
@@ -1724,12 +1721,11 @@ mod tests {
     #[cfg(windows)]
     use super::replace_dir_atomically;
     use super::{
-        acquire_advisory_lock, advisory_lock_owner_id, advisory_system_lock_path,
-        decode_platform_log, is_system_lock_pending_removal, pending_removal_access_error,
-        publish_file_atomically, publish_file_atomically_impl, read_advisory_lock_metadata,
-        remove_path_if_exists, remove_tree_in_parallel, replace_file_atomically,
-        replace_file_rollback_error, system_lock_pending_removal, try_acquire_advisory_lock,
-        try_acquire_advisory_lock_with_hook, AdvisoryLockMetadata, ReplaceFileFailureState,
+        acquire_advisory_lock, decode_platform_log, is_system_lock_pending_removal,
+        pending_removal_access_error, publish_file_atomically, publish_file_atomically_impl,
+        read_advisory_lock_metadata, remove_path_if_exists, remove_tree_in_parallel,
+        replace_file_atomically, replace_file_rollback_error, system_lock_pending_removal,
+        try_acquire_advisory_lock, try_acquire_advisory_lock_with_hook, ReplaceFileFailureState,
         ReplaceFileTestPoint, CP1251_HIGH, REPLACE_FILE_TEST_HOOK, TEST_SYSTEM_LOCK_OPENED_HOOK,
         TOOL_NAME,
     };
@@ -1859,12 +1855,10 @@ mod tests {
     fn advisory_lock_writes_owner_metadata() {
         let dir = tempdir().expect("tempdir");
         let lock_path = dir.path().join("owner.lock");
-        let guard = acquire_advisory_lock(&lock_path).expect("lock");
-
-        let metadata = read_advisory_lock_metadata(&lock_path).expect("metadata");
-
-        assert_eq!(metadata.pid, std::process::id());
-        assert_eq!(metadata.owner_id, advisory_lock_owner_id(&guard));
+        let _guard = acquire_advisory_lock(&lock_path).expect("lock");
+        let metadata: serde_json::Value = read_advisory_lock_metadata(&lock_path).unwrap();
+        assert_eq!(metadata["pid"], std::process::id());
+        assert_eq!(metadata["tool"], TOOL_NAME);
     }
 
     fn directory_entries(dir: &Path) -> Vec<String> {
@@ -1887,14 +1881,11 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let lock_path = dir.path().join("released.lock");
         let first = acquire_advisory_lock(&lock_path).expect("first lock");
-        assert!(advisory_system_lock_path(&lock_path)
-            .expect("system lock path")
-            .is_file());
+        assert_eq!(directory_entries(dir.path()), ["released.lock"]);
         drop(first);
 
         assert!(directory_entries(dir.path()).is_empty());
         let second = try_acquire_advisory_lock(&lock_path).expect("second lock");
-        assert!(!advisory_lock_owner_id(&second).is_empty());
         drop(second);
         assert!(directory_entries(dir.path()).is_empty());
     }
@@ -1903,27 +1894,11 @@ mod tests {
     fn files_left_by_a_killed_owner_do_not_block_and_are_removed() {
         let dir = tempdir().expect("tempdir");
         let lock_path = dir.path().join("killed.lock");
-        let system_path = advisory_system_lock_path(&lock_path).expect("system lock path");
-        let dead = AdvisoryLockMetadata {
-            tool: TOOL_NAME.to_owned(),
-            pid: i32::MAX as u32,
-            owner_id: "killed-owner".to_owned(),
-            created_at: chrono::Utc::now(),
-        };
-        fs::write(
-            &lock_path,
-            serde_json::to_vec_pretty(&dead).expect("record"),
-        )
-        .expect("record left by the killed owner");
-        fs::write(&system_path, b"").expect("system file left by the killed owner");
-
+        fs::write(&lock_path, b" {\"pid\":0,\"command\":\"old\"}").unwrap();
         let guard = try_acquire_advisory_lock(&lock_path).expect("lock after a killed owner");
-        assert_eq!(
-            read_advisory_lock_metadata(&lock_path)
-                .expect("own record")
-                .owner_id,
-            advisory_lock_owner_id(&guard)
-        );
+        let record: serde_json::Value = read_advisory_lock_metadata(&lock_path).unwrap();
+        assert_eq!(record["pid"], std::process::id());
+        assert!(record.get("command").is_none());
         drop(guard);
 
         assert!(directory_entries(dir.path()).is_empty());
@@ -2006,9 +1981,9 @@ mod tests {
             for acquire in [try_acquire_advisory_lock, acquire_advisory_lock] {
                 fs::write(&lock, &stale).unwrap();
                 let held = acquire(&lock).unwrap();
-                let current = read_advisory_lock_metadata(&lock).unwrap();
-                assert_eq!(current.owner_id, advisory_lock_owner_id(&held));
-                assert_ne!(current.owner_id, "old");
+                let current: serde_json::Value = read_advisory_lock_metadata(&lock).unwrap();
+                assert_eq!(current["pid"], std::process::id());
+                assert!(current.get("owner_id").is_none());
                 drop(held);
                 assert!(directory_entries(dir.path()).is_empty());
             }
@@ -2016,43 +1991,14 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_record_does_not_release_the_system_lock() {
+    fn a_lock_cannot_truncate_a_hard_link_target() {
         let dir = tempdir().unwrap();
-        let lock = dir.path().join("busy.lock");
-        let held = acquire_advisory_lock(&lock).unwrap();
-        fs::remove_file(&lock).unwrap();
-        let error = try_acquire_advisory_lock(&lock).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::WouldBlock);
-        drop(held);
-        assert!(directory_entries(dir.path()).is_empty());
-    }
-
-    /// A process killed while writing its record leaves the candidate behind; it must
-    /// still carry the lock's name so the lock's own name pattern finds it.
-    #[test]
-    fn a_record_candidate_is_named_after_its_lock() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join(".dump-0123.lock");
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let hook_dir = dir.path().to_path_buf();
-        let hook_seen = Arc::clone(&seen);
-
-        let guard = try_acquire_advisory_lock_with_hook(&lock_path, move || {
-            *hook_seen.lock().expect("seen") = directory_entries(&hook_dir);
-        })
-        .expect("lock");
-        drop(guard);
-
-        let seen = seen.lock().expect("seen").clone();
-        let candidates: Vec<&String> = seen
-            .iter()
-            .filter(|name| name.as_str() != ".dump-0123.lock.system")
-            .collect();
-        assert_eq!(candidates.len(), 1, "{seen:?}");
-        assert!(
-            candidates[0].starts_with(".dump-0123.lock.candidate-"),
-            "{seen:?}"
-        );
+        let target = dir.path().join("data");
+        let path = dir.path().join("busy.lock");
+        fs::write(&target, "original").unwrap();
+        fs::hard_link(&target, &path).unwrap();
+        assert!(try_acquire_advisory_lock(&path).is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "original");
     }
 
     #[cfg(windows)]
@@ -2065,12 +2011,11 @@ mod tests {
 
         let dir = tempdir().expect("tempdir");
         let lock = dir.path().join("pending.lock");
-        let system_path = advisory_system_lock_path(&lock).expect("system lock path");
         // Keep a shared handle open while marking the name for legacy deletion.
-        let file = fs::File::create(&system_path).expect("open system lock file");
+        let file = fs::File::create(&lock).expect("open system lock file");
         let deletion = fs::OpenOptions::new()
             .access_mode(DELETE)
-            .open(&system_path)
+            .open(&lock)
             .expect("open with delete access");
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: the handle and the correctly sized disposition buffer live through the call.
@@ -2321,13 +2266,16 @@ mod tests {
         });
 
         hook_ready_rx.recv().expect("hook reached");
+        assert_eq!(directory_entries(dir.path()), ["publish.lock"]);
+        assert!(read_advisory_lock_metadata::<serde_json::Value>(&lock_path).is_err());
         let contender = try_acquire_advisory_lock(&lock_path).expect_err("lock remains held");
         assert_eq!(contender.kind(), ErrorKind::WouldBlock);
         release_tx.send(()).expect("release hook");
 
-        let first_guard = handle.join().expect("join first").expect("first lock");
-        let published = read_advisory_lock_metadata(&lock_path).expect("complete metadata");
-        assert_eq!(published.owner_id, advisory_lock_owner_id(&first_guard));
+        let _first_guard = handle.join().expect("join first").expect("first lock");
+        let published: serde_json::Value =
+            read_advisory_lock_metadata(&lock_path).expect("complete metadata");
+        assert_eq!(published["pid"], std::process::id());
     }
 
     #[test]
