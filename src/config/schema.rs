@@ -220,13 +220,6 @@ fn allow_null_property(schema: &mut Value, def_path: &[&str], property: &str) {
 fn add_numeric_runtime_bounds(schema: &mut Value) {
     set_numeric_bounds(
         schema,
-        &["McpExecutionSchema"],
-        "admission_timeout_ms",
-        Some(1),
-        Some(86_400_000),
-    );
-    set_numeric_bounds(
-        schema,
         &["EdtCliSchema"],
         "startup_timeout_ms",
         Some(1),
@@ -262,12 +255,6 @@ fn add_numeric_runtime_bounds(schema: &mut Value) {
             Some(1),
             Some(86_400_000),
         );
-    }
-    for name in ["max_sessions", "idle_ttl_secs"] {
-        set_numeric_bounds(schema, &["McpHttpSchema"], name, Some(1), None);
-    }
-    for name in ["max_concurrent_calls", "shutdown_grace_period_secs"] {
-        set_numeric_bounds(schema, &["McpExecutionSchema"], name, Some(1), None);
     }
     set_numeric_bounds(
         schema,
@@ -428,14 +415,6 @@ struct MainConfigSchema {
     )]
     #[schemars(with = "ToolsSchema")]
     tools: Option<ToolsSchema>,
-    /// MCP server transport and execution settings.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "McpSchema")]
-    mcp: Option<McpSchema>,
     /// Test runner defaults and profile settings.
     #[serde(
         default,
@@ -524,14 +503,6 @@ struct LocalOverlayConfigSchema {
     )]
     #[schemars(with = "ProvidersSchema")]
     providers: Option<ProvidersSchema>,
-    /// Machine-local MCP runtime overrides.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "PartialMcpSchema")]
-    mcp: Option<PartialMcpSchema>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -1060,14 +1031,6 @@ struct EdtCliSchema {
     )]
     #[schemars(with = "bool")]
     interactive_mode: Option<bool>,
-    /// Eagerly prewarm the shared EDT session on MCP server startup.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "bool")]
-    auto_start: Option<bool>,
     /// Time limit for EDT startup until the prompt is ready, in milliseconds.
     #[serde(
         rename = "startup_timeout_ms",
@@ -1286,113 +1249,6 @@ struct VanessaToolSchema {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct McpSchema {
-    /// MCP HTTP transport settings.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "McpHttpSchema")]
-    http: Option<McpHttpSchema>,
-    /// Shared execution limits for MCP calls.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "McpExecutionSchema")]
-    execution: Option<McpExecutionSchema>,
-}
-
-type PartialMcpSchema = McpSchema;
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct McpHttpSchema {
-    /// Socket address for the MCP HTTP listener.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    bind_address: Option<String>,
-    /// URL path that serves MCP HTTP requests.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    path: Option<String>,
-    /// Whether MCP HTTP sessions keep state across requests.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "bool")]
-    stateful_sessions: Option<bool>,
-    /// Maximum number of tracked HTTP sessions.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "usize")]
-    max_sessions: Option<usize>,
-    /// Idle HTTP session eviction timeout in seconds.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "u64")]
-    idle_ttl_secs: Option<u64>,
-    /// Host header values the HTTP listener answers besides the loopback.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<String>")]
-    allowed_hosts: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct McpExecutionSchema {
-    /// Maximum number of MCP calls allowed to execute concurrently.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "usize")]
-    max_concurrent_calls: Option<usize>,
-    /// Grace period for shutdown drain in seconds.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "u64")]
-    shutdown_grace_period_secs: Option<u64>,
-    /// How long an MCP call may wait for a free execution slot, in milliseconds.
-    ///
-    /// Bounds admission only: a call that already holds a slot runs to its terminal outcome.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "u64")]
-    admission_timeout_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct TestsSchema {
     /// Default test execution timeout in seconds.
     #[serde(
@@ -1460,7 +1316,7 @@ struct VanessaTestSchema {
     )]
     #[schemars(with = "ExecutionTimeoutsSchema")]
     timeouts: Option<ExecutionTimeoutsSchema>,
-    /// Named Vanessa profiles available to CLI and MCP test runs.
+    /// Named Vanessa profiles available to CLI test runs.
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_optional",
@@ -1746,18 +1602,6 @@ mod tests {
             &["ToolExtensionSchema"],
             "source",
             "Source-backed extension input",
-        );
-        assert_property_description_contains(
-            &main_schema,
-            &["McpHttpSchema"],
-            "bind_address",
-            "Socket address",
-        );
-        assert_property_description_contains(
-            &main_schema,
-            &["McpHttpSchema"],
-            "allowed_hosts",
-            "Host header values",
         );
         assert_property_description_contains(
             &main_schema,
@@ -2153,14 +1997,6 @@ source-set:
     fn schemas_and_loader_reject_invalid_runtime_numeric_boundaries() {
         for config in [
             format!(
-                "{}mcp:\n  execution:\n    admission_timeout_ms: 0\n",
-                minimal_project_config_without_base_path()
-            ),
-            format!(
-                "{}mcp:\n  execution:\n    admission_timeout_ms: 86400001\n",
-                minimal_project_config_without_base_path()
-            ),
-            format!(
                 "{}push:\n  partialLoadThreshold: 20\n",
                 minimal_project_config_without_base_path()
             ),
@@ -2189,22 +2025,6 @@ source-set:
                 minimal_project_config_without_base_path()
             ),
             format!(
-                "{}mcp:\n  http:\n    max_sessions: 0\n",
-                minimal_project_config_without_base_path()
-            ),
-            format!(
-                "{}mcp:\n  http:\n    idle_ttl_secs: 0\n",
-                minimal_project_config_without_base_path()
-            ),
-            format!(
-                "{}mcp:\n  execution:\n    max_concurrent_calls: 0\n",
-                minimal_project_config_without_base_path()
-            ),
-            format!(
-                "{}mcp:\n  execution:\n    shutdown_grace_period_secs: 0\n",
-                minimal_project_config_without_base_path()
-            ),
-            format!(
                 "{}tests:\n  execution_timeout_seconds: 0\n",
                 minimal_project_config_without_base_path()
             ),
@@ -2229,7 +2049,6 @@ source-set:
             "tools:\n  client_mcp:\n    port: 0\n",
             "tools:\n  client_mcp:\n    wait_ready_timeout_ms: 0\n",
             "tools:\n  client_mcp:\n    wait_ready_timeout_ms: 86400001\n",
-            "mcp:\n  http:\n    max_sessions: 0\n",
             "tests:\n  execution_timeout_seconds: 0\n",
             "tests:\n  yaxunit:\n    timeouts:\n      total_ms: 0\n",
         ] {
@@ -2239,15 +2058,30 @@ source-set:
     }
 
     #[test]
+    fn schemas_and_loader_reject_removed_server_settings() {
+        for section in [
+            "mcp: {}\n",
+            "mcp:\n  http:\n    path: /mcp\n",
+            "tools:\n  edt_cli:\n    auto-start: true\n",
+        ] {
+            let project = format!("{}{section}", minimal_project_config_without_base_path());
+            assert_schema_invalid(&main_config_schema_json(), &project);
+            assert_config_loader_error_any(&project);
+            assert_schema_invalid(&local_config_schema_json(), section);
+            assert_overlay_loader_error(section);
+        }
+    }
+
+    #[test]
     fn schemas_and_loader_accept_supported_runtime_sections() {
         let config = format!(
-            "{}push: {{}}\ntools:\n  client_mcp:\n    port: 9874\n    wait_ready_timeout_ms: 300000\n  edt_cli:\n    startup_timeout_ms: 300000\n    command_timeout_ms: 300000\nmcp:\n  http:\n    bind_address: '127.0.0.1:3000'\n    path: /mcp\n    stateful_sessions: true\n    max_sessions: 64\n    idle_ttl_secs: 900\n    allowed_hosts:\n      - runner\n  execution:\n    max_concurrent_calls: 1\n    shutdown_grace_period_secs: 30\ntests:\n  execution_timeout_seconds: 300\n  yaxunit:\n    timeouts:\n      startup_ms: 300000\n      run_ms: 300000\n      total_ms: 300000\n  va:\n    fail_fast: false\n    timeouts:\n      startup_ms: 300000\n      run_ms: 300000\n      total_ms: 300000\n",
+            "{}push: {{}}\ntools:\n  client_mcp:\n    port: 9874\n    wait_ready_timeout_ms: 300000\n  edt_cli:\n    startup_timeout_ms: 300000\n    command_timeout_ms: 300000\ntests:\n  execution_timeout_seconds: 300\n  yaxunit:\n    timeouts:\n      startup_ms: 300000\n      run_ms: 300000\n      total_ms: 300000\n  va:\n    fail_fast: false\n    timeouts:\n      startup_ms: 300000\n      run_ms: 300000\n      total_ms: 300000\n",
             minimal_project_config_without_base_path()
         );
         assert_schema_valid(&main_config_schema_json(), &config);
         assert_config_loader_ok(&config);
 
-        let overlay = "workPath: local-work\ninfobase:\n  user: Admin\n  password: secret\ntools:\n  client_mcp:\n    port: 9874\n    wait_ready_timeout_ms: 300000\nmcp:\n  http:\n    max_sessions: 64\n    allowed_hosts:\n      - runner.local\n  execution:\n    max_concurrent_calls: 1\ntests:\n  execution_timeout_seconds: 300\n";
+        let overlay = "workPath: local-work\ninfobase:\n  user: Admin\n  password: secret\ntools:\n  client_mcp:\n    port: 9874\n    wait_ready_timeout_ms: 300000\ntests:\n  execution_timeout_seconds: 300\n";
         assert_schema_valid(&local_config_schema_json(), overlay);
         assert_overlay_loader_ok(overlay);
     }

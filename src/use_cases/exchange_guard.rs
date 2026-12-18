@@ -1434,7 +1434,6 @@ mod tests {
                 path: PathBuf::from("main"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

@@ -58,7 +58,6 @@ fn run_read(
 ) -> UseCaseResult<ExtensionInventoryResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         "executing extension inventory use case"
     );
     let started = Instant::now();
@@ -1063,7 +1062,6 @@ mod tests {
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

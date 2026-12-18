@@ -92,7 +92,7 @@ Apply the [direct ibcmd guardrail](../SKILL.md#direct-ibcmd-access) to these inp
 - Direct file-target IBCMD operations such as `pull` and `extensions list` use the project-local
   data directory `workPath/ibcmd-data`. Confirm server ownership of the physical base separately.
 - `pull --object` (partial) with IBCMD degrades to incremental and must be called out in user-facing summaries.
-- `convert` is CLI-only, repo-aware, uses configured `source-set`, takes no `providers` key, and does not require an infobase.
+- `convert` is repo-aware, uses configured `source-set`, takes no `providers` key, and does not require an infobase.
 - `upload` supports `.cf` and `.cfe` only for `format=DESIGNER`.
 - `tools.client_mcp.extension.source` is prepared during `push`, skipped when unchanged, and refreshed by `push --full`; `.artifact.path` must point to `.cfe` and currently needs the Designer executor.
 - `make` / `artifacts` build from the sources in the persistent build infobase — chain Designer → `ibcmd` for every target kind, Designer only for `.epf`/`.erf` — and publish `.cf`, `.cfe`, `.epf`, or `.erf` depending on target/source-set. `providers.make` accepts `ibcmd` or `designer`; `agent` and `ibcmd-rs` are refused.
@@ -116,7 +116,7 @@ Prefer a positional `<SET>` for narrow push, pull, convert, and artifact flows w
 `v8project.yaml` is the default config filename. Use `--config <path>` only when the active project config is not at the default path or the user explicitly asks for that command form.
 
 `v8project.local.yaml` is an automatic local overlay only. It may override only `workPath`,
-`infobase.*`, `tools.*`, `tests.*`, `providers`, and `mcp.*`; it must not define `source-set` or
+`infobase.*`, `tools.*`, `tests.*`, and `providers`; it must not define `source-set` or
 `format`, and it must not be used as `--config`. `--workdir` wins over both config files.
 `init` creates the sibling local overlay as an empty mapping with a schema modeline and adds
 `v8project.local.yaml` to `.gitignore` when needed.

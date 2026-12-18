@@ -5,7 +5,6 @@ artifact: docs/schemas/command-data/push.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
-  - tests/mcp_stdio.rs::mcp_stdio_tools_answer_in_the_forms_of_their_commands
   - tests/cli_apply.rs::a_push_without_apply_loads_and_apply_applies_it
   - tests/contract_receipt.rs::a_file_base_picks_the_executor_by_the_size_of_the_operation
   - tests/cli_status.rs::status_and_push_name_how_the_changes_were_found
@@ -22,9 +21,6 @@ check:
 Сборка идёт по наборам исходников, и форма отчитывается по каждому: какой набор, каким
 режимом загружен и почему. Режим выбирают правила частичной загрузки, а не вызывающий,
 поэтому `mode` в ответе — решение раннера, и в нём же его причина.
-
-Инструмент MCP `build_project` отвечает этой же формой: поверхность MCP не повторяет CLI,
-но предмет команды у них один.
 
 **Что изменила версия 7.** Строки `sessions.terminated` используют общую с `sessions list` запись. Временный RAS отмечается `sessions.managed_ras: true`.
 

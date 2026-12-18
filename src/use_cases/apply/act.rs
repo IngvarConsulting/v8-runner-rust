@@ -587,7 +587,6 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: Vec::new(),
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

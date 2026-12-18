@@ -47,7 +47,6 @@ pub fn execute(
 ) -> UseCaseResult<SyntaxCheckResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         "executing syntax use case"
     );
     stamp_dispatch(run_syntax_branch(context, config, args), context.work())
@@ -70,8 +69,8 @@ fn run_syntax_branch(
     // Ветка выбирается раньше всего остального: иначе отказ уже отменённой проверки EDT
     // назвался бы именем проверки конфигурации. У ветки EDT своя такая же проверка.
     if let SyntaxTarget::Edt { projects } = &args.target {
-        return run_edt_syntax(context, config, projects, args.dry_run, started, None)
-            .unwrap_or_else(|missed| Err(missed.into_failure()));
+        return check_edt_projects(context, config, projects, args.dry_run, started)
+            .and_then(conclude);
     }
     if let Some(failure) =
         interrupted_syntax_failure(context, CheckName::DesignerConfig, started, None)
@@ -539,90 +538,6 @@ fn preview_edt(
     Ok(result)
 }
 
-/// Проект, не дождавшийся общей сессии EDT, пока исполнитель работы не получил: вызов
-/// работы не дал. Чем на это ответить, решает транспорт — сервер MCP отвечает ошибкой
-/// протокола, как на недопущенный вызов, а командная строка — формой `check`, которую
-/// пропуск несёт с собой.
-#[derive(Debug)]
-pub struct EdtSessionMissed {
-    reason: EdtSessionMiss,
-    failure: SyntaxExecutionFailure,
-}
-
-/// Почему проект не дождался общей сессии EDT.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EdtSessionMiss {
-    Cancelled,
-    TimedOut,
-}
-
-impl EdtSessionMissed {
-    pub fn reason(&self) -> EdtSessionMiss {
-        self.reason
-    }
-
-    fn into_failure(self) -> SyntaxExecutionFailure {
-        self.failure
-    }
-}
-
-/// Проверка проекта EDT в общей сессии сервера.
-///
-/// Исполнитель тот же, что у [`execute`]: сервер выбирает только сессию и то, что её запрос
-/// ждётся до конца. Звать из потока блокирующих задач той среды Tokio, что держит сессию.
-pub fn execute_in_server_session(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &SyntaxArgs,
-    session: &EdtSessionManager,
-) -> Result<UseCaseResult<SyntaxCheckResult>, EdtSessionMissed> {
-    run_in_server_session(context, config, args, session)
-        .map(|outcome| stamp_dispatch(outcome, context.work()))
-}
-
-fn run_in_server_session(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &SyntaxArgs,
-    session: &EdtSessionManager,
-) -> Result<UseCaseResult<SyntaxCheckResult>, EdtSessionMissed> {
-    let started = Instant::now();
-    match &args.target {
-        SyntaxTarget::Edt { projects } => run_edt_syntax(
-            context,
-            config,
-            projects,
-            args.dry_run,
-            started,
-            Some(session),
-        ),
-        SyntaxTarget::DesignerConfig(_) => Ok(Err(edt_refusal(
-            AppError::Validation(
-                "the shared EDT session checks only an EDT syntax target".to_owned(),
-            ),
-            started,
-            None,
-        ))),
-    }
-}
-
-/// Единственный исполнитель проверки проекта EDT — для командной строки и для сервера.
-/// Транспорт выбирает только сессию: `server_session` есть у сервера MCP, у остальных её нет.
-fn run_edt_syntax(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    projects: &[String],
-    dry_run: bool,
-    started: Instant,
-    server_session: Option<&EdtSessionManager>,
-) -> Result<UseCaseResult<SyntaxCheckResult>, EdtSessionMissed> {
-    match check_edt_projects(context, config, projects, dry_run, started, server_session) {
-        Ok(result) => Ok(conclude(result)),
-        Err(EdtHalt::Failed(failure)) => Ok(Err(failure)),
-        Err(EdtHalt::Missed(missed)) => Err(missed),
-    }
-}
-
 /// Ответ по собранному результату — у обеих веток один: отказом становятся только
 /// приговоры проверки.
 fn conclude(result: SyntaxCheckResult) -> UseCaseResult<SyntaxCheckResult> {
@@ -642,31 +557,18 @@ fn conclude(result: SyntaxCheckResult) -> UseCaseResult<SyntaxCheckResult> {
     }
 }
 
-/// Почему проверка проекта EDT остановилась раньше результата.
-enum EdtHalt {
-    Failed(SyntaxExecutionFailure),
-    Missed(EdtSessionMissed),
-}
-
-impl From<SyntaxExecutionFailure> for EdtHalt {
-    fn from(failure: SyntaxExecutionFailure) -> Self {
-        Self::Failed(failure)
-    }
-}
-
 fn check_edt_projects(
     context: &ExecutionContext,
     config: &AppConfig,
     projects: &[String],
     dry_run: bool,
     started: Instant,
-    server_session: Option<&EdtSessionManager>,
-) -> Result<SyntaxCheckResult, EdtHalt> {
+) -> UseCaseResult<SyntaxCheckResult> {
     if let Some(failure) = interrupted_syntax_failure(context, CheckName::Edt, started, None) {
-        return Err(failure.into());
+        return Err(failure);
     }
     if let Some(error) = validate_edt_supported_matrix(config) {
-        return Err(edt_refusal(error, started, None).into());
+        return Err(edt_refusal(error, started, None));
     }
 
     let inventory = SourceSetInventory::new(config);
@@ -675,7 +577,7 @@ fn check_edt_projects(
 
     // Та же остановка, что и у ветки Конфигуратора: раньше первой записи на диск.
     if dry_run {
-        return preview_edt(config, &source_sets, started).map_err(EdtHalt::Failed);
+        return preview_edt(config, &source_sets, started);
     }
 
     let log_dir = platform_logs_dir(&config.work_path).map_err(|error| {
@@ -689,7 +591,7 @@ fn check_edt_projects(
         )
     })?;
 
-    let validation = EdtValidation::open(config, server_session, started)?;
+    let validation = EdtValidation::open(config, started)?;
     let mut issues = Vec::new();
     let mut status = SyntaxCheckStatus::Clean;
     // Код первого отказа, а при сбое инструмента — код сбоя; без отказов ответ несёт ноль.
@@ -715,7 +617,7 @@ fn check_edt_projects(
             started,
             Some(project.log_path.clone()),
         ) {
-            return Err(failure.into());
+            return Err(failure);
         }
         log_live_stage(
             ProgressPhase::Check,
@@ -824,24 +726,14 @@ struct ProjectRun {
 }
 
 /// Как проверяется проект: отдельным процессом EDT CLI на каждый проект или командой общей
-/// сессии — два режима EDT, а не два транспорта.
-enum EdtValidation<'a> {
+/// сессии команды.
+enum EdtValidation {
     OneShot {
         // Набор утилит велик, а живёт один на всю проверку.
         utilities: Box<PlatformUtilities>,
         binary: PathBuf,
     },
-    Session(SessionWait<'a>),
-}
-
-/// Общая сессия EDT и то, как её ждать, — единственное, что выбирает транспорт.
-enum SessionWait<'a> {
-    /// Сессия команды: поднимается под проверку, запрос, брошенный отменой или сроком,
-    /// ждётся ограниченно, а не дождавшись — снимается вместе с сессией.
-    Command(CommandSession),
-    /// Сессия сервера: живёт дольше вызова, поднимает её сервер, и запрос, брошенный отменой
-    /// или сроком, ждётся до конца — снять сессию значило бы оборвать чужие вызовы.
-    Server(&'a EdtSessionManager),
+    Session(CommandSession),
 }
 
 /// Общая сессия, которую держит сама команда: она кончается вместе с командой.
@@ -878,21 +770,12 @@ impl Drop for CommandSession {
     }
 }
 
-impl<'a> EdtValidation<'a> {
-    fn open(
-        config: &AppConfig,
-        server_session: Option<&'a EdtSessionManager>,
-        started: Instant,
-    ) -> Result<Self, SyntaxExecutionFailure> {
-        // Сессию сервера поднимает сервер, и EDT CLI для неё ищет её фабрика. Команда ищет
-        // его сама и до запуска: отсутствующий EDT называет поиск, а не сбой сессии.
-        if let Some(manager) = server_session {
-            return Ok(Self::Session(SessionWait::Server(manager)));
-        }
+impl EdtValidation {
+    fn open(config: &AppConfig, started: Instant) -> Result<Self, SyntaxExecutionFailure> {
         let (utilities, location) = locate_edt(config, started)?;
         if config.tools.edt_cli.interactive_mode {
             return CommandSession::open(config)
-                .map(|session| Self::Session(SessionWait::Command(session)))
+                .map(Self::Session)
                 .map_err(|error| edt_refusal(error, started, None));
         }
         Ok(Self::OneShot {
@@ -907,13 +790,14 @@ impl<'a> EdtValidation<'a> {
         config: &AppConfig,
         project: &ProjectToValidate<'_>,
         started: Instant,
-    ) -> Result<ProjectRun, EdtHalt> {
+    ) -> Result<ProjectRun, SyntaxExecutionFailure> {
         match self {
             Self::OneShot { utilities, binary } => {
                 validate_one_shot(context, config, utilities, binary, project, started)
-                    .map_err(EdtHalt::Failed)
             }
-            Self::Session(wait) => validate_in_session(context, config, wait, project, started),
+            Self::Session(session) => {
+                validate_in_session(context, config, session, project, started)
+            }
         }
     }
 }
@@ -969,10 +853,10 @@ fn validate_one_shot(
 fn validate_in_session(
     context: &ExecutionContext,
     config: &AppConfig,
-    wait: &SessionWait<'_>,
+    session: &CommandSession,
     project: &ProjectToValidate<'_>,
     started: Instant,
-) -> Result<ProjectRun, EdtHalt> {
+) -> Result<ProjectRun, SyntaxExecutionFailure> {
     // Предел свой у каждого проекта: шаг ограничен только собственным пределом.
     let cap = context.edt_timeout().unwrap_or(Duration::from_millis(
         config.tools.edt_cli.command_timeout_ms,
@@ -980,7 +864,7 @@ fn validate_in_session(
     let command = render_interactive_validate_command(&project.source_path, &project.log_path);
     let request = || {
         EdtSessionRequest::new(
-            command.clone(),
+            command,
             Instant::now() + cap,
             context.work().clone(),
             EDT_VALIDATION_SAFETY.process_safety(),
@@ -989,18 +873,15 @@ fn validate_in_session(
     };
     // Запрос, брошенный отменой или сроком, пока работал, доводится до конца: ответ о нём
     // строится после его конца, когда известно, дошёл ли он до процесса.
-    let response = match wait {
-        SessionWait::Command(session) => session
-            .manager
-            .start_blocking(
-                &session.workspace,
-                session.startup_timeout,
-                context.cancellation(),
-            )
-            .and_then(|()| session.manager.execute_blocking(request())),
-        SessionWait::Server(manager) => manager.execute_until_finished(request()),
-    }
-    .map_err(|error| session_halt(error, project, context.work(), started))?;
+    let response = session
+        .manager
+        .start_blocking(
+            &session.workspace,
+            session.startup_timeout,
+            context.cancellation(),
+        )
+        .and_then(|()| session.manager.execute_blocking(request()))
+        .map_err(|error| session_halt(error, project, context.work(), started))?;
     // `response.interruption` не читается: проверка — шаг некритичного класса, и отмену или
     // предел сессия у неё не откладывает, а снимает её; отложенное прерывание несёт только
     // ответ критического запроса.
@@ -1081,13 +962,13 @@ fn session_halt(
     project: &ProjectToValidate<'_>,
     work: &WorkGiven,
     started: Instant,
-) -> EdtHalt {
+) -> SyntaxExecutionFailure {
     if error.ended_in_queue() {
         return missed_session(error, project.name, work, started);
     }
     if error == EdtSessionError::RunningTimeout {
         let message = "execution timeout expired for command 'syntax' while shared EDT command was running; terminal state was observed before returning the result".to_owned();
-        return EdtHalt::Failed(SyntaxExecutionFailure::with_payload(
+        return SyntaxExecutionFailure::with_payload(
             AppError::Runtime(message.clone()),
             failed_result(
                 CheckName::Edt,
@@ -1099,14 +980,9 @@ fn session_halt(
                 Some(message),
                 project.answer_log_path(),
             ),
-        ));
+        );
     }
-    EdtHalt::Failed(session_failure(
-        error,
-        started,
-        project.log_path.clone(),
-        project.alone,
-    ))
+    session_failure(error, started, project.log_path.clone(), project.alone)
 }
 
 /// Отказ общей сессии формой `check`. Отмену, заставшую запрос в работе, называет сама
@@ -1151,26 +1027,24 @@ fn session_failure(
     )
 }
 
-/// Проект не дождался общей сессии. Если до него уже проверялся другой проект, работа была,
-/// и ответ — форма `check`; иначе вызов работы не дал, и как ответить, решает транспорт.
+/// Проект не дождался общей сессии. Указываем, были ли проверены предыдущие проекты.
 fn missed_session(
     error: EdtSessionError,
     project: &str,
     work: &WorkGiven,
     started: Instant,
-) -> EdtHalt {
+) -> SyntaxExecutionFailure {
     debug_assert!(error.ended_in_queue(), "not a missed session: {error}");
     let error = AppError::from(error);
     // Отмену в очереди узнаёт сама ошибка — это безопасная точка: запрос до процесса не
     // дошёл. Истёкшее ожидание — отказ выполнения.
     let cancelled = error.cancellation().is_some();
-    let (waited, reason) = if cancelled {
-        ("was cancelled", EdtSessionMiss::Cancelled)
+    let waited = if cancelled {
+        "was cancelled"
     } else {
-        ("timed out", EdtSessionMiss::TimedOut)
+        "timed out"
     };
-    let after_work = work.given();
-    let message = if after_work {
+    let message = if work.given() {
         format!(
             "project '{project}' {waited} while waiting for the shared EDT session after earlier projects were checked"
         )
@@ -1182,7 +1056,7 @@ fn missed_session(
     } else {
         AppError::Runtime(message.clone())
     };
-    let failure = SyntaxExecutionFailure::with_payload(
+    SyntaxExecutionFailure::with_payload(
         error,
         failed_result(
             CheckName::Edt,
@@ -1194,12 +1068,7 @@ fn missed_session(
             Some(message),
             None,
         ),
-    );
-    if after_work {
-        EdtHalt::Failed(failure)
-    } else {
-        EdtHalt::Missed(EdtSessionMissed { reason, failure })
-    }
+    )
 }
 
 fn interrupted_syntax_failure(
@@ -1496,20 +1365,24 @@ fn fallback_edt_issue(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::execute;
     use super::{
-        edt_status_from_result, execute, execute_in_server_session, missed_session,
-        normalize_config_flags, run_syntax, session_failure, session_halt, session_status, EdtHalt,
-        EdtSessionMiss, ProjectToValidate,
+        edt_status_from_result, missed_session, normalize_config_flags, run_syntax,
+        session_failure, session_halt, session_status, ProjectToValidate,
     };
     use crate::config::model::{
         AppConfig, SourceFormat, SourceSetConfig, SourceSetPurpose, TestsConfig, ToolsConfig,
     };
     use crate::domain::issue::{Issue, IssueSeverity};
-    use crate::domain::syntax::{CheckName, SyntaxCheckStatus};
+    #[cfg(unix)]
+    use crate::domain::syntax::CheckName;
+    use crate::domain::syntax::SyntaxCheckStatus;
     use crate::platform::designer::syntax_check_status;
-    use crate::platform::edt_session::{EdtSessionError, EdtSessionHostOptions, EdtSessionManager};
+    use crate::platform::edt_session::EdtSessionError;
     use crate::platform::process::WorkGiven;
     use crate::support::error::CancelledAt;
+    #[cfg(unix)]
     use crate::use_cases::context::{CommandName, ExecutionContext};
     use crate::use_cases::request::{
         DesignerClientScope, DesignerClientScopes, DesignerConfigChecks,
@@ -1519,6 +1392,7 @@ mod tests {
     use crate::use_cases::result::UseCaseErrorKind;
     use std::fs;
     use std::path::{Path, PathBuf};
+    #[cfg(unix)]
     use std::time::Duration;
     use std::time::Instant;
     use tempfile::tempdir;
@@ -1741,7 +1615,6 @@ mod tests {
                 edt_cli: Default::default(),
                 ..Default::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }
@@ -1778,12 +1651,10 @@ mod tests {
                 enterprise: Default::default(),
                 edt_cli: crate::config::model::EdtCliConfig {
                     path: Some(edt_cli_path.to_path_buf()),
-                    auto_start: false,
                     ..Default::default()
                 },
                 ..Default::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }
@@ -2135,7 +2006,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn syntax_edt_uses_mcp_timeout_budget_for_subprocess() {
+    fn syntax_edt_uses_timeout_budget_for_subprocess() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
         let work = dir.path().join("work");
@@ -2154,7 +2025,7 @@ mod tests {
                 projects: vec!["main".to_owned()],
             },
         };
-        let context = ExecutionContext::mcp_stdio(CommandName::Syntax)
+        let context = ExecutionContext::cli(CommandName::Syntax)
             .with_edt_timeout(Some(Duration::from_millis(20)));
 
         let failure = execute(&context, &config, &args).expect_err("expected timeout");
@@ -2188,7 +2059,7 @@ mod tests {
         };
         // Запас нарочно большой: предел шага здесь свой у каждого проекта и ни от чего
         // не убывает, поэтому 20 мс против sleep 0.06 срабатывают детерминированно.
-        let context = ExecutionContext::mcp_stdio(CommandName::Syntax)
+        let context = ExecutionContext::cli(CommandName::Syntax)
             .with_edt_timeout(Some(Duration::from_millis(20)));
 
         let failure = execute(&context, &config, &args).expect_err("expected timeout");
@@ -2329,57 +2200,44 @@ mod tests {
         assert_eq!(failed.error.kind(), UseCaseErrorKind::Runtime);
     }
 
-    /// Проект, не дождавшийся общей сессии, пока работы не было, — пропуск, и как на него
-    /// ответить, решает транспорт: сервер — ошибкой протокола, командная строка — формой
-    /// `check`, которую пропуск несёт. После работы — отказ формой `check`, и в нём названы
-    /// проект и причина: отмена или истёкшее время.
+    /// Отказ в форме `check` называет проект, причину и уже выполненную работу.
     #[test]
     fn a_project_that_misses_the_session_answers_by_the_work_mark() {
-        let idle = WorkGiven::for_command();
-        for (error, reason) in [
-            (EdtSessionError::QueuedCancelled, EdtSessionMiss::Cancelled),
-            (EdtSessionError::QueuedTimeout, EdtSessionMiss::TimedOut),
-        ] {
-            let EdtHalt::Missed(missed) = missed_session(error, "main", &idle, Instant::now())
-            else {
-                panic!("a project missed before any work is a miss for the transport");
-            };
-            assert_eq!(missed.reason(), reason);
-            assert!(
-                missed.into_failure().payload.is_some(),
-                "the command line answers a miss in the `check` form"
-            );
-        }
-
-        let worked = WorkGiven::for_command();
-        worked.mark_work_given();
-        for (error, waited) in [
-            (EdtSessionError::QueuedCancelled, "was cancelled"),
-            (EdtSessionError::QueuedTimeout, "timed out"),
-        ] {
-            let cancelled = error == EdtSessionError::QueuedCancelled;
-            let EdtHalt::Failed(failure) = missed_session(error, "second", &worked, Instant::now())
-            else {
-                panic!("a project missed after work must answer in the `check` form");
-            };
-            // Отмена в очереди — безопасная точка: до процесса запрос не дошёл.
-            assert_eq!(
-                failure.error.cancellation(),
-                cancelled.then_some(CancelledAt::Boundary)
-            );
-            let stderr = failure
-                .payload
-                .and_then(|form| form.stderr)
-                .unwrap_or_default();
-            assert!(
-                stderr.contains("'second'") && stderr.contains(waited),
-                "{stderr}"
-            );
+        for (project, after_work) in [("main", false), ("second", true)] {
+            let work = WorkGiven::for_command();
+            if after_work {
+                work.mark_work_given();
+            }
+            for (error, waited) in [
+                (EdtSessionError::QueuedCancelled, "was cancelled"),
+                (EdtSessionError::QueuedTimeout, "timed out"),
+            ] {
+                let cancelled = error == EdtSessionError::QueuedCancelled;
+                let failure = missed_session(error, project, &work, Instant::now());
+                // Отмена в очереди — безопасная точка: до процесса запрос не дошёл.
+                assert_eq!(
+                    failure.error.cancellation(),
+                    cancelled.then_some(CancelledAt::Boundary)
+                );
+                let stderr = failure
+                    .payload
+                    .expect("the `check` form")
+                    .stderr
+                    .unwrap_or_default();
+                assert!(
+                    stderr.contains(project) && stderr.contains(waited),
+                    "{stderr}"
+                );
+                assert_eq!(
+                    stderr.contains("after earlier projects were checked"),
+                    after_work,
+                    "{stderr}"
+                );
+            }
         }
     }
 
-    /// Отказ общей сессии и истёкший срок запроса — отказы выполнения в форме `check`, у
-    /// командной строки и у сервера одинаково.
+    /// Отказ общей сессии и истёкший срок запроса — отказы выполнения в форме `check`.
     #[test]
     fn a_session_refusal_or_timeout_is_a_runtime_failure() {
         let project = ProjectToValidate {
@@ -2397,11 +2255,7 @@ mod tests {
                 message: "EDT exited".to_owned(),
             },
         ] {
-            let EdtHalt::Failed(failure) =
-                session_halt(error, &project, &WorkGiven::for_command(), Instant::now())
-            else {
-                panic!("a running request's refusal answers in the `check` form");
-            };
+            let failure = session_halt(error, &project, &WorkGiven::for_command(), Instant::now());
             assert_eq!(failure.error.kind(), UseCaseErrorKind::Runtime);
             let form = failure.payload.expect("the `check` form");
             assert_eq!(form.status, SyntaxCheckStatus::ToolFailed);
@@ -2438,80 +2292,5 @@ mod tests {
             session_status("", "boom", &finding, false),
             SyntaxCheckStatus::ToolFailed
         );
-    }
-
-    /// Сервер проверяет проект тем же исполнителем, что командная строка: его сессия —
-    /// единственное, что он выбирает, и ждёт он её из потока блокирующих задач своей среды.
-    #[cfg(unix)]
-    #[test]
-    fn the_server_session_runs_the_same_executor() {
-        let dir = tempdir().expect("tempdir");
-        let base = dir.path().join("base");
-        let work = dir.path().join("work");
-        let binary = utility_path(&dir.path().join("edt"), "1cedtcli");
-        let calls_log = dir.path().join("edt-calls.log");
-        fs::create_dir_all(&work).expect("work");
-        fs::create_dir_all(base.join("main-edt")).expect("main");
-        fs::create_dir_all(base.join("ext-edt")).expect("ext");
-        write_interactive_edt_script_with_calls(&binary, &calls_log);
-        let mut config = sample_edt_config(&base, &work, &binary);
-        config.tools.edt_cli.interactive_mode = true;
-        let args = SyntaxArgs {
-            dry_run: false,
-            target: SyntaxTarget::Edt { projects: vec![] },
-        };
-        let session =
-            EdtSessionManager::for_config(&config, EdtSessionHostOptions::for_mcp_host(&config))
-                .expect("session");
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("runtime");
-
-        let outcome = runtime.block_on({
-            let config = config.clone();
-            let session = session.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let context = ExecutionContext::mcp_stdio(CommandName::Syntax);
-                    execute_in_server_session(&context, &config, &args, &session)
-                })
-                .await
-                .expect("join")
-            }
-        });
-        session.shutdown().expect("shutdown");
-
-        let Ok(Ok(result)) = outcome else {
-            panic!("a quiet session check is clean");
-        };
-        assert_eq!(result.status, SyntaxCheckStatus::Clean);
-        assert!(result.provider_dispatched, "the session got the check");
-        let calls = fs::read_to_string(&calls_log).expect("calls log");
-        assert_eq!(calls.matches("START").count(), 1);
-        assert_eq!(calls.matches("validate").count(), 2);
-    }
-
-    /// Вне среды Tokio сессии сервера ждать нечем: это отказ, а не зависание.
-    #[test]
-    fn the_server_session_wait_refuses_without_its_runtime() {
-        let dir = tempdir().expect("tempdir");
-        let config = sample_edt_config(dir.path(), dir.path(), &dir.path().join("1cedtcli"));
-        let session =
-            EdtSessionManager::for_config(&config, EdtSessionHostOptions::for_cli_command(&config))
-                .expect("session");
-        let request = crate::platform::edt_session::EdtSessionRequest::new(
-            "validate",
-            Instant::now() + Duration::from_secs(1),
-            WorkGiven::for_command(),
-            super::EDT_VALIDATION_SAFETY.process_safety(),
-        );
-
-        assert!(matches!(
-            session.execute_until_finished(request),
-            Err(EdtSessionError::InternalFailure { .. })
-        ));
-        session.shutdown().expect("shutdown");
     }
 }

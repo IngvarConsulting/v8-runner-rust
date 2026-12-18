@@ -19,17 +19,15 @@ mod recovery_code;
 use recovery_code::{Codes, RecoveryCode};
 
 pub(crate) fn maintenance_code(context: &super::ExecutionContext) -> Option<std::ffi::OsString> {
-    use crate::use_cases::context::{CommandName, ExecutionTransport};
-    if context.transport() == ExecutionTransport::Cli
-        && matches!(
-            context.command(),
-            CommandName::SessionsDeny
-                | CommandName::SessionsAllow
-                | CommandName::InfobaseConfigurationExport
-                | CommandName::InfobaseDump
-                | CommandName::InfobaseRestore
-        )
-    {
+    use crate::use_cases::context::CommandName;
+    if matches!(
+        context.command(),
+        CommandName::SessionsDeny
+            | CommandName::SessionsAllow
+            | CommandName::InfobaseConfigurationExport
+            | CommandName::InfobaseDump
+            | CommandName::InfobaseRestore
+    ) {
         std::env::var_os(crate::platform::secrets::MAINTENANCE_CODE_ENV)
     } else {
         None

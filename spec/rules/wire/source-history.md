@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.SOURCE-HISTORY
-version: 3
+version: 4
 artifact: docs/schemas/source-history.schema.json
 check:
   - src/cli/source_history.rs::generated_source_history_schema_is_current
@@ -19,6 +19,8 @@ check:
 ---
 
 # Передача состава проекта через stdin и stdout
+
+**Что изменила версия 4.** Терминальный ответ использует общий конверт версии 14 без кода `unsupported_value`.
 
 `--source-history-stdio` без значения включает [JSONL v2](../../../docs/source-history.md)
 для `status`, `push` и подготовки `test`. С `test --no-push` запросов нет.

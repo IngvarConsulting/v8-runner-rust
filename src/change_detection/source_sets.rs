@@ -227,7 +227,6 @@ mod tests {
                 path: PathBuf::from("src"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

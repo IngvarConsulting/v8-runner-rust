@@ -968,7 +968,6 @@ mod tests {
                 },
                 ..Default::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

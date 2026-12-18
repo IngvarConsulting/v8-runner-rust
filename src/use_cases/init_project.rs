@@ -68,7 +68,6 @@ pub fn execute(
 ) -> UseCaseResult<InitResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         "executing init use case"
     );
     stamp_dispatch(
@@ -1885,7 +1884,6 @@ mod tests {
                 },
             ],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }
@@ -2542,7 +2540,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn init_cli_interactive_auto_start_remains_lazy_without_edt_commands() {
+    fn init_cli_interactive_remains_lazy_without_edt_commands() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
         let work = dir.path().join("work");
@@ -2558,7 +2556,6 @@ mod tests {
         config.source_sets = vec![];
         config.tools.edt_cli.path = Some(edt_script);
         config.tools.edt_cli.interactive_mode = true;
-        config.tools.edt_cli.auto_start = true;
 
         let result = workspace_step_result(super::run_init(
             &crate::use_cases::context::ExecutionContext::cli(

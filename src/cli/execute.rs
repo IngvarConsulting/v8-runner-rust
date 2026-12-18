@@ -60,7 +60,6 @@ use crate::domain::tools_download::{
 };
 use crate::output::presenter::Presenter;
 use crate::output::text::{TimelineItem, TimelineStatus};
-use crate::support::adapter_input::{parse_launch_target, LaunchModeAliases};
 use crate::support::error::AppError;
 use crate::support::fs::clean_dir;
 use crate::support::path::is_safe_path_segment;
@@ -87,8 +86,9 @@ use crate::use_cases::request::{
     ConvertRequest, ConvertScopeRequest, DesignerClientScope, DesignerClientScopes,
     DesignerConfigCheck, DesignerConfigChecks, DesignerConfigSyntaxRequest, DownloadAllRequest,
     DumpModeRequest, DumpRequest, ExtensionInventoryRequest, ExtensionInventoryScope, ForceWayOut,
-    LaunchRequest, LoadRequest, MakeAllRequest, PullAllRequest, PushMode, SyntaxExtensionScope,
-    SyntaxRequest, SyntaxTargetRequest, TestRequest, TestScopeRequest, ToolsDownloadRequest,
+    LaunchRequest, LaunchTargetRequest, LoadRequest, MakeAllRequest, PullAllRequest, PushMode,
+    SyntaxExtensionScope, SyntaxRequest, SyntaxTargetRequest, TestRequest, TestScopeRequest,
+    ToolsDownloadRequest,
 };
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 use crate::use_cases::run_tests;
@@ -310,7 +310,6 @@ pub fn execute_command(
             clean_before_execution,
             cancellation,
         ),
-        Command::Mcp(_) => unreachable!("mcp commands are handled outside cli::execute"),
         Command::RemoveBackup(_) => {
             unreachable!("the background removal is handled outside cli::execute")
         }
@@ -825,7 +824,6 @@ pub fn command_name(command: &Command) -> CommandName {
             crate::cli::args::ServiceCommandArgs::Restart => CommandName::WebRestart,
         },
         Command::Status(_) => CommandName::Status,
-        Command::Mcp(_) => unreachable!("mcp commands do not map to CLI command names"),
         Command::RemoveBackup(_) => {
             unreachable!("the background removal does not map to CLI command names")
         }
@@ -5119,11 +5117,6 @@ fn validate_test_launch_options(args: &TestLaunchOptionsArgs) -> Result<(), UseC
 /// A public command carries no deadline: see DEC.2026-09-20.A-COMMAND-HAS-NO-DEADLINE.
 /// What bounds a step is the step's own cap, and what ends a run early is the operator's
 /// interrupt, which reaches the context as cancellation.
-///
-/// The EDT step cap is one such declared cap, and it is read here so that both transports
-/// bound an EDT subprocess by the same configured key. Before this it reached use cases
-/// from MCP only, and a one-shot `1cedtcli` started from the CLI was bounded by nothing but
-/// the command deadline that no longer exists.
 fn cli_context(
     config: &AppConfig,
     command: CommandName,
@@ -5443,10 +5436,29 @@ fn map_designer_modules_request(
     Ok(request)
 }
 
-fn map_launch_request(args: &LaunchArgs, dry_run: bool) -> Result<LaunchRequest, UseCaseError> {
-    use crate::use_cases::request::{EnterpriseLaunchTarget, LaunchTargetRequest};
+fn parse_launch_target(raw: &str) -> Result<LaunchTargetRequest, UseCaseError> {
+    match raw.trim().to_lowercase().as_str() {
+        "designer" => Ok(LaunchTargetRequest::designer()),
+        "thin" => Ok(LaunchTargetRequest::thin_client()),
+        "thick" => Ok(LaunchTargetRequest::thick_client()),
+        "ordinary" => Ok(LaunchTargetRequest::ordinary_application()),
+        "mcp" => Ok(LaunchTargetRequest::client_mcp()),
+        "web" => Ok(LaunchTargetRequest::web()),
+        "" => Err(UseCaseError::new(
+            UseCaseErrorKind::Validation,
+            "mode must not be blank",
+        )),
+        _ => Err(UseCaseError::new(
+            UseCaseErrorKind::Validation,
+            format!("unsupported launch mode: {raw}"),
+        )),
+    }
+}
 
-    let mut target = parse_launch_target(&args.target, "mode", LaunchModeAliases::Cli)?;
+fn map_launch_request(args: &LaunchArgs, dry_run: bool) -> Result<LaunchRequest, UseCaseError> {
+    use crate::use_cases::request::EnterpriseLaunchTarget;
+
+    let mut target = parse_launch_target(&args.target)?;
     if args.launch.interactive_login
         && (!matches!(
             target,
@@ -5464,12 +5476,12 @@ fn map_launch_request(args: &LaunchArgs, dry_run: bool) -> Result<LaunchRequest,
     }
     let client_mcp = if matches!(
         target,
-        crate::use_cases::request::LaunchTargetRequest::Enterprise(
+        LaunchTargetRequest::Enterprise(
             crate::use_cases::request::EnterpriseLaunchTarget::ClientMcp { .. }
         )
     ) {
         let mode = map_mcp_client_mode(args.mcp_mode.as_deref())?;
-        target = crate::use_cases::request::LaunchTargetRequest::client_mcp_with_mode(mode);
+        target = LaunchTargetRequest::client_mcp_with_mode(mode);
         Some(map_mcp_options(args)?)
     } else {
         if args.mcp_config.is_some()
@@ -5487,7 +5499,7 @@ fn map_launch_request(args: &LaunchArgs, dry_run: bool) -> Result<LaunchRequest,
     };
     let mut launch = map_direct_launch_options(target, &args.launch, client_mcp.is_some())?;
     launch.debugger_url = if let Some(url) = args.web_debug.as_deref() {
-        if target != crate::use_cases::request::LaunchTargetRequest::Web {
+        if target != LaunchTargetRequest::Web {
             return Err(UseCaseError::new(
                 UseCaseErrorKind::Validation,
                 "--web-debug is supported only for `launch web`",
@@ -5512,11 +5524,9 @@ fn map_launch_request(args: &LaunchArgs, dry_run: bool) -> Result<LaunchRequest,
 /// отвечает `debug-server start`. Ключи отладки рядом с ним (в `--raw-key` и в настройках)
 /// проверяет сценарий запуска: только он видит настройки.
 fn map_launch_debug(
-    target: crate::use_cases::request::LaunchTargetRequest,
+    target: LaunchTargetRequest,
     url: Option<&str>,
 ) -> Result<Option<crate::domain::launch::DebuggerUrl>, UseCaseError> {
-    use crate::use_cases::request::LaunchTargetRequest;
-
     let Some(url) = url else {
         return Ok(None);
     };
@@ -5553,7 +5563,7 @@ fn parse_debugger_url(
 }
 
 fn map_direct_launch_options(
-    target: crate::use_cases::request::LaunchTargetRequest,
+    target: LaunchTargetRequest,
     args: &DirectLaunchOptionsArgs,
     is_client_mcp: bool,
 ) -> Result<LaunchOptions, UseCaseError> {
@@ -7019,7 +7029,7 @@ mod tests {
         append_interruptions, build_load_envelope, command_name, execute_command,
         map_artifacts_request_with_config, map_build_request, map_designer_config_request,
         map_dump_request, map_extensions_request, map_launch_request, map_load_request,
-        map_syntax_request, map_test_request, CommandLineTarget,
+        map_syntax_request, map_test_request, parse_launch_target, CommandLineTarget,
     };
     use crate::cli::args::{
         ArtifactsArgs, BuildArgs, Command, DesignerConfigSyntaxArgs, DesignerModulesSyntaxArgs,
@@ -7057,6 +7067,23 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use tempfile::tempdir;
+
+    #[test]
+    fn parses_cli_launch_modes() {
+        assert_eq!(
+            parse_launch_target("ordinary").expect("cli ordinary"),
+            LaunchTargetRequest::ordinary_application()
+        );
+        assert_eq!(
+            parse_launch_target("mcp").expect("cli mcp"),
+            LaunchTargetRequest::client_mcp()
+        );
+        let error = parse_launch_target("tc").expect_err("unknown CLI mode");
+        assert_eq!(error.kind(), UseCaseErrorKind::Validation);
+        assert_eq!(error.message(), "unsupported launch mode: tc");
+        let blank = parse_launch_target("  ").expect_err("blank CLI mode");
+        assert_eq!(blank.message(), "mode must not be blank");
+    }
 
     #[test]
     fn interruption_without_message_is_rendered_from_its_phase() {
@@ -7902,7 +7929,6 @@ mod tests {
                 },
             ],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

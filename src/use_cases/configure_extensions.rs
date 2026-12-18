@@ -50,7 +50,6 @@ fn run_configure(
 ) -> UseCaseResult<ExtensionsResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         "executing configure extensions use case"
     );
     let started = Instant::now();
@@ -461,7 +460,6 @@ mod tests {
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

@@ -8,10 +8,9 @@
 
 | Модуль | Чем владеет | С чего читать |
 | --- | --- | --- |
-| [`app`](../../../src/app.rs) | Старт процесса: разбор командной строки, прежние имена команд, отказ несовместимых глобальных ключей, загрузка конфигурации по виду команды, запуск MCP-сервера. Сам исполняет и выводит `version`, `clone`, `init` | `run` |
+| [`app`](../../../src/app.rs) | Старт процесса: разбор командной строки, прежние имена команд, отказ несовместимых глобальных ключей, загрузка конфигурации по виду команды. Сам исполняет и выводит `version`, `clone`, `init` | `run` |
 | [`cli`](../../../src/cli/) | Дерево команд, перевод аргументов в запросы, замок `workPath` командной строки, текст и конверт ответа, Ctrl+C и SIGTERM как отмена | [`execute.rs`](../../../src/cli/execute.rs), [`global_flags.rs`](../../../src/cli/global_flags.rs) — у каких команд есть превью, [`synonyms.rs`](../../../src/cli/synonyms.rs) — прежние имена и их записи словаря |
-| [`mcp`](../../../src/mcp/) | Сервер по stdio и HTTP: допуск вызовов, сессии, входные DTO, сервисный слой над сценариями, замок `workPath` для MCP, живая EDT-проверка, телеметрия | [`server.rs`](../../../src/mcp/server.rs), [`service.rs`](../../../src/mcp/service.rs), [`port.rs`](../../../src/mcp/port.rs) |
-| [`use_cases`](../../../src/use_cases/) | Сценарии команд — одни и те же для CLI и MCP — и то, что нужно нескольким сценариям сразу — 5.4 | [`context.rs`](../../../src/use_cases/context.rs), [`request.rs`](../../../src/use_cases/request.rs), [`result.rs`](../../../src/use_cases/result.rs) |
+| [`use_cases`](../../../src/use_cases/) | Сценарии команд и их общие механизмы — 5.4 | [`context.rs`](../../../src/use_cases/context.rs), [`request.rs`](../../../src/use_cases/request.rs), [`result.rs`](../../../src/use_cases/result.rs) |
 | [`domain`](../../../src/domain/) | Результаты команд и часть запросов; грамматика исполнения `ExecutionOutcome<T>`, `StepResult`; матрица исполнителей | [`execution.rs`](../../../src/domain/execution.rs), [`capability.rs`](../../../src/domain/capability.rs) |
 | [`config`](../../../src/config/) | Чтение `v8project.yaml` и местного слоя, модель `AppConfig`, схемы, проверка по виду команды | [`loader.rs`](../../../src/config/loader.rs), [`validate.rs`](../../../src/config/validate.rs) |
 | [`platform`](../../../src/platform/) | Процессы, SSH, загрузка по HTTP, git, браузер — 5.5 | [`utilities.rs`](../../../src/platform/utilities.rs) |
@@ -20,19 +19,19 @@
 | [`output`](../../../src/output/) | Вывод командной строки: `Presenter`, словарь текстовой ленты; поток событий хода `--events -` — единственный писатель stdout, пока он открыт, и конверт последней строкой | [`text.rs`](../../../src/output/text.rs), [`events.rs`](../../../src/output/events.rs) |
 | [`command_envelope`](../../../src/command_envelope.rs) | Конверт ответа `Envelope<T>`, закрытые наборы родов и кодов отказа | `Envelope` |
 | [`command_data`](../../../src/command_data.rs) | Таблица «команда → схема поля `data`». Программа её не вызывает, по ней тесты сверяют порождённые схемы | `command_data_forms!` |
-| [`support`](../../../src/support/) | Общая ошибка `AppError`; файловые примитивы — замки, атомарная замена, метаданные временных каталогов; журналы, [измерение этапов CLI](../../../src/support/timing.rs), пути, имя машины и живость её процессов; разбор адресов; нормализация ввода CLI и MCP | [`fs.rs`](../../../src/support/fs.rs), [`error.rs`](../../../src/support/error.rs) |
+| [`support`](../../../src/support/) | Общая ошибка `AppError`; файловые примитивы — замки, атомарная замена, метаданные временных каталогов; журналы, [измерение этапов CLI](../../../src/support/timing.rs), пути, имя машины и живость её процессов; разбор адресов; нормализация ввода CLI | [`fs.rs`](../../../src/support/fs.rs), [`error.rs`](../../../src/support/error.rs) |
 
 ### 5.2 Зависимости
 
-Основное направление — сверху вниз. `app` смотрит в большинство модулей; адаптеры, кроме
-показанного, берут `domain`, `config` и `support`; друг о друге они не знают.
+Основное направление — сверху вниз. `app` обращается к большинству модулей. Кроме
+связей на схеме у `cli` есть зависимости от `domain`, `config` и `support`.
 
 ```mermaid
 flowchart TB
-    app --> cli & mcp
-    cli & mcp --> use_cases
+    app --> cli
+    cli --> use_cases
     cli --> output
-    cli & mcp & output --> command_envelope
+    cli & output --> command_envelope
     use_cases --> platform & change_detection & parsers & config & domain & support
     platform & config & parsers & command_envelope --> domain
     change_detection --> config & domain
@@ -43,9 +42,8 @@ flowchart TB
 `support → platform` и `support → config` — `AppError` оборачивает их ошибки;
 `support → use_cases` — нормализация ввода возвращает типы запросов; `support → output` —
 журнал берёт знак статуса из словаря ленты; одно из пары `config ↔ platform` — модель
-строит подключение платформы, а платформа читает модель. Мимо сценариев идёт
-`mcp → platform` — сервер держит общую сессию EDT, которую отдаёт сценарию живой EDT-проверки ([6.7](06-runtime-view.md)). Ради порождаемых
-схем `command_data` смотрит в `app`, `cli` и `mcp`, а `command_envelope` — в `command_data`.
+строит подключение платформы, а платформа читает модель. Для порождения схем
+`command_data` обращается к `app` и `cli`, а `command_envelope` — к `command_data`.
 
 Границы, которые держат правила: сценарии не знают транспорта и вывода
 ([правило](../../../spec/rules/use-cases/no-transport-types-in-the-use-case-layer.md)); процесс
@@ -56,21 +54,20 @@ flowchart TB
 ### 5.3 Команда → сценарий
 
 Сценарий команды — модуль [`use_cases`](../../../src/use_cases/), адаптер — функция
-`execute_*` в [`cli/execute.rs`](../../../src/cli/execute.rs); `version`, `clone`, `init` и
-`mcp serve` разбирает `app.rs`. Имена в коде старше имён команд: `push` — `build_project`,
+`execute_*` в [`cli/execute.rs`](../../../src/cli/execute.rs). Команды `version`, `clone` и `init`
+разбирает `app.rs`. Имена в коде старше имён команд: `push` — `build_project`,
 `pull` — `dump_config`, `upload` — `load_artifact`, `check` — `check_syntax`, `make` —
 `artifacts`, `clone` — `bootstrap_project`, `init` — `config_init`, `infobase create` —
 `init_project` (в `CommandName` — `Init`; копия базы `--from` — `init_project/copy.rs`), `download`, `infobase dump` и `restore` —
 `infobase_export`, `extensions` — `configure_extensions` и `extension_inventory`, `test` —
 `run_tests`; остальные названы по команде: `convert_sources`, `launch_app`, `publish_infobase`,
-`tools_download`, `status`, `diff`, `apply`, `reset`; `dbms`, `standalone`, `cluster`, `web` — `managed_stand`. Инструменты MCP зовут те же сценарии через `mcp/service.rs`; их состав держит
-[правило](../../../spec/rules/mcp/published-tool-surface.md).
+`tools_download`, `status`, `diff`, `apply`, `reset`; `dbms`, `standalone`, `cluster`, `web` — `managed_stand`.
 
 ### 5.4 Общее в `use_cases`
 
 | Файл | Что в нём |
 | --- | --- |
-| [`transport.rs`](../../../src/use_cases/transport.rs), [`command_lock.rs`](../../../src/use_cases/command_lock.rs), [`workspace_lock.rs`](../../../src/use_cases/workspace_lock.rs), [`infobase_lock.rs`](../../../src/use_cases/infobase_lock.rs) | Вызов сценария под замком `workPath`, у команды записи — под замком памяти базы в `localPath`, затем под замком файловой базы — общий для CLI и MCP; что команда делает с базой, называет адаптер |
+| [`transport.rs`](../../../src/use_cases/transport.rs), [`command_lock.rs`](../../../src/use_cases/command_lock.rs), [`workspace_lock.rs`](../../../src/use_cases/workspace_lock.rs), [`infobase_lock.rs`](../../../src/use_cases/infobase_lock.rs) | Вызов сценария под замком `workPath`, у команды записи — под замком памяти базы в `localPath`, затем под замком файловой базы. Тип доступа к базе задаёт адаптер CLI |
 | [`exchange_guard.rs`](../../../src/use_cases/exchange_guard.rs) | Проверки перед обменом: память о базе у набора (`untracked_base`) и поколение до и после загрузки и выгрузки (`non_fast_forward`), сверка всех наборов до первой загрузки, пропуск выгрузки при неизменном поколении, память созданной базы, восстановление файла версий; единственный, кто строит эти отказы и их `next` (сквозь исполнителей они идут как `AppError::Refused`); журнал поколений — в [`agent_session.rs`](../../../src/use_cases/agent_session.rs) — [6.3](06-runtime-view.md) |
 | [`status.rs`](../../../src/use_cases/status.rs) | `status`: память о базе по наборам — определение памяти и сверка поколения (`predict`) берутся у `exchange_guard.rs` — и с `--deep` поколение исполнителем `push`, состав расширений исполнителем `extensions` (`extension_inventory.rs`); с явным `--source-history-stdio` может обновить [индекс проекта](../../../src/change_detection/project_index.rs) под `workPath`, а в рабочей копии git его `git status` может обновить сведения о файлах в индексе |
 | [`generation_reader.rs`](../../../src/use_cases/generation_reader.rs) | Единственное чтение поколения процессом платформы — Конфигуратором и `ibcmd` — для `push`, `pull` и `status --deep`, а инструментом записи набора — для `apply` и `reset`; признак непринятого у `status --deep` и `reset`; у агента поколение читает его сессия |
@@ -104,6 +101,6 @@ flowchart TB
 | [`dump_format.rs`](../../../src/platform/dump_format.rs) | Версия формата в корне файла версий ([правило](../../../spec/rules/use-cases/a-missing-version-file-is-known-before-the-platform-starts.md)) и формат исходников в корне `Configuration.xml`; таблица версий, которые пишут замеренные платформы ([правило](../../../spec/rules/use-cases/a-foreign-format-version-turns-the-dump-full.md)), и обратный поиск выпуска по формату для выбора платформы ([правило](../../../spec/rules/platform/platform-tools-are-found-by-version-mask.md)) |
 | [`designer.rs`](../../../src/platform/designer.rs), [`ibcmd.rs`](../../../src/platform/ibcmd.rs), [`edt.rs`](../../../src/platform/edt.rs), [`enterprise.rs`](../../../src/platform/enterprise.rs), [`webinst.rs`](../../../src/platform/webinst.rs) | Команды утилит; итог — [`PlatformCommandResult`](../../../src/platform/result.rs) |
 | [`agent.rs`](../../../src/platform/agent.rs), [`sftp.rs`](../../../src/platform/sftp.rs) | Агент Конфигуратора и шлюз по встроенному SSH; SFTP поверх того же соединения |
-| [`interactive.rs`](../../../src/platform/interactive.rs), [`edt_session.rs`](../../../src/platform/edt_session.rs) | Долгий процесс `1cedtcli` и общая сессия EDT над ним — [8.9](08-cross-cutting-concepts.md) |
+| [`interactive.rs`](../../../src/platform/interactive.rs), [`edt_session.rs`](../../../src/platform/edt_session.rs) | Общая сессия EDT с процессом `1cedtcli` на время одной команды CLI — [8.9](08-cross-cutting-concepts.md) |
 | [`git.rs`](../../../src/platform/git.rs), [`download.rs`](../../../src/platform/download.rs), [`browser.rs`](../../../src/platform/browser.rs) | `git`, загрузка по HTTPS, открытие адреса браузером |
 | [`secrets.rs`](../../../src/platform/secrets.rs) | Маскирование секретов в показанных командах |

@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::future::Future;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -33,12 +32,6 @@ pub struct BoundaryRefusal {
 pub struct BoundaryNote {
     pub phase: InfobaseTransferPhase,
     pub warning: Warning,
-}
-
-impl BoundaryNote {
-    pub fn message(&self) -> &str {
-        self.warning.message()
-    }
 }
 
 /// Runs an adapter dispatch under the shared workspace lock and, for a command that opens a
@@ -81,24 +74,6 @@ pub(crate) fn dispatch_with_workspace_boundary<TResult>(
     } else {
         dispatch_with_workspace_lock(config, command, base, before_dispatch, run)
     }
-}
-
-/// Та же граница для асинхронного сценария: замки держатся, пока сценарий не дошёл до
-/// конечного состояния, и снимаются вместе с его будущим — раньше, чем вызывающий
-/// отпустит что-то своё. Сценарий создаётся уже под замками; то, что граница говорит
-/// сверх ответа, возвращается рядом с его исходом.
-pub(crate) async fn dispatch_with_workspace_lock_async<TFuture>(
-    config: &AppConfig,
-    command: CommandName,
-    base: BaseAccess,
-    run: impl FnOnce() -> TFuture,
-) -> Result<(TFuture::Output, Vec<BoundaryNote>), UseCaseError>
-where
-    TFuture: Future,
-{
-    let (_workspace_lock, _infobase_lock, notes) =
-        acquire(config, command, base).map_err(|refusal| refusal.error)?;
-    Ok((run().await, notes))
 }
 
 /// У проекции проверяем только объявление выбранной ИБ в исходном проекте.
@@ -485,7 +460,6 @@ mod tests {
                 path: PathBuf::from("main"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

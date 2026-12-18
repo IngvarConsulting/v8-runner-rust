@@ -81,8 +81,6 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
     (&["sessions", "deny"], "sessions deny"),
     (&["sessions", "allow"], "sessions allow"),
     (&["infobase", "check"], "infobase check"),
-    (&["mcp", "serve", "stdio"], "mcp serve stdio"),
-    (&["mcp", "serve", "http"], "mcp serve http"),
     (&["agent", "hold", "--ttl", "60"], "agent hold"),
     (&["agent", "release", "--ttl"], "agent release"),
     (&["agent", "stop"], "agent stop"),
@@ -205,26 +203,6 @@ fn a_leaf_without_a_preview_refuses_the_key_and_names_itself() {
         // Отказ называет сам лист, а не корень: вызывающий видит, о какой команде речь.
         assert_names_the_leaf(arguments, leaf, &reported);
     }
-}
-
-#[test]
-fn the_server_keeps_stdout_for_the_protocol_when_it_refuses_the_preview_key() {
-    let output = v8_runner_command()
-        .args(["mcp", "serve", "stdio", "--dry-run"])
-        .output()
-        .expect("run v8-runner");
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(
-        output.stdout.is_empty(),
-        "stdout занят протоколом: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("has no preview"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[test]

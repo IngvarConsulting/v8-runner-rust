@@ -1,5 +1,5 @@
-//! Исполнителя выбирает матрица, а не вызывающий: у команд нет флага выбора, у
-//! инструментов MCP нет такого поля, а снятый ключ `builder` отклоняется с подсказкой.
+//! Исполнителя выбирает матрица. У команд нет флага выбора, а снятый ключ
+//! `builder` отклоняется с подсказкой.
 //!
 //! Харнесс подкладывает shell-скрипты вместо утилит платформы, поэтому файл целиком
 //! собирается только под unix — как и остальные тесты, использующие тот же `support`.
@@ -12,10 +12,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use support::{temp_workspace, v8_runner_command, write_shell_script};
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn write_project(dir: &Path, extra_yaml: &str) -> PathBuf {
     let base_path = dir.join("project");
@@ -102,24 +98,6 @@ fn no_command_accepts_a_provider_flag() {
                 !help.contains(flag),
                 "`{}` advertises {flag}:\n{help}",
                 command.join(" ")
-            );
-        }
-    }
-}
-
-/// Инструменты MCP видят провайдера так же, как CLI: никак. Поверхность закреплена
-/// файлом, и поле выбора исполнителя в неё не входит.
-#[test]
-fn no_mcp_tool_takes_a_provider_field() {
-    let text = fs::read_to_string(repo_root().join("docs/schemas/mcp-tools.json"))
-        .expect("pinned mcp surface");
-    let surface: Value = serde_json::from_str(&text).expect("valid json");
-    for (tool, schema) in surface["tools"].as_object().expect("tools map") {
-        let properties = schema["properties"].as_object().expect("input properties");
-        for forbidden in ["provider", "builder", "backend"] {
-            assert!(
-                !properties.contains_key(forbidden),
-                "tool {tool} takes a `{forbidden}` field"
             );
         }
     }

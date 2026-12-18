@@ -24,7 +24,7 @@ CLI help, доверяйте текущему коду и затем синхр�
 | `version` | Работает без существующего конфига | Печатает имя приложения и версию; с `--json-message` возвращает JSON envelope |
 | `clone` | Работает без существующего конфига | Создаёт проект из существующей ИБ: config, local overlay, `.gitignore`, `src/cf` |
 | `init` | Работает без существующего конфига | Создаёт `v8project.yaml`, sibling `v8project.local.yaml`, `.gitignore` entry, autodetect-ит supported `source-set` и aggregate external roots |
-| `tools download <tool>` | CLI-only загрузка выпусков (по умолчанию latest; у vanessa есть `--prerelease`) | Загружает выбранный YAxUnit, Vanessa Automation single или onec-client-mcp-devkit; обновляет local overlay для Vanessa/client MCP и при `yaxunit --sources` добавляет YAxUnit как `source-set` `tests` |
+| `tools download <tool>` | Загрузка выпусков (по умолчанию latest; у vanessa есть `--prerelease`) | Загружает выбранный YAxUnit, Vanessa Automation single или onec-client-mcp-devkit; обновляет local overlay для Vanessa/client MCP и при `yaxunit --sources` добавляет YAxUnit как `source-set` `tests` |
 | `infobase create` | файловая база — цепочка `ibcmd` → `designer`; база в кластере — только `designer` (`providers.infobase.create` у кластера — ошибка настроек); автономный сервер — отказ `capability`/`target` с рецептом | Файловую ИБ `ibcmd` создаёт сразу с основной конфигурацией (`--import --apply --force`; исходники EDT сперва переводятся в XML), Конфигуратор — `CREATEINFOBASE`, `/LoadConfigFromFiles`, `/UpdateDBCfg`; в кластере Конфигуратор `CREATEINFOBASE` с клиент-серверной строкой регистрирует базу и создаёт базу данных (нужны `infobase.dbms` с `locale`); существующая файловая база — отказ с советом `--recreate`; `--recreate` заменяет базу этой копии (файловую или стенда раннера над своим PostgreSQL); при `format=EDT` дополнительно импортирует EDT workspace |
 | `extensions` | `format=DESIGNER` или `format=EDT`; у файловой базы цепочка `agent` → `ibcmd`, у кластера `agent` → `designer` для `list`, у автономного сервера только `agent` | Читает и меняет состав и свойства расширений ИБ. Пакетный Конфигуратор возвращает только имена. Агент читает свойства из структурного ответа `properties get`, синоним при `create` передаёт в форме `NStr()` |
 | `push` | у файловой базы цепочка `agent` → `designer` → `ibcmd`, а без ключа `providers.push` у отправки, где каждый набор грузится целиком (`--force`, `--full`, набор без памяти исходников), — `agent` → `ibcmd` → `designer` (квитанция: `reason: whole`); у кластера `agent` → `designer`; при `format=EDT` и при объявленном `tools.client_mcp.extension` агент в обмене исходниками не участвует; у автономного сервера (`infobase.standalone`) — `agent` через SSH-шлюз → `designer` по прямому шлюзу; агенту платформа на машине раннера не нужна | Incremental/full загрузка в ИБ; при `format=EDT` сначала экспортирует изменённые EDT `source-set`; у `agent` загрузка и `update-db-cfg` — одна сессия на команду, исходники выставляются агенту ссылкой в `AgentBaseDir`, после загрузки записывается поколение конфигурации |
@@ -45,9 +45,8 @@ CLI help, доверяйте текущему коду и затем синхр�
 | `launch` | Не зависит от `format`; у автономного сервера `thick` и `ordinary` отказывают | Прямой запуск 1C utility по позиционному mode; клиент идёт по `infobase.connection`, а без неё — по `infobase.web.url`; `launch web` открывает в браузере `infobase.web.url` или проверенный адрес встроенной публикации управляемого `ibsrv`, а `launch thin --via web` — тонким клиентом по явно указанному `infobase.web.url` |
 | `debug-server` | Файловая база — свой `dbgs` раннера (замерен на Windows, macOS arm64 и Linux для `start`, `status` и `stop`); кластер раннера с `cluster start --debug` — сервер отладки кластера (Windows, Linux), чужой кластер и автономный сервер эта команда не обслуживает. Для управляемого автономного сервера используйте `standalone start --debug` либо `standalone restart --debug` и поле `debug_url` | `start` отдаёт адрес готового сервера отладки и сеанс, `stop <session>` гасит только свой `dbgs`; без замка `workPath` ([подробности](#debug-server)) |
 | `publish` | Файловая и кластерная база, провайдер только `webinst` | Публикует базу на веб-сервере из `infobase.web`; `--delete` снимает публикацию; `--dry-run` показывает команду `webinst` со всеми параметрами и замаскированным паролем в `-connstr`; у `infobase.web.managed` публикует именованную файловую ИБ или базу кластера раннера в частный Apache: `server`, `dir`, `conf` и `url` раннер вычисляет сам, `webinst` выбирает из настроенного выпуска платформы и сверяет с выпуском работающего кластера, если он используется ([`web`](#web)) |
-| `status` | CLI-only; без `--deep` платформа не нужна | Состояние пары «каталог ↔ база» по памяти под `localPath`. `--all` охватывает каждую объявленную базу. `--deep` спрашивает поколение исполнителем `push`, состав расширений исполнителем `extensions list`. Квитанция `data.provider` относится к чтению поколения. Для имён из пакетного Конфигуратора активность имеет значение `null` |
-| `platforms` | CLI-only; платформа не запускается | Установленные платформы с составом (`installations`), `tools.platform` проекта, формат исходников и выбор раннера по каждой утилите — `designer`, `thin_client`, `ibcmd` — с причиной `chosen_by` (`version`, `source_format`, `newest`); расхождение формата с выбранной платформой, а при `tools.platform.version: sources` отказ выпуска — в `warnings` ([форма](../spec/rules/wire/platforms-data.md)) |
-| MCP | `stdio` и `streamable HTTP` | Публикует 8 инструментов, уже более узкая поверхность, чем CLI |
+| `status` | Без `--deep` платформа не нужна | Состояние пары «каталог ↔ база» по памяти под `localPath`. `--all` охватывает каждую объявленную базу. `--deep` спрашивает поколение исполнителем `push`, состав расширений исполнителем `extensions list`. Квитанция `data.provider` относится к чтению поколения. Для имён из пакетного Конфигуратора активность имеет значение `null` |
+| `platforms` | Платформа не запускается | Установленные платформы с составом (`installations`), `tools.platform` проекта, формат исходников и выбор раннера по каждой утилите — `designer`, `thin_client`, `ibcmd` — с причиной `chosen_by` (`version`, `source_format`, `newest`); расхождение формата с выбранной платформой, а при `tools.platform.version: sources` отказ выпуска — в `warnings` ([форма](../spec/rules/wire/platforms-data.md)) |
 
 ### Раскладка выгрузки
 
@@ -148,13 +147,13 @@ macOS, 8.3.27 и 8.5.4; Linux под root и Windows, 8.3.27 и 8.5.1 —
 [сайте](https://ingvarconsulting.github.io/v8-runner-rust/architecture.html).
 
 При двух шлюзах для выбора агента укажите канал обмена `standalone.exchange`. Без строки прямого шлюза `infobase dump|restore` автономной цели
-возвращает ошибку валидации (`invalid_argument` в CLI и MCP). Подробнее —
+возвращает ошибку валидации (`invalid_argument`). Подробнее —
 [`CONFIGURATION.md`](CONFIGURATION.md#infobasestandalone).
 
 Ответ агента раннер читает только как JSON: итог решают тип итогового сообщения и
 `error-type`. Нечитаемый ответ — проза со скобкой, за которой не JSON, сообщение неизвестного
 типа или без типа, оборванный массив или проза после первого ответа JSON, на которых сессия кончилась, — отказ
-`invalid_output` с выходом 4 (у MCP — `platform_failure`), и сделанное агентом в цель не
+`invalid_output` с выходом 4, и сделанное агентом в цель не
 переносится; прежде такой ответ давал `platform_failure`. Сообщение агента `error` и ответ без
 итогового сообщения остаются `platform_failure`. Проза без скобки при открытой сессии успехом
 не становится: команда ждёт массива дальше — до срока шага, отмены или конца сессии.
@@ -172,7 +171,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 Исполняют его `clone`, `push`, `apply`, `reset`, `upload`, `pull`, `download`, `make`/`artifacts`,
 `convert`, `launch`, `publish`, `check`, `extensions` со всеми подкомандами и
 `infobase create|dump|restore`.
-У `version`, `init`, `tools download`, `test`, `status` и `mcp serve` превью нет:
+У `version`, `init`, `tools download`, `test` и `status` превью нет:
 ключ там отвергается с названной причиной, а не исполняется молча.
 
 **Квитанция об исполнителе почти у всех.** Каждая операция, у которой есть строка в
@@ -216,8 +215,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
   команда упала уже после передачи работы: исполнитель её получил, и повтор может
   застать сделанное. Отказ после работы исполнителя отвечает формой своей команды, и там,
   где форма несёт признак, он — `true`; общая форма отказа, без признака, значит, что
-  работы исполнитель не получил. У MCP-проверки EDT по нескольким проектам то же: проект, не дождавшийся общей
-  сессии после уже проверенного, отвечает формой `check`, а не ошибкой протокола.
+  работы исполнитель не получил.
 - Превью возвращается **после** поиска утилиты: отсутствующая платформа
   отказывает до одобрения плана, а не после.
 - **Превью не берёт workspace lock и не ждёт его.** Значит «покажи план» не
@@ -260,7 +258,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 | --- | --- | --- |
 | `capability` | `capability_unavailable`, `subject` (предмет не тот, навсегда), `target` (не для этой цели), `soon` (пока не умеет), `live_agent_off` (`agent hold` при `live: false`) | 2 |
 | `environment` | `environment_unavailable`, `platform_release_missing` (при `tools.platform.version: sources` нет выпуска формата исходников), `debug_server_external_unavailable` (явный адрес не отвечает по RDBG), `debug_server_external_target_unverified` (привязка явно выбранного сервера к ИБ не подтверждена), `live_agent_job` (`agent hold` в Job без права выхода), `agent_limit` (`agent hold` на пределе `live-max`, все агенты удерживаются) | 2 |
-| `validation` | `invalid_argument`, `unsupported_value` (только MCP), `work_path_on_another_volume` (`pull`: каталог набора и `workPath` на разных томах) | 2 |
+| `validation` | `invalid_argument`, `work_path_on_another_volume` (`pull`: каталог набора и `workPath` на разных томах) | 2 |
 | `workspace` | `workspace_busy`, `infobase_busy`, `infobase_sessions` (базу держат чужие сеансы), `infobase_designer_busy` (файловую базу держит чужой Конфигуратор) | 3 |
 | `runtime` | `runtime_failure` | 3 |
 | `platform` | `platform_failure`, `agent_command_abandoned` (второй сигнал бросил ожидание команды чужого агента) | 4 |
@@ -285,7 +283,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 `work_path_on_another_volume` — у `pull`: каталог набора и `workPath` лежат на разных томах, а
 промежуточный каталог выгрузки живёт в `workPath/stage` и публикуется переименованием. Отказ
 приходит до выгрузки, в каталог набора и в стадию ничего не записано; выход — перенести набор
-или `workPath` на один том. У MCP он приходит как `invalid_argument`.
+или `workPath` на один том.
 
 У `environment_unavailable` поле `error.layer` называет слой окружения, который отказал, — по
 нему решают, не читая текста:
@@ -299,7 +297,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 
 Поля нет — слой не определён: так отвечают прочие отказы окружения (службы стенда на
 неподдерживаемой системе, файла базы нет, не объявлен путь) и `platform_release_missing`, у которого свой код. Текст
-отказа остаётся прежним. У MCP поле то же, а код — `runtime_failure`
+отказа остаётся прежним
 ([правило](../spec/rules/wire/an-environment-refusal-names-its-layer.md)).
 
 У базы с пользователями `ibcmd` без `--user` спрашивает имя пользователя. Ввод у него закрыт,
@@ -315,14 +313,13 @@ DemoTrd различались цвета диаграмм в девяти фа�
 `untracked_base` — `push` в базу, о которой у рабочей копии нет памяти; `non_fast_forward` —
 `push` в базу, ушедшую вперёд записанного поколения, с полями `base_generation` и
 `local_generation`. Их `next` — `pull` набора или, где выгрузку предлагать нельзя,
-`push` с `keys` `{"--force": ""}`. У MCP оба приходят как `runtime_failure`. Код `subject`
+`push` с `keys` `{"--force": ""}`. Код `subject`
 таблица называет, но ни один отказ пока им не отвечает.
 
 Утилиты платформы или EDT нет в окружении либо найдена не та версия — род `environment`,
 код `environment_unavailable` и выход 2, найдена ли она цепочкой исполнителей или прямым
 поиском, как `1cedtcli` у `convert`. Прежде прямой поиск отвечал `platform_failure` с
-выходом 4; род `platform` теперь означает сбой самой платформы. У MCP такой отказ приходит
-как `runtime_failure`. Код шага в `data.execution.errors[]` у `download`, `infobase dump` и
+выходом 4. Род `platform` теперь означает сбой самой платформы. Код шага в `data.execution.errors[]` у `download`, `infobase dump` и
 `infobase restore` следует за родом: `environment_unavailable`, а не прежний
 `platform_failure`.
 
@@ -332,17 +329,15 @@ DemoTrd различались цвета диаграмм в девяти фа�
 пакетом; `convert` из Конфигуратора в EDT платформу не ищет), отказывает до её запуска кодом
 `platform_release_missing` (род `environment`, выход 2) с полем `error.platform_release`: формат
 исходников (`source_format`: версия, файл, выпуск) и опись установок (`installations`). Код шага в
-`data.execution.errors[]` остаётся `environment_unavailable`. У MCP отказ приходит как
-`runtime_failure` с тем же полем; `platforms` называет его в `warnings`, а `selected` — `null`
+`data.execution.errors[]` остаётся `environment_unavailable`. Команда `platforms` сообщает об отказе в `warnings` и возвращает `selected: null`
 ([правило](../spec/rules/platform/a-missing-release-of-the-sources-format-is-refused.md)).
 
 Ответ агента, который не читается как массив его JSON-сообщений, — род и код `invalid_output`,
 выход 4; прежде он отвечал `platform_failure`. Отказ, который агент сообщил сам (`error`), — по-
-прежнему `platform_failure`. У MCP оба приходят как `platform_failure`.
+прежнему `platform_failure`.
 
 Занятый рабочий каталог у любой команды командной строки отвечает `workspace_busy` на шаге
-`workspace lock`, одним конвертом. Инструменты MCP на том же отказе отвечают
-`runtime_failure`: словарь MCP уже.
+`workspace lock`, одним конвертом.
 Так же отвечает занятая память базы: команда, которая пишет базу, после замков `workPath` и
 `localPath` берёт замок `<localPath>/infobases/<база>/.lock`, и второй запуск с другим
 `workPath` (`--workdir`, проекция Unica) над той же базой отказывает `workspace_busy`, выход 3.
@@ -352,8 +347,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 `workPath` и не ждёт: вторая команда на той же базе — даже из другой рабочей копии —
 отказывает сразу кодом `infobase_busy` рода `workspace` на шаге `infobase lock`, выход 3,
 и при наличии записи называет последнюю записанную команду и её `workPath`.
-Повторите после освобождения базы. MCP на занятой
-базе отвечает `runtime_failure` с тем же текстом. Превью замка базы не берёт. После
+Повторите после освобождения базы. Превью замка базы не берёт. После
 `kill -9` следующая команда заново блокирует оставшийся файл и обновляет запись. `launch` держит замок
 только своей командой: запущенный клиент дальше держит базу замком платформы. Если замок
 не взять по другой причине — каталог рядом с базой не пишется, файловая система не
@@ -392,15 +386,14 @@ EDT, в прерванной загрузке `tools download`. Прежде т�
 процесс — `platform_failure`, а снятый прогон `test` — `runtime_failure` с кодом 3.
 Отмена уже отправленной команды подключённому агенту (`attached`) или SSH-шлюзу (`gate`)
 её не снимает: разрыв сессии агент не замечает и доводит команду до конца. Поэтому после
-первого прерывания (у MCP — `notifications/cancelled`) раннер пишет в журнал, что ждёт итог
+первого прерывания раннер пишет в журнал, что ждёт итог
 агента, и ждёт его: `success` или `canceled` агента дают `cancelled`, а отказ, вопрос и разрыв
-канала до итога — свою ошибку. Второе прерывание (у MCP — повторное
-`notifications/cancelled` того же запроса) бросает ожидание: ответ — `agent_command_abandoned`
-рода `platform`, выход 4 (у MCP — `platform_failure` с тем же текстом), а не `cancelled`, потому
+канала до итога — свою ошибку. Второе прерывание прекращает ожидание. Раннер возвращает
+`agent_command_abandoned` рода `platform` с кодом выхода 4 вместо `cancelled`, потому
 что агент, возможно, ещё выполняет команду и держит базу; след прогона на его стороне раннер не
 трогает. Шлюз держит базу открытой Конфигуратором и после конца брошенной команды: следующая
 команда получает отказ агента о блокировке, пока сервер не перезапущен `standalone restart`.
-Обычные клиенты MCP отменяют запрос один раз, и тогда вызов ждёт итога агента. Результат прерванной выгрузки не публикуется ни в одном случае. Критическая фаза и
+Результат прерванной выгрузки не публикуется ни в одном случае. Критическая фаза и
 свой агент второго сигнала не слушают
 ([#296](https://github.com/IngvarConsulting/v8-runner-rust/issues/296)).
 Отказ, пришедший, когда отмена уже ожидала, остаётся своим отказом: отмену решает сама ошибка, а
@@ -417,10 +410,6 @@ EDT, в прерванной загрузке `tools download`. Прежде т�
 `tool_failed`, шаги `infobase create` и `push` — `failed`. Истёкший предел шага остаётся
 своим родом.
 
-У MCP словарь уже: рода там сводятся к `validation`, `runtime` и `platform`, поэтому кода
-возможности в ответе инструмента не бывает, а отмена приходит как `platform_failure`. Поле
-`next` едет обоими транспортами.
-
 Отказ, у которого есть выход, называет его полем `error.next`: `command`, при нужде
 `source_set` и ключи. Проза сообщения при этом не сокращается — она остаётся человеку.
 Код шага исполнителя внутри `data.execution.errors[]` — другой словарь: совпадение имён
@@ -433,8 +422,8 @@ EDT, в прерванной загрузке `tools download`. Прежде т�
 | `--version` | Печатает версию приложения и завершает выполнение |
 | `--config <CONFIG>` | Путь к существующему `v8project.yaml`; по умолчанию `./v8project.yaml` |
 | `--json-message` | Structured JSON envelope вместо text output |
-| `--events -` | Только с `--json-message`: stdout становится NDJSON — события хода (`step`, `agent`, `cancel`, форма `docs/schemas/progress-event.schema.json`) строками по мере работы, последней строкой конверт (при передаче истории внутри `terminal`); после него ничего. Рядом с `--publication-stdio`, у `mcp serve` и без `--json-message` — отказ при старте текстом в stderr |
-| `--verbose`, `-v` | Этапы обмена и [разбиение времени команды](DEEP_DIVE.md#время-команды) в stderr. Совместимо с JSON и событиями. Исключены сервер MCP и фоновая служба агента |
+| `--events -` | Только с `--json-message`: stdout становится NDJSON — события хода (`step`, `agent`, `cancel`, форма `docs/schemas/progress-event.schema.json`) строками по мере работы, последней строкой конверт (при передаче истории внутри `terminal`); после него ничего. С `--publication-stdio` или без `--json-message` — отказ при старте текстом в stderr |
+| `--verbose`, `-v` | Этапы обмена и [разбиение времени команды](DEEP_DIVE.md#время-команды) в stderr. Совместимо с JSON и событиями. Исключение — фоновая служба агента |
 | `--log-level <LOG_LEVEL>` | `error`, `warn`, `info`, `debug`, `trace` |
 | `--clean-before-execution` | Очистить лог-файлы перед запуском |
 | `--no-color` | Отключить ANSI-цвета |
@@ -465,11 +454,11 @@ overrides. Сам local overlay нельзя передавать как `--conf
 - Важные warnings, degraded behavior, diagnostics и created artifacts должны быть видимы и в text,
   и в JSON.
 - `--json-message` остаётся machine-readable contract для автоматизации.
-- MCP `structured_content` использует тот же envelope core: `ok`, `command`, `duration_ms`,
+- Конверт JSON содержит `ok`, `command`, `duration_ms`,
   `data`, `warnings`, optional `warning_details` (предупреждения с машинным кодом рядом с их
   текстом в `warnings`), `steps`, optional `error`.
-- На Windows ответ называет путь обычным написанием, без приставки `\\?\`: и в JSON, и в тексте,
-  и в MCP. Показанный путь длиннее 260 знаков или с именем, которое без приставки значит другое
+- На Windows ответ называет путь обычным написанием, без приставки `\\?\`: и в JSON, и в тексте.
+  Показанный путь длиннее 260 знаков или с именем, которое без приставки значит другое
   (`con.cf`, `out.`), внешняя программа может не открыть. Исключение — `target_path` и
   `stage_path` кадра `ready` внешней публикации: это операнды, и они могут нести приставку.
 
@@ -651,7 +640,7 @@ v8-runner infobase create --input <FILE> [--dry-run]
   DT, ответ `platform_failure` дополнен `data.platform_cause: "platform_license_unavailable"`.
 
 - `--recreate` заменяет существующую базу этой копии; без базы просто создаёт её, и
-  `data.removed` пуст. Через MCP ключа нет. Порядок: замок `workPath`, замок базы (другая
+  `data.removed` пуст. Порядок: замок `workPath`, замок базы (другая
   команда раннера или её занятый живой агент — `infobase_busy`), проверки, снятие
   простаивающих живых агентов этой базы, затем прежняя база откладывается и стирается память
   о ней, создание идёт обычным порядком, и отложенное удаляется. Неудача или отмена создания
@@ -1045,7 +1034,6 @@ YAxUnit. Путь и хеш готового файла возвращаются
 релиза или ассета, недоступность скачивания и несовпадение SHA-256. Поле
 появляется при подтверждённой причине. [Контракт скачивания по пину](../spec/rules/wire/tools-download-cache-only-data.md)
 
-- CLI-only; не публикуется как MCP tool.
 - По умолчанию берёт выпуск, который GitHub отдаёт как `releases/latest`, для выбранного
   инструмента: `bia-technologies/yaxunit`, `Pr-Mex/vanessa-automation-single` или
   `1c-neurofish/onec-client-mcp-devkit`; pre-release туда не попадает.
@@ -1200,8 +1188,8 @@ v8-runner push [<SET>] [--full] [--force] [--no-apply] [--sessions disable|force
   останавливается после загрузки: база данных остаётся прежней, открытые сеансы работают, запись поколения помечается `applied: false`, и
   только когда эта запись легла в журнал, фиксируется память исходников; без ответа о
   поколении, при сбое записи или без журнала память не фиксируется, и следующая отправка
-  загрузит и применит набор снова. Применяет потом `apply`. Ключ только командной
-  строки: MCP `build_project` и отправка перед `test` применяют всегда. Расширение-инструмент
+  загрузит и применит набор снова. Применяет потом `apply`. При отправке перед `test`
+  применение обязательно. Расширение-инструмент
   под `--no-apply` тоже не применяется, и его память не фиксируется — следующая отправка
   загрузит и применит его снова.
 - Загрузка удалась, а применение нет (чаще всего из-за открытого сеанса): загруженное
@@ -1230,7 +1218,7 @@ v8-runner push [<SET>] [--full] [--force] [--no-apply] [--sessions disable|force
   Без памяти `push` отказывает до платформы (`untracked_base`, выход 3) — и для
   пустой базы, потому что поколение пустой базы зависит от версии платформы — и называет
   `pull <SET>` следующим шагом и `push --force` текстом. Так же отказывают `push --full`,
-  MCP `build_project` с `full_rebuild`, превью `push --dry-run` (без платформы) и `test`
+  превью `push --dry-run` (без платформы) и `test`
   перед прогоном.
 - Изменения исходников определяются по содержимому каждого выбранного обычного файла,
   включая правку с прежним размером и точно запомненным старым `mtime`. Совпадающие байты
@@ -1267,8 +1255,7 @@ v8-runner push [<SET>] [--full] [--force] [--no-apply] [--sessions disable|force
   относится к загрузке наборов проекта. Он не меняет отдельное применение уже
   загруженной конфигурации и подготовку инструментального расширения Client MCP.
 - `--force` перезаписывает базу: каждый выбранный набор грузится целиком без проверки памяти и
-  поколения, сделанное в базе теряется; это единственный ключ, который их обходит. У MCP `build_project` такого входа нет: отказ называет команду командной
-  строки `v8-runner push --force`.
+  поколения, сделанное в базе теряется. Только этот ключ позволяет обойти обе проверки.
 
 - Позиционный аргумент — набор исходников из `v8project.yaml`, никогда не база: базу называет
   `--infobase`. Прежний ключ `--source-set <NAME>` принимается скрыто.
@@ -1390,7 +1377,7 @@ v8-runner apply [<SET>] [--sessions disable|force] [--sessions-message <TEXT>] [
   `non_fast_forward` до применения с выходом `push <SET> --force` при любом поколении: равное
   поколение неудачную загрузку не исключает (Конфигуратор читает поколение применённого
   расширения). Пришедшая отмена отвечает отменой. Отказов `untracked_base` у `apply` нет.
-- Команда записи: замок `workPath`, затем замок файловой базы. Превью называет план и ничего не запускает. Инструмента MCP нет.
+- Команда записи: замок `workPath`, затем замок файловой базы. Превью называет план и ничего не запускает.
 - Чужие сеансы (`--sessions disable|force`, `--sessions-message <текст>`; без ключа —
   `disable`; [правило](../spec/rules/cli/apply-sessions-governs-foreign-sessions.md)). Что
   базу держат, раннер решает по состоянию: `error-type` агента
@@ -1562,8 +1549,7 @@ v8-runner reset [<SET>] [--dry-run]
 - Отказ отката — `platform_failure` с выводом платформы и постоянной подсказкой: открытый на
   этой базе Конфигуратор держит блокировку для конфигурирования и мешает откату (замер
   08.10.2026); открытый тонкий клиент не мешает.
-- Команда записи: замок `workPath`, затем замок файловой базы. Превью называет цель и исполнителя и ничего не запускает. Инструмента MCP
-  нет.
+- Команда записи: замок `workPath`, затем замок файловой базы. Превью называет цель и исполнителя и ничего не запускает.
 
 ## Проверка и валидация
 
@@ -1581,7 +1567,6 @@ v8-runner test [--no-push] va --feature login --filter-tag @smoke
   `<infobase>/1Cv8.1CD`, для server connection доступность подтверждается запуском test engine.
 - В `--no-push` source-set и build tooling не проходят filesystem/layout validation: исходники
   configuration могут отсутствовать. Валидация ИБ, платформы и настроек test engine сохраняется.
-- `--no-push` является CLI-only контрактом; MCP `run_all_tests` сохраняет build-first поведение.
 - `test yaxunit module <NAME>` требует непустое имя модуля.
 - YaXUnit и Vanessa читают JUnit только из каталога своего прогона. При отсутствии
   или замене отчёта в диагностике нет `retained_paths.junit_xml`. Если заменён сам
@@ -1623,8 +1608,7 @@ v8-runner test [--no-push] va --feature login --filter-tag @smoke
 - `test va` использует профиль из `tests.va.profile`; `--feature`, `--filter-tag`,
   `--ignore-tag` и `--scenario-filter` переопределяют соответствующие списки выбранного профиля
   только для текущего запуска.
-- Для функциональных `.feature`-сценариев и приемки используйте Vanessa Automation: CLI
-  `test va` или MCP `run_all_tests` с `runner=vanessa`, а не дефолтный YaXUnit-runner.
+- Для функциональных `.feature`-сценариев и приёмки используйте `v8-runner test va` (Vanessa Automation).
 - `--full` включает полный вывод успешных кейсов и расширенные stack traces.
 - `tests.*.timeouts.total_ms` остаётся активным пользовательским контрактом таймаутов.
 
@@ -1654,8 +1638,8 @@ v8-runner check --project <PROJECT>... [--dry-run]
 - Исполнитель — EDT CLI, строки в матрице провайдеров нет; база не нужна.
 - Повторяемый `--project`; без него берутся все EDT-проекты конфига.
 - Режимы `/CheckConfig` здесь не исполняются и отвергаются.
-- С `interactive-mode: true` проверку выполняет общая сессия EDT, и вердикт читается так же,
-  как у инструмента MCP `check_syntax_edt`: поток ошибок — `tool_failed` даже при
+- При `interactive-mode: true` проверку выполняет общая сессия EDT.
+  Вывод в поток ошибок даёт `tool_failed` даже при
   найденных замечаниях, вывод без замечаний — `tool_failed` (прежде командная строка
   отвечала `clean`), `exit_code` — `101` при замечаниях и `-1` при сбое (прежде `1` и `0`),
   отказ сессии и истёкший срок — `runtime_failure` (прежде `platform_failure`). Срок —
@@ -1773,7 +1757,7 @@ v8-runner pull --all [--dry-run] [--force]
   заменит и каталоги всех прочих наборов. `pull <Name> --force` до объявления не работает.
 - Отказ набора останавливает обход. `--all` не сочетается с набором, `--extension` и
   `--object`. Ответ — форма `pull-all`: `sets` (каждый набор формой `pull`), `declared`,
-  `not_installed`. Через MCP `--all` нет: `dump_config` выгружает один пакет.
+  `not_installed`.
 - Превью `pull --all` платформу не запускает и состава базы не знает, поэтому список новых
   наборов в нём не назван: превью называет существующие наборы и шаблон новых. Превью
   выгрузки есть только у основной конфигурации; наборы расширений проекта перечислены в
@@ -1803,25 +1787,24 @@ v8-runner pull --all [--dry-run] [--force]
   `ibcmd` поверх каталога, импорта EDT — лежит в `workPath/stage/.dump-stage-<запуск>`, а не в
   дереве исходников; результат ложится на место переименованием. Поэтому каталог набора и
   `workPath` должны быть на одном томе: иначе `pull` отказывает до выгрузки кодом
-  `work_path_on_another_volume` (`validation`, выход 2; у MCP — `invalid_argument`) и ничего не
+  `work_path_on_another_volume` (`validation`, выход 2) и ничего не
   пишет ни в каталог набора, ни в стадию. Выход — перенести набор или `workPath` на один том.
   Внешняя стадия `--publication-stdio <STAGE>` этой проверки не проходит. Замок выгрузки
   `.dump-<hash>.lock*` остаётся рядом с целью, резервная копия `.dump-backup-*` лежит там же
   только на время замены.
 - `pull --force` — согласие: каталог исходников заменяется, даже если в нём есть то, что
-  git не вернёт, и ответ называет уничтоженное. Выгрузка без согласия — любая без
-  `--force` в командной строке и любая через MCP `dump_config` — до переноса
+  git не вернёт, и ответ называет уничтоженное. Без `--force` раннер до переноса
   спрашивает git, что нельзя вернуть. Под защитой неотслеживаемые и
   игнорируемые файлы, правки рабочего дерева, неразрешённые маркеры слияния. Найдя такое,
   она отказывает (выход 2), называет файлы и выход, который есть у вызывающего. Где git не
   отвечает (гита нет, каталог не в репозитории, вызов не удался), потерей считается каждый
   файл каталога, и отказ тот же; выход «сохранить» тогда — взять файлы под контроль версий
   или унести их. Совет повторяет исходную цель и, выполненный
-  буквально, не упирается в новый отказ: закоммитить или спрятать и повторить команду (у
-  MCP — вызов) либо у `pull` и MCP `dump_config` выполнить точную команду
+  буквально, не упирается в новый отказ. Закоммитьте или спрячьте изменения и повторите команду.
+  Для `pull` можно вместо этого выполнить точную команду
   `v8-runner --config <абсолютный путь> [--infobase <база>] [--workdir <каталог>] pull <SET> --force`
   — `--infobase` с именем базы из проекта, если выбрана не база по умолчанию, `--workdir`,
-  если он переопределён; у MCP по HTTP — на машине, где работает сервер. Строку соединения
+  если он переопределён. Строку соединения
   из `--infobase` совет не повторяет: в ней адрес чужой базы, и совет просит «the same
   `--infobase` value» словами. Не разрешился путь конфига — совет велит выполнить команду
   из каталога проекта вместо `--config`. Значения закавычены для POSIX-оболочки, на Windows —
@@ -2046,7 +2029,6 @@ v8-runner convert <FILE.epf|FILE.erf> [--to xml] --output <NEW_DIR> [--dry-run]
   `workspace_path` есть только у направлений с `1cedtcli`, а `outputs[].source_set` — только
   у наборов (форма `CTR.WIRE.CONVERT-DATA` версии 2).
 
-- CLI-only; не публикуется как MCP tool.
 - Перед заменой целевого каталога команда спрашивает git, что нельзя вернуть:
   неотслеживаемые и игнорируемые файлы, правки рабочего дерева, неразрешённые маркеры
   слияния. Найдя такое, она отказывает с кодом выхода 2 и называет файлы;
@@ -2525,37 +2507,6 @@ v8-runner launch mcp [va] [--mode <thin|thick|ordinary>] [--via <web|connection>
 `infobase_not_found`. Точный ответ Конфигуратора в журнале текущей пробы даёт `credentials_rejected` или `infobase_designer_busy`. При неразличимом отказе входа CLI возвращает `connection_failed`.
 Проверка удаляет свой приватный каталог `workPath/temp` перед ответом.
 
-### `mcp serve`
-
-```bash
-v8-runner mcp serve stdio
-v8-runner mcp serve http
-```
-
-- `stdio` и `streamable HTTP` публикуют один и тот же набор из 8 инструментов.
-- MCP request fields используют `camelCase`.
-- Business failures возвращаются внутри tool result payload.
-- Transport/internal failures остаются MCP-native.
-- Все tool calls разделяют `mcp.execution.max_concurrent_calls`.
-- Если пользователь просит функциональные `.feature`-сценарии, приемку или Vanessa Automation,
-  агент должен выбирать `run_all_tests` с `runner=vanessa` либо `launch_app` с
-  `utilityType=mcp`, `mcpScenario=va` и `waitReady=true`; bare `utilityType=mcp` не загружает
-  Vanessa.
-
-### Опубликованные MCP tools
-
-| Инструмент | Основные поля запроса | Примечания |
-| --- | --- | --- |
-| `build_project` | `fullRebuild`, `sourceSet` | `fullRebuild=false`; `sourceSet` omitted значит все source-set |
-| `run_all_tests` | `full`, `runner`, `profile`, `feature`, `filterTag`, `ignoreTag`, `scenarioFilter` | Компактный вывод по умолчанию; `runner=vanessa` запускает Vanessa Automation с выбранным профилем и фильтрами |
-| `run_module_tests` | `moduleName`, `full` | Отклоняет пустой `moduleName` |
-| `check_infobase` | Нет | Проверяет вход в базу, выбранную при запуске MCP. При отсутствии файла ИБ возвращает `infobase_not_found`, при неразличимом отказе платформы — `connection_failed` |
-| `dump_config` | `mode`, `extension`, `objects` | Пустой `mode` нормализуется в `INCREMENTAL`; согласия на уничтожение у MCP нет: отказ сторожа называет повтор после коммита или `v8-runner --config … pull <SET> --force` с тем же набором и ключами `--infobase`/`--workdir`, с которыми запущен сервер |
-| `launch_app` | `utilityType`, `mcpScenario`, `mode`, `mcpConfig`, `mcpPort`, `waitReady`, `via` | `utilityType=mcp` запускает client MCP; `mcpScenario=va` загружает Vanessa Automation; остальные MCP-поля доступны только для `utilityType=mcp`; `via` (`web` или `connection`) выбирает адрес и принимается только у тонкого клиента |
-| `check_syntax_edt` | `projectName` | Пустой `projectName` значит “все EDT-проекты” |
-| `check_syntax_designer_config` | Designer-config flags в `camelCase` | Область расширений нормализуется в service layer |
-| `check_syntax_designer_modules` | Designer-modules flags в `camelCase` | Область расширений нормализуется в service layer |
-
 ## workPath и артефакты выполнения
 
 `workPath` (по умолчанию `.build/v8-runner`) держит только то, что раннер пересчитает сам, и
@@ -2629,17 +2580,15 @@ v8-runner mcp serve http
   повторяется в соседнем `edt-workspace-recovery-*`, который переиспользуется для этой записи.
   Живая коллизия называет путь источника и зарегистрированный путь. `data.workspace_path`
   показывает область последней попытки экспорта.
-- `workPath/ibcmd-data/`: изолированный standalone-server data directory для IBCMD: каждая команда к базе проекта; у базы сборки и у временной базы разбора пакета каталог свой; это runtime state `v8-runner`, его можно удалить, когда нет активных CLI/MCP команд проекта.
+- `workPath/ibcmd-data/`: изолированный standalone-server data directory для IBCMD: каждая команда к базе проекта; у базы сборки и у временной базы разбора пакета каталог свой; это runtime state `v8-runner`, его можно удалить, когда нет активных команд CLI проекта.
 - `workPath/reports/diff/`: отчёты `diff --against`; раннер их не удаляет, каталог можно очистить.
 - `workPath/logs/platform/`: platform logs.
-- `workPath/logs/mcp/actions.log`: журнал действий; пишется при выводе JSON — у MCP-сервера и
-  у CLI с `--json-message`.
+- `workPath/logs/mcp/actions.log` — журнал действий при выводе JSON с `--json-message`.
 - `workPath/temp/`: временные run artifacts и диагностические файлы, в том числе база сборки
   `temp/build-infobase` и временные базы `temp/throwaway-infobases`.
 
 ## Пока не поддерживается
 
-- Публикация CLI-only команд в MCP без отдельного решения владельца.
 - Object-scoped partial dump через `ibcmd`.
 - `infobase create` через `ibcmd` на кластерной базе.
 - `push` через `ibcmd` на кластерной базе.

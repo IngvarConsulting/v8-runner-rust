@@ -3,8 +3,6 @@ id: INV.WIRE.A-MISSING-TOOL-IS-AN-ENVIRONMENT-FAILURE
 check:
   - src/use_cases/result.rs::a_missing_utility_is_an_environment_failure
   - src/use_cases/result.rs::an_unsuitable_utility_version_is_an_environment_failure
-  - src/mcp/error.rs::a_missing_utility_answers_a_runtime_failure_over_mcp
-  - src/mcp/error.rs::a_missing_release_answers_a_runtime_failure_with_its_inventory_over_mcp
   - src/command_envelope.rs::every_error_kind_and_code_is_named_by_the_schema_and_by_a_table
   - src/use_cases/load_artifact.rs::an_extension_load_without_ibcmd_answers_an_environment_failure
   - tests/cli_convert.rs::convert_without_the_edt_cli_answers_an_environment_failure
@@ -26,18 +24,17 @@ check:
 (`src/use_cases/provider_selection.rs`), и утилита, которую ищут напрямую, в обход цепочки, —
 например `1cedtcli` у `convert` или `ibcmd`, которым `load` спрашивает перечень расширений:
 `AppError::PlatformLocator` отображается в `UseCaseErrorKind::Environment`
-(`src/use_cases/result.rs`). В конверте CLI это код `environment_unavailable` и выход 2,
-у MCP — `runtime_failure`. Слой у такого отказа — `platform`: поле `layer` в конверте CLI и в
-отказе MCP (`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`). Выбор исполнителя называет
+(`src/use_cases/result.rs`). В конверте CLI это код `environment_unavailable` и выход 2.
+Поле `layer` у такого отказа содержит `platform`
+(`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`). Выбор исполнителя называет
 этот слой, когда хоть одному кандидату не нашлось подходящей утилиты; если все пропущены по
 другим причинам, слой не определён и поля нет.
 
 Род один, а код уточняет причина (`EnvironmentReason`): утилиты нет или она не та —
 `environment_unavailable`; при `tools.platform.version: sources` нет выпуска формата
 исходников — `platform_release_missing`, тоже выход 2, с полем `platform_release`
-(`INV.PLATFORM.A-MISSING-RELEASE-OF-THE-SOURCES-FORMAT-IS-REFUSED`). MCP различает их только
-полем: код у каждой из них `runtime_failure`, род `runtime`, а `platform_release` едет в отказе MCP
-так же, как в конверте CLI. Поля `layer` у `platform_release_missing` нет: у него свой код.
+(`INV.PLATFORM.A-MISSING-RELEASE-OF-THE-SOURCES-FORMAT-IS-REFUSED`).
+Поля `layer` у `platform_release_missing` нет.
 
 Код шага в `data.execution.errors[]` у `download`, `infobase dump` и `infobase restore`
 выводится из того же рода, поэтому недостающая утилита пишет там `environment_unavailable`, а

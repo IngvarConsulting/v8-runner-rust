@@ -80,10 +80,6 @@ pub struct AppConfig {
     #[serde(default)]
     pub tools: ToolsConfig,
 
-    /// MCP transport configuration
-    #[serde(default)]
-    pub mcp: McpConfig,
-
     /// Test pipeline configuration
     #[serde(default)]
     pub tests: TestsConfig,
@@ -1039,11 +1035,6 @@ impl AppConfig {
                 .max(1),
         )
     }
-
-    /// Returns how long an MCP call may wait for a free execution slot.
-    pub fn mcp_admission_timeout_duration(&self) -> Duration {
-        Duration::from_millis(self.mcp.execution.admission_timeout_ms.max(1))
-    }
 }
 
 /// `workPath` по умолчанию: от каталога `v8project.yaml`. Каталог `.build` делят инструменты
@@ -1071,10 +1062,6 @@ fn default_format() -> SourceFormat {
 }
 
 fn default_client_mcp_wait_ready_timeout_ms() -> u64 {
-    300_000
-}
-
-fn default_mcp_execution_admission_timeout_ms() -> u64 {
     300_000
 }
 
@@ -1150,18 +1137,6 @@ pub struct PostgresToolConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ApacheToolConfig {
     pub path: Option<PathBuf>,
-}
-
-/// MCP transport-neutral runtime configuration.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, rename_all = "snake_case")]
-#[derive(Default)]
-pub struct McpConfig {
-    /// HTTP transport settings for the future MCP server.
-    pub http: McpHttpConfig,
-
-    /// Shared execution limits for MCP calls.
-    pub execution: McpExecutionConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -1309,70 +1284,6 @@ pub struct VanessaToolConfig {
     pub epf_path: Option<PathBuf>,
 }
 
-/// HTTP-specific MCP configuration.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct McpHttpConfig {
-    /// Socket address for the future HTTP transport listener.
-    pub bind_address: String,
-
-    /// URL path that serves MCP HTTP requests.
-    pub path: String,
-
-    /// Whether MCP HTTP sessions keep state across requests.
-    pub stateful_sessions: bool,
-
-    /// Maximum number of tracked HTTP sessions.
-    pub max_sessions: usize,
-
-    /// Idle session eviction timeout in seconds.
-    pub idle_ttl_secs: u64,
-
-    /// Hosts the HTTP listener answers besides the loopback, as `Host` header values.
-    pub allowed_hosts: Vec<String>,
-}
-
-impl Default for McpHttpConfig {
-    fn default() -> Self {
-        Self {
-            bind_address: default_mcp_http_bind_address(),
-            path: default_mcp_http_path(),
-            stateful_sessions: default_mcp_http_stateful_sessions(),
-            max_sessions: default_mcp_http_max_sessions(),
-            idle_ttl_secs: default_mcp_http_idle_ttl_secs(),
-            allowed_hosts: Vec::new(),
-        }
-    }
-}
-
-/// Execution guardrails for MCP requests.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct McpExecutionConfig {
-    /// Maximum number of MCP calls allowed to execute concurrently.
-    pub max_concurrent_calls: usize,
-
-    /// Grace period for shutdown drain in seconds.
-    pub shutdown_grace_period_secs: u64,
-
-    /// How long an MCP call may wait for a free execution slot, in milliseconds.
-    ///
-    /// Bounds admission only. Work that has been admitted runs to its terminal outcome:
-    /// see DEC.2026-09-20.A-COMMAND-HAS-NO-DEADLINE.
-    #[serde(default = "default_mcp_execution_admission_timeout_ms")]
-    pub admission_timeout_ms: u64,
-}
-
-impl Default for McpExecutionConfig {
-    fn default() -> Self {
-        Self {
-            max_concurrent_calls: default_mcp_execution_max_concurrent_calls(),
-            shutdown_grace_period_secs: default_mcp_execution_shutdown_grace_period_secs(),
-            admission_timeout_ms: default_mcp_execution_admission_timeout_ms(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct TestsConfig {
@@ -1517,12 +1428,6 @@ pub struct EdtCliConfig {
     #[serde(default)]
     pub interactive_mode: bool,
 
-    /// Eagerly prewarm the shared EDT session on MCP server startup.
-    ///
-    /// Short-lived CLI commands ignore this flag and start EDT lazily on demand.
-    #[serde(default)]
-    pub auto_start: bool,
-
     /// Time limit for EDT startup until the prompt is ready.
     #[serde(
         default = "default_edt_cli_startup_timeout_ms",
@@ -1553,7 +1458,6 @@ impl Default for EdtCliConfig {
             path: None,
             version: None,
             interactive_mode: false,
-            auto_start: false,
             startup_timeout_ms: default_edt_cli_startup_timeout_ms(),
             command_timeout_ms: default_edt_cli_command_timeout_ms(),
         }
@@ -1691,34 +1595,6 @@ const fn default_designer_agent_startup_timeout_ms() -> u64 {
     120_000
 }
 
-fn default_mcp_http_bind_address() -> String {
-    "127.0.0.1:3000".to_owned()
-}
-
-fn default_mcp_http_path() -> String {
-    "/mcp".to_owned()
-}
-
-const fn default_mcp_http_stateful_sessions() -> bool {
-    true
-}
-
-const fn default_mcp_http_max_sessions() -> usize {
-    64
-}
-
-const fn default_mcp_http_idle_ttl_secs() -> u64 {
-    900
-}
-
-const fn default_mcp_execution_max_concurrent_calls() -> usize {
-    1
-}
-
-const fn default_mcp_execution_shutdown_grace_period_secs() -> u64 {
-    30
-}
-
 const fn default_edt_cli_startup_timeout_ms() -> u64 {
     300_000
 }
@@ -1750,7 +1626,6 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: Vec::new(),
             tools: super::ToolsConfig::default(),
-            mcp: Default::default(),
             tests: super::TestsConfig::default(),
         }
     }

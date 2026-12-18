@@ -9,5 +9,4 @@ check:
 
 Ключ верхнего уровня `execution_timeout` не принимают ни проектный файл, ни местный слой.
 Отказ называет ключ, говорит, что у команды нет срока, и показывает, где предел остаётся: у
-шага (`tools.edt_cli.command_timeout_ms` и другие) и у ожидания допуска MCP
-(`mcp.execution.admission_timeout_ms`).
+шага (`tools.edt_cli.command_timeout_ms` и другие).

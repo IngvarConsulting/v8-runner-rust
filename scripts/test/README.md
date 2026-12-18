@@ -2,12 +2,11 @@
 
 Набор helper-скриптов для локального smoke/UAT запуска и для CI entrypoint-слоя вокруг `v8-runner`.
 
-Здесь разделены четыре роли:
+Скрипты выполняют три задачи.
 
 - CI orchestration: выбор и запуск нужного контура проверки.
 - Live CLI smoke: запуск реального сценария через CLI `v8-runner`.
 - UAT wrappers: запуск "с нуля" с подготовкой бинаря и очисткой артефактов.
-- MCP smoke: проверка HTTP-поднятия MCP сервера и вызовов MCP tools.
 
 ## Карта вызовов
 
@@ -34,10 +33,6 @@ live-cli-ibcmd.sh
 uat-cli-ibcmd.sh
   -> live-cli-ibcmd.sh
     -> live-cli-fixture.sh
-
-live-mcp-http.py
-  -> v8-runner mcp serve http
-  -> MCP initialize/tools/list/tools/call smoke
 ```
 
 ## Скрипты
@@ -54,7 +49,6 @@ live-mcp-http.py
 | `live-cli-designer.sh` | Live entrypoint | Запустить smoke Конфигуратора | Подготовить конфиг и передать его в `live-cli-fixture.sh` |
 | `live-cli-ibcmd.sh` | Live entrypoint | Запустить smoke IBCMD | Подготовить конфиг без внешних наборов и передать его в `live-cli-fixture.sh` |
 | `uat-cli-ibcmd.sh` | UAT wrapper | Полный запуск IBCMD smoke "с нуля" | Собрать бинарь, очистить старые артефакты и вызвать `live-cli-ibcmd.sh` |
-| `live-mcp-http.py` | MCP smoke | Live-проверка MCP HTTP сервера | Поднять `mcp serve http`, выполнить `initialize`, `tools/list` и `tools/call` smoke-последовательность |
 | `../site_matrix.py` | CI check | Сверка «сайт = матрица» (#225), шаг Happy Path | Сверить цепочки `docs/site/data.js` и таблицу `architecture.html#d-ops` с `docs/schemas/capability-matrix.json`; порядок работы и перепорождение артефакта (`UPDATE_CAPABILITY_MATRIX=1 cargo test --bin v8-runner generated_capability_matrix_is_current`) — [`docs/site/README.md`, раздел «Сверка с матрицей»](../../docs/site/README.md#сверка-с-матрицей) |
 
 ## Границы ответственности
@@ -122,12 +116,6 @@ live-mcp-http.py
 - Он отвечает за `cargo build`, удаление `target/manual-tests/live-cli-ibcmd` и `target/manual-tests/live-cli-ibcmd.generated.yaml`, а затем за запуск `live-cli-ibcmd.sh`.
 - Он не должен дублировать материализацию IBCMD-config или шаги smoke-runner.
 
-### `live-mcp-http.py`
-
-- Отвечает за smoke-проверку MCP HTTP protocol path.
-- Использует реальный config из `V8TR_REAL_CONFIG`, поднимает сервер, ждёт порт, затем как клиент вызывает MCP lifecycle и tools.
-- Не заменяет CLI smoke; это отдельный контур, который проверяет именно MCP transport и tool contract.
-
 ## Вспомогательные файлы
 
 | Файл | Назначение | Ответственность |
@@ -154,7 +142,6 @@ live-mcp-http.py
 | `V8TR_DESIGNER_TEST_MODE` | `live-cli-fixture.sh` | Opt-in запуск реального 1С test-stage: `none`, `va`, `yaxunit-all`, `module` |
 | `V8TR_DESIGNER_ALLOW_MISSING_CONFIG` | `live-cli-fixture.sh`, `.github/workflows/ci.yml` | Gating hook для soft-skip mandatory live contour на fork/untrusted контексте и на trusted CI без OS-specific platform bundle secrets |
 | `V8TR_CI_SKIP_DUPLICATE_RUST_TESTS` | `ci-happy-path.sh`, `.github/workflows/ci.yml` | Явный CI hook для пропуска дублирующего `cargo test` в happy-path, когда contract job уже владеет Rust test coverage |
-| `V8TR_REAL_CONFIG` | `live-mcp-http.py` | Реальный config для MCP HTTP smoke |
 
 ## Известные нестабильные тесты
 
@@ -224,12 +211,6 @@ bash scripts/test/live-cli-ibcmd.sh
 
 ```bash
 bash scripts/test/uat-cli-ibcmd.sh
-```
-
-### MCP HTTP smoke
-
-```bash
-python3 scripts/test/live-mcp-http.py
 ```
 
 ## Нота по legacy entrypoint

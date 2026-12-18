@@ -276,7 +276,6 @@
             "cancelled",
             "timed_out",
             "invalid_argument",
-            "unsupported_value",
             "runtime_failure",
             "platform_failure",
             "target_exists"
@@ -856,7 +855,7 @@
       "type": "array"
     },
     "warning_details": {
-      "description": "Предупреждения из `warnings`, у которых есть машинный код, — в том же порядке и с тем же\nтекстом в `message`. Поля нет, когда таких предупреждений нет. Пишет его только\n`follow_with`; типом это не закреплено — держат тесты превью, прогона, MCP и внешней\nвыгрузки.",
+      "description": "Предупреждения из `warnings`, у которых есть машинный код, — в том же порядке и с тем же\nтекстом в `message`. Поля нет, когда таких предупреждений нет. Пишет его только\n`follow_with`; типом это не закреплено — держат тесты превью, прогона и внешней\nвыгрузки.",
       "items": {
         "$ref": "#/$defs/CodedWarning"
       },

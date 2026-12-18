@@ -12,7 +12,6 @@ check:
   - tests/cli_progress_events.rs::events_stream_the_agent_progress_and_the_envelope_comes_last_on_one_line
   - tests/cli_progress_events.rs::events_reach_stdout_while_the_agent_still_works
   - tests/cli_progress_events.rs::events_without_json_message_are_refused_at_start
-  - tests/cli_progress_events.rs::events_are_refused_by_the_mcp_server
   - tests/cli_progress_events.rs::events_are_refused_next_to_publication_stdio
 ---
 
@@ -26,8 +25,7 @@ check:
 конверт с отступами.
 
 Ключ отвергается при старте, до работы, текстом в stderr и с пустым stdout: без
-`--json-message`, рядом с `--publication-stdio` и у `mcp serve` — там stdout занят текстом,
-кадрами публикации и протоколом MCP. Единственное значение ключа — `-`.
+`--json-message` или рядом с `--publication-stdio`. Единственное значение ключа — `-`.
 
 Каждое событие несёт `version`, `event`, `at` (RFC 3339 в UTC) и `command` — имя команды, как
 его называет конверт. Видов событий закрытый перечень, форма закрыта схемой

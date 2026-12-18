@@ -1,4 +1,3 @@
-pub mod adapter_input;
 pub mod authority;
 pub mod edt_project;
 pub mod error;

@@ -154,7 +154,6 @@ fn execute_build(
 ) -> UseCaseResult<BuildResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         "executing build use case"
     );
     crate::use_cases::apply::sessions::stamp_sessions(
@@ -1680,7 +1679,6 @@ fi
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }
@@ -1786,12 +1784,10 @@ fi
                 enterprise: Default::default(),
                 edt_cli: crate::config::model::EdtCliConfig {
                     path: Some(edt_cli_path.to_path_buf()),
-                    auto_start: false,
                     ..Default::default()
                 },
                 ..Default::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

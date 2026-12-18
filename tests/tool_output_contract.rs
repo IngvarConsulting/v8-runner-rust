@@ -17,9 +17,8 @@
 //! own, so [`NOT_TOOL_OUTPUT`] carries the sites where the string is ours by construction.
 //!
 //! Scope is three layers, and the boundary was measured rather than assumed. Widening the
-//! guard to `cli`, `mcp`, `config`, `support` and `domain` adds eleven hits, and none of them
-//! is a tool's answer: `support/adapter_input.rs` accepts synonyms of a client mode from the
-//! *caller* (tolerance on input is a feature, not a decision on output), while
+//! guard to `cli`, `config`, `support` and `domain` adds hits, and none of them
+//! is a tool’s answer. The CLI parses the caller’s launch mode, while
 //! `support/logging.rs` and `cli/execute.rs` match the runner's own text to colour and format
 //! it. Those are presentation and input, so the layers stay out; a decision taken on a tool's
 //! answer belongs in `platform`, `parsers` or `use_cases` by the layering of

@@ -15,7 +15,7 @@ use crate::platform::service_record::running_ras;
 use crate::platform::utilities::PlatformUtilities;
 use crate::support::authority::{host_and_port_of_authority, host_of_authority, Host};
 use crate::support::error::{AppError, EnvironmentLayer};
-use crate::use_cases::context::{ExecutionContext, ExecutionTransport, InterruptionSafetyClass};
+use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::interruption::interruption_before_safe_point;
 
 const CLUSTER_MANAGER_PORT: u16 = 1541;
@@ -76,9 +76,6 @@ impl ClusterAdmin {
         };
         if !cfg!(any(windows, target_os = "linux")) {
             return Err(environment("command-managed ras requires Windows or Linux for crash-safe cleanup; declare infobase.cluster.ras"));
-        }
-        if context.transport() != ExecutionTransport::Cli {
-            return Err(environment("command-managed ras requires a dedicated CLI process; declare infobase.cluster.ras"));
         }
         let candidates = candidates(config)?;
         connect_via_agent(

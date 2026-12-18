@@ -569,7 +569,6 @@ mod tests {
                 },
             ],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

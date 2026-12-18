@@ -2797,7 +2797,6 @@ pub(super) mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: Vec::new(),
             tools: Default::default(),
-            mcp: Default::default(),
             tests: Default::default(),
         };
         config.tools.postgres.path = Some(build);

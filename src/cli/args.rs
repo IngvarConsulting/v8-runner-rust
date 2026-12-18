@@ -150,8 +150,6 @@ pub enum Command {
     /// Show how the sources and the infobase relate: from the runner's memory, or with
     /// --deep by asking the platform
     Status(StatusArgs),
-    /// Serve Model Context Protocol transports
-    Mcp(McpArgs),
     /// Hold, release, stop or list the live Designer agent that outlives commands
     Agent(AgentArgs),
     /// Remove the replaced tree of a finished publication: the runner starts it itself after
@@ -1431,32 +1429,6 @@ pub struct DirectLaunchOptionsArgs {
     pub wait_timeout_ms: Option<u64>,
 }
 
-#[derive(Args, Debug)]
-pub struct McpArgs {
-    #[command(subcommand)]
-    pub command: McpCommand,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum McpCommand {
-    /// Serve an MCP transport
-    Serve(McpServeArgs),
-}
-
-#[derive(Args, Debug)]
-pub struct McpServeArgs {
-    #[command(subcommand)]
-    pub transport: McpServeTransport,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum McpServeTransport {
-    /// Serve MCP over stdio
-    Stdio,
-    /// Serve MCP over streamable HTTP
-    Http,
-}
-
 #[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
 #[command(next_help_heading = "Command options")]
 pub struct DesignerConfigSyntaxArgs {
@@ -1543,8 +1515,8 @@ pub struct DesignerModulesSyntaxArgs {
 mod tests {
     use super::{
         ArtifactsArgs, Cli, Command, DirectLaunchOptionsArgs, ExtensionsArgs, InfobaseArgs,
-        InfobaseCommand, InfobaseCreateArgs, LaunchArgs, LoadArgs, McpCommand, McpServeTransport,
-        SyntaxTarget, TestArgs, TestLaunchOptionsArgs, TestRunner, TestScope,
+        InfobaseCommand, InfobaseCreateArgs, LaunchArgs, LoadArgs, SyntaxTarget, TestArgs,
+        TestLaunchOptionsArgs, TestRunner, TestScope,
     };
     use clap::Parser;
 
@@ -2132,36 +2104,6 @@ mod tests {
                     assert!(!config.all_extensions);
                 }
                 _ => panic!("unexpected syntax target"),
-            },
-            _ => panic!("unexpected command"),
-        }
-    }
-
-    #[test]
-    fn parses_mcp_stdio_command() {
-        let cli =
-            Cli::try_parse_from(["v8-runner", "mcp", "serve", "stdio"]).expect("parse mcp stdio");
-
-        match cli.command {
-            Command::Mcp(args) => match args.command {
-                McpCommand::Serve(serve) => {
-                    assert!(matches!(serve.transport, McpServeTransport::Stdio));
-                }
-            },
-            _ => panic!("unexpected command"),
-        }
-    }
-
-    #[test]
-    fn parses_mcp_http_command() {
-        let cli =
-            Cli::try_parse_from(["v8-runner", "mcp", "serve", "http"]).expect("parse mcp http");
-
-        match cli.command {
-            Command::Mcp(args) => match args.command {
-                McpCommand::Serve(serve) => {
-                    assert!(matches!(serve.transport, McpServeTransport::Http));
-                }
             },
             _ => panic!("unexpected command"),
         }

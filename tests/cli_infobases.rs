@@ -663,28 +663,3 @@ fn the_synonym_warning_is_a_node_of_its_own_in_text_mode() {
         "the command's own node follows:\n{stdout}"
     );
 }
-
-/// Сервер MCP грузит конфиг тем же путём: ключ `--infobase` действует и на него.
-#[test]
-fn mcp_serve_selects_the_infobase_by_the_same_flag() {
-    let bases = support::temp_workspace();
-    let tmp = bases.path().display().to_string();
-    let project = project();
-    project.write_local(&format!(
-        "infobases:\n  origin:\n    connection: 'File={tmp}/origin-ib'\n"
-    ));
-
-    let output = v8_runner_command()
-        .arg("--config")
-        .arg(&project.config_path)
-        .args(["--infobase", "prod", "mcp", "serve", "stdio"])
-        .output()
-        .expect("run mcp");
-
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("infobase 'prod' is not declared"),
-        "stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}

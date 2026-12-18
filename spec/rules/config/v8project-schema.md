@@ -1,13 +1,17 @@
 ---
 id: CTR.CONFIG.V8PROJECT-SCHEMA
-version: 16
+version: 17
 artifact: docs/schemas/v8project.schema.json
 check:
+  - src/config/schema.rs::schemas_and_loader_reject_removed_server_settings
+  - src/config/loader.rs::load_config_rejects_the_removed_mcp_section
   - src/config/schema.rs::generated_schema_artifacts_are_current
   - src/config/loader.rs::source_set_dependency_names_are_read_from_the_project_and_validated
 ---
 
 # Опубликованные схемы конфигурации
+
+**Что изменила версия 17.** Проектный и локальный файлы отклоняют секцию `mcp` и ключ `tools.edt_cli.auto-start`. Настройки `tools.client_mcp` сохранены.
 
 Форма `v8project.yaml` и его локального слоя опубликована JSON-схемами — своей у
 каждого файла. Базы объявляет местный слой картой `infobases`; проектный файл базы не

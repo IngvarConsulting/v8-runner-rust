@@ -1785,9 +1785,7 @@ fn make_run_id() -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use crate::config::model::{
-        AppConfig, InfobaseConfig, McpConfig, SourceFormat, TestsConfig, ToolsConfig,
-    };
+    use crate::config::model::{AppConfig, InfobaseConfig, SourceFormat, TestsConfig, ToolsConfig};
 
     use super::{convert_session_host_options, convert_workspace_path, execute};
     use crate::use_cases::context::{CommandName, ExecutionContext};
@@ -1808,7 +1806,6 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![],
             tools: ToolsConfig::default(),
-            mcp: McpConfig::default(),
             tests: TestsConfig::default(),
         }
     }

@@ -21,7 +21,7 @@ use crate::platform::git::{
     uncommitted_work_in, uncommitted_work_until, NoAnswer, UncommittedWork,
 };
 use crate::support::error::AppError;
-use crate::use_cases::context::{ExecutionContext, ExecutionTransport};
+use crate::use_cases::context::ExecutionContext;
 
 /// Чьё содержимое лежит в каталоге и разрешено ли его уничтожить.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,9 +311,7 @@ fn every_file_in(
 /// Отказывает до того, как что-либо стёрто, либо пропускает работу дальше и отдаёт, что
 /// она уничтожит по согласию; без согласия отдаёт пустое.
 ///
-/// `context` называет транспорт и глобальные ключи запуска: повторить вызов человек
-/// командной строки и клиент MCP могут по-разному, а команда в совете должна попасть в ту
-/// же цель.
+/// Глобальные ключи запуска из `context` направляют команду в совете в ту же цель.
 pub(super) fn guard_replacement(
     context: &ExecutionContext,
     target: &Path,
@@ -429,14 +427,12 @@ fn refusal(
 ///
 /// Готовой команды, урезанной до имени команды, отказ не собирает: без набора, каталога
 /// вывода и глобальных ключей буквальный повтор бьёт в чужой каталог или чужую базу.
-/// Точная команда `pull` несёт набор и глобальные ключи запуска; у MCP по HTTP она
-/// исполнима только там, где работает сервер.
+/// Точная команда `pull` несёт набор и глобальные ключи запуска.
 ///
 /// Без ответа системы контроля версий «закоммитить» нечем: работу сохраняют, взяв каталог
 /// под контроль версий или унеся файлы.
 fn remedy(ways_out: &WaysOut, context: &ExecutionContext, losses: &Losses) -> String {
     const DISCARDS: &str = "which replaces the directory and discards them";
-    let transport = context.transport();
     let keep = match losses.unanswered {
         Some(NoAnswer::OutsideRepository(_)) => {
             "put them under version control and commit them, or move them away,"
@@ -448,23 +444,12 @@ fn remedy(ways_out: &WaysOut, context: &ExecutionContext, losses: &Losses) -> St
         }
         None => "commit or stash them",
     };
-    let again = match transport {
-        ExecutionTransport::Cli => "run the same command again",
-        ExecutionTransport::McpStdio | ExecutionTransport::McpHttp => "call the tool again",
-    };
-    let save = format!("{keep} and {again}");
+    let save = format!("{keep} and run the same command again");
     match ways_out {
         WaysOut::SaveWork => save,
-        WaysOut::SameCallWithForce => match transport {
-            ExecutionTransport::Cli => {
-                format!("{save}, or repeat the same command with `--force` added, {DISCARDS}")
-            }
-            // Преобразования у MCP нет; если появится, точной команды здесь собрать не из
-            // чего, и совет не подставляет урезанную.
-            ExecutionTransport::McpStdio | ExecutionTransport::McpHttp => format!(
-                "{save}, or run the matching `v8-runner` command with `--force` for the same target from the command line, {DISCARDS}"
-            ),
-        },
+        WaysOut::SameCallWithForce => {
+            format!("{save}, or repeat the same command with `--force` added, {DISCARDS}")
+        }
         WaysOut::PullForce { source_set } => {
             let command = context.advised_pull_force(source_set);
             format!(
@@ -755,43 +740,15 @@ mod tests {
         );
         assert!(pull.contains("pull ext --force`"), "{pull}");
 
-        for context in [
-            cli(),
-            ExecutionContext::mcp_stdio(CommandName::Dump),
-            ExecutionContext::mcp_http(CommandName::Dump),
-        ] {
-            let save_only = refusal(
-                target,
-                &answered(&lost),
-                &WaysOut::SaveWork,
-                &context,
-                Destruction::Replace,
-            );
-            assert!(save_only.contains("commit or stash them"), "{save_only}");
-            assert!(!save_only.contains("--force"), "{save_only}");
-        }
-
-        for context in [
-            ExecutionContext::mcp_stdio(CommandName::Dump),
-            ExecutionContext::mcp_http(CommandName::Dump),
-        ] {
-            let mcp = refusal(
-                target,
-                &answered(&lost),
-                &pull_force("ext"),
-                &context,
-                Destruction::Replace,
-            );
-            assert!(
-                mcp.contains("commit or stash them and call the tool again"),
-                "{mcp}"
-            );
-            assert!(
-                mcp.contains("pull ext --force` from the command line"),
-                "{mcp}"
-            );
-            assert!(!mcp.contains("pass --force"), "{mcp}");
-        }
+        let save_only = refusal(
+            target,
+            &answered(&lost),
+            &WaysOut::SaveWork,
+            &cli(),
+            Destruction::Replace,
+        );
+        assert!(save_only.contains("commit or stash them"), "{save_only}");
+        assert!(!save_only.contains("--force"), "{save_only}");
     }
 
     /// Совет повторяет исходную цель: набор и глобальные ключи запуска. Буквально
@@ -803,32 +760,20 @@ mod tests {
         let target = Path::new("/project/src/cf");
         let expected = "`v8-runner --config '/srv/my project/v8project.yaml' --infobase staging --workdir /var/tmp/v8w pull ext --force`";
 
-        for context in [
-            ExecutionContext::cli(CommandName::Dump),
-            ExecutionContext::mcp_stdio(CommandName::Dump),
-            ExecutionContext::mcp_http(CommandName::Dump),
-        ] {
-            let transport = context.transport();
-            let context = context.with_command_line(started_elsewhere());
-            let message = refusal(
-                target,
-                &answered(&lost),
-                &pull_force("ext"),
-                &context,
-                Destruction::Replace,
-            );
-            assert!(message.contains(expected), "{transport:?}: {message}");
-            assert!(
+        let context = cli().with_command_line(started_elsewhere());
+        let message = refusal(
+            target,
+            &answered(&lost),
+            &pull_force("ext"),
+            &context,
+            Destruction::Replace,
+        );
+        assert!(message.contains(expected), "{message}");
+        assert!(
                 message
                     .contains("a full dump of source-set 'ext' that replaces its whole directory and discards them"),
-                "{transport:?}: {message}"
+                "{message}"
             );
-            assert_eq!(
-                message.contains("on the machine where the MCP server runs"),
-                transport == ExecutionTransport::McpHttp,
-                "{transport:?}: {message}"
-            );
-        }
     }
 
     /// Попросили явно — уничтожаем, как и обещает имя ключа.

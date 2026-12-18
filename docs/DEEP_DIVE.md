@@ -14,19 +14,12 @@
 - [Файловые сценарии и публикация](#файловые-сценарии-и-публикация)
 - [Shared EDT](#shared-edt)
 - [workPath, lock и interruption policy](#workpath-lock-и-interruption-policy)
-- [MCP runtime semantics](#mcp-runtime-semantics)
 
 ## Модель выполнения
 
-`v8-runner` разделяет public surface и execution model:
-
-- CLI и MCP являются разными публичными поверхностями.
-- Use case слой остаётся transport-neutral orchestration boundary.
-- Platform DSL и process execution остаются ниже use case слоя.
-- Text output и machine-readable envelope проектируются отдельно от доменного результата.
-
-Это позволяет держать один orchestration model для CLI и MCP, не смешивая `clap`, `Presenter` и
-MCP DTO в одном слое.
+`v8-runner` принимает команды через CLI. `clap` разбирает аргументы, слой сценариев
+управляет выполнением, а адаптеры формируют команды платформы и управляют процессами.
+`Presenter` преобразует результат сценария в текст или JSON.
 
 ### Время команды
 
@@ -54,7 +47,7 @@ MCP DTO в одном слое.
 или отделить запуск процесса от работы самой базы. `scope` перечисляет охваченные
 адаптеры. Ноль означает отсутствие измеренного времени в пределах точности
 счётчика. Запуск агента до первого запроса и другие инструменты отдельно
-не выделены. Время жизни сервера MCP и фоновой службы агента не измеряется.
+не выделены. Время жизни фоновой службы агента не измеряется.
 Ключ не меняет уровень журнала, события, обычный ответ или код выхода.
 
 ## `source-set` и change detection
@@ -508,18 +501,13 @@ root раннеру не переписать, и отказ называет `s
 
 ## Shared EDT
 
-`tools.edt_cli.interactive_mode` включает shared interactive EDT execution model.
+`tools.edt_cli.interactive-mode` задаёт режим работы `1cedtcli`.
 
-- `false` означает one-shot `1cedtcli`.
-- `true` означает shared actor/manager и одну interactive session для поддержанных EDT-сценариев.
-- Для CLI shared EDT стартует лениво при первом EDT-вызове.
-- `tools.edt_cli.auto-start` относится только к long-lived host process, сейчас это MCP server.
+- `false` запускает отдельный процесс для каждого вызова.
+- `true` открывает интерактивную сессию при первом обращении к EDT. В пределах одной
+  команды раннера поддерживаемые операции используют эту сессию повторно.
 
-Shared EDT нужен не ради отдельного public режима, а ради повторного использования одного
-execution model для CLI и MCP.
-
-Проверку проекта EDT — `check` для формата EDT и `check_syntax_edt` — выполняет один
-исполнитель для CLI и MCP. В shared-режиме у команды сессии нет кода выхода, и исход
+При проверке проекта EDT командой `check` в интерактивном режиме у вызова нет кода выхода. Результат
 читается по её выводу и журналу `--file`: stderr даёт `tool_failed`, замечания журнала —
 `issues_found`, stdout без замечаний — `tool_failed`, а `exit_code` в ответе — `101` или `-1`. Предел
 `command_timeout_ms` действует на каждый проект отдельно.
@@ -532,9 +520,9 @@ execution model для CLI и MCP.
 у `localPath`), а в заведённый им самим родительский `.build/` — такой же.
 
 - Логи, temp files, generated outputs и persisted snapshots не должны расползаться по каталогу primary config.
-- Public CLI/MCP команды, работающие с runtime state под `workPath`, должны брать workspace lock.
-- Workspace lock сериализует доступ к конкретному runtime root, но не заменяет admission limits и
-  не делает multi-step orchestration fully atomic.
+- Команды CLI, работающие с данными в `workPath`, берут замок рабочего каталога.
+- Замок ограничивает одновременный доступ к этому каталогу. Он не гарантирует атомарность
+  нескольких этапов команды.
 - Файловую базу команда держит своим замком рядом с каталогом базы, взятым после workspace lock:
   две рабочие копии с разными `workPath` одновременно с одной базой не работают, вторая получает
   `infobase_busy`.
@@ -551,7 +539,7 @@ Interruption policy:
 `infobase_busy` до запуска; снимок проходит существующий staging и публикуется только
 после успеха. Восстановление `ibcmd`, как `/RestoreIB`, выполняется критической фазой.
 
-- timeout/cancellation являются общим CLI/MCP contract;
+- У команды нет общего срока выполнения. Таймаут может быть у отдельного шага.
 - terminal cancellation и deferred interruption должны различаться;
 - отмена — род `interruption` у любой команды, и решает это сама ошибка, а не сигнал: отказ,
   пришедший при ожидающей отмене, остаётся отказом;
@@ -561,18 +549,7 @@ Interruption policy:
 - critical publish/apply phases не hard-kill by default; запись в базу, и `/RestoreIB` тоже,
   дорабатывает до конца.
 
-`infobase check` и MCP `check_infobase` запускают Конфигуратор один раз для
+`infobase check` запускает Конфигуратор один раз для
 `/GetConfigGenerationID`. Код выхода и токен подтверждают вход. Для журнала и
 текущего каталога процесса используется приватный каталог в `workPath/temp`.
 Выгрузка, замок рабочего каталога и журнал действия для пробы не нужны.
-
-## MCP runtime semantics
-
-MCP deliberately narrower than CLI.
-
-- Опубликованы только 8 tool-операций.
-- `CallToolResult` / `isError` остаются MCP-native protocol behavior.
-- Business failure payload uses the shared command envelope.
-- HTTP session capacity и execution admission являются разными guardrails.
-- Shared EDT under MCP reuses the same execution model instead of inventing a separate MCP-only
-  runtime path.

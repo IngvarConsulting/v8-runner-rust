@@ -29,6 +29,28 @@ fn root_help_splits_commands_and_global_options() {
 }
 
 #[test]
+fn the_embedded_mcp_server_is_not_a_command() {
+    assert!(!listed_subcommands(&help(&[], "--help")).contains_key("mcp"));
+    for transport in ["stdio", "http"] {
+        let output = v8_runner_command()
+            .args(["mcp", "serve", transport, "--help"])
+            .output()
+            .expect("run command");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("unrecognized subcommand"), "{stderr}");
+    }
+    let launch = help(&["launch".to_owned(), "mcp".to_owned()], "--help");
+    assert!(launch.contains("--mcp-config"), "{launch}");
+    assert!(launch.contains("--mcp-port"), "{launch}");
+    let tools = help(&["tools".to_owned(), "download".to_owned()], "--help");
+    assert!(
+        listed_subcommands(&tools).contains_key("client-mcp"),
+        "{tools}"
+    );
+}
+
+#[test]
 fn verbose_is_opt_in_and_summarizes_early_refusals() {
     for flag in ["", "--verbose", "-v"] {
         let mut cmd = v8_runner_command();

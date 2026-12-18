@@ -135,7 +135,6 @@ command_data_forms! {
     "agent status", "agent-status" => crate::domain::live_agent::AgentStatusResult;
     "status", "status" => crate::domain::status::StatusResult;
     "*", "refusal" => crate::cli::output::RefusalData;
-    "*", "mcp-refusal" => crate::mcp::service::McpRefusalData;
 }
 
 /// Соответствие «команда — формы её ответа» в том же порядке, в каком объявлены формы.

@@ -16,7 +16,7 @@ use crate::cli::synonyms::dictionary_path;
 use crate::config::model::InfobaseSelector;
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 
-/// Путь листа, как его разобрал `clap`: `check designer-config`, `mcp serve stdio`.
+/// Путь листа, как его разобрал `clap`: `check designer-config`.
 pub fn leaf_command_path(matches: &ArgMatches) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let mut current = matches;
@@ -394,16 +394,6 @@ const LEAVES: &[Leaf] = &[
         preview: Preview::Absent("it only reads and changes nothing"),
         base: Base::Resolves,
     },
-    Leaf {
-        path: "mcp serve stdio",
-        preview: Preview::Absent("the server starts nothing by itself"),
-        base: Base::Resolves,
-    },
-    Leaf {
-        path: "mcp serve http",
-        preview: Preview::Absent("the server starts nothing by itself"),
-        base: Base::Resolves,
-    },
     // Живой агент цели проекта: его ключ складывается из базы, поэтому базу выбирают.
     Leaf {
         path: "agent hold",
@@ -484,20 +474,10 @@ pub fn refusal(path: &str, dry_run: bool, infobase: Option<&str>) -> Option<UseC
 }
 
 /// `--events -` пишет ход команды в stdout перед конвертом JSON (`CTR.WIRE.PROGRESS-EVENTS`).
-/// Где stdout занят другим — протоколом MCP, кадрами `--publication-stdio` или текстом без
+/// Где stdout занят кадрами `--publication-stdio` или текстом без
 /// `--json-message`, — ключ отвергается до начала работы.
-pub fn events_refusal(
-    path: &str,
-    json_message: bool,
-    publication_stdio: bool,
-) -> Option<UseCaseError> {
+pub fn events_refusal(json_message: bool, publication_stdio: bool) -> Option<UseCaseError> {
     let refuse = |message: String| Some(UseCaseError::new(UseCaseErrorKind::Validation, message));
-    if path.starts_with("mcp ") {
-        return refuse(format!(
-            "`{}` speaks its protocol on stdout, so --events - has nowhere to write; remove --events",
-            dictionary_path(path)
-        ));
-    }
     if publication_stdio {
         return refuse(
             "--publication-stdio speaks its JSONL protocol on stdout, so --events - has nowhere to write; remove --events".to_owned(),
