@@ -4624,7 +4624,7 @@ fn execute_launch(
         }
         BaseAccess::ReadsWithMemory
     } else {
-        BaseAccess::Writes
+        BaseAccess::direct_launch(request.target)
     };
     let started = Instant::now();
     with_cli_workspace_lock(
