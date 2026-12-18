@@ -1307,8 +1307,10 @@ pub(crate) fn remember_unknown_sets(config: &AppConfig) {
     }
 }
 
-/// Замки памяти команды не считаются содержимым каталога клона.
-pub(crate) fn holds_only_memory_locks(infobases: &Path) -> bool {
+/// Замки памяти и стенда не считаются содержимым каталога клона.
+pub(crate) fn holds_only_infobase_locks(infobases: &Path) -> bool {
+    use crate::support::local_dir::{LOCAL_LOCK_FILE_NAME, STAND_LOCK_FILE_NAME};
+
     let Ok(bases) = std::fs::read_dir(infobases) else {
         return false;
     };
@@ -1316,8 +1318,8 @@ pub(crate) fn holds_only_memory_locks(infobases: &Path) -> bool {
         std::fs::read_dir(base.path()).is_ok_and(|entries| {
             entries.flatten().all(|entry| {
                 let name = entry.file_name();
-                name != crate::support::local_dir::LOCAL_DIR_GITIGNORE
-                    && crate::support::local_dir::is_own_file(&name)
+                (name == LOCAL_LOCK_FILE_NAME || name == STAND_LOCK_FILE_NAME)
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
             })
         })
     })

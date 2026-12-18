@@ -417,7 +417,7 @@ fn foreign_in(
                 && (crate::support::local_dir::is_own_file(&name)
                     || crate::use_cases::infobase_lock::is_infobase_lock_file(&name)))
                 || (name == "infobases"
-                    && crate::use_cases::exchange_guard::holds_only_memory_locks(&inner_path))
+                    && crate::use_cases::exchange_guard::holds_only_infobase_locks(&inner_path))
         } else {
             work_path.starts_with(path)
                 && name == crate::support::local_dir::LOCAL_DIR_GITIGNORE
@@ -763,6 +763,19 @@ mod tests {
         }
         refuse_a_non_empty_project_dir(&plan.paths, plan.config(), false)
             .expect("only the preparation lies there");
+
+        let base = local.path().join("infobases/origin");
+        std::fs::create_dir_all(&base).expect("infobase directory");
+        for lock in [".lock", ".stand.lock"] {
+            std::fs::write(base.join(lock), "").expect("infobase lock");
+        }
+        refuse_a_non_empty_project_dir(&plan.paths, plan.config(), false)
+            .expect("only the memory and stand locks lie there");
+
+        std::fs::create_dir(base.join("managed")).expect("stand data");
+        refuse_a_non_empty_project_dir(&plan.paths, plan.config(), false)
+            .expect_err("stand data is not a lock");
+        std::fs::remove_dir(base.join("managed")).expect("empty stand directory");
 
         std::fs::create_dir_all(local.path().join("db")).expect("a base");
         let refused = refuse_a_non_empty_project_dir(&plan.paths, plan.config(), false)
