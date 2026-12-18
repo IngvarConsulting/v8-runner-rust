@@ -210,9 +210,7 @@ pub struct DumpRequest {
     /// give back. Only a human can grant this; automated transports never do.
     pub discard_uncommitted: bool,
     /// Whether a refusal to replace the directory may name `pull <SET> --force` as a way
-    /// out. No transport passes a consent key here: MCP has none, and the command line's
-    /// `--force` arrives as `discard_uncommitted`. The value says only whether the same
-    /// target has a full replacement on the command line that a caller may be sent to.
+    /// out. The command line’s `--force` arrives as `discard_uncommitted`.
     pub force_way_out: ForceWayOut,
 }
 
@@ -653,58 +651,17 @@ impl ExtendedModulesPolicy {
         check_use_synchronous_calls: bool,
         check_use_modality: bool,
     ) -> Result<Self, UseCaseError> {
-        Self::from_flags(
-            enabled,
-            check_use_synchronous_calls,
-            check_use_modality,
-            "check-use-synchronous-calls",
-            "check-use-modality",
-            "extended-modules-check",
-        )
-    }
-
-    pub fn from_mcp_flags(
-        enabled: Option<bool>,
-        check_use_synchronous_calls: Option<bool>,
-        check_use_modality: Option<bool>,
-    ) -> Result<Self, UseCaseError> {
-        Self::from_flags(
-            enabled != Some(false),
-            check_use_synchronous_calls == Some(true),
-            check_use_modality == Some(true),
-            "checkUseSynchronousCalls",
-            "checkUseModality",
-            "extendedModulesCheck",
-        )
-    }
-
-    pub const fn basic(enabled: bool) -> Self {
-        if enabled {
-            Self::Enabled(ExtendedModulesDetail::Basic)
-        } else {
-            Self::Disabled
-        }
-    }
-
-    fn from_flags(
-        enabled: bool,
-        check_use_synchronous_calls: bool,
-        check_use_modality: bool,
-        sync_calls_field: &'static str,
-        modality_field: &'static str,
-        enabled_field: &'static str,
-    ) -> Result<Self, UseCaseError> {
         if !enabled && check_use_synchronous_calls {
             return Err(UseCaseError::new(
                 UseCaseErrorKind::Validation,
-                format!("{sync_calls_field} requires {enabled_field}=true"),
+                "check-use-synchronous-calls requires extended-modules-check=true",
             ));
         }
 
         if !enabled && check_use_modality {
             return Err(UseCaseError::new(
                 UseCaseErrorKind::Validation,
-                format!("{modality_field} requires {enabled_field}=true"),
+                "check-use-modality requires extended-modules-check=true",
             ));
         }
 
@@ -720,6 +677,14 @@ impl ExtendedModulesPolicy {
                 (false, _, _) => unreachable!("dependency checks reject disabled extra checks"),
             },
         )
+    }
+
+    pub const fn basic(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled(ExtendedModulesDetail::Basic)
+        } else {
+            Self::Disabled
+        }
     }
 
     pub const fn is_enabled(self) -> bool {
@@ -760,8 +725,7 @@ impl DesignerConfigSyntaxRequest {
     /// Режимы, которыми `check` проверяет конфигурацию, когда ни один не назван.
     ///
     /// Сайт обещает `/CheckConfig` со всеми режимами, а пустая `/CheckConfig` не проверяет
-    /// ничего и отвечает «чисто» — это обещание наоборот. Профиль один на оба транспорта:
-    /// MCP вёз его и раньше, командная строка теперь везёт тот же.
+    /// ничего и отвечает «чисто» — это обещание наоборот.
     pub fn default_profile(extension_scope: SyntaxExtensionScope) -> Self {
         Self {
             checks: DesignerConfigChecks::new([
@@ -997,13 +961,12 @@ mod tests {
 
     #[test]
     fn extended_modules_policy_rejects_invalid_dependency_combinations() {
-        let error =
-            ExtendedModulesPolicy::from_mcp_flags(Some(false), Some(true), None).expect_err("err");
+        let error = ExtendedModulesPolicy::from_cli_flags(false, true, false).expect_err("err");
 
         assert_eq!(error.kind(), UseCaseErrorKind::Validation);
         assert_eq!(
             error.message(),
-            "checkUseSynchronousCalls requires extendedModulesCheck=true"
+            "check-use-synchronous-calls requires extended-modules-check=true"
         );
     }
 

@@ -54,7 +54,6 @@ case "$CI_SCOPE" in
           "support::path::tests::planned_path_rejects_regular_file_traversal_even_before_parent_components"
           "support::path::tests::planned_path_matches_native_windows_target_after_junction_and_parent"
           "support::path::tests::a_response_on_windows_names_paths_without_the_verbatim_prefix"
-          "mcp::server::tests::an_mcp_answer_names_paths_without_the_verbatim_prefix"
           "support::fs::tests::replace_file_restores_original_bytes_when_stage_disappeared"
           "use_cases::staged_publication::tests::directory_publication_respects_refreshed_consent_and_returns_refreshed_losses"
           "use_cases::staged_publication::tests::orphan_cleanup_requires_exact_target_kind_and_run_name_contract"

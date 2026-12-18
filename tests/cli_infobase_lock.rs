@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use support::{
     hold_workspace_lock, interruptible_stub, temp_workspace, v8_runner_command, wait_for_file,
     write_shell_script, RunnerGuard,
@@ -348,33 +348,6 @@ fn a_write_without_the_base_lock_is_refused_and_a_read_goes_on_with_a_warning() 
             .is_some_and(|text| text.contains("infobase lock") && text.contains(&parent))),
         "{dump}"
     );
-}
-
-/// Инструмент MCP на занятой базе отказывает сразу, кодом своего словаря, и называет базу
-/// и команду, которая её держит.
-#[test]
-fn an_mcp_tool_on_a_held_base_is_refused_at_once() {
-    let stand = Stand::new();
-    let first = stand.copy("first");
-    let second = stand.copy("second");
-    let _holder = first.hold_the_base();
-
-    let started = Instant::now();
-    let answer = support::mcp::call_tool(&second.config, "build_project", json!({}));
-    let waited = started.elapsed();
-
-    assert!(answer.is_error, "{}", answer.envelope);
-    let payload = &answer.envelope;
-    assert_eq!(payload["error"]["code"], "runtime_failure", "{payload}");
-    assert_eq!(payload["error"]["kind"], "runtime", "{payload}");
-    let message = payload["error"]["message"].as_str().expect("message");
-    let base = fs::canonicalize(&stand.base)
-        .expect("canonical base")
-        .display()
-        .to_string();
-    assert!(message.contains(&base), "names the base: {message}");
-    assert!(message.contains("'push'"), "names the holder: {message}");
-    assert!(waited < AT_ONCE, "the refusal waited {waited:?}");
 }
 
 /// `launch` держит замок базы только своей командой: клиент, которого он запустил, дальше

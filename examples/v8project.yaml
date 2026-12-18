@@ -45,7 +45,6 @@ tools:
     path: 2025.2.3
     # version: 2025.2.3
     interactive-mode: false
-    auto-start: false
     startup_timeout_ms: 300000
     command_timeout_ms: 300000
 
@@ -83,18 +82,3 @@ tests:
     profiles:
       smoke:
         feature_path: /path/to/features
-
-# MCP transport defaults
-mcp:
-  http:
-    bind_address: 127.0.0.1:3000
-    path: /mcp
-    stateful_sessions: true
-    max_sessions: 64
-    idle_ttl_secs: 900
-    # Слушатель отвечает петле всегда; здесь называют остальные имена, под
-    # которыми к нему обращаются. Пустой список — только петля.
-    allowed_hosts: []
-  execution:
-    max_concurrent_calls: 1
-    shutdown_grace_period_secs: 30

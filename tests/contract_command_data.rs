@@ -158,10 +158,7 @@ const NEEDS_THE_EDT_SAMPLE: &[&str] = &["check edt"];
 /// образец даёт превью всё, что им нужно, — входные файлы, утилиты, ключи, — а отказ
 /// любого листа роняет проверку с его именем.
 ///
-/// Живой прогон `check` здесь не нужен: форму настоящего исхода держат
-/// `tests/mcp_stdio.rs::mcp_stdio_tools_answer_in_the_forms_of_their_commands` и
-/// `mcp_stdio_the_live_edt_check_answers_in_the_form_of_check`, а ответ прежнего имени
-/// `syntax` под новым — `tests/cli_syntax.rs`.
+/// Форму ответа реальной проверки сверяет `tests/cli_syntax.rs`.
 #[test]
 fn every_previewable_command_answers_in_the_form_declared_for_it() {
     let designer = temp_workspace();

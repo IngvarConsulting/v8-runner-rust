@@ -527,22 +527,6 @@ pub fn response_json(json: &str) -> Cow<'_, str> {
     }
 }
 
-/// [`response_text`] для ответа, уже разобранного в `Value`.
-pub fn response_value(value: serde_json::Value) -> serde_json::Value {
-    use serde_json::Value;
-    match value {
-        Value::String(text) => Value::String(response_text(&text).into_owned()),
-        Value::Array(items) => Value::Array(items.into_iter().map(response_value).collect()),
-        Value::Object(fields) => Value::Object(
-            fields
-                .into_iter()
-                .map(|(key, field)| (response_text(&key).into_owned(), response_value(field)))
-                .collect(),
-        ),
-        other => other,
-    }
-}
-
 /// Снимает приставку перед диском и у `UNC`. У `\\?\Volume{…}\` обычного написания нет, и он
 /// остаётся как есть. Конца пути в тексте не видно, поэтому имена, которые без приставки
 /// значат другое (`con.cf`, `out.`), не различаются: это принятый риск показанного пути.
@@ -738,8 +722,6 @@ pub fn compared_path(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
-    use super::response_value;
     use super::{
         filesystem_object_identity, hashed_lock_path, is_filesystem_root, is_safe_path_segment,
         lexically_normal_absolute, nearest_existing_canonical_path,
@@ -1104,8 +1086,9 @@ mod tests {
             response_json(r#"{"output":"\\\\?\\E:\\p"}"#),
             r#"{"output":"E:\\p"}"#
         );
+        let nested = serde_json::json!({"output": [r"\\?\E:\p"], "n": 1}).to_string();
         assert_eq!(
-            response_value(serde_json::json!({"output": [r"\\?\E:\p"], "n": 1})),
+            serde_json::from_str::<serde_json::Value>(&response_json(&nested)).expect("valid JSON"),
             serde_json::json!({"output": [r"E:\p"], "n": 1})
         );
     }

@@ -90,6 +90,10 @@ v8-runner init
 [`infobases`](#infobases)) и держит machine-local пути, credentials и runtime настройки; его
 следует держать вне Git.
 
+При обновлении удалите из обоих файлов корневую секцию `mcp:` и ключ
+`tools.edt_cli.auto-start`. Загрузчик отклоняет их как неизвестные. Настройки
+`tools.client_mcp` для запуска клиента 1С остаются в силе.
+
 При [внешней публикации полного `pull`](CAPABILITIES.md#внешняя-публикация-полной-выгрузки)
 `source-set[].path` сохраняет итоговый путь исходников. Приватный каталог выгрузки
 передаётся ключом `--publication-stdio`; подмена им пути набора меняет привязку памяти.
@@ -140,13 +144,12 @@ artifact без привязки к release tag.
 ниже повторяют именно literal YAML keys.
 
 - top-level app keys: `workPath`, `localPath`, `format`, `providers`, `source-set`, `push`, `tools`,
-  `mcp`, `tests`; базы объявляет местный слой ключом `infobases`;
+  `tests`; базы объявляет местный слой ключом `infobases`;
 - `push` ключей сегодня не принимает: прежний `partialLoadThreshold` отвергается по имени;
-- `mcp.*` и `tests.*` используют `snake_case`;
+- `tests.*` использует `snake_case`;
 - canonical key для EDT tool section: `tools.edt_cli`;
 - у `tools.edt_cli` literal child keys смешанные:
   - `interactive-mode`
-  - `auto-start`
   - `startup_timeout_ms`
   - `command_timeout_ms`
 - canonical key для агента Конфигуратора: `tools.designer_agent`; child keys —
@@ -202,24 +205,11 @@ tools:
     path: 2025.2.3
     version: 2025.2.3
     interactive-mode: false
-    auto-start: false
     startup_timeout_ms: 300000
     command_timeout_ms: 300000
   designer_agent:
     port: 1543               # управляемый агент, по умолчанию свободный порт; либо attach: host:port ([v6]:port)
     startup_timeout_ms: 120000
-
-mcp:
-  http:
-    bind_address: 127.0.0.1:3000
-    path: /mcp
-    stateful_sessions: true
-    max_sessions: 64
-    idle_ttl_secs: 900
-  execution:
-    max_concurrent_calls: 1
-    shutdown_grace_period_secs: 30
-    admission_timeout_ms: 300000
 
 tests:
   execution_timeout_seconds: 300
@@ -266,8 +256,7 @@ Local overlay может задавать machine-local секции:
   `cluster`, `web`, `standalone`; `origin` — умолчание;
 - `infobase` — синоним `infobases.origin` на один цикл выпуска;
 - `tools.*`;
-- `tests.*`;
-- `mcp.*`.
+- `tests.*`.
 
 Другие top-level ключи в local overlay отклоняются.
 
@@ -469,8 +458,7 @@ Pure provider selection для infobase export не создаёт `workPath` и
 (`DEC.2026-09-20.A-COMMAND-HAS-NO-DEADLINE`). Конфигурация с этим ключом отклоняется
 именным отказом. Предел задаётся шагу, которому он нужен:
 `tools.edt_cli.command_timeout_ms`, `tests.execution_timeout_seconds`, блоки
-`tests.*.timeouts`, `tools.client_mcp.wait_ready_timeout_ms`. Ожидание свободного слота
-у MCP-вызова ограничивает `mcp.execution.admission_timeout_ms`.
+`tests.*.timeouts`, `tools.client_mcp.wait_ready_timeout_ms`.
 
 ### `format`
 
@@ -600,8 +588,7 @@ providers:
 базы: своя чистая база (`init --infobase <строка>`, затем `infobase create`), копия
 объявленной базы с данными (`init --infobase <строка>`, затем `infobase create --from <база>`)
 и база из эталонного образа (`init --infobase <строка>`, затем
-`infobase restore --input <образ>.dt --create`). Ключ
-действует и на `mcp serve`. `make` собирает пакет в базе сборки раннера, работает без
+`infobase restore --input <образ>.dt --create`). `make` собирает пакет в базе сборки раннера, работает без
 `origin` и отвергает `--infobase`. `tools download vanessa` также работает без `origin`
 и проверяет форму настроек базы при явном выборе через `--infobase`.
 
@@ -832,9 +819,8 @@ sudoers для `webinst` фактически даёт пользователю 
   проекта требует Конфигуратора, доступен прямой шлюз. Явный выбор `providers.*` строгий.
 - `infobase dump` и `infobase restore` у автономного сервера без строки прямого шлюза
   отказывали родом `capability` (код `capability_unavailable`); теперь это ошибка валидации
-  (`invalid_argument`), и текст называет строку, которую нужно объявить. В MCP такой отказ
-  приходит как ошибка валидации, а не `runtime_failure`. Так же — `upload`, `check` без строки
-  и `extensions` без SSH-шлюза.
+  (`invalid_argument`), и текст называет строку, которую нужно объявить. Так же отвечают
+  `upload`, `check` без строки и `extensions` без SSH-шлюза.
 
 Клиенты идут к автономной цели по тому же правилу адреса, что к любой другой: `launch thin`,
 `launch mcp` и клиент `test` — по строке прямого шлюза ключом `/S <host>:<port>\<name>`, а
@@ -1133,9 +1119,7 @@ source-set:
 
 `v8-runner test va --feature`, `--filter-tag`, `--ignore-tag` и `--scenario-filter`
 переопределяют соответствующие списки выбранного профиля только для текущего CLI-запуска.
-Для функциональных `.feature`-сценариев и приемки агенты должны использовать `test va` или MCP
-`run_all_tests` с `runner=vanessa`; дефолтный MCP `run_all_tests` без `runner=vanessa` запускает
-YaXUnit.
+Для функциональных `.feature`-сценариев и приёмки используйте `v8-runner test va`.
 По умолчанию `fail_fast: false`.
 Для `СписокТеговОтбор` и `СписокТеговИсключение` в runtime `VAParams` runner удаляет один
 ведущий `@`, если он указан в `profiles.<name>.filter_tags`, `profiles.<name>.ignore_tags`,
@@ -1162,66 +1146,25 @@ YaXUnit.
 Поля `startup_ms` и `run_ms` внутри `tests.*.timeouts` зарезервированы и сейчас не влияют на
 запуск.
 
-### `mcp.http`
-
-Поддержанные поля:
-
-- `bind_address`, по умолчанию `127.0.0.1:3000`
-- `path`, по умолчанию `/mcp`
-- `stateful_sessions`, по умолчанию `true`
-- `max_sessions`, по умолчанию `64`
-- `idle_ttl_secs`, по умолчанию `900`
-- `allowed_hosts`, по умолчанию пусто
-
-Слушатель отвечает, только если заголовок `Host` называет петлю (`127.0.0.0/8`,
-`::1`, `localhost`) или одно из имён в `allowed_hosts`; иначе — `403`. Заголовок
-`Origin`, если он есть, проверяется по тому же списку. Порт при сверке не
-учитывается. Запись в `allowed_hosts` — имя или числовой адрес, необязательный
-порт игнорируется; ни масок, ни диапазонов.
-
-Проверка закрывает одно: браузер на той же машине переразрешает своё имя в
-`127.0.0.1` и обращается к слушателю как к своему. Подделать `Host` страница не
-может, поэтому сверка имени её и отсекает.
-
-Чего проверка не делает: она не закрывает слушатель от клиентов вне браузера.
-`curl -H 'Host: 127.0.0.1:3000' http://10.0.0.5:3000/mcp` подставит любой
-заголовок, а у самого слушателя аутентификации нет. Поэтому `bind_address` вне
-петли открыт всем, кто до него дотянется, и единственная защита там — периметр.
-Назвать чужое имя в `allowed_hosts` значит взять его на себя; при непетлевом
-`bind_address` с пустым списком запуск говорит об этом предупреждением.
-
-### `mcp.execution`
-
-Поддержанные поля:
-
-- `max_concurrent_calls`, по умолчанию `1`. Вызовы над одним `workPath` параллельно не идут
-  и при большем значении: каталог держит замок, и второй вызов отказывает сразу.
-- `shutdown_grace_period_secs`, по умолчанию `30`
-- `admission_timeout_ms`, по умолчанию `300000`, диапазон `1..=86400000`. Ограничивает
-  только ожидание свободного слота: у клиента протокола нет Ctrl+C, и занятый слот иначе
-  держал бы очередь молча. Допущенный вызов идёт до терминального исхода, сроку не
-  подчиняясь (`DEC.2026-09-20.A-COMMAND-HAS-NO-DEADLINE`).
-
 ### `tools.client_mcp`
 
 Поддержанные поля:
 
 - `port`, опциональный порт клиентского MCP-сервера onec-client-mcp-devkit.
-- `wait_ready_timeout_ms`, опциональный timeout для `launch mcp --wait-ready` и MCP
-  `launch_app.waitReady` в миллисекундах; если не задан, ожидание длится пять минут.
+- `wait_ready_timeout_ms` задаёт время ожидания `launch mcp --wait-ready`
+  в миллисекундах. По умолчанию раннер ждёт пять минут.
   Других границ у него нет: срока у команды нет, и уменьшать это значение под общий
   бюджет больше не требуется.
 - `extension`, опциональное tool extension для клиентского MCP-сервера.
 
 `launch mcp` передаёт это значение как `mcpPort` внутри payload аргумента `/C runMcp...`
 если CLI не указал `--mcp-port`.
-`launch mcp --wait-ready` и MCP `launch_app` с `waitReady=true` используют этот порт для
+`launch mcp --wait-ready` использует этот порт для
 проверки `http://127.0.0.1:<port>/mcp`, если порт не передан явно.
 Ожидание готовности ограничивается `tools.client_mcp.wait_ready_timeout_ms`; без этой настройки
 оно длится пять минут и ничем сверху не обрезается.
-Для Vanessa Automation MCP используйте `launch mcp va --wait-ready` или MCP `launch_app` с
-`utilityType=mcp`, `mcpScenario=va` и `waitReady=true`; bare `launch mcp` проверяет только client
-MCP endpoint и не гарантирует наличие Vanessa tools.
+Для Vanessa Automation используйте `launch mcp va --wait-ready`. Без `va` раннер проверяет
+только готовность клиентского MCP. Наличие инструментов Vanessa он не проверяет.
 
 `extension` поддерживает:
 
@@ -1410,16 +1353,8 @@ EDT. Абсолютное значение и значение с каталог
 - Тип: boolean
 - По умолчанию: `false`
 
-Переключает EDT execution между one-shot и shared interactive model.
-
-### `tools.edt_cli.auto-start`
-
-- Тип: boolean
-- По умолчанию: `false`
-
-Имеет эффект только вместе с `interactive-mode=true` и только для long-lived host process. На
-текущем этапе это MCP server. CLI не делает eager prewarm и стартует EDT лениво при первом
-EDT-вызове.
+При `false` каждый вызов запускает отдельный процесс EDT. При `true` первая операция EDT
+открывает интерактивную сессию. Следующие операции той же команды могут её использовать.
 
 ### `tools.edt_cli.startup_timeout_ms`
 

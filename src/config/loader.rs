@@ -1606,7 +1606,7 @@ fn reject_local_overlay_keys(root: &serde_yaml::Value) -> Result<(), ConfigLoadE
             "source-set" => return Err(ConfigLoadError::LocalOverlayForbiddenKey("source-set")),
             "format" => return Err(ConfigLoadError::LocalOverlayForbiddenKey("format")),
             "workPath" | "localPath" | "infobases" | "infobase" | "working-copy" | "tools"
-            | "tests" | "mcp" | "providers" => {}
+            | "tests" | "providers" => {}
             unsupported => {
                 return Err(ConfigLoadError::LocalOverlayUnsupportedKey(
                     unsupported.to_owned(),
@@ -1977,15 +1977,6 @@ fn reject_legacy_config_keys(root: &serde_yaml::Value) -> Result<(), ConfigValid
         }
     }
 
-    if let Some(mcp) = mapping
-        .get(serde_yaml::Value::String("mcp".to_owned()))
-        .and_then(serde_yaml::Value::as_mapping)
-    {
-        if mapping_contains_key(mcp, "client") {
-            return Err(ConfigValidationError::LegacyMcpClientConfig);
-        }
-    }
-
     if let Some(va) = mapping
         .get(serde_yaml::Value::String("tests".to_owned()))
         .and_then(serde_yaml::Value::as_mapping)
@@ -2210,11 +2201,11 @@ mod tests {
         let config_dir = dir.path().join("nested").join("project");
         let config_path = write_minimal_project_config(
             &config_dir,
-            "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: \"File=build/ib\"\n  user: ProjectUser\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  client_mcp:\n    port: 1111\n  enterprise:\n    additional-launch-keys:\n      - /PROJECT\nmcp:\n  http:\n    path: /project-mcp\n",
+            "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: \"File=build/ib\"\n  user: ProjectUser\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  client_mcp:\n    port: 1111\n  enterprise:\n    additional-launch-keys:\n      - /PROJECT\n",
         );
         std::fs::write(
             config_dir.join(LOCAL_CONFIG_FILE_NAME),
-            "workPath: local-work\ninfobase:\n  user: LocalUser\n  password: secret\ntools:\n  client_mcp:\n    port: 9874\n  enterprise:\n    additional-launch-keys:\n      - /LOCAL\nmcp:\n  http:\n    path: /local-mcp\n",
+            "workPath: local-work\ninfobase:\n  user: LocalUser\n  password: secret\ntools:\n  client_mcp:\n    port: 9874\n  enterprise:\n    additional-launch-keys:\n      - /LOCAL\n",
         )
         .expect("write local overlay");
 
@@ -2231,7 +2222,6 @@ mod tests {
             config.tools.enterprise.additional_launch_keys,
             vec!["/LOCAL".to_owned()]
         );
-        assert_eq!(config.mcp.http.path, "/local-mcp");
     }
 
     #[cfg(unix)]
@@ -2270,32 +2260,6 @@ mod tests {
             error.to_string().contains(LOCAL_CONFIG_FILE_NAME),
             "{error}"
         );
-    }
-
-    #[test]
-    fn a_local_overlay_replaces_the_allowed_hosts_it_does_not_extend_them() {
-        // Решено осознанно: `mcp.http` и так настраивается локальным слоем, а сам
-        // слой машинный — кто его пишет, тот перепишет и проектный файл, так что
-        // прав это никому не добавляет. Замена списка целиком — общее правило
-        // слияния для последовательностей; здесь оно закреплено, потому что для
-        // списка про доступ разница между «заменить» и «дополнить» существенна.
-        let dir = tempdir().expect("tempdir");
-        let config_dir = dir.path().join("project");
-        let config_path = write_minimal_project_config(
-            &config_dir,
-            "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: \"File=build/ib\"\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\nmcp:\n  http:\n    allowed_hosts:\n      - from-project\n      - also-project\n",
-        );
-        std::fs::write(
-            config_dir.join(LOCAL_CONFIG_FILE_NAME),
-            "mcp:\n  http:\n    allowed_hosts:\n      - from-local\n",
-        )
-        .expect("write local overlay");
-
-        let config = load_config(config_path.to_str(), None, &InfobaseSelector::Default)
-            .map(|loaded| loaded.config)
-            .expect("load config");
-
-        assert_eq!(config.mcp.http.allowed_hosts, vec!["from-local".to_owned()]);
     }
 
     #[test]
@@ -3188,10 +3152,6 @@ source-set:
             message.contains("tools.edt_cli.command_timeout_ms"),
             "the refusal must name a step bound: {message}"
         );
-        assert!(
-            message.contains("mcp.execution.admission_timeout_ms"),
-            "the refusal must name where a bound still belongs: {message}"
-        );
     }
 
     #[test]
@@ -3448,28 +3408,20 @@ source-set:
     }
 
     #[test]
-    fn load_config_rejects_legacy_mcp_client_section() {
+    fn load_config_rejects_the_removed_mcp_section() {
         let dir = tempdir().expect("tempdir");
-        let base = dir.path().join("base");
-        let work = dir.path().join("work");
-        let src = base.join("src");
-        std::fs::create_dir_all(&src).expect("src dir");
         let config_path = dir.path().join("v8project.yaml");
         std::fs::write(
             &config_path,
-            format!(
-                "basePath: {}\nworkPath: {}\nformat: DESIGNER\ninfobase:\n  connection: \"File=/tmp/ib\"\nmcp:\n  client:\n    port: 9874\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
-                base.display(),
-                work.display()
-            ),
+            "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: \"File=build/ib\"\nmcp:\n  client:\n    port: 9874\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
         )
         .expect("write config");
 
         let error = load_config(config_path.to_str(), None, &InfobaseSelector::Default)
             .map(|loaded| loaded.config)
-            .expect_err("reject legacy mcp client");
+            .expect_err("reject unknown mcp section");
 
-        assert!(error.to_string().contains("use tools.client_mcp"));
+        assert!(error.to_string().contains("unknown field `mcp`"), "{error}");
     }
 
     #[test]
@@ -3829,7 +3781,6 @@ source-set:
             project_file: crate::config::model::default_project_file(),
             source_sets: Vec::new(),
             tools: Default::default(),
-            mcp: Default::default(),
             tests: Default::default(),
         }
     }
@@ -3864,7 +3815,7 @@ source-set:
     }
 
     #[test]
-    fn load_config_reads_mcp_sections_and_edt_timeouts() {
+    fn load_config_reads_client_mcp_and_edt_timeouts() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
         let work = dir.path().join("work");
@@ -3881,7 +3832,7 @@ source-set:
         std::fs::write(
             &config_path,
             format!(
-                "workPath: {}\nformat: DESIGNER\ninfobase:\n  connection: \"File=/tmp/ib\"\nmcp:\n  http:\n    bind_address: 127.0.0.1:4000\n    path: /custom-mcp\n    stateful_sessions: false\n    max_sessions: 12\n    idle_ttl_secs: 45\n    allowed_hosts:\n      - runner\n      - 10.0.0.5\n  execution:\n    max_concurrent_calls: 3\n    shutdown_grace_period_secs: 9\ntools:\n  client_mcp:\n    port: 9874\n    wait_ready_timeout_ms: 4321\n    extension:\n      name: client_mcp\n      source:\n        path: exts/client-mcp\n        format: DESIGNER\n  enterprise:\n    additional-launch-keys:\n      - /TESTMANAGER\n  edt_cli:\n    interactive-mode: true\n    startup_timeout_ms: 1234\n    command_timeout_ms: 5678\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: base/src\n",
+                "workPath: {}\nformat: DESIGNER\ninfobase:\n  connection: \"File=/tmp/ib\"\ntools:\n  client_mcp:\n    port: 9874\n    wait_ready_timeout_ms: 4321\n    extension:\n      name: client_mcp\n      source:\n        path: exts/client-mcp\n        format: DESIGNER\n  enterprise:\n    additional-launch-keys:\n      - /TESTMANAGER\n  edt_cli:\n    interactive-mode: true\n    startup_timeout_ms: 1234\n    command_timeout_ms: 5678\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: base/src\n",
                 work.display()
             ),
         )
@@ -3891,17 +3842,6 @@ source-set:
             .map(|loaded| loaded.config)
             .expect("load config");
 
-        assert_eq!(config.mcp.http.bind_address, "127.0.0.1:4000");
-        assert_eq!(config.mcp.http.path, "/custom-mcp");
-        assert!(!config.mcp.http.stateful_sessions);
-        assert_eq!(config.mcp.http.max_sessions, 12);
-        assert_eq!(config.mcp.http.idle_ttl_secs, 45);
-        assert_eq!(
-            config.mcp.http.allowed_hosts,
-            vec!["runner".to_owned(), "10.0.0.5".to_owned()]
-        );
-        assert_eq!(config.mcp.execution.max_concurrent_calls, 3);
-        assert_eq!(config.mcp.execution.shutdown_grace_period_secs, 9);
         assert_eq!(config.tools.client_mcp.port, Some(9874));
         assert_eq!(config.tools.client_mcp.wait_ready_timeout_ms, Some(4321));
         assert_eq!(
@@ -4040,7 +3980,7 @@ source-set:
     }
 
     #[test]
-    fn load_config_uses_mcp_and_edt_timeout_defaults_when_sections_are_omitted() {
+    fn load_config_uses_edt_timeout_defaults_when_sections_are_omitted() {
         let dir = tempdir().expect("tempdir");
         let base = dir.path().join("base");
         let work = dir.path().join("work");
@@ -4060,14 +4000,6 @@ source-set:
             .map(|loaded| loaded.config)
             .expect("load config");
 
-        assert_eq!(config.mcp.http.bind_address, "127.0.0.1:3000");
-        assert_eq!(config.mcp.http.path, "/mcp");
-        assert!(config.mcp.http.stateful_sessions);
-        assert_eq!(config.mcp.http.max_sessions, 64);
-        assert_eq!(config.mcp.http.idle_ttl_secs, 900);
-        assert!(config.mcp.http.allowed_hosts.is_empty());
-        assert_eq!(config.mcp.execution.max_concurrent_calls, 1);
-        assert_eq!(config.mcp.execution.shutdown_grace_period_secs, 30);
         assert_eq!(config.tools.edt_cli.startup_timeout_ms, 300_000);
         assert_eq!(config.tools.edt_cli.command_timeout_ms, 300_000);
     }

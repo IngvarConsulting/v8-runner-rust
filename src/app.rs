@@ -6,7 +6,7 @@ use tracing::{debug, error};
 
 use crate::cli::args::{
     BootstrapArgs, Cli, Command, ConfigCommand, ConfigInitArgs, InfobaseArgs, InfobaseCommand,
-    McpCommand, McpServeTransport, ToolsCommand, ToolsDownloadCommand,
+    ToolsCommand, ToolsDownloadCommand,
 };
 use crate::cli::execute;
 use crate::cli::global_flags;
@@ -63,20 +63,12 @@ fn canonical_command(command: Command) -> Command {
     }
 }
 
-/// Отказ по глобальному ключу случается до того, как команда выбрала себе вывод. У
-/// `mcp serve` stdout занят протоколом, поэтому его отказы уходят голой строкой в stderr —
-/// как и остальные отказы запуска сервера; у прочих команд отказ рисует конверт.
 fn render_startup_refusal(
-    leaf: &str,
     command: &Command,
     no_color: bool,
     output_format: &str,
     error: UseCaseError,
 ) -> i32 {
-    if leaf.starts_with("mcp ") {
-        eprintln!("{error}");
-        return error.exit_code();
-    }
     let presenter = Presenter::new(output_format.to_owned(), color_mode(no_color))
         .with_source_history(output_format == "json" && source_history_requested(command));
     let message = error.to_string();
@@ -136,9 +128,8 @@ pub fn run() -> i32 {
         Err(error) => error.exit(),
     };
     cli.command = canonical_command(cli.command);
-    let _timer = (cli.verbose
-        && !matches!(command_name(&cli.command), "mcp serve" | "agent keeper"))
-    .then(|| crate::support::timing::start(command_name(&cli.command)));
+    let _timer = (cli.verbose && command_name(&cli.command) != "agent keeper")
+        .then(|| crate::support::timing::start(command_name(&cli.command)));
     let source_history = source_history_requested(&cli.command);
     let output_format = cli_output_format(cli.json_message || source_history);
     let startup_refusal = global_flags::refusal(&leaf, cli.dry_run, cli.infobase.as_deref()).or_else(|| {
@@ -154,12 +145,10 @@ pub fn run() -> i32 {
     if cli.events.is_some() {
         let publication_stdio =
             matches!(&cli.command, Command::Dump(args) if args.publication_stdio.is_some());
-        if let Some(error) =
-            global_flags::events_refusal(&leaf, cli.json_message, publication_stdio)
-        {
+        if let Some(error) = global_flags::events_refusal(cli.json_message, publication_stdio) {
             // Поток событий занял бы stdout, где уже говорит другой протокол или текст: отказ
             // уходит в stderr, а stdout остаётся пустым.
-            return render_startup_refusal(&leaf, &cli.command, cli.no_color, "text", error);
+            return render_startup_refusal(&cli.command, cli.no_color, "text", error);
         }
         crate::output::events::open(command_name(&cli.command));
     }
@@ -196,15 +185,11 @@ pub fn run() -> i32 {
         }
     }
     if let Some(error) = startup_refusal {
-        return render_startup_refusal(&leaf, &cli.command, cli.no_color, output_format, error);
+        return render_startup_refusal(&cli.command, cli.no_color, output_format, error);
     }
 
     if let Command::Version = &cli.command {
         return run_version_command(output_format);
-    }
-
-    if let Command::Mcp(args) = &cli.command {
-        return run_mcp_command(&cli, args);
     }
 
     if let Command::Agent(crate::cli::args::AgentArgs {
@@ -484,7 +469,6 @@ pub fn run() -> i32 {
                 cli.clean_before_execution,
             ),
         },
-        Command::Mcp(_) => unreachable!("mcp commands are handled before CLI presenter setup"),
         Command::RemoveBackup(_) => {
             unreachable!("the background removal is handled before config loading")
         }
@@ -647,7 +631,6 @@ fn command_name(command: &Command) -> &'static str {
         Command::Config(_) | Command::ConfigInit(_) => CONFIG_INIT_COMMAND,
         // Сервер отвечает голой строкой в stderr, имени конверта ему не нужно; здесь оно
         // есть, чтобы имя было у всякой команды.
-        Command::Mcp(_) => "mcp serve",
         Command::Agent(crate::cli::args::AgentArgs {
             command: crate::cli::args::AgentCommand::Keeper(_),
         }) => "agent keeper",
@@ -1116,115 +1099,6 @@ fn run_agent_keeper(cli: &Cli, keeper: &crate::cli::args::AgentKeeperArgs) -> i3
     crate::platform::agent_keeper::run_keeper(&keeper.key)
 }
 
-fn run_mcp_command(cli: &Cli, args: &crate::cli::args::McpArgs) -> i32 {
-    match &args.command {
-        McpCommand::Serve(serve) => match serve.transport {
-            McpServeTransport::Stdio => run_mcp_stdio(cli),
-            McpServeTransport::Http => run_mcp_http(cli),
-        },
-    }
-}
-
-fn run_mcp_stdio(cli: &Cli) -> i32 {
-    install_mcp_panic_hook();
-
-    let (config, command_line) = match prepare_mcp_runtime(cli, "stdio") {
-        Ok(prepared) => prepared,
-        Err(exit_code) => return exit_code,
-    };
-
-    match crate::mcp::server::serve_stdio(config, command_line) {
-        Ok(()) => 0,
-        Err(error) => {
-            eprintln!("{error}");
-            crate::output::exit_codes::RUNTIME_ERROR
-        }
-    }
-}
-
-fn run_mcp_http(cli: &Cli) -> i32 {
-    install_mcp_panic_hook();
-
-    let (config, command_line) = match prepare_mcp_runtime(cli, "http") {
-        Ok(prepared) => prepared,
-        Err(exit_code) => return exit_code,
-    };
-
-    match crate::mcp::server::serve_http(config, command_line) {
-        Ok(()) => 0,
-        Err(error) => {
-            eprintln!("{error}");
-            crate::output::exit_codes::RUNTIME_ERROR
-        }
-    }
-}
-
-fn prepare_mcp_runtime(
-    cli: &Cli,
-    transport: &'static str,
-) -> Result<(crate::config::model::AppConfig, CommandLineTarget), i32> {
-    let selector = crate::config::model::InfobaseSelector::from_flag(cli.infobase.as_deref());
-    let loaded = match load_config(cli.config.as_deref(), cli.workdir.as_deref(), &selector) {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            eprintln!("{error}");
-            return Err(crate::output::exit_codes::VALIDATION_ERROR);
-        }
-    };
-    let config = loaded.config;
-
-    if cli.clean_before_execution {
-        eprintln!("--clean-before-execution is not supported for MCP transports");
-        return Err(crate::output::exit_codes::VALIDATION_ERROR);
-    }
-
-    let level = cli.log_level.as_deref().unwrap_or("info");
-    if let Err(error) =
-        // Сервер превью не предлагает: ключа нет в опубликованной поверхности.
-        crate::support::logging::init_action_logging(
-            level,
-            "json",
-            false,
-            &config.work_path,
-            false,
-        )
-    {
-        eprintln!("{error}");
-        return Err(crate::output::exit_codes::RUNTIME_ERROR);
-    }
-
-    // stdout сервера занят протоколом: предупреждения загрузки уходят в журнал действий.
-    for warning in &loaded.warnings {
-        tracing::warn!(transport, "{warning}");
-    }
-
-    debug!(
-        transport,
-        work_path = %config.work_path.display(),
-        "starting mcp server"
-    );
-
-    // Конфиг уже прочитан, поэтому путь к нему разрешится; не разрешился — совет не
-    // выдаёт готовую команду без `--config`, а велит выполнить её из каталога проекта.
-    // Сервер от этого не падает.
-    let config_path = resolve_primary_config_path(cli.config.as_deref()).ok();
-    let command_line = command_line_target(cli, config_path, &config);
-    Ok((config, command_line))
-}
-
-fn install_mcp_panic_hook() {
-    std::panic::set_hook(Box::new(|panic_info| {
-        eprintln!("{panic_info}");
-    }));
-}
-
-/// Цвет — оформление, а не содержание, и включается он только там, где его увидят.
-///
-/// Перенаправленный вывод читает не терминал: escape-последовательности в файле журнала
-/// или в выводе CI мешают и человеку, и `grep`. Поэтому цвет выключает и флаг, и
-/// договорённость `NO_COLOR`, и сам факт, что на том конце не терминал.
-/// Цвет включается только там, где его увидят.
-///
 /// Порядок как у остальных инструментов: запрет сильнее разрешения, а разрешение
 /// сильнее догадки. `FORCE_COLOR` нужен тем, кто перенаправляет вывод в средство,
 /// которое ANSI отрисует, — в первую очередь CI.

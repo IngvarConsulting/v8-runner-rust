@@ -6,8 +6,6 @@ check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/cli_syntax.rs::a_preview_that_cannot_find_the_platform_still_reports_no_dispatch
-  - tests/mcp_stdio.rs::mcp_stdio_tools_answer_in_the_forms_of_their_commands
-  - tests/mcp_stdio.rs::mcp_stdio_the_live_edt_check_answers_in_the_form_of_check
 ---
 # `data` команды `check`
 
@@ -25,17 +23,14 @@ check:
 случай, когда журнал инструмента ожидался и не прочитался: вердикта нет, и чистотой он не
 становится. Поле `exit_code` при этом остаётся кодом выхода платформы, поэтому пара
 `"status": "tool_failed"` при `"exit_code": 0` читается прямо — инструмент завершился
-нулём, а его вердикт прочитать не удалось. Этой же формой
-отвечают инструменты MCP `check_syntax_designer_config`, `check_syntax_designer_modules`
-и `check_syntax_edt`.
+нулём, а его вердикт прочитать не удалось.
 
 Четвёртое значение `status` — `planned`: так отвечает превью. Остальные три — приговоры
 конфигурации, а превью конфигурацию не смотрело, поэтому `clean` из него был бы
 приговором выдуманным. `exit_code` при `planned` равен `-1`: кода выхода не наблюдалось,
 потому что платформа не запускалась. Поле остаётся обязательным и числовым — вызывающий,
 читавший его раньше, читает его и теперь. `platform_log_path` превью не называет: каталог
-журналов платформы не создаётся, и файла не будет. Через MCP `planned` не приходит:
-превью в опубликованной поверхности сервера не предлагается.
+журналов платформы не создаётся, и файла не будет.
 
 Превью отвечает `provider_dispatched: false`, а план превью называет `status: planned`; что
 значит признак, говорит [общее правило](provider-dispatched-says-whether-an-executor-got-work.md).

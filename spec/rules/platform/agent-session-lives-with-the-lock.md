@@ -25,6 +25,3 @@ check:
 (`INV.PLATFORM.A-MANAGED-AGENT-OUTLIVES-THE-COMMAND`,
 `INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`). У разового агента сессия команды
 и есть его подключение к базе (`common connect-ib` … `common disconnect-ib`).
-
-У долгоживущего MCP-сервера между вызовами живёт сессия EDT; агентская по-прежнему
-открывается под замок конкретной команды.

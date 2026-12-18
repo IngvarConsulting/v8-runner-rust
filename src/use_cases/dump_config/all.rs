@@ -38,7 +38,6 @@ pub fn execute_all(
 ) -> UseCaseResult<PullAllResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         dry_run = request.dry_run,
         "executing pull --all"
     );
@@ -444,7 +443,6 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets,
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

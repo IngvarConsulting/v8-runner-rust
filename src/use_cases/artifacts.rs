@@ -139,7 +139,6 @@ fn run_artifacts(
 ) -> UseCaseResult<ArtifactsResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         mode = ?args.mode,
         source_set = args.source_set.as_deref().unwrap_or("<auto>"),
         extension = args.extension.as_deref().unwrap_or("<none>"),
@@ -1642,7 +1641,6 @@ fi"#;
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }
@@ -2601,7 +2599,6 @@ fi"#;
             }
             config.tools.edt_cli = crate::config::model::EdtCliConfig {
                 path: Some(edt),
-                auto_start: false,
                 ..Default::default()
             };
             crate::use_cases::build_infobase::edt_identity(config)
@@ -2948,7 +2945,6 @@ fi"#;
         );
         config.tools.edt_cli = crate::config::model::EdtCliConfig {
             path: Some(edt.clone()),
-            auto_start: false,
             ..Default::default()
         };
         let request = cf_request(&dir.path().join("dist/release.cf").display().to_string());
@@ -3244,7 +3240,6 @@ fi"#;
         let mut config = sample_config(&base, &work, &script, SourceFormat::Edt);
         config.tools.edt_cli = crate::config::model::EdtCliConfig {
             path: Some(dir.path().join("missing-1cedtcli")),
-            auto_start: false,
             ..Default::default()
         };
         let mut request = cf_request(&dir.path().join("dist/release.cf").display().to_string());
@@ -3327,7 +3322,6 @@ fi"#;
         );
         config.tools.edt_cli = crate::config::model::EdtCliConfig {
             path: Some(edt),
-            auto_start: false,
             ..Default::default()
         };
         let context = ExecutionContext::cli(CommandName::Artifacts);

@@ -294,8 +294,7 @@ fn read_main_format(
 mod tests {
     use super::PlatformUtilities;
     use crate::config::model::{
-        AppConfig, InfobaseConfig, McpConfig, PlatformToolConfig, SourceFormat, TestsConfig,
-        ToolsConfig,
+        AppConfig, InfobaseConfig, PlatformToolConfig, SourceFormat, TestsConfig, ToolsConfig,
     };
     use crate::platform::locator::{
         EdtVersion, Locator, LocatorError, PlatformVersion, PlatformVersionRequirement, UtilityType,
@@ -346,7 +345,6 @@ mod tests {
                 },
                 ..ToolsConfig::default()
             },
-            mcp: McpConfig::default(),
             tests: TestsConfig::default(),
         }
     }

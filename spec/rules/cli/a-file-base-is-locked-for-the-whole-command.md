@@ -2,7 +2,6 @@
 id: INV.CLI.A-FILE-BASE-IS-LOCKED-FOR-THE-WHOLE-COMMAND
 check:
   - tests/cli_infobase_lock.rs::a_second_command_on_a_held_base_is_refused_at_once_and_names_the_first
-  - tests/cli_infobase_lock.rs::an_mcp_tool_on_a_held_base_is_refused_at_once
   - src/use_cases/infobase_lock.rs::a_held_base_refuses_a_second_command_and_names_the_first
 ---
 

@@ -51,8 +51,7 @@ pub(crate) fn load_kept_unapplied(
         return error.with_context(kept);
     }
     let refusal = UseCaseError::from(error).followed_by(&kept);
-    // Отказ «базу держат» уже назвал выход: тот же вызов, с `--sessions force` или без. У MCP
-    // этого вызова нет, и выход остаётся прежним — `apply` набора.
+    // Сохраняем подсказку о повторе вызова с `--sessions force` или без него.
     AppError::Refused(Box::new(if refusal.next().is_some() {
         refusal
     } else {
@@ -694,7 +693,6 @@ mod tests {
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

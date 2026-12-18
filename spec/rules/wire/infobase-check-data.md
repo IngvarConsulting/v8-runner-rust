@@ -7,12 +7,11 @@ check:
   - src/support/temp.rs::private_directory_waits_for_a_transient_windows_delete_share_conflict
   - src/use_cases/infobase_check.rs::only_complete_unambiguous_probe_signatures_are_classified
   - tests/cli_infobase.rs::infobase_check_needs_native_login_evidence_and_leaves_no_files
-  - tests/mcp_stdio.rs::mcp_check_infobase_confirms_login_and_reports_a_missing_file
 ---
 
 # Проверка входа в базу
 
-CLI `infobase check` и MCP `check_infobase` отвечают `command: "infobase.check"`.
+Команда `infobase check` отвечает `command: "infobase.check"`.
 Успех подтверждает вход: выбранный Конфигуратор вернул код 0 и действительный
 идентификатор поколения. `data.platform_version` — точная версия этого клиента 1С,
 а не версия кластера. Наборы исходников и список расширений для проверки не нужны.
@@ -25,10 +24,9 @@ CLI `infobase check` и MCP `check_infobase` отвечают `command: "infobas
 `infobase_designer_busy` у файловой и клиент-серверной базы. Серверный вариант может
 содержать измеренный заголовок и сведения о сеансе. В ответ эти сведения не попадают.
 Неизвестная или неоднозначная причина, сбой лицензии и совпадение только в stdout или stderr
-оставляют `connection_failed`. Общий код выхода причину не определяет. MCP сохраняет прежнее
-поведение для отказов входа.
-Отмена, тайм-аут и неверный формат ответа имеют собственные коды CLI. MCP
-сохраняет общий код `platform_failure` для этих отказов. При отказе после запуска `data` —
+оставляют `connection_failed`. Общий код выхода причину не определяет.
+Отмена, тайм-аут и неверный формат ответа имеют собственные коды CLI.
+При отказе после запуска `data` —
 пустой объект. Локализованная диагностика может сопровождать отказ как улика.
 Приватный каталог проверки в `workPath/temp` убирается перед ответом. На Windows при
 временном конфликте совместного доступа раннер повторяет удаление до 30 секунд. Сам вход в

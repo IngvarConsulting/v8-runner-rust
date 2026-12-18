@@ -55,7 +55,6 @@ pub fn execute(
 ) -> UseCaseResult<LoadResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         mode = ?args.mode,
         artifact = args.artifact_path.as_str(),
         extension = args.extension.as_deref().unwrap_or("<none>"),
@@ -1731,7 +1730,6 @@ done
                 edt_cli: Default::default(),
                 ..Default::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

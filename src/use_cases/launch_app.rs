@@ -52,7 +52,6 @@ fn run_launch(
 ) -> UseCaseResult<LaunchResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         target = ?args.target,
         "executing launch use case"
     );
@@ -1129,7 +1128,6 @@ mod tests {
                 edt_cli: Default::default(),
                 ..Default::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

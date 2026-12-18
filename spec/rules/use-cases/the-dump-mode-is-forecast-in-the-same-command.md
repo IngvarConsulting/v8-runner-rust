@@ -32,7 +32,6 @@ check:
   - src/use_cases/dump_config.rs::an_ibcmd_export_error_does_not_retry_or_publish
   - src/use_cases/dump_config.rs::an_ibcmd_refusal_to_export_by_changes_falls_back_to_a_full_export
   - tests/cli_dump.rs::dump_ibcmd_incremental_json_success
-  - tests/mcp_stdio.rs::mcp_stdio_dump_config_by_changes_skips_the_ibcmd_forecast
   - src/use_cases/dump_config.rs::an_ibcmd_partial_dump_follows_a_full_forecast_too
   - src/use_cases/dump_config.rs::a_dump_without_a_version_file_asks_for_no_forecast
   - tests/cli_push_generation.rs::a_designer_pull_with_an_unchanged_generation_dumps_nothing

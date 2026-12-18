@@ -7,8 +7,6 @@ check:
   - src/cli/output.rs::an_environment_refusal_of_no_layer_carries_no_field
   - src/command_envelope.rs::the_environment_layer_set_is_closed_and_named_by_the_schema
   - src/platform/agent_keeper/protocol.rs::an_environment_layer_and_a_kind_survive_the_keeper_channel
-  - src/mcp/error.rs::an_agent_refusal_names_its_layer_over_mcp
-  - src/mcp/service.rs::the_mcp_response_envelope_keeps_the_environment_layer
   - src/use_cases/agent_session.rs::a_keeper_that_did_not_start_is_agent_start_and_a_busy_agent_names_no_layer
   - src/use_cases/provider_selection.rs::nobody_ready_without_a_utility_names_the_platform_layer
   - tests/cli_dump_agent.rs::a_rejected_password_is_an_environment_refusal_even_though_the_port_answers
@@ -50,5 +48,4 @@ check:
 `platform_release_missing`: у него свой код.
 
 Слой переживает уточнение текста (`with_context`) и канал хранителя живого агента: живой
-агент или разовый — слой тот же. MCP несёт то же поле в отказе (`McpBusinessError.layer`) и в
-конверте ответа, хотя код у него `runtime_failure`.
+агент или разовый — слой тот же.

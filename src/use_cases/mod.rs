@@ -104,7 +104,7 @@ pub(crate) mod throwaway_infobase;
 pub(crate) mod tool_extension;
 /// Supported external tool download use case.
 pub mod tools_download;
-/// Shared transport-neutral adapter helpers used by CLI and MCP boundaries.
+/// Workspace and infobase checks at the CLI boundary.
 pub mod transport;
 /// Shared Vanessa Automation launch and runtime params helpers.
 pub(crate) mod vanessa;

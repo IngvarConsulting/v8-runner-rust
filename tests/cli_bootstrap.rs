@@ -1136,30 +1136,6 @@ fn artifacts_pre_dispatch_validation_in_json_mode_keeps_command_identity() {
 }
 
 #[test]
-fn mcp_rejects_clean_before_execution_flag() {
-    let dir = temp_workspace();
-    let config_path = write_minimal_config(dir.path());
-
-    let output = v8_runner_command()
-        .args([
-            "--config",
-            &config_path.display().to_string(),
-            "--clean-before-execution",
-            "mcp",
-            "serve",
-            "stdio",
-        ])
-        .output()
-        .expect("run command");
-
-    assert!(!output.status.success());
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("--clean-before-execution is not supported for MCP transports"));
-}
-
-#[test]
 fn legacy_top_level_connection_is_rejected_in_json_mode() {
     let bases = support::temp_workspace();
     let tmp = bases.path().display().to_string();

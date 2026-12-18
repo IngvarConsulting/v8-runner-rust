@@ -60,7 +60,6 @@ pub enum ErrorCode {
     Cancelled,
     TimedOut,
     InvalidArgument,
-    UnsupportedValue,
     RuntimeFailure,
     PlatformFailure,
     /// Род `platform`: второй сигнал бросил ожидание команды чужого агента, и она, возможно,
@@ -142,7 +141,6 @@ impl ErrorCode {
             Self::Cancelled => "cancelled",
             Self::TimedOut => "timed_out",
             Self::InvalidArgument => "invalid_argument",
-            Self::UnsupportedValue => "unsupported_value",
             Self::RuntimeFailure => "runtime_failure",
             Self::PlatformFailure => "platform_failure",
             Self::AgentCommandAbandoned => "agent_command_abandoned",
@@ -179,7 +177,6 @@ impl ErrorCode {
         Self::Cancelled,
         Self::TimedOut,
         Self::InvalidArgument,
-        Self::UnsupportedValue,
         Self::RuntimeFailure,
         Self::PlatformFailure,
         Self::AgentCommandAbandoned,
@@ -248,7 +245,7 @@ impl EnvelopeError {
     }
 }
 
-/// Shared machine-readable command payload for CLI JSON and MCP structured content.
+/// Machine-readable command payload for CLI JSON.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Envelope<T: Serialize> {
     pub ok: bool,
@@ -258,7 +255,7 @@ pub struct Envelope<T: Serialize> {
     pub warnings: Vec<String>,
     /// Предупреждения из `warnings`, у которых есть машинный код, — в том же порядке и с тем же
     /// текстом в `message`. Поля нет, когда таких предупреждений нет. Пишет его только
-    /// `follow_with`; типом это не закреплено — держат тесты превью, прогона, MCP и внешней
+    /// `follow_with`; типом это не закреплено — держат тесты превью, прогона и внешней
     /// выгрузки.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warning_details: Vec<CodedWarning>,
@@ -301,7 +298,7 @@ impl<T: Serialize> Envelope<T> {
 
     /// Дописывает предупреждения после уже названных: текст — в `warnings`, предупреждение с
     /// кодом — ещё и в `warning_details`. Этим путём предупреждение с кодом попадает в конверт у
-    /// presenter CLI, MCP и внешней выгрузки, поэтому два поля не расходятся.
+    /// presenter CLI и внешней выгрузки, поэтому два поля не расходятся.
     pub fn follow_with<'a>(&mut self, warnings: impl IntoIterator<Item = &'a Warning>) {
         for warning in warnings {
             self.warnings.push(warning.message().to_owned());
@@ -675,32 +672,6 @@ mod schema_tests {
             assert_eq!(rendered.as_str(), kind_name, "{kind:?}");
             produced_codes.push(code_name);
             produced_kinds.push(kind_name);
-        }
-
-        // У MCP словарь свой и уже: ни одного кода возможности он не выдаёт, но едет тем
-        // же конвертом и тем же набором.
-        use crate::mcp::error::{McpBusinessErrorKind, McpErrorCode};
-        for (code, name) in [
-            (McpErrorCode::InvalidArgument, "invalid_argument"),
-            (McpErrorCode::UnsupportedValue, "unsupported_value"),
-            (McpErrorCode::RuntimeFailure, "runtime_failure"),
-            (McpErrorCode::PlatformFailure, "platform_failure"),
-            (McpErrorCode::Internal, "runtime_failure"),
-            (McpErrorCode::InfobaseNotFound, "infobase_not_found"),
-            (McpErrorCode::ConnectionFailed, "connection_failed"),
-        ] {
-            let rendered: ErrorCode = code.into();
-            assert_eq!(rendered.as_str(), name, "{code:?}");
-            produced_codes.push(name);
-        }
-        for (kind, name) in [
-            (McpBusinessErrorKind::Validation, "validation"),
-            (McpBusinessErrorKind::Runtime, "runtime"),
-            (McpBusinessErrorKind::Platform, "platform"),
-        ] {
-            let rendered: ErrorKind = kind.into();
-            assert_eq!(rendered.as_str(), name, "{kind:?}");
-            produced_kinds.push(name);
         }
 
         // Что не назвала ни одна таблица — перечислено здесь как заведённое под будущего
