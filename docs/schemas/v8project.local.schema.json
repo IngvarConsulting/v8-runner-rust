@@ -76,10 +76,6 @@
     "EdtCliSchema": {
       "additionalProperties": false,
       "properties": {
-        "auto-start": {
-          "description": "Eagerly prewarm the shared EDT session on MCP server startup.",
-          "type": "boolean"
-        },
         "command_timeout_ms": {
           "description": "Default timeout for interactive EDT commands, in milliseconds.",
           "format": "uint64",
@@ -554,82 +550,6 @@
             "string",
             "null"
           ]
-        }
-      },
-      "type": "object"
-    },
-    "McpExecutionSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "admission_timeout_ms": {
-          "description": "How long an MCP call may wait for a free execution slot, in milliseconds.\n\nBounds admission only: a call that already holds a slot runs to its terminal outcome.",
-          "format": "uint64",
-          "maximum": 86400000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "max_concurrent_calls": {
-          "description": "Maximum number of MCP calls allowed to execute concurrently.",
-          "format": "uint",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "shutdown_grace_period_secs": {
-          "description": "Grace period for shutdown drain in seconds.",
-          "format": "uint64",
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
-    "McpHttpSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "allowed_hosts": {
-          "description": "Host header values the HTTP listener answers besides the loopback.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "bind_address": {
-          "description": "Socket address for the MCP HTTP listener.",
-          "type": "string"
-        },
-        "idle_ttl_secs": {
-          "description": "Idle HTTP session eviction timeout in seconds.",
-          "format": "uint64",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "max_sessions": {
-          "description": "Maximum number of tracked HTTP sessions.",
-          "format": "uint",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "path": {
-          "description": "URL path that serves MCP HTTP requests.",
-          "type": "string"
-        },
-        "stateful_sessions": {
-          "description": "Whether MCP HTTP sessions keep state across requests.",
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "McpSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "execution": {
-          "$ref": "#/$defs/McpExecutionSchema",
-          "description": "Shared execution limits for MCP calls."
-        },
-        "http": {
-          "$ref": "#/$defs/McpHttpSchema",
-          "description": "MCP HTTP transport settings."
         }
       },
       "type": "object"
@@ -1195,7 +1115,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/VanessaProfileSchema"
           },
-          "description": "Named Vanessa profiles available to CLI and MCP test runs.",
+          "description": "Named Vanessa profiles available to CLI test runs.",
           "type": "object"
         },
         "timeouts": {
@@ -1261,10 +1181,6 @@
     "localPath": {
       "description": "Machine-local directory of the personal state of this checkout: data of managed stands\nand the default file infobase. Relative to the directory of v8project.yaml.",
       "type": "string"
-    },
-    "mcp": {
-      "$ref": "#/$defs/McpSchema",
-      "description": "Machine-local MCP runtime overrides."
     },
     "providers": {
       "$ref": "#/$defs/ProvidersSchema",

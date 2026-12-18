@@ -221,7 +221,6 @@ pub struct EdtSessionHostOptions {
     pub shutdown_timeout: Duration,
     pub startup_timeout: Duration,
     pub workspace: PathBuf,
-    pub prewarm: bool,
 }
 
 impl EdtSessionHostOptions {
@@ -234,25 +233,11 @@ impl EdtSessionHostOptions {
             ),
             startup_timeout: Duration::from_millis(config.tools.edt_cli.startup_timeout_ms),
             workspace: config.work_path.join("edt-workspace"),
-            prewarm: false,
-        }
-    }
-
-    /// Shared EDT policy for long-lived MCP hosts.
-    pub fn for_mcp_host(config: &AppConfig) -> Self {
-        Self {
-            queue_capacity: config.mcp.execution.max_concurrent_calls.max(1),
-            shutdown_timeout: Duration::from_secs(
-                config.mcp.execution.shutdown_grace_period_secs.max(1),
-            ),
-            startup_timeout: Duration::from_millis(config.tools.edt_cli.startup_timeout_ms),
-            workspace: config.work_path.join("edt-workspace"),
-            prewarm: config.tools.edt_cli.interactive_mode && config.tools.edt_cli.auto_start,
         }
     }
 }
 
-/// Shared single-session EDT actor used by CLI and MCP flows.
+/// EDT session shared by steps of one CLI command.
 #[derive(Clone)]
 pub struct EdtSessionManager {
     inner: Arc<EdtSessionManagerInner>,
@@ -263,20 +248,11 @@ impl EdtSessionManager {
         config: &AppConfig,
         options: EdtSessionHostOptions,
     ) -> Result<Self, EdtSessionError> {
-        Self::for_config_with_observer(config, options, Arc::new(NoopEdtSessionObserver))
-    }
-
-    pub fn for_config_with_observer(
-        config: &AppConfig,
-        options: EdtSessionHostOptions,
-        observer: Arc<dyn EdtSessionObserver>,
-    ) -> Result<Self, EdtSessionError> {
         Self::with_factory_and_observer(
             Arc::new(DefaultSessionFactory::new(config.clone(), options.clone())),
-            observer,
+            Arc::new(NoopEdtSessionObserver),
             options.queue_capacity,
             options.shutdown_timeout,
-            options.prewarm,
         )
     }
 
@@ -388,25 +364,6 @@ impl EdtSessionManager {
             .with_cancellation(cancellation),
         )
         .map(drop)
-    }
-
-    /// Исполняет запрос и ждёт его конца, не покидая поток: так ждёт хозяин сессии, которая
-    /// живёт дольше вызова. В отличие от `execute_blocking` запрос, брошенный отменой или
-    /// сроком, доводится до конца, а сессия не снимается — она обслуживает и чужие вызовы.
-    ///
-    /// Звать из потока блокирующих задач той среды Tokio, что держит сессию: среда ведёт
-    /// таймеры ожидания, а поток её исполнителей заблокировать нельзя.
-    pub(crate) fn execute_until_finished(
-        &self,
-        request: EdtSessionRequest,
-    ) -> Result<EdtSessionResponse, EdtSessionError> {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return Err(EdtSessionError::InternalFailure {
-                message: "shared EDT session wait needs the Tokio runtime that hosts the session"
-                    .to_owned(),
-            });
-        };
-        runtime.block_on(async { self.execute_observed(request).await.finished().await })
     }
 
     pub(crate) fn has_live_session(&self) -> bool {
@@ -570,7 +527,6 @@ impl EdtSessionManager {
         observer: Arc<dyn EdtSessionObserver>,
         queue_capacity: usize,
         shutdown_timeout: Duration,
-        prewarm: bool,
     ) -> Result<Self, EdtSessionError> {
         let inner = Arc::new(EdtSessionManagerInner {
             queue: Mutex::new(VecDeque::new()),
@@ -588,7 +544,7 @@ impl EdtSessionManager {
         let worker_factory = factory.clone();
         let worker = thread::Builder::new()
             .name("v8tr-edt-session".to_owned())
-            .spawn(move || run_worker(worker_inner, worker_factory, prewarm))
+            .spawn(move || run_worker(worker_inner, worker_factory))
             .map_err(|error| EdtSessionError::InternalFailure {
                 message: format!("failed to spawn shared EDT worker thread: {error}"),
             })?;
@@ -604,14 +560,14 @@ impl EdtSessionManager {
     }
 }
 
-/// Исход запроса, каким его застал вызывающий. Отмена, заставшая запрос в работе, ещё не
-/// знает, дойдёт ли он до процесса, поэтому наружу исход выходит только через `finished`.
+/// Исход запроса и ожидание его завершения, если отмена застала его в работе.
 pub(crate) struct ObservedEdtExecution {
     result: Result<EdtSessionResponse, EdtSessionError>,
     completion: Option<EdtRequestCompletion>,
 }
 
 impl ObservedEdtExecution {
+    #[cfg(test)]
     /// Исход после конца запроса. Запрос, брошенный отменой или сроком, пока работал,
     /// доводится до конца, и доставку отмена называет только тогда.
     pub(crate) async fn finished(self) -> Result<EdtSessionResponse, EdtSessionError> {
@@ -1559,7 +1515,6 @@ mod tests {
                 observer.clone(),
                 capacity,
                 shutdown,
-                false,
             )
             .expect("create edt session manager"),
             observer,

@@ -4,7 +4,6 @@ check:
   - src/use_cases/init_project.rs::init_uses_one_shot_edt_when_interactive_mode_is_disabled
   - src/platform/edt.rs::shared_session_drop_does_not_shutdown_other_manager_owner
   - src/platform/edt_session.rs::baseline_reset_runs_before_each_user_command
-  - tests/mcp_stdio.rs::mcp_stdio_edt_syntax_resets_interactive_state_before_each_call
   - src/platform/edt_session.rs::baseline_probe_mismatch_restarts_and_drains_queue
   - src/platform/edt_session.rs::fatal_baseline_timeout_under_internal_cap_restarts_and_drains_queue
   - src/platform/edt_session.rs::shutdown_drains_queued_requests

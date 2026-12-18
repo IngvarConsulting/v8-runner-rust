@@ -1849,9 +1849,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use crate::config::model::{
-        AppConfig, InfobaseConfig, McpConfig, SourceFormat, TestsConfig, ToolsConfig,
-    };
+    use crate::config::model::{AppConfig, InfobaseConfig, SourceFormat, TestsConfig, ToolsConfig};
     use crate::domain::capability::Provider;
     use crate::domain::execution::{
         ExecutionInterruptionKind, ExecutionInterruptionPhase, ExecutionOutcome, ExecutionStatus,
@@ -1887,7 +1885,6 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: Vec::new(),
             tools: ToolsConfig::default(),
-            mcp: McpConfig::default(),
             tests: TestsConfig::default(),
         }
     }

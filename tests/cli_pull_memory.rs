@@ -294,22 +294,17 @@ fn git_refusal_preserves_memory_and_a_retry_can_publish() {
     git(repository, &["commit", "-qm", "baseline"]);
     let before = fs::read(snapshot(&project)).expect("snapshot");
     fs::write(project.sources.join("Module.bsl"), "uncommitted local edit").expect("edit");
-    // Командная строка просит полную выгрузку только с согласием (`pull --force`); сначала
-    // спрашивает систему контроля версий полная выгрузка MCP.
-    let refused = support::mcp::call_tool(
-        &project.config,
-        "dump_config",
-        serde_json::json!({ "mode": "FULL" }),
-    );
-    assert_eq!(
-        refused.envelope["ok"], false,
-        "publication must refuse local changes: {}",
-        refused.envelope
-    );
+    let output = run(&project, &["pull", "main"]);
+    let refused: Value = serde_json::from_slice(&output.stdout).expect("JSON output");
+    assert_eq!(output.status.code(), Some(2), "{refused}");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["kind"], "validation", "{refused}");
     assert!(
-        refused.envelope.to_string().contains("Module.bsl"),
-        "the refusal names the local edit: {}",
-        refused.envelope
+        refused["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("Module.bsl"),
+        "the refusal names the local edit: {refused}"
     );
     assert_eq!(
         fs::read(snapshot(&project)).expect("snapshot after refusal"),

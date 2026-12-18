@@ -121,8 +121,7 @@ Mac на Intel не поддерживается с 0.17.2: соберите и�
 ## Документация
 
 - [docs/CAPABILITIES.md](docs/CAPABILITIES.md) — команды, матрица поддержки, отказы,
-  несовместимые изменения, текущие ограничения; там же
-  [MCP-сервер](docs/CAPABILITIES.md#mcp-serve).
+  несовместимые изменения, текущие ограничения и [запуск клиентского MCP](docs/CAPABILITIES.md#прямой-запуск-и-mcp).
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — контракт `v8project.yaml` и местного слоя,
   ключи и правила проверки.
 - [docs/DEEP_DIVE.md](docs/DEEP_DIVE.md) — как идёт выполнение: блокировки, публикация,

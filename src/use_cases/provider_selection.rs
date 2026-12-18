@@ -431,7 +431,6 @@ mod tests {
                 platform: PlatformToolConfig::default(),
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -488,7 +487,6 @@ mod tests {
                 platform: PlatformToolConfig::default(),
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
         let plan = config.provider_plan(Operation::Dump);

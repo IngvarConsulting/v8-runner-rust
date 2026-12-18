@@ -13,7 +13,6 @@ const FORBIDDEN_PATTERNS: &[&str] = &[
     "crate::cli::",
     "crate::output::",
     "crate::command_envelope::",
-    "crate::mcp::",
 ];
 
 fn assert_missing(path: &Path, forbidden: &str) {

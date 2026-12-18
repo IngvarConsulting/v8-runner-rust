@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.FULL-PULL-PUBLICATION
-version: 8
+version: 9
 artifact: docs/schemas/full-pull-publication.schema.json
 check:
   - src/cli/external_pull.rs::generated_publication_schema_is_current
@@ -16,6 +16,8 @@ check:
 ---
 
 # Полная выгрузка согласует внешнюю публикацию по JSONL
+
+**Что изменила версия 9.** Терминальный кадр использует общий конверт версии 14 без кода `unsupported_value`.
 
 `pull <SET> --force --publication-stdio <STAGE>` в отдельном процессе передаёт
 кадры JSONL через stdout и принимает ответы через stdin. Форма закрыта схемой;

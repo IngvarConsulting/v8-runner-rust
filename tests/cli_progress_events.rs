@@ -425,18 +425,6 @@ fn events_without_json_message_are_refused_at_start() {
     assert_refused(&output, "--json-message");
 }
 
-/// stdout сервера MCP занят протоколом: отказ при старте, текстом в stderr.
-#[test]
-fn events_are_refused_by_the_mcp_server() {
-    let dir = temp_workspace();
-    let config = dir.path().join("v8project.yaml");
-    let output = run(
-        &config,
-        &["--json-message", "--events", "-", "mcp", "serve", "stdio"],
-    );
-    assert_refused(&output, "mcp serve stdio");
-}
-
 /// stdout `--publication-stdio` занят его кадрами: отказ при старте, текстом в stderr.
 #[test]
 fn events_are_refused_next_to_publication_stdio() {

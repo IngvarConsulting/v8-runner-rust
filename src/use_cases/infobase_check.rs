@@ -8,7 +8,7 @@ use crate::platform::locator::{PlatformVersion, UtilityType, UtilityVersion};
 use crate::platform::utilities::PlatformUtilities;
 use crate::support::error::{AppError, EnvironmentLayer};
 use crate::support::temp::private_temp_dir;
-use crate::use_cases::context::{ExecutionContext, ExecutionTransport, InterruptionSafetyClass};
+use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 
@@ -87,11 +87,10 @@ pub(crate) fn check(
             Some(Duration::from_secs(60)),
         ),
     );
-    check_with_designer(context, config, &designer, version)
+    check_with_designer(config, &designer, version)
 }
 
 fn check_with_designer(
-    context: &ExecutionContext,
     config: &AppConfig,
     designer: &DesignerDsl<'_>,
     version: PlatformVersion,
@@ -126,22 +125,20 @@ fn check_with_designer(
         }
     };
     if let Err(code) = result.process.outcome() {
-        if context.transport() == ExecutionTransport::Cli {
-            match classify_login_failure(result.platform_log.as_deref()) {
-                UseCaseErrorKind::CredentialsRejected => {
-                    return Err(UseCaseError::new(
-                        UseCaseErrorKind::CredentialsRejected,
-                        "the Designer rejected the infobase credentials",
-                    ))
-                }
-                UseCaseErrorKind::InfobaseDesignerBusy => {
-                    return Err(UseCaseError::new(
-                        UseCaseErrorKind::InfobaseDesignerBusy,
-                        "another Designer has the infobase open",
-                    ))
-                }
-                _ => {}
+        match classify_login_failure(result.platform_log.as_deref()) {
+            UseCaseErrorKind::CredentialsRejected => {
+                return Err(UseCaseError::new(
+                    UseCaseErrorKind::CredentialsRejected,
+                    "the Designer rejected the infobase credentials",
+                ))
             }
+            UseCaseErrorKind::InfobaseDesignerBusy => {
+                return Err(UseCaseError::new(
+                    UseCaseErrorKind::InfobaseDesignerBusy,
+                    "another Designer has the infobase open",
+                ))
+            }
+            _ => {}
         }
         let infobase = &config.infobase;
         let secrets = [infobase.user.as_deref(), infobase.password.as_deref()];
@@ -150,10 +147,10 @@ fn check_with_designer(
             .flatten()
             .filter(|s| !s.is_empty())
             .collect();
-        let log = result.platform_log.as_deref().filter(|log| {
-            context.transport() != ExecutionTransport::Cli
-                || !probe_lines(log).any(|line| line == SESSIONS)
-        });
+        let log = result
+            .platform_log
+            .as_deref()
+            .filter(|log| !probe_lines(log).any(|line| line == SESSIONS));
         let evidence = super::ibcmd_diagnostics::format_failure_evidence(
             format!("the Designer could not open the infobase (exit code {code})"),
             &result.process.stdout,

@@ -5,7 +5,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use support::{
     hold_workspace_lock, temp_workspace, v8_runner_command, write_shell_script as write_script,
 };
@@ -854,9 +854,8 @@ fn setup_project_with_a_version_file_in_a_repository() -> (
     parts
 }
 
-/// Полная выгрузка заменяет каталог исходников целиком, а прежнее содержимое
-/// раннер до сих пор удалял последним шагом. Файл вне учёта не вернуть ничем,
-/// поэтому команда обязана остановиться и назвать его.
+/// Без копии описи раннер выгружает все объекты. Перед записью он обязан сообщить
+/// о файле вне учёта и оставить его на месте.
 #[test]
 fn a_dump_refuses_to_destroy_work_version_control_cannot_give_back() {
     let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project_in_a_repository();
@@ -866,16 +865,9 @@ fn a_dump_refuses_to_destroy_work_version_control_cannot_give_back() {
     )
     .expect("hand-written");
 
-    // Командная строка просит замену только с согласием (`pull --force`); полная выгрузка,
-    // которая спрашивает сначала, — у MCP: согласия ему взять неоткуда.
-    let answer = support::mcp::call_tool(&config_path, "dump_config", json!({ "mode": "FULL" }));
-
-    let rendered = answer.envelope.to_string();
-    assert!(answer.is_error, "the dump must be refused: {rendered}");
-    assert_eq!(
-        answer.envelope["error"]["kind"], "validation",
-        "a refusal is a validation error, not a runtime one: {rendered}"
-    );
+    let (output, envelope, rendered) = pull_json(&config_path, &[]);
+    assert_eq!(output.status.code(), Some(2), "{rendered}");
+    assert_eq!(envelope["error"]["kind"], "validation", "{rendered}");
     assert!(
         rendered.contains("hand-written.xml"),
         "the refusal must name what would be lost: {rendered}"
@@ -890,9 +882,8 @@ fn a_dump_refuses_to_destroy_work_version_control_cannot_give_back() {
     );
 }
 
-/// Опись версий, оставшаяся в игноре от прежних версий раннера, не потеря: полная выгрузка
-/// заменяет каталог без `--force` и переносит её в новое дерево как была, а свою опись в дерево
-/// не кладёт (#646).
+/// Оставшаяся в игноре опись версий не мешает полной выгрузке без `--force`.
+/// Раннер сохраняет прежнюю опись и хранит свою отдельно (#646).
 #[test]
 fn a_full_dump_replaces_an_ignored_version_file_without_asking() {
     let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project_in_a_repository();
@@ -912,14 +903,20 @@ fn a_full_dump_replaces_an_ignored_version_file_without_asking() {
     git(&base_path, &["commit", "-qm", "ignore the version file"]);
     fs::write(&version_file, "<info previous=\"yes\"/>\n").expect("version file");
 
-    // Без согласия: полная выгрузка MCP спрашивает систему контроля версий сначала.
-    let answer = support::mcp::call_tool(&config_path, "dump_config", json!({ "mode": "FULL" }));
-
-    assert!(
-        !answer.is_error,
-        "an ignored version file must not stop a full dump: {}",
-        answer.envelope
+    let (output, envelope, rendered) = pull_json(&config_path, &[]);
+    assert!(output.status.success(), "{rendered}");
+    assert_eq!(envelope["data"]["mode"], "FULL", "{rendered}");
+    assert_eq!(
+        fs::read(&version_file).expect("version file after pull"),
+        b"<info previous=\"yes\"/>\n"
     );
+
+    // Только замена всего каталога проверяет перенос описи в новое дерево.
+    let old = base_path.join("main").join("old.txt");
+    assert!(old.is_file(), "the first pull keeps unrelated files");
+    let (output, _, rendered) = pull_json(&config_path, &["--force"]);
+    assert!(output.status.success(), "{rendered}");
+    assert!(!old.exists(), "the forced pull replaced the directory");
     assert_eq!(
         fs::read_to_string(&version_file).ok().as_deref(),
         Some("<info previous=\"yes\"/>\n"),
@@ -1025,7 +1022,7 @@ fn losses_of(envelope: &Value) -> Vec<String> {
 
 /// Каталог вне системы контроля версий: ответа нет, и потерять можно всё. Отказ идёт на
 /// тех же правах, что найденное безвозвратное, называет каждый файл и случается до запуска
-/// платформы — и у выгрузки поверх каталога, и у замены каталога без согласия.
+/// платформы.
 #[test]
 fn a_directory_outside_version_control_is_refused_and_every_file_is_named() {
     let (_dir, config_path, _binary, _work, base_path, calls_log) = setup_project();
@@ -1042,16 +1039,6 @@ fn a_directory_outside_version_control_is_refused_and_every_file_is_named() {
     assert!(message.contains("old.txt"), "{message}");
     assert!(message.contains("Hand.xml"), "{message}");
     assert!(message.contains("pull main --force"), "{message}");
-
-    let answer = support::mcp::call_tool(&config_path, "dump_config", json!({ "mode": "FULL" }));
-    let rendered = answer.envelope.to_string();
-    assert!(
-        answer.is_error,
-        "the replacement must be refused: {rendered}"
-    );
-    assert_eq!(answer.envelope["error"]["kind"], "validation", "{rendered}");
-    assert!(rendered.contains("refusing to replace"), "{rendered}");
-    assert!(rendered.contains("old.txt"), "{rendered}");
 
     assert!(
         !calls_log.exists(),
@@ -1533,11 +1520,10 @@ fn an_edt_refusal_advises_a_full_replacement_that_runs_as_written() {
     }
 }
 
-/// MCP по stdio, сервер запущен с `--infobase` и `--workdir`: совет называет команду строки
-/// с конфигом абсолютным путём и теми же ключами. Выполненная буквально из другого
-/// каталога, она идёт в ту же базу и тот же рабочий каталог, а не в базу по умолчанию.
+/// При отказе `pull` совет сохраняет `--infobase` и `--workdir`. Из другого каталога
+/// команда по-прежнему обращается к той же базе и рабочему каталогу.
 #[test]
-fn an_mcp_refusal_advises_the_command_line_of_the_same_base_and_workdir() {
+fn a_pull_refusal_advises_the_same_base_and_workdir() {
     let bases = support::temp_workspace();
     let tmp = bases.path().display().to_string();
     let (dir, config_path, _binary, _work, base_path, calls_log) = setup_project_in_a_repository();
@@ -1553,31 +1539,26 @@ fn an_mcp_refusal_advises_the_command_line_of_the_same_base_and_workdir() {
 
     let config = config_path.display().to_string();
     let workdir = other_work.display().to_string();
-    let answer = support::mcp::call_tool_started_with(
-        &[
+    let output = v8_runner_command()
+        .args([
             "--config",
             config.as_str(),
             "--infobase",
             "staging",
             "--workdir",
             workdir.as_str(),
-        ],
-        "dump_config",
-        json!({ "mode": "FULL" }),
-    );
-    assert!(answer.is_error, "{}", answer.envelope);
-    let message = answer.envelope["error"]["message"]
-        .as_str()
-        .expect("message")
-        .to_owned();
+            "--json-message",
+            "pull",
+            "main",
+        ])
+        .output()
+        .expect("run pull");
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(output.status.code(), Some(2), "{payload}");
+    let message = payload["error"]["message"].as_str().expect("message");
     assert!(message.contains("hand-written.xml"), "{message}");
-    assert!(message.contains("from the command line"), "{message}");
-    assert!(
-        !message.contains("on the machine where the MCP server runs"),
-        "stdio runs on the caller's machine: {message}"
-    );
 
-    let advice = advised_command(&message);
+    let advice = advised_command(message);
     let canonical_config = fs::canonicalize(&config_path).expect("canonical config");
     let canonical_work = fs::canonicalize(&other_work).expect("canonical work");
     assert_eq!(
@@ -1652,40 +1633,6 @@ fn a_command_line_advice_never_repeats_the_connection_string() {
     assert!(rendered.contains(" pull main --force`"), "{rendered}");
     assert!(
         rendered.contains("with the same `--infobase` value as this command"),
-        "{rendered}"
-    );
-    assert!(!rendered.contains(CONNECTION_SECRET), "{rendered}");
-    assert!(!rendered.contains("staging-ib"), "{rendered}");
-}
-
-/// Сервер MCP по stdio, запущенный со строкой соединения в `--infobase`: совет отказа не
-/// повторяет её, а просит то же значение, с которым запущен сервер.
-#[test]
-fn an_mcp_advice_never_repeats_the_connection_string_of_the_server() {
-    let bases = support::temp_workspace();
-    let tmp = bases.path().display().to_string();
-    let (_dir, config_path, _binary, _work, base_path, _calls_log) =
-        setup_project_in_a_repository();
-    fs::write(base_path.join("main").join("hand-written.xml"), "mine\n").expect("hand-written");
-
-    let config = config_path.display().to_string();
-    let connection = format!("File={tmp}/staging-ib;Locale={CONNECTION_SECRET}");
-    let answer = support::mcp::call_tool_started_with(
-        &[
-            "--config",
-            config.as_str(),
-            "--infobase",
-            connection.as_str(),
-        ],
-        "dump_config",
-        json!({ "mode": "FULL" }),
-    );
-    assert!(answer.is_error, "{}", answer.envelope);
-    let rendered = answer.envelope.to_string();
-    assert!(rendered.contains("hand-written.xml"), "{rendered}");
-    assert!(rendered.contains(" pull main --force`"), "{rendered}");
-    assert!(
-        rendered.contains("with the same `--infobase` value the MCP server was started with"),
         "{rendered}"
     );
     assert!(!rendered.contains(CONNECTION_SECRET), "{rendered}");

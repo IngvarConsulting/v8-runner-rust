@@ -3,14 +3,13 @@ id: INV.USE-CASES.A-REFUSAL-ADVICE-NEVER-REPEATS-A-CONNECTION-STRING
 check:
   - src/use_cases/context.rs::an_advice_never_repeats_a_connection_string
   - tests/cli_dump.rs::a_command_line_advice_never_repeats_the_connection_string
-  - tests/cli_dump.rs::an_mcp_advice_never_repeats_the_connection_string_of_the_server
 ---
 
 # Совет отказа не повторяет строку соединения
 
 Команда, которую советует отказ, называет базу только именем, объявленным в проекте. Если
-`--infobase` вызова или сервера MCP — строка соединения, совет просит то же значение
-`--infobase` словами и самой строки не содержит ни в каком транспорте.
+`--infobase` вызова — строка соединения, совет просит то же значение
+`--infobase` словами и самой строки не содержит.
 
 Учётных данных строка соединения не несёт
 (`INV.CLI.AN-AD-HOC-CONNECTION-STRING-CARRIES-NO-CREDENTIALS`), но остальное в ней — адрес

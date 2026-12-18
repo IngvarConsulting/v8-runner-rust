@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use support::{temp_workspace, v8_runner_command, write_shell_script};
 
 const FIRST: &str = "1111111111111111111111111111111111111111";
@@ -935,9 +935,8 @@ fn a_first_pull_that_saw_the_base_change_leaves_the_next_push_refused() {
     assert!(!project.calls().contains("/LoadConfigFromFiles"));
 }
 
-/// Память, записанная для другой базы под тем же именем, памятью не считается и у полной
-/// загрузки: `push --full` и `build_project` с `full_rebuild` отказывают `untracked_base`, а не
-/// грузят молча; выходы называют CLI-команду `push --force`, в том числе у MCP.
+/// Если память записана для другой базы под тем же именем, `push --full` отказывает
+/// с кодом `untracked_base` и предлагает `push --force`.
 #[test]
 fn a_full_push_with_memory_of_another_base_is_refused_as_no_memory() {
     let project = Project::new("File=ib");
@@ -966,21 +965,6 @@ fn a_full_push_with_memory_of_another_base_is_refused_as_no_memory() {
         "nothing is loaded: {}",
         project.calls()
     );
-
-    let answer = support::mcp::call_tool(
-        &project.config,
-        "build_project",
-        json!({"full_rebuild": true}),
-    );
-
-    assert!(answer.is_error, "{}", answer.envelope);
-    let payload = &answer.envelope;
-    assert_eq!(payload["error"]["code"], "runtime_failure", "{payload}");
-    assert_eq!(payload["error"]["next"]["command"], "pull", "{payload}");
-    let message = payload["error"]["message"].as_str().expect("message");
-    assert!(message.contains("`v8-runner"), "{message}");
-    assert!(message.contains("push --force`"), "{message}");
-    assert!(project.calls().is_empty(), "{}", project.calls());
 }
 
 /// `push --full` проходит сверку поколения, как обычная отправка: база ушла вперёд —

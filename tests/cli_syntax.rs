@@ -729,11 +729,11 @@ fn interactive_edt_script(validate_handler: &str) -> String {
     )
 }
 
-/// В общей сессии EDT кода выхода нет, и командная строка читает вердикт так же, как сервер
-/// MCP: поток ошибок — сбой даже при замечаниях, вывод без замечаний — сбой, а `exit_code`
+/// В общей сессии EDT кода выхода нет. Поток ошибок означает сбой даже при замечаниях,
+/// вывод без замечаний тоже означает сбой. `exit_code`
 /// равен `101` при замечаниях и `-1` при сбое.
 #[test]
-fn the_shared_edt_session_verdict_on_the_command_line_is_the_servers() {
+fn the_shared_edt_session_verdict_is_read_from_its_output() {
     let issue_line =
         "printf 'ERROR\\tCatalogs.Items\\t1\\t2\\tUnusedVariables\\tunused variable\\n' > \"$out\"";
     let cases = [

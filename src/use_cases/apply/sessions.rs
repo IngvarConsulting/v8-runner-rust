@@ -50,8 +50,7 @@ pub enum SessionsPolicy {
 #[derive(Debug, Clone, Default)]
 pub struct SessionsGate {
     policy: SessionsPolicy,
-    /// Этот же вызов без ключей сеансов: из него отказ строит `next`. Нет его — у MCP, где
-    /// ключа нет, — отказ шага не называет.
+    /// Этот же вызов без ключей сеансов: из него отказ строит `next`.
     call: Option<NextStep>,
     state: Arc<Mutex<SessionsState>>,
 }
@@ -784,7 +783,6 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: Vec::new(),
             tools: crate::config::model::ToolsConfig::default(),
-            mcp: Default::default(),
             tests: crate::config::model::TestsConfig::default(),
         }
     }

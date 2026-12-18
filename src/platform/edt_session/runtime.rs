@@ -152,26 +152,8 @@ impl SessionFactory for DefaultSessionFactory {
     }
 }
 
-pub(super) fn run_worker(
-    inner: Arc<EdtSessionManagerInner>,
-    factory: Arc<dyn SessionFactory>,
-    prewarm: bool,
-) {
+pub(super) fn run_worker(inner: Arc<EdtSessionManagerInner>, factory: Arc<dyn SessionFactory>) {
     let mut session: Option<Box<dyn ManagedSession>> = None;
-    if prewarm && !inner.shutdown_token.is_cancelled() {
-        match factory.spawn_session() {
-            Ok(new_session) => {
-                inner
-                    .active_pid
-                    .store(new_session.pid().unwrap_or(0), Ordering::SeqCst);
-                session = Some(new_session);
-            }
-            Err(_) => {
-                inner.observer.record_startup_failure();
-                inner.active_pid.store(0, Ordering::SeqCst);
-            }
-        }
-    }
     while let Some(queued) = inner.next_request(factory.as_ref()) {
         if inner.shutdown_token.is_cancelled() {
             queued.state.release_queued();

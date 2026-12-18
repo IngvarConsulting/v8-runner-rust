@@ -11,18 +11,6 @@ use guardrail_support::{
     parse_rust_file, production_source, production_tokens, production_tokens_of,
 };
 
-const EXPECTED_MCP_TOOLS: &[&str] = &[
-    "run_all_tests",
-    "run_module_tests",
-    "build_project",
-    "dump_config",
-    "check_infobase",
-    "launch_app",
-    "check_syntax_edt",
-    "check_syntax_designer_config",
-    "check_syntax_designer_modules",
-];
-
 const FORBIDDEN_PROCESS_PATTERNS: &[&str] = &[
     "std::process::Command",
     "tokio::process::Command",
@@ -55,14 +43,6 @@ fn extract_between<'a>(contents: &'a str, start_marker: &str, end_marker: &str) 
         .find(end_marker)
         .unwrap_or_else(|| panic!("missing marker: {end_marker}"));
     &tail[..end]
-}
-
-fn extract_backticked_items(section: &str) -> Vec<String> {
-    let regex = Regex::new(r"`([^`]+)`").expect("regex");
-    regex
-        .captures_iter(section)
-        .map(|capture| capture[1].to_owned())
-        .collect()
 }
 
 #[test]
@@ -344,58 +324,12 @@ fn a_response_reaches_stdout_only_through_its_owners() {
         ("src/output/text.rs", "response_json ("),
         ("src/output/events.rs", "response_json ("),
         ("src/cli/external_pull.rs", "response_json ("),
-        ("src/mcp/server.rs", "response_value ("),
     ] {
         assert!(
             production_source(&repo_path(owner)).contains(gate),
             "{owner} must pass its response through {gate}"
         );
     }
-}
-
-#[test]
-fn mcp_surface_snapshot_stays_explicit_and_documented() {
-    let source = read("src/mcp/server.rs");
-    let source_section = extract_between(
-        &source,
-        "const fn as_str(self) -> &'static str {",
-        "fn admission_timeout",
-    );
-    let source_tools = Regex::new(r#""([a-z_]+)""#)
-        .expect("regex")
-        .captures_iter(source_section)
-        .map(|capture| capture[1].to_owned())
-        .collect::<Vec<_>>();
-
-    let contract = read("spec/rules/mcp/published-tool-surface.md");
-    // Числительное прозы сверяется со счётом, а не служит якорем: прежде девятый
-    // инструмент с обновлённым перечнем и прежней прозой проходил молча.
-    let published = contract
-        .lines()
-        .find(|line| line.starts_with("Опубликованы ") && line.ends_with(" инструментов:"))
-        .expect("contract announces the published tools");
-    let counted = published
-        .trim_start_matches("Опубликованы ")
-        .trim_end_matches(" инструментов:");
-    let contract_section = extract_between(
-        &contract,
-        published,
-        "Состав меняется только вместе с версией этой формы.",
-    );
-    let contract_tools = extract_backticked_items(contract_section);
-    assert_eq!(
-        counted,
-        russian_numeral(contract_tools.len()),
-        "проза называет другое число инструментов, чем перечисляет"
-    );
-
-    let expected = EXPECTED_MCP_TOOLS
-        .iter()
-        .map(|tool| (*tool).to_owned())
-        .collect::<Vec<_>>();
-
-    assert_eq!(source_tools, expected);
-    assert_eq!(contract_tools, expected);
 }
 
 /// Сценарий уходит в работу только под замком `workPath`, и держит это сам код, а не
@@ -441,16 +375,11 @@ fn every_scenario_is_dispatched_under_the_workspace_lock() {
     );
     // Проверка и принятие baseline делят один вызов под замком.
     assert_eq!(
-        report.accepted, 41,
+        report.accepted, 35,
         "the number of locked dispatches changed: update it when a command is added or removed, \
          or find the dispatch that moved out of the guard's sight"
     );
-    for module in [
-        "crate::app",
-        "crate::cli::execute",
-        "crate::mcp::port",
-        "crate::mcp::server",
-    ] {
+    for module in ["crate::app", "crate::cli::execute"] {
         assert!(
             report.accepted_in.contains(module),
             "no locked dispatch seen in {module}: {:?}",
@@ -752,10 +681,8 @@ fn the_ibcmd_site_finder_names_the_type_and_reads_nested_modules() {
     );
 }
 
-/// Корень #249: проверку проекта EDT выполняли два исполнителя — сценарий командной строки
-/// и свой путь MCP над общей сессией, — и копии их помощников расходились молча. Владелец
-/// теперь один, `use_cases::check_syntax`; транспорт выбирает только сессию и способ её
-/// ждать. Второй исполнитель под любым именем узнаётся по тому, без чего проверки нет: он
+/// У проверки проекта EDT один исполнитель, `use_cases::check_syntax` (#249).
+/// Второй исполнитель под любым именем узнаётся по тому, без чего проверки нет. Он
 /// запускает `validate` EDT — через DSL или командой общей сессии — либо читает её журнал.
 #[test]
 fn the_edt_project_check_has_one_executor() {
@@ -765,7 +692,7 @@ fn the_edt_project_check_has_one_executor() {
             .map(str::to_owned)
             .into_iter()
             .collect(),
-        "the EDT project check runs in one executor; a transport picks only its session"
+        "the EDT project check runs in one executor"
     );
 }
 
@@ -781,12 +708,12 @@ fn the_edt_check_finder_sees_a_second_executor_under_another_name() {
              fn run() { let _ = Some(\"\").map(edt_validation::parse); }",
         ),
         (
-            "crate::mcp::live_check",
+            "crate::cli::live_check",
             "use crate::platform::edt::render_interactive_validate_command as command;\n\
              fn submit() { command(); }",
         ),
         (
-            "crate::mcp::other",
+            "crate::cli::other",
             "mod inner { fn read() { crate::parsers::edt_validation::parse(\"\"); } }",
         ),
         (
@@ -803,8 +730,8 @@ fn the_edt_check_finder_sees_a_second_executor_under_another_name() {
     assert_eq!(
         edt_check_modules(&index),
         [
-            "crate::mcp::live_check",
-            "crate::mcp::other::inner",
+            "crate::cli::live_check",
+            "crate::cli::other::inner",
             "crate::use_cases::check_syntax",
             "crate::use_cases::export",
         ]
@@ -2083,22 +2010,6 @@ impl<'ast> syn::visit::Visit<'ast> for DispatchWalker<'_, '_> {
     }
 }
 
-/// Числительное для счёта, который эта проверка сверяет с прозой. Перечень короткий
-/// намеренно: он покрывает правдоподобный размер поверхности, а не русский язык.
-fn russian_numeral(count: usize) -> &'static str {
-    match count {
-        5 => "пять",
-        6 => "шесть",
-        7 => "семь",
-        8 => "восемь",
-        9 => "девять",
-        10 => "десять",
-        11 => "одиннадцать",
-        12 => "двенадцать",
-        other => panic!("числительного для {other} в проверке нет — допишите"),
-    }
-}
-
 /// Вложенные шаги не берут блокировку повторно: замок рабочего каталога живёт на
 /// границе адаптера, а сценарии зовут друг друга через входы без замка. Второй захват
 /// изнутри дал бы «занято» самому себе.
@@ -2188,40 +2099,6 @@ fn the_relock_guard_sees_a_lock_taken_through_a_helper() {
             "crate/use_cases/nested.rs (renamed): `crate::use_cases::transport::hold`",
         ]
     );
-}
-
-/// Лимит одновременных вызовов общий для обоих транспортов: семафор допуска создаётся
-/// в одном месте, и оба конструктора — stdio и http — приходят к нему одной дорогой.
-/// Второй `Semaphore::new` означал бы второй лимит, о котором конфиг не знает.
-#[test]
-fn mcp_admission_is_built_once_and_shared_by_both_transports() {
-    let source = read("src/mcp/server.rs");
-    let production = production_tokens(repo_path("src/mcp/server.rs").as_path());
-    assert_eq!(
-        production.matches("Semaphore::new(").count(),
-        1,
-        "admission must be built in exactly one place"
-    );
-
-    for constructor in ["fn stdio(", "fn http("] {
-        let start = source
-            .find(constructor)
-            .unwrap_or_else(|| panic!("{constructor} constructor is missing"));
-        let body = &source[start..];
-        let end = body[constructor.len()..]
-            .find("\n    pub fn ")
-            .map(|offset| offset + constructor.len())
-            .unwrap_or(body.len());
-        let window = &body[..end];
-        assert!(
-            window.contains("with_port(") || window.contains("Self::new("),
-            "{constructor} must build the server through the shared constructor"
-        );
-        assert!(
-            !window.contains("Semaphore::new("),
-            "{constructor} builds its own admission limit"
-        );
-    }
 }
 
 /// Слово исхода в подписи узла пишет presenter, а не рендерер.
@@ -2533,9 +2410,7 @@ fn a_host_port_record_is_read_in_one_place() {
     let owner = repo_path("src/support/authority.rs");
     // Маркеры порождаются разбором сниппетов: так они совпадают с тем, как `syn` печатает
     // токены, и не зависят от пробелов. Первые — формы, которыми дефект был написан.
-    // Известная дыра: `parse::<SocketAddr>()` — тоже читатель адреса, но у него есть
-    // законные места (`mcp.http.bind_address` — числовой адрес привязки), и маркером он
-    // станет вместе со своим allowlist.
+    // Проверка не охватывает `parse::<SocketAddr>()`.
     let markers: Vec<(String, &str)> = [
         "rsplit_once(':')",
         "rsplit_once(\":\")",
@@ -3387,50 +3262,6 @@ fn string_literal_len(text: &str) -> Option<usize> {
     None
 }
 
-#[test]
-fn the_http_listener_never_hands_out_a_cross_origin_permission() {
-    // Проверка `Origin` у слушателя MCP мягкая нарочно: она пускает любой петлевой
-    // порт и все имена из `mcp.http.allowed_hosts`. Держится это на том, что
-    // межисточниковый запрос браузер гасит сам, не получив разрешения. Стоит выдать
-    // его — и мягкость превратится в дыру: каждое имя из списка станет читаемым из
-    // чужого источника. Поэтому разрешения нет нигде.
-    //
-    // Приметы сравниваются в нижнем регистре: `HeaderName` приводит имя к нему сам,
-    // поэтому написание в исходнике роли не играет, а точное совпадение по регистру
-    // пропустило бы рабочую выдачу.
-    const CROSS_ORIGIN_GRANTS: &[&str] = &[
-        "access-control-allow-origin",
-        "access_control_allow_origin",
-        "corslayer",
-        "tower_http::cors",
-    ];
-    let mut offenders = Vec::new();
-
-    for file in collect_rust_files(&repo_path("src")) {
-        // Документация про правило — не нарушение правила: `///` попадает в токены
-        // как `#[doc="..."]`, и без этого описать запрет рядом с кодом было бы нельзя.
-        let production = without_doc_attributes(&production_tokens(&file)).to_ascii_lowercase();
-        if CROSS_ORIGIN_GRANTS
-            .iter()
-            .any(|grant| production.contains(grant))
-        {
-            offenders.push(file.display().to_string());
-        }
-    }
-
-    let manifest = read("Cargo.toml").to_ascii_lowercase();
-    assert!(
-        !manifest.contains("\"cors\"") && !manifest.contains("'cors'"),
-        "Cargo.toml enables a CORS layer; the MCP Origin rule assumes none is ever built"
-    );
-    assert!(
-        offenders.is_empty(),
-        "these modules hand out a cross-origin permission, which turns the deliberately \
-         lenient MCP Origin rule into a readable cross-origin surface:\n{}",
-        offenders.join("\n")
-    );
-}
-
 /// Убирает из токенов содержимое `#[doc="..."]`, оставляя сам код.
 fn without_doc_attributes(tokens: &str) -> String {
     const OPENING: &str = "#[doc=";
@@ -3447,31 +3278,6 @@ fn without_doc_attributes(tokens: &str) -> String {
     }
     kept.push_str(rest);
     kept
-}
-
-#[test]
-fn the_http_listener_is_never_served_without_its_host_check() {
-    // Проверка имени хоста — слой поверх маршрутизатора, и снять её можно одной
-    // строкой: сборка останется зелёной везде, кроме `tests/mcp_http.rs`, а тот
-    // объявлен `#![cfg(unix)]` и до Windows не доезжает. Поэтому саму проводку
-    // держит примета: тот, кто поднимает слушатель, обязан навесить слой.
-    let window = free_function_tokens(repo_path("src/mcp/server.rs").as_path(), "serve_http");
-
-    assert!(
-        !window.is_empty(),
-        "serve_http is gone from src/mcp/server.rs; this guard names the wrong function"
-    );
-    for required in [
-        "axum::serve",
-        "from_fn_with_state",
-        "refuse_a_request_that_names_another_host",
-    ] {
-        assert!(
-            window.contains(required),
-            "serve_http no longer wires the host check ({required} is missing): a listener \
-             built without it answers any name, which is the DNS-rebinding hole itself"
-        );
-    }
 }
 
 #[test]
@@ -3498,15 +3304,6 @@ fn a_command_carries_no_deadline_anywhere_it_could_be_put_back() {
         offenders.is_empty(),
         "src/use_cases/context.rs names {offenders:?}: a command budget is back on the execution \
          context. A bound belongs to the step that declares it, not above it."
-    );
-
-    // Срок уже однажды воскресал под другим именем: остаток допускного бюджета укорачивал
-    // предел шага EDT в MCP. Допускной срок обязан кончаться вместе с допуском.
-    let server = without_doc_attributes(&production_tokens(&repo_path("src/mcp/server.rs")));
-    assert!(
-        !server.contains("remaining_timeout"),
-        "src/mcp/server.rs computes a remainder of the admission budget: an admitted call must \
-         run to its terminal outcome, and a step cap must not be shortened by the queue wait."
     );
 }
 
@@ -4696,7 +4493,7 @@ fn names_a_form(text: &str, forms: &[String]) -> bool {
         .any(|word| forms.iter().any(|form| form == word))
 }
 
-/// Входы сценариев, чей ответ несёт признак: функции сценариев и MCP, видимые снаружи
+/// Входы сценариев, чей ответ несёт признак: функции сценариев, видимые снаружи
 /// сценария — `pub`, или `pub(crate)` в самом модуле сценария, а не в его подмодулях, — которые
 /// возвращают такую форму и могут дать работу: берут контекст команды или заводят свою
 /// отметку. Выводятся из типов, а не перечнем: вход, забывший штамп, не ускользнёт.
@@ -4711,13 +4508,10 @@ fn scenario_entries(
     carries_form: impl Fn(&IndexedFunction) -> bool,
 ) -> Vec<String> {
     let scenarios = path_of("crate::use_cases");
-    let mcp = path_of("crate::mcp");
     let mut entries = index
         .functions
         .iter()
-        .filter(|(_, function)| {
-            function.module.starts_with(&scenarios) || function.module.starts_with(&mcp)
-        })
+        .filter(|(_, function)| function.module.starts_with(&scenarios))
         .filter(|(_, function)| match &function.item.vis {
             syn::Visibility::Public(_) => true,
             syn::Visibility::Restricted(restricted) => {
@@ -4742,7 +4536,7 @@ fn scenario_entries(
 /// значение признаку — только `stamp_dispatch` в хвосте входа сценария. Объявить шаг «не
 /// работой» вне платформы не даёт компилятор: поля отметки и конструкторы без неё видны только
 /// ей. Остальное держит страж и узнаёт ту же ошибку под другим именем: решённое по месту
-/// значение в сценарии, MCP, домене или CLI, ключ ответа, собранный руками, составное
+/// значение в сценарии, домене или CLI, ключ ответа, собранный руками, составное
 /// присваивание, признак или отметку в непрочитанном макросе, `stamp_work` мимо штампа,
 /// отметку вне платформы, свою отметку, политику или контекст в сценарии, `spawn_managed` без
 /// отметки и вход, возвращающий форму с признаком без штампа в хвосте.
@@ -4750,7 +4544,6 @@ fn scenario_entries(
 fn provider_dispatched_takes_its_value_only_from_the_work_mark() {
     let index = SourceIndex::of_src();
     let scenarios = path_of("crate::use_cases");
-    let mcp = path_of("crate::mcp");
     let cli = path_of("crate::cli");
     let domain = path_of("crate::domain");
     let platform = path_of("crate::platform");
@@ -4763,7 +4556,7 @@ fn provider_dispatched_takes_its_value_only_from_the_work_mark() {
     for body in production_bodies(&index) {
         let site = format!("{}::{}", body.module.join("::"), body.context);
         let found = DispatchUse::of(body.block);
-        let in_scenarios = body.module.starts_with(&scenarios) || body.module.starts_with(&mcp);
+        let in_scenarios = body.module.starts_with(&scenarios);
         let mut violation = |what: String| violations.push(format!("{site}: {what}"));
         if !found.decided.is_empty() {
             violation(format!("decides the flag: {:?}", found.decided));
@@ -5131,12 +4924,11 @@ fn may_name_cancel_variants(module: &[String]) -> bool {
         || module == path_of("crate::use_cases::interruption").as_slice()
 }
 
-/// Кто читает сигнал сам: платформа, контекст команды, безопасные точки и допуск вызова MCP.
+/// Кто читает сигнал сам: платформа, контекст команды и безопасные точки.
 fn may_read_the_signal(module: &[String]) -> bool {
     module.starts_with(&path_of("crate::platform"))
         || module == path_of("crate::use_cases::context").as_slice()
         || module == path_of("crate::use_cases::interruption").as_slice()
-        || module == path_of("crate::mcp::server").as_slice()
 }
 
 /// Места производственного кода, где отмену решают в обход владельца.

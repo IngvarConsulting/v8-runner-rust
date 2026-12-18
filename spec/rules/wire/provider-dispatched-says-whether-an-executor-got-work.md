@@ -14,9 +14,6 @@ check:
   - src/platform/edt_session.rs::a_work_request_cancelled_during_the_baseline_marks_nothing
   - src/platform/edt_session.rs::a_request_refused_by_a_full_queue_marks_nothing
   - src/platform/edt.rs::an_interactive_session_marks_only_the_request_command
-  - tests/mcp_stdio.rs::mcp_stdio_tools_answer_in_the_forms_of_their_commands
-  - tests/mcp_stdio.rs::mcp_stdio_the_live_edt_check_answers_in_the_form_of_check
-  - tests/mcp_stdio.rs::mcp_stdio_a_live_edt_check_whose_session_never_started_reports_no_work
   - tests/cli_agent_scenarios.rs::a_server_base_without_dbms_serves_extensions_through_the_agent
   - tests/cli_agent_scenarios.rs::an_agent_session_without_a_request_command_gives_no_work
   - tests/cli_dump_agent.rs::an_attached_agent_released_without_a_request_command_gives_no_work

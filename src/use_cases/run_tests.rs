@@ -47,7 +47,6 @@ pub fn execute(
 ) -> UseCaseResult<TestRunResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         "executing test use case"
     );
     run_tests(context, config, args)
@@ -744,7 +743,6 @@ mod tests {
                 platform: PlatformToolConfig::default(),
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }

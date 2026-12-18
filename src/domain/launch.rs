@@ -183,8 +183,7 @@ pub enum LaunchVia {
 }
 
 impl LaunchVia {
-    /// Парсит объявленный адрес. Словарь один на обе поверхности: разойдись CLI и MCP
-    /// в значениях, они разошлись бы и в поведении.
+    /// Парсит объявленный адрес.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "web" => Some(Self::Web),

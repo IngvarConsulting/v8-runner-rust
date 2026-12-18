@@ -1,13 +1,12 @@
 ---
 id: CTR.WIRE.COMMAND-ENVELOPE
-version: 13
+version: 14
 artifact: docs/schemas/command-envelope.schema.json
 check:
   - tests/contract_envelope.rs::a_successful_command_answers_in_the_pinned_envelope_form
   - src/cli/external_pull.rs::generated_publication_schema_is_current
   - src/command_envelope.rs::every_error_kind_and_code_is_named_by_the_schema_and_by_a_table
   - src/command_envelope.rs::every_warning_code_is_named_by_the_schema_and_by_a_producer
-  - tests/cli_infobase_lock.rs::an_mcp_tool_on_a_held_base_is_refused_at_once
   - tests/cli_platform_release.rs::every_platform_command_refuses_without_the_release_of_the_sources_format
   - tests/cli_apply_sessions.rs::a_file_base_held_by_a_session_is_refused_with_the_session_list
   - src/command_envelope.rs::the_environment_layer_set_is_closed_and_named_by_the_schema
@@ -16,6 +15,8 @@ check:
 ---
 
 # Конверт ответа команды
+
+**Что изменила версия 14.** Из списка кодов ошибок удалён `unsupported_value`. Его возвращал только встроенный сервер.
 
 Структурный ответ любой команды имеет одну оболочку, закреплённую схемой
 `docs/schemas/command-envelope.schema.json`: `ok`, `command`, `duration_ms`, `data`,
@@ -75,14 +76,6 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 несёт пустую строку. Коды `subject` и `soon` таблица называет, и сторож это проверяет, но ни
 один отказ пока этими причинами не отвечает.
 
-**Что может назвать MCP.** Конверт один, словарь у транспортов разный: MCP сводит рода к
-`validation`, `runtime` и `platform` (`DEC.2026-04-20.BUSINESS-FAILURES-ARE-NOT-TRANSPORT-FAULTS`),
-поэтому ни одного кода возможности там не появляется — отказ по возможности приезжает как
-`runtime_failure`. Так же приезжают занятый каталог и занятая база: MCP отказывает сразу, у
-занятой базы текст называет базу и последнюю записанную команду, если сведения доступны.
-Шаг `next` от этого не
-зависит и едет обоими транспортами: он про предмет, а не про провод.
-
 **Что изменила версия 2.** Рода и коды стали перечислениями, у отказа появились `next` и
 два поля поколений. Определения переименованы вслед за типами: `$defs/error` →
 `$defs/EnvelopeError`, `$defs/step` → `$defs/StepResult`. Необязательные поля теперь
@@ -109,8 +102,7 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 `layer`: его заполняет только `environment_unavailable`, когда слой, который отказал, определён, — `infobase_user`,
 `agent_endpoint`, `agent_start` или `platform`
 (`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`). Рода, коды и тексты отказов прежние:
-поле только добавлено, и потребитель, который его не знает, читает конверт как раньше. Тем же
-полем слой едет у MCP — в отказе и в конверте ответа.
+поле только добавлено, и потребитель, который его не знает, читает конверт как раньше.
 
 **Что изменила версия 13.** Убрано предупреждение о принадлежности файловой ИБ другой копии.
 

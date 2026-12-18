@@ -76,7 +76,7 @@ check:
 когда команда отказывает, говорят `INV.USE-CASES.RECREATE-REMOVES-ONLY-THE-PLATFORM-FILES-OF-THE-BASE`,
 `INV.USE-CASES.RECREATE-REFUSES-A-BUSY-BASE-BEFORE-REMOVING`,
 `INV.USE-CASES.RECREATE-ROLLS-BACK-A-FAILED-CREATION` и
-`INV.USE-CASES.A-MANAGED-RECREATE-DROPS-ONLY-ITS-OWN-DATABASE`. Через MCP ключа нет. Неудачное создание, после которого файл базы
+`INV.USE-CASES.A-MANAGED-RECREATE-DROPS-ONLY-ITS-OWN-DATABASE`. Неудачное создание, после которого файл базы
 всё же появился, называет оставленный каталог и выходы: удалить его и создать базу заново или
 загрузить исходники поверх `push --force`. Копию другой базы делает `--from`
 (`INV.CLI.INFOBASE-CREATE-FROM-COPIES-A-BASE`).

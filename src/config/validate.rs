@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::net::SocketAddr;
 use std::path::Path;
 use thiserror::Error;
 
@@ -10,7 +9,7 @@ use crate::config::model::{
 use crate::domain::capability::{Operation, TargetKind};
 use crate::platform::connection::V8Connection;
 use crate::platform::locator::PlatformVersionSetting;
-use crate::support::authority::{host_and_port_of_authority, host_of_authority};
+use crate::support::authority::host_and_port_of_authority;
 use crate::support::edt_project::{self, EdtProjectKind};
 use crate::support::path::is_safe_path_segment;
 use crate::support::source_descriptor::{self, SourceDescriptorPurpose, SourceSetRootScanError};
@@ -195,9 +194,6 @@ pub enum ConfigValidationError {
     #[error("legacy top-level key 'credentials' is not supported; use infobase.user/password")]
     LegacyTopLevelCredentials,
 
-    #[error("legacy key 'mcp.client' is not supported; use tools.client_mcp")]
-    LegacyMcpClientConfig,
-
     #[error("legacy key 'tests.va.epf_path' is not supported; use tools.va.epf_path")]
     LegacyVanessaEpfPath,
 
@@ -347,11 +343,8 @@ pub enum ConfigValidationError {
     )]
     PartialLoadThresholdKeyRemoved { section: &'static str },
 
-    #[error("mcp.execution.admission_timeout_ms must be between 1 and 86400000 milliseconds")]
-    InvalidMcpAdmissionTimeout,
-
     #[error(
-        "top-level key 'execution_timeout' is not supported: a command has no deadline, it runs until it reaches a terminal outcome. Bound a step instead — tools.edt_cli.command_timeout_ms, tests.execution_timeout_seconds, tools.client_mcp.wait_ready_timeout_ms — or bound how long an MCP call waits for a free slot with mcp.execution.admission_timeout_ms"
+        "top-level key 'execution_timeout' is not supported: a command has no deadline, it runs until it reaches a terminal outcome. Bound a step instead — tools.edt_cli.command_timeout_ms, tests.execution_timeout_seconds, tools.client_mcp.wait_ready_timeout_ms"
     )]
     ExecutionTimeoutKeyRemoved,
 
@@ -387,27 +380,6 @@ pub enum ConfigValidationError {
 
     #[error("tests.va.timeouts.{0} must be greater than or equal to 1")]
     InvalidVanessaTimeout(&'static str),
-
-    #[error("mcp.http.bind_address must be a valid socket address: {0}")]
-    InvalidMcpBindAddress(String),
-
-    #[error("mcp.http.path must be a non-empty absolute path starting with '/': {0}")]
-    InvalidMcpHttpPath(String),
-
-    #[error("mcp.http.max_sessions must be greater than or equal to 1")]
-    InvalidMcpMaxSessions,
-
-    #[error("mcp.http.idle_ttl_secs must be greater than or equal to 1")]
-    InvalidMcpIdleTtlSecs,
-
-    #[error("mcp.http.allowed_hosts entry must be a host, optionally with a port: {0}")]
-    InvalidMcpAllowedHost(String),
-
-    #[error("mcp.execution.max_concurrent_calls must be greater than or equal to 1")]
-    InvalidMcpMaxConcurrentCalls,
-
-    #[error("mcp.execution.shutdown_grace_period_secs must be greater than or equal to 1")]
-    InvalidMcpShutdownGracePeriodSecs,
 
     #[error("tools.client_mcp.port must be greater than or equal to 1")]
     InvalidMcpClientPort,
@@ -837,9 +809,8 @@ fn validate_project_checks_with(
     validate_connection_contract(config)?;
     validate_web_publication(config)?;
     validate_platform_version(config)?;
-    validate_mcp_admission_timeout(config)?;
     validate_test_config(config)?;
-    validate_mcp_config(config)?;
+    validate_client_mcp_launch_config(config)?;
     validate_client_mcp_tool_extension(config)?;
     validate_edt_cli_config(config)?;
     validate_designer_agent_config(config)?;
@@ -870,8 +841,7 @@ pub fn validate_vanessa_download(
 
 fn validate_tools_download_settings(config: &AppConfig) -> Result<(), ConfigValidationError> {
     validate_platform_version(config)?;
-    validate_mcp_admission_timeout(config)?;
-    validate_mcp_config(config)?;
+    validate_client_mcp_launch_config(config)?;
     validate_edt_cli_config(config)?;
     Ok(())
 }
@@ -885,7 +855,6 @@ pub fn validate_prepared_test(config: &AppConfig) -> Result<(), ConfigValidation
     validate_work_path(&config.work_path)?;
     validate_connection_contract(config)?;
     validate_platform_version(config)?;
-    validate_mcp_admission_timeout(config)?;
     validate_test_config(config)?;
     Ok(())
 }
@@ -894,7 +863,6 @@ pub fn validate_prepared_test(config: &AppConfig) -> Result<(), ConfigValidation
 /// Validate the workspace path without creating it; execution owns its lifecycle.
 pub fn validate_launch(config: &AppConfig) -> Result<(), ConfigValidationError> {
     validate_infobase_runtime(config)?;
-    validate_mcp_admission_timeout(config)?;
     validate_client_mcp_launch_config(config)
 }
 
@@ -929,7 +897,6 @@ pub fn validate_infobase_export(
     validate_providers(config, &[operation])?;
     validate_connection_contract(config)?;
     validate_platform_version(config)?;
-    validate_mcp_admission_timeout(config)?;
     Ok(())
 }
 
@@ -1790,14 +1757,6 @@ fn validate_platform_version(config: &AppConfig) -> Result<(), ConfigValidationE
     Ok(())
 }
 
-fn validate_mcp_admission_timeout(config: &AppConfig) -> Result<(), ConfigValidationError> {
-    if !(1..=86_400_000).contains(&config.mcp.execution.admission_timeout_ms) {
-        return Err(ConfigValidationError::InvalidMcpAdmissionTimeout);
-    }
-
-    Ok(())
-}
-
 fn validate_test_config(config: &AppConfig) -> Result<(), ConfigValidationError> {
     if !(1..=86_400).contains(&config.tests.execution_timeout_seconds) {
         return Err(ConfigValidationError::InvalidTestExecutionTimeout);
@@ -1910,48 +1869,6 @@ fn validate_timeout_block(
     }
 
     Ok(())
-}
-
-fn validate_mcp_config(config: &AppConfig) -> Result<(), ConfigValidationError> {
-    if config.mcp.http.bind_address.parse::<SocketAddr>().is_err() {
-        return Err(ConfigValidationError::InvalidMcpBindAddress(
-            config.mcp.http.bind_address.clone(),
-        ));
-    }
-
-    if config.mcp.http.path.trim().is_empty() || !config.mcp.http.path.starts_with('/') {
-        return Err(ConfigValidationError::InvalidMcpHttpPath(
-            config.mcp.http.path.clone(),
-        ));
-    }
-
-    if config.mcp.http.max_sessions == 0 {
-        return Err(ConfigValidationError::InvalidMcpMaxSessions);
-    }
-
-    if config.mcp.http.idle_ttl_secs == 0 {
-        return Err(ConfigValidationError::InvalidMcpIdleTtlSecs);
-    }
-
-    // Проверяется только форма: разбирается ли запись как хост. Годится ли этот
-    // хост по существу — вопрос политики, и его задаёт сам слушатель.
-    for allowed in &config.mcp.http.allowed_hosts {
-        if host_of_authority(allowed).is_none() {
-            return Err(ConfigValidationError::InvalidMcpAllowedHost(
-                allowed.clone(),
-            ));
-        }
-    }
-
-    if config.mcp.execution.max_concurrent_calls == 0 {
-        return Err(ConfigValidationError::InvalidMcpMaxConcurrentCalls);
-    }
-
-    if config.mcp.execution.shutdown_grace_period_secs == 0 {
-        return Err(ConfigValidationError::InvalidMcpShutdownGracePeriodSecs);
-    }
-
-    validate_client_mcp_launch_config(config)
 }
 
 fn validate_client_mcp_launch_config(config: &AppConfig) -> Result<(), ConfigValidationError> {
@@ -2220,7 +2137,6 @@ mod tests {
                 path: relative_path(base, path),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }
@@ -2338,7 +2254,6 @@ mod tests {
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -2381,7 +2296,6 @@ mod tests {
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -2422,7 +2336,6 @@ mod tests {
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
         validate(&config).expect("sources is accepted");
@@ -2485,7 +2398,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -2525,7 +2437,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -2565,7 +2476,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -2601,7 +2511,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
         config.tests.execution_timeout_seconds = 0;
@@ -2610,47 +2519,6 @@ mod tests {
         assert!(matches!(
             err,
             ConfigValidationError::InvalidTestExecutionTimeout
-        ));
-    }
-
-    #[test]
-    fn rejects_zero_mcp_admission_timeout() {
-        let base = tempdir().expect("base");
-        let work = tempdir().expect("work");
-        let source_dir = base.path().join("src");
-        std::fs::create_dir_all(&source_dir).expect("source dir");
-
-        let mut config = AppConfig {
-            local_path: base.path().join(".local"),
-            base_path: base.path().to_path_buf(),
-            work_path: work.path().to_path_buf(),
-            format: SourceFormat::Designer,
-            providers: Default::default(),
-            provider_origins: Default::default(),
-            infobase: crate::config::model::InfobaseConfig::file("File=/tmp/ib"),
-            infobases: Default::default(),
-            infobase_name: None,
-            working_copy: None,
-            project_file: crate::config::model::default_project_file(),
-            source_sets: vec![SourceSetConfig {
-                depends_on: Vec::new(),
-                name: "main".to_owned(),
-                purpose: SourceSetPurpose::Configuration,
-                path: source_dir
-                    .strip_prefix(base.path())
-                    .expect("relative")
-                    .to_path_buf(),
-            }],
-            tools: ToolsConfig::default(),
-            mcp: Default::default(),
-            tests: TestsConfig::default(),
-        };
-        config.mcp.execution.admission_timeout_ms = 0;
-
-        let err = validate(&config).expect_err("expected invalid execution timeout");
-        assert!(matches!(
-            err,
-            ConfigValidationError::InvalidMcpAdmissionTimeout
         ));
     }
 
@@ -3017,7 +2885,6 @@ mod tests {
                 },
             ],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3280,7 +3147,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3315,7 +3181,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3351,7 +3216,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3386,7 +3250,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3417,7 +3280,6 @@ mod tests {
             project_file: crate::config::model::default_project_file(),
             source_sets: vec![],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3457,7 +3319,6 @@ mod tests {
                 path: std::path::PathBuf::from("infobases/main/designer/main"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3507,7 +3368,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3568,7 +3428,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3608,7 +3467,6 @@ mod tests {
                 path: PathBuf::from("src"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3672,7 +3530,6 @@ mod tests {
                 path: PathBuf::from("src"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -3754,7 +3611,6 @@ mod tests {
                 path: PathBuf::from("src"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
         config.providers = [(Operation::Make, Provider::Designer)].into();
@@ -4245,7 +4101,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -4285,7 +4140,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -4320,7 +4174,6 @@ mod tests {
                 path: std::path::PathBuf::from("missing-path"),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -4329,100 +4182,6 @@ mod tests {
             err,
             ConfigValidationError::SourceSetPathInvalid { .. }
         ));
-    }
-
-    #[test]
-    fn rejects_invalid_mcp_bind_address() {
-        let base = tempdir().expect("base");
-        let work = tempdir().expect("work");
-        let source_dir = base.path().join("src");
-        std::fs::create_dir_all(&source_dir).expect("source dir");
-
-        let mut config = AppConfig {
-            local_path: base.path().join(".local"),
-            base_path: base.path().to_path_buf(),
-            work_path: work.path().to_path_buf(),
-            format: SourceFormat::Designer,
-            providers: Default::default(),
-            provider_origins: Default::default(),
-            infobase: crate::config::model::InfobaseConfig::file("File=/tmp/ib"),
-            infobases: Default::default(),
-            infobase_name: None,
-            working_copy: None,
-            project_file: crate::config::model::default_project_file(),
-            source_sets: vec![SourceSetConfig {
-                depends_on: Vec::new(),
-                name: "main".to_owned(),
-                purpose: SourceSetPurpose::Configuration,
-                path: source_dir
-                    .strip_prefix(base.path())
-                    .expect("relative")
-                    .to_path_buf(),
-            }],
-            tools: ToolsConfig::default(),
-            mcp: Default::default(),
-            tests: TestsConfig::default(),
-        };
-        config.mcp.http.bind_address = "localhost".to_owned();
-
-        let err = validate(&config).expect_err("expected invalid MCP bind address");
-        assert!(matches!(
-            err,
-            ConfigValidationError::InvalidMcpBindAddress(value) if value == "localhost"
-        ));
-    }
-
-    #[test]
-    fn rejects_an_allowed_host_that_is_not_a_host() {
-        let base = tempdir().expect("base");
-        let work = tempdir().expect("work");
-        let source_dir = base.path().join("src");
-        std::fs::create_dir_all(&source_dir).expect("source dir");
-
-        let config = |allowed: &str| AppConfig {
-            local_path: base.path().join(".local"),
-            base_path: base.path().to_path_buf(),
-            work_path: work.path().to_path_buf(),
-            format: SourceFormat::Designer,
-            providers: Default::default(),
-            provider_origins: Default::default(),
-            infobase: crate::config::model::InfobaseConfig::file("File=/tmp/ib"),
-            infobases: Default::default(),
-            infobase_name: None,
-            working_copy: None,
-            project_file: crate::config::model::default_project_file(),
-            source_sets: vec![SourceSetConfig {
-                depends_on: Vec::new(),
-                name: "main".to_owned(),
-                purpose: SourceSetPurpose::Configuration,
-                path: source_dir
-                    .strip_prefix(base.path())
-                    .expect("relative")
-                    .to_path_buf(),
-            }],
-            tools: ToolsConfig::default(),
-            mcp: crate::config::model::McpConfig {
-                http: crate::config::model::McpHttpConfig {
-                    allowed_hosts: vec![allowed.to_owned()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            tests: TestsConfig::default(),
-        };
-
-        for allowed in ["", "runner/../evil", "evil.com@runner", "http://runner"] {
-            let err = validate(&config(allowed)).expect_err("expected an invalid allowed host");
-            assert!(
-                matches!(err, ConfigValidationError::InvalidMcpAllowedHost(ref value) if value == allowed),
-                "{allowed:?} is rejected, got {err:?}"
-            );
-        }
-
-        for allowed in ["runner", "runner.local:3000", "10.0.0.5", "[::1]"] {
-            validate(&config(allowed))
-                .unwrap_or_else(|error| panic!("{allowed:?} is accepted: {error}"));
-        }
     }
 
     #[test]
@@ -4462,7 +4221,6 @@ mod tests {
                 },
                 ..Default::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -4485,7 +4243,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_mcp_http_limits() {
+    fn rejects_invalid_client_mcp_limits() {
         let base = tempdir().expect("base");
         let work = tempdir().expect("work");
         let source_dir = base.path().join("src");
@@ -4513,31 +4271,9 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
-        config.mcp.http.path = "mcp".to_owned();
-        let err = validate(&config).expect_err("expected invalid MCP path");
-        assert!(matches!(
-            err,
-            ConfigValidationError::InvalidMcpHttpPath(value) if value == "mcp"
-        ));
-
-        config.mcp.http.path = "/mcp".to_owned();
-        config.mcp.http.max_sessions = 0;
-        let err = validate(&config).expect_err("expected invalid MCP max sessions");
-        assert!(matches!(err, ConfigValidationError::InvalidMcpMaxSessions));
-
-        config.mcp.http.max_sessions = 64;
-        config.mcp.execution.max_concurrent_calls = 0;
-        let err = validate(&config).expect_err("expected invalid MCP concurrency");
-        assert!(matches!(
-            err,
-            ConfigValidationError::InvalidMcpMaxConcurrentCalls
-        ));
-
-        config.mcp.execution.max_concurrent_calls = 1;
         config.tools.client_mcp.port = Some(0);
         let err = validate(&config).expect_err("expected invalid MCP client port");
         assert!(matches!(err, ConfigValidationError::InvalidMcpClientPort));
@@ -4835,7 +4571,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
 
@@ -4888,7 +4623,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
         config.tools.va.epf_path = Some(epf);
@@ -4937,7 +4671,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
         config.tools.va.epf_path = Some(epf);
@@ -4993,7 +4726,6 @@ mod tests {
                     .to_path_buf(),
             }],
             tools: ToolsConfig::default(),
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         };
         config.tools.va.epf_path = Some(epf);

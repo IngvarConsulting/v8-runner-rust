@@ -192,23 +192,11 @@ impl CommandName {
     }
 }
 
-/// Describes the transport that invoked the use case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutionTransport {
-    /// Invocation from the existing CLI surface.
-    Cli,
-    /// Invocation from MCP over stdio.
-    McpStdio,
-    /// Invocation from MCP over HTTP.
-    McpHttp,
-}
-
 /// Global keys of a command line that reach the same project, infobase and work directory
 /// as this run.
 ///
 /// A refusal that names a command to run must name one that hits the same target when it
-/// is executed literally — from another directory, or for an MCP server started with
-/// `--infobase`. The transport knows how it was started; the use case only appends them.
+/// is executed literally from another directory or with a different default infobase.
 ///
 /// A connection string never gets here: the loader refuses credentials in it, yet the
 /// address of a foreign base and parameters the loader does not know stay in it, and an
@@ -413,7 +401,6 @@ pub(crate) trait HistoryChannel: Send + Sync + std::fmt::Debug {
 #[derive(Debug, Clone)]
 pub struct ExecutionContext {
     command: CommandName,
-    transport: ExecutionTransport,
     edt_timeout: Option<Duration>,
     cancellation: CancellationToken,
     /// Второй сигнал оператора: перестать ждать работу, которую раннер не может снять, —
@@ -445,14 +432,16 @@ pub struct ExecutionContext {
 }
 
 impl ExecutionContext {
-    /// Creates an execution context for the specified command and transport.
-    pub fn new(command: CommandName, transport: ExecutionTransport) -> Self {
+    /// Creates a CLI execution context for the specified command.
+    ///
+    /// Второй сигнал оператора — тот, что поставил действующий сторож сигналов
+    /// ([`OperatorInsistence`]); без сторожа — свой, который никто не выставит.
+    pub fn cli(command: CommandName) -> Self {
         Self {
             command,
-            transport,
             edt_timeout: None,
             cancellation: CancellationToken::new(),
-            abandonment: CancellationToken::new(),
+            abandonment: OperatorInsistence::current(),
             work: WorkGiven::for_command(),
             gate_probes: GateProbes::for_command(),
             session: std::sync::Arc::default(),
@@ -463,26 +452,6 @@ impl ExecutionContext {
             detections: std::sync::Arc::default(),
             sessions: super::apply::sessions::SessionsGate::default(),
         }
-    }
-
-    /// Creates a CLI execution context for the specified command.
-    ///
-    /// Второй сигнал оператора — тот, что поставил действующий сторож сигналов
-    /// ([`OperatorInsistence`]); без сторожа — свой, который никто не выставит.
-    pub fn cli(command: CommandName) -> Self {
-        Self::new(command, ExecutionTransport::Cli).with_abandonment(OperatorInsistence::current())
-    }
-
-    /// Creates an MCP stdio execution context for the specified command.
-    #[cfg(test)]
-    pub fn mcp_stdio(command: CommandName) -> Self {
-        Self::new(command, ExecutionTransport::McpStdio)
-    }
-
-    /// Creates an MCP HTTP execution context for the specified command.
-    #[cfg(test)]
-    pub fn mcp_http(command: CommandName) -> Self {
-        Self::new(command, ExecutionTransport::McpHttp)
     }
 
     pub(crate) fn with_source_history(
@@ -516,18 +485,13 @@ impl ExecutionContext {
         self.command
     }
 
-    /// Returns the transport that initiated this execution.
-    pub const fn transport(&self) -> ExecutionTransport {
-        self.transport
-    }
-
     /// Attaches an EDT subprocess timeout budget to the execution context.
     pub fn with_edt_timeout(mut self, edt_timeout: Option<Duration>) -> Self {
         self.edt_timeout = edt_timeout;
         self
     }
 
-    /// Attaches a cancellation token shared with the caller transport.
+    /// Attaches a cancellation token shared with the caller.
     pub fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = cancellation;
         self
@@ -551,36 +515,23 @@ impl ExecutionContext {
     }
 
     /// `` `v8-runner <global keys> <tail>` `` and where to run it, for a refusal that
-    /// advises a command: the command reaches the same target as this run, and an MCP
-    /// client learns that it runs from the command line, over HTTP on the server's machine.
+    /// advises a command. The command reaches the same target as this run.
     ///
     /// Without a resolved config path the advice says to run it from the project directory
     /// instead of naming `--config`; a base selected by a connection string is asked for as
     /// "the same `--infobase` value", and the string itself is never repeated.
     pub fn advised_command(&self, tail: &str) -> String {
         let command = self.command_line.command(tail);
-        let config_known = self.command_line.config.is_some();
-        let place = match (self.transport, config_known) {
-            (ExecutionTransport::Cli, true) => "",
-            (ExecutionTransport::Cli, false) => " from the project directory",
-            (ExecutionTransport::McpStdio, true) => " from the command line",
-            (ExecutionTransport::McpStdio, false) => " from the command line in the project directory",
-            (ExecutionTransport::McpHttp, true) => {
-                " from the command line on the machine where the MCP server runs"
-            }
-            (ExecutionTransport::McpHttp, false) => {
-                " from the command line in the project directory on the machine where the MCP server runs"
-            }
+        let place = if self.command_line.config.is_some() {
+            ""
+        } else {
+            " from the project directory"
         };
-        let same_connection = match (&self.command_line.infobase, self.transport) {
-            (Some(AdvisedInfobase::SameConnection), ExecutionTransport::Cli) => {
+        let same_connection = match &self.command_line.infobase {
+            Some(AdvisedInfobase::SameConnection) => {
                 ", with the same `--infobase` value as this command"
             }
-            (
-                Some(AdvisedInfobase::SameConnection),
-                ExecutionTransport::McpStdio | ExecutionTransport::McpHttp,
-            ) => ", with the same `--infobase` value the MCP server was started with",
-            (Some(AdvisedInfobase::Name(_)) | None, _) => "",
+            Some(AdvisedInfobase::Name(_)) | None => "",
         };
         format!("`{command}`{place}{same_connection}")
     }
@@ -599,12 +550,6 @@ impl ExecutionContext {
     /// Returns the shared cancellation token for this execution.
     pub fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
-    }
-
-    /// Привязывает второй сигнал: по нему раннер перестаёт ждать команду чужого агента.
-    pub fn with_abandonment(mut self, abandonment: CancellationToken) -> Self {
-        self.abandonment = abandonment;
-        self
     }
 
     /// Второй сигнал этого вызова: отмена уже пришла, и вызывающий не хочет больше ждать.
@@ -730,7 +675,7 @@ mod tests {
 
     use super::{
         AdvisedInfobase, CommandLineTarget, CommandName, ExecutionContext, ExecutionInterruption,
-        ExecutionTransport, InterruptionSafetyClass,
+        InterruptionSafetyClass,
     };
 
     /// Второй сигнал командной строки действует, пока жив его страж, и сработавший токен не
@@ -755,11 +700,6 @@ mod tests {
         assert!(
             !stack.current().is_cancelled(),
             "a fired token leaves with its guard"
-        );
-        assert!(
-            !ExecutionContext::new(CommandName::Dump, ExecutionTransport::McpStdio)
-                .abandonment()
-                .is_cancelled()
         );
     }
 
@@ -858,8 +798,7 @@ mod tests {
     }
 
     /// Строка соединения несёт адрес чужой базы и параметры, которых загрузчик не знает, и
-    /// совет её не повторяет ни в одном транспорте: просит то же значение `--infobase`
-    /// словами.
+    /// совет её не повторяет: просит то же значение `--infobase` словами.
     #[test]
     fn an_advice_never_repeats_a_connection_string() {
         let target = CommandLineTarget {
@@ -867,20 +806,14 @@ mod tests {
             infobase: Some(AdvisedInfobase::SameConnection),
             workdir: None,
         };
-        for context in [
-            ExecutionContext::cli(CommandName::Dump),
-            ExecutionContext::mcp_stdio(CommandName::Dump),
-            ExecutionContext::mcp_http(CommandName::Dump),
-        ] {
-            let advice = context
-                .with_command_line(target.clone())
-                .advised_pull_force("main");
-            assert!(!advice.contains("--infobase "), "{advice}");
-            assert!(
-                advice.contains("with the same `--infobase` value"),
-                "{advice}"
-            );
-        }
+        let advice = ExecutionContext::cli(CommandName::Dump)
+            .with_command_line(target)
+            .advised_pull_force("main");
+        assert!(!advice.contains("--infobase "), "{advice}");
+        assert!(
+            advice.contains("with the same `--infobase` value"),
+            "{advice}"
+        );
     }
 
     /// Путь конфига не разрешился — готовой команды с `--config` нет, и совет называет
@@ -892,30 +825,23 @@ mod tests {
             cli,
             "`v8-runner pull main --force` from the project directory"
         );
-        let http = ExecutionContext::mcp_http(CommandName::Dump).advised_pull_force("main");
-        assert_eq!(
-            http,
-            "`v8-runner pull main --force` from the command line in the project directory on the machine where the MCP server runs"
-        );
     }
 
     #[test]
-    fn constructs_mcp_contexts() {
+    fn the_cli_context_carries_the_edt_timeout_and_cancellation() {
         let cancellation = CancellationToken::new();
-        let stdio = ExecutionContext::mcp_stdio(CommandName::Build)
+        let context = ExecutionContext::cli(CommandName::Build)
             .with_edt_timeout(Some(Duration::from_secs(5)))
             .with_cancellation(cancellation.clone());
-        let http = ExecutionContext::mcp_http(CommandName::Test);
 
-        assert_eq!(stdio.command(), CommandName::Build);
-        assert_eq!(stdio.transport(), ExecutionTransport::McpStdio);
-        assert_eq!(stdio.edt_timeout(), Some(Duration::from_secs(5)));
-        assert_eq!(http.command(), CommandName::Test);
-        assert_eq!(http.transport(), ExecutionTransport::McpHttp);
-        assert_eq!(http.edt_timeout(), None);
-        assert_eq!(stdio.interruption(), None);
+        assert_eq!(context.command(), CommandName::Build);
+        assert_eq!(context.edt_timeout(), Some(Duration::from_secs(5)));
+        assert_eq!(context.interruption(), None);
         cancellation.cancel();
-        assert_eq!(stdio.interruption(), Some(ExecutionInterruption::Cancelled));
+        assert_eq!(
+            context.interruption(),
+            Some(ExecutionInterruption::Cancelled)
+        );
     }
 
     /// DEC.2026-09-20.A-COMMAND-HAS-NO-DEADLINE, and the guard against bringing one back.

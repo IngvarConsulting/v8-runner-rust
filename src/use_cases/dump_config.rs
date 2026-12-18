@@ -99,7 +99,6 @@ pub fn execute(
 ) -> UseCaseResult<DumpResult> {
     debug!(
         command = context.command().as_str(),
-        transport = ?context.transport(),
         "executing dump use case"
     );
     let outcome = if context.external_full_pull().is_some()
@@ -3052,7 +3051,6 @@ exit 0"#,
                 },
                 ..ToolsConfig::default()
             },
-            mcp: Default::default(),
             tests: TestsConfig::default(),
         }
     }
@@ -6456,28 +6454,6 @@ exit 0"#,
                 "{message}"
             );
         }
-    }
-
-    /// MCP `dump_config` с расширением: ключа у MCP нет, и отказ называет точную команду
-    /// строки для той же цели — с именем набора.
-    #[test]
-    fn an_mcp_extension_refusal_names_the_exact_pull_for_the_same_source_set() {
-        let dir = tempdir().expect("tempdir");
-        let config = edt_extension_with_uncommitted_work(dir.path());
-        let context = ExecutionContext::mcp_stdio(crate::use_cases::context::CommandName::Dump);
-
-        let failure = super::execute(
-            &context,
-            &config,
-            &incremental_extension_dump(None, Some("ext"), ForceWayOut::PullForce),
-        )
-        .expect_err("refused");
-        let message = failure.error.message();
-        assert!(
-            message.contains("run `v8-runner pull ext --force` from the command line"),
-            "{message}"
-        );
-        assert!(!message.contains("`v8-runner pull --force`"), "{message}");
     }
 
     /// Вызывающий без ключа согласия (клонирование) не получает совета повторить с ключом,
