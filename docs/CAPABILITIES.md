@@ -859,7 +859,8 @@ v8-runner cluster restart [--dry-run] [--debug | --no-debug]
   поднимается, а другая база над той же вашей БД не создаётся.
 - Реестр, записи и закреплённые порты лежат под `localPath/infobases/<база>/managed/{cluster,ras}/`: после удаления
   `workPath` `cluster start` поднимает тот же кластер над той же базой.
-- `start`, `stop` и `restart` берут замок `<localPath>/infobases/<ключ>/.stand.lock` после замка `workPath`.
+- `start`, `stop` и `restart` берут замок `<localPath>/infobases/<ключ>/.stand.lock`.
+  Перед ним они берут замок `workPath`, у `dbms` только с `--clean-before-execution`.
   При разных `--workdir` можно одновременно управлять стендами разных ИБ. Два имени одной
   внешней БД при общем `localPath` используют один замок стенда. Для файловой ИБ раннер
   определяет замок по UUID из `DoNotCopy.txt`, а без него по каноническому пути. Запись

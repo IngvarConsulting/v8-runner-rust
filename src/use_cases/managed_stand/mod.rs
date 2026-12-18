@@ -1979,7 +1979,7 @@ pub enum ServiceCommand {
     Restart,
 }
 
-/// `dbms start|stop|restart`: команда записи, под замком `workPath`.
+/// `dbms start|stop|restart` выполняются под замком стенда.
 pub fn execute_dbms(
     context: &ExecutionContext,
     config: &AppConfig,
