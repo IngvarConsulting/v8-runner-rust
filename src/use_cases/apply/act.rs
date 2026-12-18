@@ -105,7 +105,7 @@ pub(crate) fn apply(
 ) -> Result<(), AppError> {
     let server_sessions =
         || crate::use_cases::managed_stand::awake_server_sessions(context, config);
-    let update = |code: Option<&str>| {
+    let mut update = |applier, code: Option<&str>| {
         apply_with(
             context,
             config,
@@ -127,21 +127,28 @@ pub(crate) fn apply(
             TargetKind::File => false,
         };
         if administered {
-            before_apply(context, subject)?;
+            before_apply(context, subject, &applier)?;
             return crate::use_cases::sessions::with_update_sessions(
-                context, config, message, update,
+                context,
+                config,
+                message,
+                |code| update(applier, code),
             );
         }
     }
-    update(None)
+    update(applier, None)
 }
 
-fn before_apply(context: &ExecutionContext, subject: &Subject<'_>) -> Result<(), AppError> {
-    let step = format!(
-        "update_db_cfg for {} '{}'",
-        subject.kind.as_str(),
-        subject.name
-    );
+fn before_apply(
+    context: &ExecutionContext,
+    subject: &Subject<'_>,
+    applier: &Applier<'_>,
+) -> Result<(), AppError> {
+    let verb = match applier {
+        Applier::Ibcmd { .. } => "ibcmd apply",
+        Applier::Designer { .. } | Applier::Agent { .. } => "update_db_cfg",
+    };
+    let step = format!("{verb} for {} '{}'", subject.kind.as_str(), subject.name);
     interruption::interruption_before_safe_point(context, step).map_or(Ok(()), Err)
 }
 
@@ -154,7 +161,7 @@ fn apply_with(
     server_sessions: &dyn Fn() -> Option<Vec<SessionEntry>>,
     code: Option<&str>,
 ) -> Result<(), AppError> {
-    before_apply(context, subject)?;
+    before_apply(context, subject, &applier)?;
     let gate = context.sessions();
     let attempts = StageAttempts::new();
     if let SessionsPolicy::Force { message } = gate.policy() {
@@ -170,7 +177,7 @@ fn apply_with(
                     Applier::Ibcmd { .. } => false,
                 };
             return apply_file(context, config, message, agent, http, |key, policy| {
-                before_apply(context, subject).map_err(Refused::from)?;
+                before_apply(context, subject, &applier).map_err(Refused::from)?;
                 run(
                     context,
                     config,
