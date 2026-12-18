@@ -1,7 +1,7 @@
 ---
 id: INV.USE-CASES.A-PUSH-INTO-A-BASE-THAT-MOVED-AHEAD-IS-REFUSED
 check:
-  - tests/cli_linked_launch.rs::a_second_copy_can_write_without_a_marker_and_the_first_detects_the_change
+  - tests/cli_project_exchange.rs::a_second_copy_can_write_without_a_marker_and_the_first_detects_the_change
   - tests/cli_push_generation.rs::a_push_into_a_base_that_moved_ahead_is_refused_before_the_load
   - tests/cli_push_generation.rs::a_full_push_into_a_base_that_moved_ahead_is_refused
   - tests/cli_push_generation.rs::a_server_base_that_moved_ahead_may_have_been_changed_by_another_copy

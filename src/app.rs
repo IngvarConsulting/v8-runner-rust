@@ -77,11 +77,8 @@ fn render_startup_refusal(
         eprintln!("{error}");
         return error.exit_code();
     }
-    let mut presenter = Presenter::new(output_format.to_owned(), color_mode(no_color))
+    let presenter = Presenter::new(output_format.to_owned(), color_mode(no_color))
         .with_source_history(output_format == "json" && source_history_requested(command));
-    if matches!(command,Command::Build(args) if args.require_scope_stdin) {
-        presenter.start_scope();
-    }
     let message = error.to_string();
     // Конверт называет команду тем же именем, что и остальные её ответы; лист назван внутри
     // сообщения, где он и нужен читателю.
@@ -222,7 +219,7 @@ pub fn run() -> i32 {
     }
 
     let color_mode = color_mode(cli.no_color);
-    let mut presenter =
+    let presenter =
         Presenter::new(output_format.to_owned(), color_mode).with_source_history(source_history);
 
     if let Command::Tools(crate::cli::args::ToolsArgs {
@@ -307,65 +304,7 @@ pub fn run() -> i32 {
         );
         return error.exit_code();
     }
-    let loaded = if matches!(&cli.command,Command::Build(args) if args.require_scope_stdin) {
-        use crate::domain::build::{ScopeOutcome, ScopeReason};
-        use crate::use_cases::linked_launch::scope::PushScope;
-        let Command::Build(args) = &mut cli.command else {
-            unreachable!()
-        };
-        let status = presenter.start_scope();
-        let load = || {
-            if !args.prepare_launch
-                || !presenter.is_json()
-                || cli.dry_run
-                || cli.clean_before_execution
-                || args.force
-                || args.no_apply
-                || args.full_rebuild
-                || args.sessions.sessions_message.is_some()
-                || matches!(
-                    args.sessions.sessions,
-                    Some(crate::cli::args::SessionsMode::Force)
-                )
-                || args.source_set.name() != Some("main")
-                || cli.infobase.as_deref() != Some("origin")
-            {
-                return Err(ScopeReason::Mode);
-            }
-            let bytes = crate::cli::source_history::read_frame(65536, &mut || false)
-                .ok()
-                .flatten()
-                .ok_or(ScopeReason::Unsupported)?;
-            PushScope::load(
-                &bytes,
-                cli.config.as_deref(),
-                cli.workdir.as_deref(),
-                status.clone(),
-            )
-        };
-        match load() {
-            Ok((scope, loaded)) => {
-                scope.reason(ScopeReason::Unsupported);
-                args.scope = Some(std::sync::Arc::new(scope));
-                Ok(loaded)
-            }
-            Err(scope_reason) => {
-                *status
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    ScopeOutcome::no_write(scope_reason);
-                let error = UseCaseError::new(
-                    UseCaseErrorKind::Validation,
-                    "Protected push scope was not confirmed",
-                );
-                print_command_error(&presenter, "push", &error, &error.to_string());
-                return error.exit_code();
-            }
-        }
-    } else {
-        load_cli_config(&cli)
-    };
-    let config = match loaded {
+    let config = match load_cli_config(&cli) {
         Ok(loaded) => {
             presenter.note_leading_warnings(
                 &format!(

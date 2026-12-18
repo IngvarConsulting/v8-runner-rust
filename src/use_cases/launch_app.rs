@@ -43,26 +43,12 @@ pub fn execute(
     config: &AppConfig,
     args: &LaunchArgs,
 ) -> UseCaseResult<LaunchResult> {
-    stamp_dispatch(run_launch(context, config, args, None), context.work())
+    stamp_dispatch(run_launch(context, config, args), context.work())
 }
-
-pub(crate) fn execute_linked(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &LaunchArgs,
-    receipt: &str,
-) -> UseCaseResult<LaunchResult> {
-    stamp_dispatch(
-        run_launch(context, config, args, Some(receipt)),
-        context.work(),
-    )
-}
-
 fn run_launch(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &LaunchArgs,
-    receipt: Option<&str>,
 ) -> UseCaseResult<LaunchResult> {
     debug!(
         command = context.command().as_str(),
@@ -216,28 +202,6 @@ fn run_launch(
         request
     };
 
-    let application = if let Some(id) = receipt {
-        if via != LaunchVia::Connection
-            || !matches!(
-                args.target,
-                LaunchTargetRequest::Enterprise(EnterpriseLaunchTarget::ThinClient)
-            )
-            || !launch.raw_args.is_empty()
-            || !additional_launch_keys.is_empty()
-        {
-            return Err(UseCaseFailure::without_payload(AppError::Validation(
-                "linked launch requires a direct thin client without raw overrides".into(),
-            )));
-        }
-        if !args.dry_run {
-            super::linked_launch::consume(context, config, id)
-                .map_err(UseCaseFailure::without_payload)?
-        } else {
-            None
-        }
-    } else {
-        None
-    };
     if args.dry_run {
         let connection = config.v8_connection();
         let secrets: Vec<&str> = connection.password.as_deref().into_iter().collect();
@@ -296,7 +260,6 @@ fn run_launch(
                 Some(context.work()),
             )
             .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
-        drop(application);
         let pid = managed.pid();
         // Чем кончилось ожидание уже запущенного клиента. Прерванное ожидание отвечает
         // формой `launch`, и выхода у клиента в нём нет — ни кода, ни истёкшего срока.
@@ -383,7 +346,6 @@ fn run_launch(
                 Some(context.work()),
             )
             .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
-        drop(application);
         let pid = managed.pid();
         let binary = managed.binary().clone();
         let mut result = LaunchResult {
@@ -451,7 +413,6 @@ fn run_launch(
     let spawned = runner
         .spawn(&process_request, context.work())
         .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
-    drop(application);
 
     Ok(LaunchResult {
         ok: true,

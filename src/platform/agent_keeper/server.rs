@@ -114,96 +114,6 @@ struct Session {
     reused: bool,
 }
 
-/// Valid only inside this keeper's uninterrupted attachment. A command may
-/// establish an application only from its own completed update and generation.
-#[derive(Default)]
-enum Application {
-    #[default]
-    Unknown,
-    AwaitingGeneration,
-    Applied {
-        token: String,
-        id: String,
-    },
-}
-
-impl Application {
-    #[cfg(test)]
-    const APPLY: &'static str = "config update-db-cfg --dynamic-disable";
-    const GENERATION: &'static str = "config generation-id";
-
-    fn before(&mut self, command: &str) {
-        let inventory = command
-            .strip_prefix("config dump-config-to-files --dir=dump-info/")
-            .and_then(|s| s.strip_suffix(" --config-dump-info-only"))
-            .is_some_and(|name| {
-                !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-            });
-        if command != Self::GENERATION && !inventory {
-            *self = Self::Unknown;
-        }
-    }
-
-    fn finish(
-        &mut self,
-        command: &str,
-        critical: bool,
-        reply: Option<&crate::platform::agent::AgentReply>,
-    ) {
-        let Some(reply) = reply.filter(|r| {
-            r.messages
-                .iter()
-                .rev()
-                .find(|m| m.is_terminal())
-                .is_some_and(|m| m.kind == AgentMessageType::Success)
-        }) else {
-            *self = Self::Unknown;
-            return;
-        };
-        let Ok(body) = reply.outcome() else {
-            *self = Self::Unknown;
-            return;
-        };
-        if critical
-            && command
-                .split(' ')
-                .eq(["config", "update-db-cfg", "--dynamic-disable"])
-        {
-            *self = Self::AwaitingGeneration;
-        } else if command == Self::GENERATION {
-            let Some(token) = body
-                .and_then(|v| v.as_str())
-                .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-            else {
-                *self = Self::Unknown;
-                return;
-            };
-            match self {
-                Self::AwaitingGeneration => {
-                    *self = Self::Applied {
-                        token: token.to_owned(),
-                        id: uuid::Uuid::new_v4().simple().to_string(),
-                    }
-                }
-                Self::Applied {
-                    token: previous, ..
-                } if previous != token => *self = Self::Unknown,
-                _ => {}
-            }
-        }
-    }
-
-    fn proof(&self) -> Option<(String, String)> {
-        match self {
-            Self::Applied { token, id } => Some((token.clone(), id.clone())),
-            _ => None,
-        }
-    }
-}
-
 /// Что знает только сторож.
 struct State {
     /// Команда, которую агент выполняет сейчас.
@@ -226,7 +136,6 @@ struct State {
     fresh_until: Option<Instant>,
     /// Агент подключён к базе: в сессии команды или между командами.
     attached: bool,
-    application: Application,
     /// Подключение под подозрением: первая критическая команда на нём упала, и следующая
     /// сессия подключается заново.
     reconnect: bool,
@@ -383,7 +292,6 @@ async fn keep(home: KeeperHome, start: KeeperStart, digest: String) -> Result<()
             failed_at: None,
             fresh_until: None,
             attached: false,
-            application: Application::Unknown,
             reconnect: false,
             ever_connected: false,
         }),
@@ -653,9 +561,6 @@ fn connect(shared: &Shared, agent: &mut ManagedAgent) -> Result<Vec<AgentMessage
         Ok(()) => {
             let mut state = shared.lock();
             state.ever_connected = true;
-            {
-                state.application = Application::Unknown;
-            }
             state.attached = true;
             state.reconnect = false;
             Ok(said)
@@ -721,9 +626,6 @@ fn disconnect(shared: &Shared, agent: &mut ManagedAgent) -> Result<bool, KeeperE
 /// Агент, который отключения не подтвердил, а сессию сохранил, считается подключённым: следующее
 /// подключение он примет ответом «уже подключён».
 fn drop_connection(shared: &Shared, agent: &mut ManagedAgent) {
-    {
-        shared.lock().application = Application::Unknown;
-    }
     let disconnected = match agent
         .session()
         .disconnect_infobase(&WaitPolicy::for_keeper_release())
@@ -764,10 +666,6 @@ fn end_session(shared: &Shared, agent: &mut ManagedAgent, session: &str, how: Se
         drop_connection(shared, agent);
     }
     let mut state = shared.lock();
-    if how == SessionEnd::Abandoned || matches!(state.application, Application::AwaitingGeneration)
-    {
-        state.application = Application::Unknown;
-    }
     state.session = None;
     state.idle_since = Instant::now();
     debug!("the command session is over");
@@ -818,7 +716,6 @@ fn run_command(
             }
         };
         started.store(true, Ordering::Release);
-        state.application.before(&command);
         state.busy = Some(command.clone());
         state.current = Some((cancel.clone(), critical));
         first_on_kept
@@ -902,21 +799,6 @@ fn run_command(
     }
     if let Some(held) = held {
         forward(&held);
-    }
-    {
-        let mut state = shared.lock();
-        if state.attached
-            && !state.reconnect
-            && !cancel.is_cancelled()
-            && !state.stop_requested
-            && !state.close_requested
-        {
-            state
-                .application
-                .finish(&command, critical, result.as_ref().ok());
-        } else {
-            state.application = Application::Unknown;
-        }
     }
     let frame = match result {
         Ok(_) => Frame::Done,
@@ -1106,11 +988,6 @@ async fn handle(shared: Arc<Shared>, stream: Stream) {
                         busy: state.busy.clone(),
                         connected: state.session.is_some(),
                         attached: state.attached,
-                        application: if state.attached && !state.reconnect && state.busy.is_none() {
-                            state.application.proof()
-                        } else {
-                            None
-                        },
                         last: state.session.as_ref().and_then(|open| open.last.clone()),
                         holders: state.holders.clone(),
                         closing: state.close_requested
@@ -1522,65 +1399,4 @@ enum HomeAfter {
     Removed,
     /// Агент не поднялся: дом остаётся уликой рядом с выводом сторожа.
     KeptAsEvidence,
-}
-
-#[cfg(test)]
-mod application_tests {
-    use super::Application;
-    use crate::platform::agent::AgentReply;
-    use serde_json::json;
-
-    fn send(state: &mut Application, command: &str, messages: serde_json::Value) {
-        state.before(command);
-        let reply = AgentReply {
-            messages: serde_json::from_value(messages).unwrap(),
-        };
-        state.finish(command, command == Application::APPLY, Some(&reply));
-    }
-
-    fn read(state: &mut Application) {
-        send(
-            state,
-            Application::GENERATION,
-            json!([{"type":"success","body":"1".repeat(40)}]),
-        );
-    }
-
-    #[test]
-    fn same_generation_does_not_restore_authority_after_another_command() {
-        let mut state = Application::Unknown;
-        send(&mut state, Application::APPLY, json!([{"type":"success"}]));
-        assert!(state.proof().is_none());
-        read(&mut state);
-        let first = state.proof().unwrap();
-        read(&mut state);
-        assert_eq!(state.proof(), Some(first.clone()));
-        state.before("config load-config-from-files --dir=other");
-        assert!(state.proof().is_none());
-        read(&mut state);
-        assert!(state.proof().is_none());
-        send(&mut state, Application::APPLY, json!([{"type":"success"}]));
-        read(&mut state);
-        assert_ne!(state.proof().unwrap().1, first.1);
-        state.before("unknown command");
-        read(&mut state);
-        assert!(state.proof().is_none());
-    }
-
-    #[test]
-    fn a_notification_or_incomplete_apply_cannot_confirm_a_generation() {
-        let mut state = Application::Unknown;
-        for outcome in [
-            json!([{"type":"generation-id","body":"1".repeat(40)},{"type":"error"}]),
-            json!([{"type":"log"}]),
-            json!([{"type":"canceled"}]),
-        ] {
-            send(&mut state, Application::APPLY, outcome);
-            read(&mut state);
-            assert!(state.proof().is_none());
-        }
-        state.finish(Application::APPLY, true, None);
-        read(&mut state);
-        assert!(state.proof().is_none());
-    }
 }

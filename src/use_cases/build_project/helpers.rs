@@ -658,14 +658,10 @@ pub(super) fn read_ibcmd_generation(
     source_set: &SourceSetConfig,
 ) -> Result<Option<String>, AppError> {
     use crate::use_cases::generation_reader::{read_generation, GenerationProcess};
-    let token = read_generation(
+    read_generation(
         context,
         config,
         || Ok(GenerationProcess::Ibcmd { binary, runner }),
         extension_name(source_set),
-    )?;
-    if let Some(scope) = &context.push_scope {
-        scope.check_read(token.as_deref())?;
-    }
-    Ok(token)
+    )
 }

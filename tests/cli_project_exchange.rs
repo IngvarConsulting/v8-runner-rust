@@ -1,0 +1,334 @@
+//! Direct push and launch, per-base memory and working-copy projections.
+mod support;
+
+use std::env::consts::EXE_SUFFIX;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+const APPLIED: &str = "Procedure Version1()\nEndProcedure\n";
+
+fn platform() -> PathBuf {
+    static INSTALL: OnceLock<TempDir> = OnceLock::new();
+    let install = INSTALL.get_or_init(|| {
+        let dir = support::temp_workspace();
+        let bin = dir.path().join("8.3.27.2074/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let ibcmd = bin.join(format!("ibcmd{EXE_SUFFIX}"));
+        assert!(Command::new("rustc")
+            .arg("--edition=2021")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_platform.rs"))
+            .arg("-o")
+            .arg(&ibcmd)
+            .status()
+            .unwrap()
+            .success());
+        for name in ["1cv8", "1cv8c"] {
+            fs::copy(&ibcmd, bin.join(format!("{name}{EXE_SUFFIX}"))).unwrap();
+        }
+        dir
+    });
+    install
+        .path()
+        .join(format!("8.3.27.2074/bin/ibcmd{EXE_SUFFIX}"))
+}
+
+struct Project(TempDir);
+
+impl Project {
+    fn new() -> Self {
+        Self::with_name("dev")
+    }
+    fn with_name(primary: &str) -> Self {
+        let project = Self(support::temp_workspace());
+        let root = project.0.path();
+        fs::create_dir(root.join("main")).unwrap();
+        fs::write(root.join("main/Configuration.xml"), "<Configuration/>").unwrap();
+        fs::write(
+            root.join("v8project.yaml"),
+            json!({
+                "workPath": root.join("work"), "format": "DESIGNER",
+                "providers": {"push":"ibcmd","pull":"ibcmd"},
+                "source-set": [{"name":"main", "path":"main","type":"CONFIGURATION"}],
+                "tools": {"platform":{"path":platform(),"strict":true,"version":"8.3.27.2074"}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut bases = json!({});
+        for name in ["dev", "qa"] {
+            let dir = root.join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("1Cv8.1CD"), "database").unwrap();
+            bases[if name == "dev" { primary } else { name }] =
+                json!({"connection":format!("File={}",dir.display())});
+        }
+        fs::write(
+            root.join("v8project.local.yaml"),
+            json!({"infobases":bases}).to_string(),
+        )
+        .unwrap();
+        for name in if primary == "origin" {
+            ["qa", primary]
+        } else {
+            [primary, "qa"]
+        } {
+            let pull = project.run(name, &["pull", "main", "--force"]);
+            assert_eq!(pull["ok"], true, "{pull}");
+            let prime = project.run(name, &["push", "main", "--full"]);
+            assert_eq!(prime["ok"], true, "{prime}");
+            assert!(prime["data"].get("launch_receipt").is_none());
+        }
+        fs::write(root.join("main/Module.bsl"), APPLIED).unwrap();
+        fs::write(root.join("calls.log"), "").unwrap();
+        project
+    }
+
+    fn command(&self, base: &str, args: &[&str]) -> Command {
+        let root = self.0.path();
+        let mut command = support::v8_runner_command();
+        command
+            .current_dir(root)
+            .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap())
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", "1".repeat(40))
+            .env("V8_RUNNER_FAKE_F5", root)
+            .env("V8_RUNNER_FAKE_PLATFORM_CALLS", root.join("calls.log"))
+            .args([
+                "--config",
+                "v8project.yaml",
+                "--infobase",
+                base,
+                "--json-message",
+            ])
+            .args(args);
+        command
+    }
+
+    fn run(&self, base: &str, args: &[&str]) -> Value {
+        let output = self.command(base, args).output().unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).expect("command envelope");
+        assert_eq!(output.status.success(), result["ok"], "{result}");
+        result
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.0.path().join("calls.log")).unwrap()
+    }
+
+    fn check_started_client(&self, started: &Value) {
+        assert_eq!(started["ok"], true, "{started}");
+        let pid = started["data"]["pid"].as_u64().unwrap();
+        let ready = self.0.path().join("dev").join(format!("ready-{pid}"));
+        assert!(support::wait_for_file(&ready, Duration::from_secs(5)));
+        assert_eq!(fs::read_to_string(&ready).unwrap(), APPLIED);
+        fs::remove_file(ready).unwrap();
+    }
+}
+
+#[test]
+fn thin_launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
+    let project = Project::new();
+    let root = project.0.path();
+    let push = project.run("dev", &["push", "main"]);
+    assert_eq!(push["ok"], true, "{push}");
+    let direct = ["launch", "thin"];
+
+    let memory = fs::File::create(root.join(".local/infobases/dev/.lock")).unwrap();
+    memory.try_lock().unwrap();
+    let result = project.run("dev", &["launch", "thick"]);
+    assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+    let started = project.run("dev", &direct);
+    project.check_started_client(&started);
+    drop(memory);
+
+    let base = fs::File::create(root.join(".dev.v8-runner.infobase.lock")).unwrap();
+    base.try_lock().unwrap();
+    let result = project.run("dev", &direct);
+    assert_eq!(result["error"]["code"], "infobase_busy", "{result}");
+    drop(base);
+    let _workspace = support::hold_workspace_lock(&root.join("work"));
+    let result = project.run("dev", &direct);
+    assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+}
+
+#[test]
+fn thin_launch_with_wait_skips_server_memory() {
+    let project = Project::new();
+    let root = project.0.path();
+    fs::write(
+        root.join("v8project.local.yaml"),
+        json!({"infobases":{"dev":{"connection":"Srvr=test;Ref=sample"}}}).to_string(),
+    )
+    .unwrap();
+    let memory = fs::File::create(root.join(".local/infobases/dev/.lock")).unwrap();
+    memory.try_lock().unwrap();
+    let result = project.run("dev", &["launch", "thick"]);
+    assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+    let result = project.run(
+        "dev",
+        &[
+            "launch",
+            "thin",
+            "--c=DoWork",
+            "--wait-for-exit",
+            "--wait-timeout-ms",
+            "10000",
+            "--stderr-output",
+            "client.err",
+            "--output",
+            "client.log",
+        ],
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["client_wait"]["exit_code"], 0, "{result}");
+    assert!(project.calls().contains("ENTERPRISE"));
+}
+
+#[cfg(windows)]
+#[test]
+fn nonempty_git_blob_requires_a_full_plan_without_granting_force() {
+    use redb::{Database, TableDefinition};
+    const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
+    let p = Project::with_name("origin");
+    let memory = p.0.path().join(".local/infobases/origin/hashes/main.redb");
+    let kind = || {
+        let db = Database::open(&memory).unwrap();
+        let read = db.begin_read().unwrap();
+        let meta = read.open_table(META).unwrap();
+        let value = meta.get("hash_kind").unwrap().unwrap().value();
+        value
+    };
+    assert_eq!(kind(), 2);
+    {
+        let db = Database::open(&memory).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(META).unwrap().insert("hash_kind", 1).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(kind(), 1);
+    let preview = p.run("origin", &["push", "main", "--dry-run"]);
+    assert_eq!(preview["data"]["steps"][0]["mode"], "full", "{preview}");
+    assert_eq!(kind(), 1);
+    let other = p.run("qa", &["push", "main", "--dry-run"]);
+    assert!(
+        other["data"]["steps"][0]["mode"].get("partial").is_some(),
+        "{other}"
+    );
+    let migrated = p.run("origin", &["push", "main"]);
+    assert_eq!(migrated["ok"], true, "{migrated}");
+    assert_eq!(migrated["data"]["steps"][0]["mode"], "full");
+    assert!(p.calls().contains("generation-id"));
+    assert_eq!(kind(), 2);
+    let next = p.run("origin", &["push", "main", "--dry-run"]);
+    assert_eq!(next["data"]["steps"][0]["mode"], "skipped", "{next}");
+}
+
+#[test]
+fn a_second_copy_can_write_without_a_marker_and_the_first_detects_the_change() {
+    let first = Project::new();
+    let second = Project::new();
+    let root = first.0.path();
+    let marker = root.join(".dev.v8-runner.owners.json");
+    assert!(!marker.exists());
+    fs::write(&marker, b"obsolete").unwrap();
+    fs::copy(
+        root.join("v8project.local.yaml"),
+        second.0.path().join("v8project.local.yaml"),
+    )
+    .unwrap();
+    let push = |args: &[&str]| {
+        let output = second
+            .command("dev", args)
+            .env("V8_RUNNER_FAKE_F5", root)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let unknown = push(&["push", "main"]);
+    assert_eq!(unknown["error"]["code"], "untracked_base", "{unknown}");
+    let pushed = push(&["push", "main", "--force"]);
+    assert_eq!(pushed["ok"], true, "{pushed}");
+    assert!(
+        pushed["warnings"].as_array().unwrap().is_empty(),
+        "{pushed}"
+    );
+    let refused = first.run("dev", &["push", "main"]);
+    assert_eq!(refused["error"]["code"], "non_fast_forward", "{refused}");
+    assert_eq!(
+        refused["error"]["base_generation"],
+        format!("{:040}", 3),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["local_generation"],
+        format!("{:040}", 2),
+        "{refused}"
+    );
+    let status = first.run("dev", &["status"]);
+    let base = &status["data"]["infobases"][0];
+    assert_eq!(base["name"], "dev", "{status}");
+    assert!(base.get("holders").is_none() && base.get("new_owner_since").is_none());
+    assert_eq!(fs::read(marker).unwrap(), b"obsolete");
+}
+
+fn set_working_copy(file: &Path, copy: &Path) {
+    let mut config: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    config["working-copy"] = json!(copy);
+    fs::write(file, config.to_string()).unwrap();
+}
+
+#[test]
+fn a_working_copy_that_does_not_declare_the_base_is_refused() {
+    let project = Project::new();
+    let other = Project::new();
+    let local = project.0.path().join("v8project.local.yaml");
+    for (path, reason) in [
+        (other.0.path().to_owned(), "does not declare"),
+        (other.0.path().join("missing"), "does not exist"),
+    ] {
+        set_working_copy(&local, &path);
+        let refused = project.run("dev", &["push", "main"]);
+        assert_eq!(refused["error"]["kind"], "validation", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("working-copy") && s.contains(reason)),
+            "{refused}"
+        );
+    }
+    assert!(project.calls().is_empty());
+}
+
+#[test]
+fn a_working_copy_in_the_project_file_is_refused() {
+    let project = Project::new();
+    let root = project.0.path();
+    set_working_copy(&root.join("v8project.yaml"), root);
+    let refused = project.run("dev", &["push", "main"]);
+    assert!(
+        refused
+            .to_string()
+            .contains("`working-copy` is declared only in v8project.local.yaml"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_relative_working_copy_is_resolved_from_the_local_layer() {
+    let project = Project::new();
+    let root = project.0.path();
+    let local = root.join("v8project.local.yaml");
+    let original = root.join("original");
+    fs::create_dir(&original).unwrap();
+    for file in ["v8project.yaml", "v8project.local.yaml"] {
+        fs::copy(root.join(file), original.join(file)).unwrap();
+    }
+    set_working_copy(&local, Path::new("original"));
+    let pushed = project.run("dev", &["push", "main"]);
+    assert_eq!(pushed["ok"], true, "{pushed}");
+}

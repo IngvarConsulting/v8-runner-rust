@@ -395,19 +395,6 @@ pub(crate) fn interruption_pending(context: &ExecutionContext) -> bool {
     context.interruption().is_some()
 }
 
-/// Работа во время проверки базы принадлежит самой проверке. Для запуска
-/// подтверждённая отмена здесь предшествует передаче работы клиенту.
-pub(super) fn launch_check_error(error: AppError) -> AppError {
-    if error.cancellation() == Some(CancelledAt::Work) {
-        AppError::Cancelled {
-            at: CancelledAt::Boundary,
-            message: "launch cancelled while confirming the applied configuration".into(),
-        }
-    } else {
-        error
-    }
-}
-
 /// Ошибка отмены на безопасной точке, названной местом `place`, если отмена пришла.
 #[must_use]
 pub(crate) fn pending_interruption_error(
@@ -549,27 +536,13 @@ mod tests {
 
     use super::{
         append_warnings, collecting_deferrals, deferred_interruption_warning,
-        deferred_interruption_warning_for_command, deferred_process_record, launch_check_error,
-        prefix_warnings, timed_out_record, CommandFailure, SafePoint, SafePointCancel,
+        deferred_interruption_warning_for_command, deferred_process_record, prefix_warnings,
+        timed_out_record, CommandFailure, SafePoint, SafePointCancel,
     };
     use crate::domain::execution::ExecutionOutcome;
     use crate::platform::process::{ProcessInterruption, ProcessResult};
     use crate::platform::result::PlatformCommandResult;
     use crate::support::error::AppError;
-
-    #[test]
-    fn only_confirmed_cancellation_of_the_probe_is_a_launch_boundary_cancel() {
-        let cancelled = AppError::Cancelled {
-            at: CancelledAt::Work,
-            message: "probe".into(),
-        };
-        assert_eq!(
-            launch_check_error(cancelled).cancellation(),
-            Some(CancelledAt::Boundary)
-        );
-        let failure = AppError::Runtime("probe failed".into());
-        assert!(matches!(launch_check_error(failure), AppError::Runtime(_)));
-    }
 
     fn finished(exit_code: i32, deferred: bool) -> PlatformCommandResult {
         PlatformCommandResult {

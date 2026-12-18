@@ -1420,14 +1420,6 @@ impl Drop for ConfigDirectoryChanges {
 }
 
 fn open_config_entry(path: &Path, directory: bool) -> std::io::Result<std::fs::File> {
-    open_bound_entry(path, directory, false)
-}
-
-pub(crate) fn open_bound_entry(
-    path: &Path,
-    directory: bool,
-    _writable: bool,
-) -> std::io::Result<std::fs::File> {
     let reject_alias = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1454,12 +1446,8 @@ pub(crate) fn open_bound_entry(
             FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
-        if directory || _writable {
-            // Attribute-only access does not participate in Windows share checks.
-            // A protected push takes an actual read handle even on directories.
-            if !_writable {
-                options.access_mode(FILE_READ_ATTRIBUTES);
-            }
+        if directory {
+            options.access_mode(FILE_READ_ATTRIBUTES);
             options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
         } else {
             options.share_mode(FILE_SHARE_READ);
@@ -1559,25 +1547,6 @@ pub fn resolve_primary_config_path(config_path: Option<&str>) -> Result<PathBuf,
     Ok(normalize_windows_verbatim_path(&std::fs::canonicalize(
         &path,
     )?))
-}
-
-/// Parse exactly the two pinned buffers that passed the caller's scope check.
-pub(crate) fn load_bound_config(
-    path: &Path,
-    primary: &str,
-    local: &str,
-    workdir: Option<&str>,
-    selector: &InfobaseSelector,
-) -> Result<LoadedConfig, ConfigLoadError> {
-    reject_local_overlay_as_primary_config(path)?;
-    build_config(
-        path,
-        parse_yaml_text(primary)?,
-        || parse_yaml_text(local).map(Some),
-        workdir,
-        selector,
-        ConfigValidationMode::Preview,
-    )
 }
 
 fn read_yaml_file(path: &Path) -> Result<serde_yaml::Value, ConfigLoadError> {

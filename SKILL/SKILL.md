@@ -346,12 +346,10 @@ v8-runner infobase create
   Every subcommand of this family, reads included, accepts `--dry-run`: reading the composition
   starts the platform, authenticates and leaves a journal trace, so it is an action. The preview names the
   target infobase, the account and the utility, and never echoes the connection string.
-- With `--events -` distinguish progress by `event`, reply to each project request once and wait for the v2 terminal. A guarded push reads its separate `push_scope` first.
-- For a single named file base and one main configuration, pass `data.launch_receipt` from a successful JSON `push main --prepare-launch` to `launch thin --after-push <id>` within five minutes. Never retry a lost result or fall back to an unconditional launch.
-- For an already bound Windows ibcmd target, [guard a linked push](../docs/CAPABILITIES.md#допуск-связанной-загрузки) with `--require-scope-stdin`. Send the private scope line before history. Do not replace the database during the command. The runner rechecks the file but releases it for ibcmd. Only a clean skip or confirmed application with a successful receipt permits launch.
+- With `--events -` distinguish progress by `event`, reply to each project request once and wait for the v2 terminal.
 - Need a 1C UI session: use `v8-runner launch designer`, `launch thin`, `launch thick`, or `launch ordinary`.
   Launch uses the configured infobase and client settings; no source-set is required.
-- Direct `launch thin` skips the exchange memory lock unless you pass `--after-push`.
+- Direct `launch thin` skips the exchange memory lock.
   It still locks the workspace and any file infobase.
 - To leave login to 1C for one launch, use `launch thin --interactive-login` (also
   `thick` and `ordinary` without waiting). The runner omits the saved infobase credentials

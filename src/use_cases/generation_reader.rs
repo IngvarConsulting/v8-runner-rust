@@ -260,31 +260,23 @@ pub(crate) fn read_with_record_tool(
             )))
         }
     };
-    let binary = if let Some(scope) = &context.push_scope {
-        if tool != Provider::Ibcmd {
-            return Err(super::linked_launch::refuse());
+    let binary = match utilities.locate(process) {
+        Ok(location) => location.path,
+        // Нет выпуска формата исходников — отказ команды: «инструмент не ответил» стало бы
+        // отказом сверки `non_fast_forward` и спрятало бы настоящую причину.
+        Err(error) if error.platform_release().is_some() => return Err(error.into()),
+        Err(error) => {
+            return Ok(RecordToolAnswer::NoAnswer(format!(
+                "{tool} is not found: {error}"
+            )))
         }
-        scope.binary()?
-    } else {
-        let binary = match utilities.locate(process) {
-            Ok(location) => location.path,
-            // Нет выпуска формата исходников — отказ команды: «инструмент не ответил» стало бы
-            // отказом сверки `non_fast_forward` и спрятало бы настоящую причину.
-            Err(error) if error.platform_release().is_some() => return Err(error.into()),
-            Err(error) => {
-                return Ok(RecordToolAnswer::NoAnswer(format!(
-                    "{tool} is not found: {error}"
-                )))
-            }
-        };
-        // Процесс не застанет базу подключённой к живому агенту (#644).
-        crate::use_cases::agent_session::release_live_connections(
-            config,
-            context.command().as_str(),
-            None,
-        );
-        binary
     };
+    // Процесс не застанет базу подключённой к живому агенту (#644).
+    crate::use_cases::agent_session::release_live_connections(
+        config,
+        context.command().as_str(),
+        None,
+    );
     let runner = utilities.runner_for(process);
     let read = read_generation(
         context,

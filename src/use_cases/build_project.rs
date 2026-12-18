@@ -38,7 +38,6 @@ use tracing::debug;
 
 mod agent;
 mod coordinator;
-pub(crate) use coordinator::confirm_current_sources;
 mod helpers;
 mod inputs;
 pub(crate) use inputs::LoadInputs;
@@ -69,48 +68,11 @@ pub fn execute(
 ) -> UseCaseResult<BuildResult> {
     stamp_dispatch(
         stamp_session(
-            execute_build(context, config, args, BuildPurpose::Push, None),
+            execute_build(context, config, args, BuildPurpose::Push),
             context,
         ),
         context.work(),
     )
-}
-
-use super::agent_session::AppliedSession;
-
-/// Only the linked CLI push has a place to retain the session. It cannot
-/// escape into a context clone or outlive the locks owned by the caller.
-pub(crate) fn execute_for_launch(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &BuildArgs,
-    target: super::linked_launch::Target,
-    ticket: &mut Option<String>,
-) -> UseCaseResult<BuildResult> {
-    let mut reserved = None;
-    let outcome = execute_build(
-        context,
-        config,
-        args,
-        BuildPurpose::Push,
-        Some(&mut reserved),
-    );
-    // The closure owns the reservation even when the build fails. Its drop
-    // ends the session before the endpoint is stamped into the receipt.
-    let outcome =
-        outcome.and_then(
-            |result| match target.issue(context, config, &result, reserved) {
-                Ok(id) => {
-                    if let Some(scope) = &context.push_scope {
-                        scope.reason(crate::domain::build::ScopeReason::CleanSkip);
-                    }
-                    *ticket = Some(id);
-                    Ok(result)
-                }
-                Err(error) => Err(BuildExecutionFailure::with_payload(error, result)),
-            },
-        );
-    stamp_dispatch(stamp_session(outcome, context), context.work())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -156,7 +118,7 @@ fn run_test_preparation(
     let ordered = inventory
         .test_preparation_source_sets(selected)
         .map_err(refused_before_work)?;
-    let mut result = execute_build(context, config, args, BuildPurpose::TestPreparation, None)?;
+    let mut result = execute_build(context, config, args, BuildPurpose::TestPreparation)?;
     if !args.dry_run {
         for set in ordered {
             let confirmed = result
@@ -189,7 +151,6 @@ fn execute_build(
     config: &AppConfig,
     args: &BuildArgs,
     purpose: BuildPurpose,
-    reserved: Option<&mut Option<Box<AppliedSession>>>,
 ) -> UseCaseResult<BuildResult> {
     debug!(
         command = context.command().as_str(),
@@ -197,7 +158,7 @@ fn execute_build(
         "executing build use case"
     );
     crate::use_cases::apply::sessions::stamp_sessions(
-        run_build_branch(context, config, args, purpose, reserved),
+        run_build_branch(context, config, args, purpose),
         context,
     )
 }
@@ -232,7 +193,6 @@ fn run_build_branch(
     config: &AppConfig,
     args: &BuildArgs,
     purpose: BuildPurpose,
-    reserved: Option<&mut Option<Box<AppliedSession>>>,
 ) -> UseCaseResult<BuildResult> {
     // Provider selection can release a managed agent. Refuse an invalid graph
     // before even picking a provider for this infobase.
@@ -292,33 +252,15 @@ fn run_build_branch(
     let fallback = plan
         .first()
         .unwrap_or_else(|| config.selected_provider(Operation::Build));
-    let select = if context.push_scope.is_some()
-        || (purpose == BuildPurpose::TestPreparation && args.dry_run)
-    {
+    let select = if purpose == BuildPurpose::TestPreparation && args.dry_run {
         crate::use_cases::provider_selection::locate_from
     } else {
         crate::use_cases::provider_selection::select_from
     };
     let (provider, receipt) = match select(config, &mut utilities, Operation::Build, plan) {
-        Ok(selected) => {
-            if let Some(scope) = &context.push_scope {
-                scope
-                    .select(&utilities, &selected)
-                    .map_err(refused_before_work)?;
-            }
-            (selected.provider, selected.receipt)
-        }
-        Err((error, receipt)) => {
-            if let Some(scope) = &context.push_scope {
-                scope.reason(crate::domain::build::ScopeReason::Provider);
-                return Err(refused_before_work(error));
-            }
-            (fallback, receipt)
-        }
+        Ok(selected) => (selected.provider, selected.receipt),
+        Err((_error, receipt)) => (fallback, receipt),
     };
-    if context.prepare_launch && provider != config.selected_provider(Operation::Build) {
-        return Err(refused_before_work(super::linked_launch::refuse()));
-    }
     let receipt = receipt.with_reason(reason);
     // Выбран не агент: поднятый заранее агент отпускается до работы другого исполнителя.
     if provider != Provider::Agent {
@@ -328,7 +270,7 @@ fn run_build_branch(
     }
     let outcome = match memory {
         Ok(()) => run_build_selected(
-            context, config, args, provider, analysis, &mut early, purpose, reserved,
+            context, config, args, provider, analysis, &mut early, purpose,
         ),
         Err(error) => Err(BuildExecutionFailure::with_payload(
             error,
@@ -345,7 +287,7 @@ fn run_build_branch(
     };
     // До передачи загрузчику ранним агентом владеет этот сценарий, затем AgentLoader.
     drop(early);
-    let outcome = forget_copy_after_push(config, args, outcome, context);
+    let outcome = forget_copy_after_push(config, args, outcome);
     stamp_detection(
         crate::use_cases::provider_selection::attach(outcome, &receipt),
         context,
@@ -489,7 +431,6 @@ fn forget_copy_after_push(
     config: &AppConfig,
     args: &BuildArgs,
     outcome: UseCaseResult<BuildResult>,
-    context: &ExecutionContext,
 ) -> UseCaseResult<BuildResult> {
     let Ok(result) = &outcome else {
         return outcome;
@@ -502,16 +443,12 @@ fn forget_copy_after_push(
         if let Some(warning) =
             crate::use_cases::exchange_guard::forget_copied_base_once_every_set_remembers(config)
         {
-            if let Some(scope) = &context.push_scope {
-                scope.warn()
-            }
             tracing::warn!("{warning}");
         }
     }
     outcome
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_build_selected(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -520,7 +457,6 @@ fn run_build_selected(
     analysis: Option<AnalysisByName>,
     early: &mut Option<EarlyAgent>,
     purpose: BuildPurpose,
-    reserved: Option<&mut Option<Box<AppliedSession>>>,
 ) -> UseCaseResult<BuildResult> {
     let started = Instant::now();
     let mut result = if config.format == SourceFormat::Edt {
@@ -543,7 +479,6 @@ fn run_build_selected(
                 analysis,
                 early.take(),
                 purpose,
-                reserved,
             )?,
             other => {
                 return Err(refused_before_work(
@@ -1129,9 +1064,6 @@ fn execute_source_set_step_ibcmd(
         load_context,
         crate::platform::locator::platform_version_of(UtilityType::Ibcmd, binary).as_ref(),
     )?;
-    if let Some(scope) = &context.push_scope {
-        scope.before_import(config, partial_paths, format_notice.is_some())?;
-    }
     let inputs = LoadInputs::selected(context, config, load_context, partial_paths)?;
     let partial_paths = inputs.partial_paths();
     collecting_deferrals(|deferrals| {
@@ -1172,17 +1104,10 @@ fn execute_source_set_step_ibcmd(
                 "[ibcmd] Загрузка изменений в базу",
                 TimelineStageStatus::Running,
             );
-            if let Some(scope) = &context.push_scope {
-                scope.check_database()?;
-            }
             *attempted = true;
-            let result = import_dsl
+            import_dsl
                 .config_import_partial(inputs.root(), &rel_paths, extension)
-                .map_err(map_ibcmd_error);
-            if let Some(scope) = &context.push_scope {
-                scope.note_mutation(result.as_ref().err());
-            }
-            result?
+                .map_err(map_ibcmd_error)?
         } else {
             log_timeline_stage(
                 &source_set.name,
@@ -1201,16 +1126,6 @@ fn execute_source_set_step_ibcmd(
         })?;
 
         let apply = if apply == ApplyPolicy::Apply {
-            if let Some(scope) = &context.push_scope {
-                scope.check_database()?;
-                let imported = read_ibcmd_generation(context, config, binary, runner, source_set);
-                if let Err(error) = scope.prepare_imported(context, imported) {
-                    // A successful import still belongs to this database. Let the
-                    // normal unapplied-load path confirm and remember it.
-                    scope.check_database()?;
-                    return Ok(AfterLoad::Failed(error));
-                }
-            }
             settle_apply(crate::use_cases::apply::act::apply(
                 context,
                 config,
@@ -1225,10 +1140,6 @@ fn execute_source_set_step_ibcmd(
         // Без применения память исходников фиксирует координатор — только вместе с записью
         // поколения `applied: false` (`remember_unapplied`).
         if apply.applied() {
-            if let Some(scope) = &context.push_scope {
-                scope.applied();
-                scope.check_database()?;
-            }
             commit_step_state(context, commit_context, &config.work_path, commit)?;
         }
         Ok(apply)

@@ -287,10 +287,7 @@ fn acquire(
     // память не использует (`INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
     let memory_lock = if matches!(
         base,
-        BaseAccess::Writes
-            | BaseAccess::CreatesNewFile
-            | BaseAccess::ReadsWithMemory
-            | BaseAccess::ScopedPush
+        BaseAccess::Writes | BaseAccess::CreatesNewFile | BaseAccess::ReadsWithMemory
     ) {
         acquire_memory_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
             phase: InfobaseTransferPhase::WorkspaceLock,
@@ -325,7 +322,7 @@ fn acquire(
         crate::use_cases::infobase_lock::settle_live_agents(
             config,
             command.as_str(),
-            live_agents_at_the_boundary(command, base),
+            live_agents_at_the_boundary(command),
         )
         .map(|_| ())
         .map_err(|error| BoundaryRefusal {
@@ -354,12 +351,9 @@ fn acquire(
 /// когда нужно освободить базу для Конфигуратора.
 fn live_agents_at_the_boundary(
     command: CommandName,
-    base: BaseAccess,
 ) -> crate::use_cases::infobase_lock::LiveAgents {
     use crate::use_cases::infobase_lock::LiveAgents;
-    if base == BaseAccess::ScopedPush {
-        LiveAgents::RequireDetached
-    } else if command == CommandName::InfobaseRestore {
+    if command == CommandName::InfobaseRestore {
         LiveAgents::Remove
     } else {
         LiveAgents::Keep
@@ -421,19 +415,9 @@ mod tests {
         use crate::use_cases::context::CommandName;
         use crate::use_cases::infobase_lock::LiveAgents;
         assert_eq!(
-            super::live_agents_at_the_boundary(CommandName::InfobaseRestore, BaseAccess::Writes),
+            super::live_agents_at_the_boundary(CommandName::InfobaseRestore),
             LiveAgents::Remove
         );
-        assert_eq!(
-            super::live_agents_at_the_boundary(CommandName::Build, BaseAccess::ScopedPush),
-            LiveAgents::RequireDetached
-        );
-        for access in [BaseAccess::ThinLaunch, BaseAccess::ReadsWithMemory] {
-            assert_eq!(
-                super::live_agents_at_the_boundary(CommandName::Launch, access),
-                LiveAgents::Keep
-            );
-        }
         for command in [
             CommandName::Test,
             CommandName::Launch,
@@ -444,7 +428,7 @@ mod tests {
             CommandName::InfobaseDump,
         ] {
             assert_eq!(
-                super::live_agents_at_the_boundary(command, BaseAccess::Writes),
+                super::live_agents_at_the_boundary(command),
                 LiveAgents::Keep
             );
         }
