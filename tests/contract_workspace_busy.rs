@@ -176,7 +176,12 @@ fn locking_leaves(
                 .iter()
                 .any(|(unlocked, _)| *unlocked == row.leaf)
         })
-        .map(|row| {
+        .map(|mut row| {
+            // У `dbms` рабочий каталог блокируется только при очистке журналов.
+            if matches!(row.leaf, "dbms start" | "dbms stop" | "dbms restart") {
+                row.arguments
+                    .insert(0, "--clean-before-execution".to_owned());
+            }
             // У `clone` рабочий каталог — `.build/v8-runner` проекта, которого ещё нет.
             let work_path = if row.leaf == "clone" {
                 row.trace.join(".build").join("v8-runner")
