@@ -2097,7 +2097,7 @@ fn version_file_after_load(
         return Some(not_refreshed(
             set,
             &format!(
-                "the last pull did not learn which elements the infobase dropped, and a fresh description would forget them while their files stay in the directory; run {} first",
+                "the last pull did not learn which elements the infobase dropped, and a fresh description would forget them while their files stay in the directory; save local changes before running {} to replace the source directory",
                 context.advised_pull_force(set.name())
             ),
         ));

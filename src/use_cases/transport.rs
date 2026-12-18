@@ -34,21 +34,23 @@ pub struct BoundaryNote {
     pub warning: Warning,
 }
 
-/// Runs an adapter dispatch under the shared workspace lock and, for a command that opens a
-/// file infobase, under the infobase lock taken after it.
+/// Запускает команду под нужными ей замками. Для `dbms start|stop|restart`
+/// замок `workPath` нужен только при очистке журналов.
 ///
 /// Занятый каталог отказывает здесь своим родом `WorkspaceBusy`, занятая база —
 /// `InfobaseBusy` для всякой команды: словарь провода выбирает транспорт, а не граница
-/// замка. Перед запуском вызывается обработчик под обоими
+/// замка. Перед запуском вызывается обработчик под захваченными
 /// замками и получает то, что граница говорит сверх ответа команды.
 pub fn dispatch_with_workspace_lock<TResult>(
     config: &AppConfig,
     command: CommandName,
     base: BaseAccess,
+    clean_before_execution: bool,
     before_dispatch: impl FnOnce(&[BoundaryNote]) -> Result<(), UseCaseError>,
     run: impl FnOnce() -> TResult,
 ) -> Result<TResult, BoundaryRefusal> {
-    let (_workspace_lock, _infobase_lock, notes) = acquire(config, command, base)?;
+    let (_workspace_lock, _infobase_lock, notes) =
+        acquire(config, command, base, clean_before_execution)?;
     before_dispatch(&notes).map_err(|error| BoundaryRefusal {
         phase: InfobaseTransferPhase::WorkspacePreparation,
         error,
@@ -61,6 +63,7 @@ pub(crate) fn dispatch_with_workspace_boundary<TResult>(
     command: CommandName,
     base: BaseAccess,
     preview: bool,
+    clean_before_execution: bool,
     before_dispatch: impl FnOnce(&[BoundaryNote]) -> Result<(), UseCaseError>,
     run: impl FnOnce() -> TResult,
 ) -> Result<TResult, BoundaryRefusal> {
@@ -72,7 +75,14 @@ pub(crate) fn dispatch_with_workspace_boundary<TResult>(
         })?;
         Ok(run())
     } else {
-        dispatch_with_workspace_lock(config, command, base, before_dispatch, run)
+        dispatch_with_workspace_lock(
+            config,
+            command,
+            base,
+            clean_before_execution,
+            before_dispatch,
+            run,
+        )
     }
 }
 
@@ -200,12 +210,11 @@ fn same_path(left: &Path, right: &Path) -> bool {
     stable_path_identity(&canonical(left)) == stable_path_identity(&canonical(right))
 }
 
-/// Замки каталогов команды: память базы снимается раньше `localPath`, `localPath` — раньше
-/// `workPath`; порядок полей — порядок сброса.
+/// Порядок полей задаёт порядок освобождения замков — память ИБ, стенд, `workPath`.
 pub(crate) struct CommandLocks {
     _memory: Option<AdvisoryLockGuard>,
     _local: Option<AdvisoryLockGuard>,
-    _workspace: AdvisoryLockGuard,
+    _workspace: Option<AdvisoryLockGuard>,
 }
 
 /// Меняет ли команда стенд под `localPath` (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
@@ -242,22 +251,32 @@ fn acquire(
     config: &AppConfig,
     command: CommandName,
     base: BaseAccess,
+    clean_before_execution: bool,
 ) -> Result<(CommandLocks, InfobaseLock, Vec<BoundaryNote>), BoundaryRefusal> {
-    let workspace_lock =
-        acquire_workspace_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
-            phase: InfobaseTransferPhase::WorkspaceLock,
-            error: error.into(),
-        })?;
-    let local_lock = if changes_the_stand(config, command) {
+    let workspace_lock = if !clean_before_execution
+        && matches!(
+            command,
+            CommandName::DbmsStart | CommandName::DbmsStop | CommandName::DbmsRestart
+        ) {
+        None
+    } else {
         Some(
-            acquire_local_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
+            acquire_workspace_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
                 phase: InfobaseTransferPhase::WorkspaceLock,
                 error: error.into(),
             })?,
         )
-    } else {
-        None
     };
+    let local_lock = config
+        .infobase_name
+        .as_deref()
+        .filter(|_| changes_the_stand(config, command))
+        .map(|name| acquire_local_lock(config, command.as_str(), name))
+        .transpose()
+        .map_err(|error| BoundaryRefusal {
+            phase: InfobaseTransferPhase::WorkspaceLock,
+            error: error.into(),
+        })?;
     let memory_lock = if matches!(
         base,
         BaseAccess::Writes | BaseAccess::CreatesNewFile | BaseAccess::ReadsWithMemory
@@ -495,6 +514,7 @@ mod tests {
             &config,
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || {
                 ran.set(true);
@@ -516,46 +536,81 @@ mod tests {
         );
     }
 
-    /// Два запуска одного проекта с разными `workPath` (`--workdir`) не меняют стенд разом: замок
-    /// `localPath` берётся после
-    /// замка `workPath`, занятый — отказ `WorkspaceBusy`; занятый `workPath` отказывает раньше и
-    /// `localPath` не заводит. Команда, стенда не меняющая, замка `localPath` не берёт.
+    /// Один стенд нельзя менять разом из разных `workPath`. Стенд другой ИБ
+    /// и замок памяти той же ИБ доступны. Занятый `workPath` отказывает первым.
     #[test]
     fn a_stand_command_takes_the_local_lock_after_the_work_path_lock() {
         let dir = tempdir().expect("tempdir");
-        let first = sample_config(&dir.path().join("first"));
-        let mut second = sample_config(&dir.path().join("second"));
-        second.base_path = first.base_path.clone();
-        second.local_path = first.local_path.clone();
+        let mut first = sample_config(&dir.path().join("first"));
+        first.infobase_name = Some("origin".to_owned());
+        first.infobase = crate::config::model::InfobaseConfig::server(
+            "Srvr=srv;Ref=demo",
+            crate::config::model::InfobaseDbmsConfig {
+                managed: Some(Default::default()),
+                name: Some("demo".into()),
+                ..Default::default()
+            },
+        );
+        let mut second = first.clone();
+        second.work_path = dir.path().join("second");
         fs::create_dir_all(&first.work_path).expect("first work");
         fs::create_dir_all(&second.work_path).expect("second work");
 
-        // Занятый `workPath` отказывает до замка `localPath`.
+        // Занятый `workPath` отказывает до замка стенда.
         let canonical_work = fs::canonicalize(&first.work_path).expect("canonical work");
         let workspace =
             acquire_advisory_lock(&workspace_lock_path(&canonical_work)).expect("workspace lock");
-        let refusal = dispatch_with_workspace_lock(
-            &first,
+        for (command, clean) in [
+            (CommandName::ClusterStart, false),
+            (CommandName::DbmsStart, true),
+        ] {
+            let refusal = dispatch_with_workspace_lock(
+                &first,
+                command,
+                BaseAccess::Untouched,
+                clean,
+                |_| Ok(()),
+                || (),
+            )
+            .expect_err("busy workspace");
+            assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
+            assert!(!first.local_path.exists(), "the local lock comes later");
+        }
+        for command in [
             CommandName::DbmsStart,
-            BaseAccess::Untouched,
-            |_| Ok(()),
-            || (),
-        )
-        .expect_err("busy workspace");
-        assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
-        assert!(!first.local_path.exists(), "the local lock comes later");
+            CommandName::DbmsStop,
+            CommandName::DbmsRestart,
+        ] {
+            dispatch_with_workspace_lock(
+                &first,
+                command,
+                BaseAccess::Untouched,
+                false,
+                |_| Ok(()),
+                || {
+                    assert!(first
+                        .local_path
+                        .join("infobases/origin/.stand.lock")
+                        .exists())
+                },
+            )
+            .expect("dbms without cleaning only locks the stand");
+        }
         drop(workspace);
 
+        let origin = first.local_path.join("infobases/origin");
         let refused = dispatch_with_workspace_lock(
             &first,
             CommandName::ClusterStart,
             BaseAccess::Untouched,
+            false,
             |_| Ok(()),
             || {
                 let refusal = dispatch_with_workspace_lock(
                     &second,
                     CommandName::DbmsStop,
                     BaseAccess::Untouched,
+                    false,
                     |_| Ok(()),
                     || (),
                 )
@@ -571,28 +626,210 @@ mod tests {
                         &second,
                         command,
                         BaseAccess::Untouched,
+                        false,
                         |_| Ok(()),
                         || (),
                     )
                     .expect("session access belongs to the selected infobase");
                 }
-                // `status` и рабочие команды замка `localPath` не ждут.
+                let mut other = second.clone();
+                other.infobase_name = Some("test".to_owned());
+                other.infobase.connection = "Srvr=srv;Ref=test".into();
+                dispatch_with_workspace_lock(
+                    &other,
+                    CommandName::DbmsStop,
+                    BaseAccess::Untouched,
+                    false,
+                    |_| Ok(()),
+                    || (),
+                )
+                .expect("a different infobase has its own stand");
+                assert!(refusal.error.message().contains("origin"));
                 dispatch_with_workspace_lock(
                     &second,
                     CommandName::Build,
-                    BaseAccess::Untouched,
+                    BaseAccess::Writes,
+                    false,
                     |_| Ok(()),
-                    || (),
+                    || {
+                        assert!(!first.local_path.join(".lock").exists());
+                        assert!(origin.join(".stand.lock").is_file());
+                        assert!(origin.join(".lock").is_file());
+                    },
                 )
                 .expect("a command that leaves the stand alone");
             },
         );
         refused.expect("the first command holds both locks");
+        assert!(!origin.join(".stand.lock").exists());
         assert_eq!(
             fs::read_to_string(first.local_path.join(".gitignore")).expect("gitignore"),
             "*
 "
         );
+    }
+
+    #[test]
+    fn file_stands_share_the_bsp_id_or_the_canonical_directory() {
+        use crate::config::model::{
+            InfobaseConfig, InfobaseWebConfig, ManagedServerConfig, StandaloneConfig,
+        };
+
+        let dir = tempdir().unwrap();
+        let base = dir.path().join("base");
+        let other = dir.path().join("other");
+        fs::create_dir_all(base.join("sub")).unwrap();
+        fs::create_dir(&other).unwrap();
+        #[cfg(unix)]
+        let db_path = {
+            // На Unix родитель ссылки определяется после её разрешения.
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(base.join("sub"), &link).unwrap();
+            link.join("..")
+        };
+        #[cfg(not(unix))]
+        let db_path = base.clone();
+        let mut server = sample_config(&dir.path().join("server"));
+        server.infobase_name = Some("server".into());
+        server.infobase = InfobaseConfig::file(String::new());
+        server.infobase.standalone = Some(StandaloneConfig {
+            managed: Some(ManagedServerConfig {
+                db_path: Some(db_path),
+                ..Default::default()
+            }),
+            gate: None,
+            host_fingerprint: None,
+            exchange: None,
+        });
+        let check = |path: &Path, command, busy| {
+            let mut file = server.clone();
+            file.work_path = dir.path().join("second");
+            file.infobase_name = Some("second".into());
+            file.infobase = InfobaseConfig::file(format!("File={}", path.display()));
+            if command == CommandName::Init {
+                // После проекции файлового standalone загрузчиком остаётся File=.
+                file.infobase.managed_memory = Some("managed:second".into());
+            } else {
+                file.infobase.web = Some(InfobaseWebConfig {
+                    managed: true,
+                    ..Default::default()
+                });
+            }
+            dispatch_with_workspace_lock(
+                &server,
+                CommandName::StandaloneStart,
+                BaseAccess::Untouched,
+                false,
+                |_| Ok(()),
+                || {
+                    let result = dispatch_with_workspace_lock(
+                        &file,
+                        command,
+                        BaseAccess::Untouched,
+                        false,
+                        |_| Ok(()),
+                        || (),
+                    );
+                    if busy {
+                        assert_eq!(
+                            result.unwrap_err().error.kind(),
+                            UseCaseErrorKind::WorkspaceBusy
+                        );
+                    } else {
+                        result.expect("independent stand");
+                    }
+                },
+            )
+            .expect("standalone holds its stand");
+        };
+
+        let marker = base.join("DoNotCopy.txt");
+        let second = other.join("DoNotCopy.txt");
+        let alias = base.join("sub").join("..");
+        check(&alias, CommandName::Init, true);
+        check(&other, CommandName::WebStart, false);
+        assert!(!marker.exists() && !second.exists());
+        fs::create_dir(&marker).unwrap();
+        check(&base, CommandName::WebStart, true);
+        fs::remove_dir(&marker).unwrap();
+
+        let id = "ad2c4672-6f28-4504-af8d-755723655592";
+        for file in [&marker, &second] {
+            fs::write(file, format!("bad id\n{id}")).unwrap();
+        }
+        check(&alias, CommandName::Publish, true);
+        check(&other, CommandName::Publish, false);
+
+        let contents = format!("\u{feff}{}\r\nBSP", id.to_uppercase());
+        fs::write(&marker, &contents).unwrap();
+        fs::write(&second, id).unwrap();
+        check(&other, CommandName::WebStart, true);
+        check(&other, CommandName::Publish, true);
+        assert_eq!(fs::read_to_string(marker).unwrap(), contents);
+        assert_eq!(fs::read_to_string(&second).unwrap(), id);
+        fs::write(second, "fdc5ac76-f371-4d01-9da7-35e11591d763").unwrap();
+        check(&other, CommandName::WebStart, false);
+    }
+
+    #[test]
+    fn aliases_of_one_external_database_share_only_the_stand_lock() {
+        use crate::config::model::{InfobaseConfig, InfobaseDbmsConfig};
+
+        let dir = tempdir().expect("tempdir");
+        let profile = |alias: &str, server: &str, name: &str| {
+            let mut config = sample_config(&dir.path().join(alias));
+            config.local_path = dir.path().join(".local");
+            config.infobase_name = Some(alias.to_owned());
+            config.infobase = InfobaseConfig::server(
+                format!("Srvr=host;Ref={alias}"),
+                InfobaseDbmsConfig {
+                    server: Some(server.into()),
+                    name: Some(name.into()),
+                    user: Some(alias.into()),
+                    ..Default::default()
+                },
+            );
+            config.infobase.managed_memory = Some(format!("managed:{alias}"));
+            config
+        };
+        let first = profile("origin", "  LocalHost   port=5432 ", "demo");
+        let alias = profile("second", "localhost port=5432", "demo");
+        let start = |config: &AppConfig| {
+            dispatch_with_workspace_lock(
+                config,
+                CommandName::StandaloneStart,
+                BaseAccess::Untouched,
+                false,
+                |_| Ok(()),
+                || (),
+            )
+        };
+
+        dispatch_with_workspace_lock(
+            &first,
+            CommandName::Init,
+            BaseAccess::Writes,
+            false,
+            |_| Ok(()),
+            || {
+                assert!(first.local_path.join("infobases/origin/.lock").is_file());
+                let busy = start(&alias).expect_err("the same database is starting");
+                assert_eq!(busy.error.kind(), UseCaseErrorKind::WorkspaceBusy);
+                dispatch_with_workspace_lock(
+                    &alias,
+                    CommandName::Build,
+                    BaseAccess::Writes,
+                    false,
+                    |_| Ok(()),
+                    || assert!(alias.local_path.join("infobases/second/.lock").is_file()),
+                )
+                .expect("each profile keeps its own memory");
+                start(&profile("other", "localhost port=5432", "Demo")).expect("distinct name");
+                start(&profile("remote", "127.0.0.1 port=5432", "demo")).expect("distinct server");
+            },
+        )
+        .expect("create on the managed stand");
+        start(&alias).expect("the stand lock was released");
     }
 
     /// Память о базе лежит под `localPath` и общая для запусков с разными `workPath`: команда,
@@ -619,6 +856,7 @@ mod tests {
             &first,
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || (),
         )
@@ -631,12 +869,14 @@ mod tests {
             &first,
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || {
                 let refusal = dispatch_with_workspace_lock(
                     &second,
                     CommandName::Dump,
                     BaseAccess::Writes,
+                    false,
                     |_| Ok(()),
                     || (),
                 )
@@ -652,6 +892,7 @@ mod tests {
                     &second,
                     CommandName::Status,
                     BaseAccess::Reads,
+                    false,
                     |_| Ok(()),
                     || (),
                 )
@@ -681,12 +922,14 @@ mod tests {
             &sample_config(&first_work),
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || {
                 dispatch_with_workspace_lock(
                     &second,
                     CommandName::Test,
                     BaseAccess::Writes,
+                    false,
                     |_| Ok(()),
                     || ran.set(true),
                 )

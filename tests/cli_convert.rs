@@ -1837,7 +1837,7 @@ fn convert_a_package_file_without_to_goes_to_xml_under_work_path() {
 }
 
 /// Без `ibcmd` направлению с пакетом исполнить некому: отказ рода `environment`, квитанция
-/// называет пропущенного; `ibcmd-rs` строки `convert` не имеет до замера (#413).
+/// называет пропущенного.
 #[test]
 fn convert_a_package_direction_without_ibcmd_answers_an_environment_failure() {
     let project = PackageProject::new();

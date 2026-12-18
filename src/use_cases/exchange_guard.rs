@@ -314,10 +314,7 @@ pub(crate) fn require_memory(
         .collect::<Vec<_>>()
         .join(", ");
     let target = config.v8_connection().describe_target();
-    let push_force = context.advised_command(&match selected_set {
-        Some(set) => format!("push {} --force", shell_word(set)),
-        None => "push --force".to_owned(),
-    });
+    let push_force = context.advised_push_force(selected_set);
     let overwrite = format!(
         "{push_force}, which loads the whole directory and replaces the configuration in the infobase, losing what was changed there"
     );
@@ -866,9 +863,7 @@ impl<'a> GenerationGate<'a> {
     fn unanswered(&self, set: &str, record: &GenerationRecord, why: &str) -> AppError {
         let standing = Standing::of(self.config);
         let target = self.config.v8_connection().describe_target();
-        let push_force = self
-            .context
-            .advised_command(&format!("push {} --force", shell_word(set)));
+        let push_force = self.context.advised_push_force(Some(set));
         let pull = self
             .context
             .advised_command(&format!("pull {}", shell_word(set)));
@@ -895,9 +890,7 @@ impl<'a> GenerationGate<'a> {
     }
 
     fn refuse_extension_load(&self, set: &str, reason: &str) -> AppError {
-        let force = self
-            .context
-            .advised_command(&format!("push {} --force", shell_word(set)));
+        let force = self.context.advised_push_force(Some(set));
         let pull = self
             .context
             .advised_command(&format!("pull {}", shell_word(set)));
@@ -913,9 +906,7 @@ impl<'a> GenerationGate<'a> {
     fn moved_ahead(&self, set: &str, base: &str, record: &GenerationRecord) -> AppError {
         let standing = Standing::of(self.config);
         let target = self.config.v8_connection().describe_target();
-        let push_force = self
-            .context
-            .advised_command(&format!("push {} --force", shell_word(set)));
+        let push_force = self.context.advised_push_force(Some(set));
         let local = &record.token;
         let recorded_at = &record.recorded_at;
         let mut message = match record.after {
@@ -1069,7 +1060,7 @@ pub(crate) fn apply_after_failed_load(
     record: &GenerationRecord,
 ) -> AppError {
     let target = config.v8_connection().describe_target();
-    let push_force = context.advised_command(&format!("push {} --force", shell_word(set)));
+    let push_force = context.advised_push_force(Some(set));
     let pull = context.advised_command(&format!("pull {}", shell_word(set)));
     let (token, recorded_at) = (&record.token, &record.recorded_at);
     let generation = match base {
@@ -1389,8 +1380,10 @@ pub(crate) fn remember_unknown_sets(config: &AppConfig) {
     }
 }
 
-/// Замки памяти команды не считаются содержимым каталога клона.
-pub(crate) fn holds_only_memory_locks(infobases: &Path) -> bool {
+/// Замки памяти и стенда не считаются содержимым каталога клона.
+pub(crate) fn holds_only_infobase_locks(infobases: &Path) -> bool {
+    use crate::support::local_dir::{LOCAL_LOCK_FILE_NAME, STAND_LOCK_FILE_NAME};
+
     let Ok(bases) = std::fs::read_dir(infobases) else {
         return false;
     };
@@ -1398,8 +1391,8 @@ pub(crate) fn holds_only_memory_locks(infobases: &Path) -> bool {
         std::fs::read_dir(base.path()).is_ok_and(|entries| {
             entries.flatten().all(|entry| {
                 let name = entry.file_name();
-                name != crate::support::local_dir::LOCAL_DIR_GITIGNORE
-                    && crate::support::local_dir::is_own_file(&name)
+                (name == LOCAL_LOCK_FILE_NAME || name == STAND_LOCK_FILE_NAME)
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
             })
         })
     })

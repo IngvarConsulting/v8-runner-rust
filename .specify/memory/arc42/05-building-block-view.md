@@ -65,6 +65,11 @@ flowchart TB
 
 ### 5.4 Общее в `use_cases`
 
+Когда команда меняет стенд, `transport.rs` берёт замок стенда выбранной ИБ.
+Перед ним берётся замок `workPath`, у `dbms` только при очистке журналов.
+`workspace_lock.rs` определяет ключ стенда по внешней БД, UUID БСП,
+пути файловой базы или имени ИБ. Замок памяти берётся отдельно.
+
 | Файл | Что в нём |
 | --- | --- |
 | [`transport.rs`](../../../src/use_cases/transport.rs), [`command_lock.rs`](../../../src/use_cases/command_lock.rs), [`workspace_lock.rs`](../../../src/use_cases/workspace_lock.rs), [`infobase_lock.rs`](../../../src/use_cases/infobase_lock.rs) | Вызов сценария под замком `workPath`, у команды записи — под замком памяти базы в `localPath`, затем под замком файловой базы. Тип доступа к базе задаёт адаптер CLI |

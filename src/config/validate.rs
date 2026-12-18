@@ -3495,7 +3495,7 @@ mod tests {
     }
 
     /// `providers.make` принимает только исполнителей сборки во временной базе: снятый агент
-    /// отказывает с выходом `download`, `ibcmd-rs` до замера #413 — как исполнитель без строки,
+    /// отказывает с выходом `download`, `ibcmd-rs` — как исполнитель без строки,
     /// и ни тот ни другой отказ не говорит о виде базы — `make` её не выбирает. Отказывает и
     /// сборка без базы проекта: `make` проверяет только свой ключ.
     #[test]
@@ -3562,7 +3562,7 @@ mod tests {
 
         config.providers = [(Operation::Make, Provider::IbcmdRs)].into();
         let error = super::validate_without_infobase(&config, Operation::Make, true)
-            .expect_err("ibcmd-rs is not measured");
+            .expect_err("ibcmd-rs cannot run make");
         assert!(
             matches!(
                 error,
@@ -3573,15 +3573,18 @@ mod tests {
             ),
             "{error}"
         );
-        assert!(!error.to_string().contains("infobase"), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "providers.make: 'ibcmd-rs' does not implement this operation; implemented: designer, ibcmd"
+        );
         assert_eq!(error.next(), None);
     }
 
-    /// У `convert` строка из одного `ibcmd`, пока `ibcmd-rs` не замерен (#413): ключ
+    /// У `convert` строка из одного `ibcmd`: ключ
     /// `providers.convert` выбирать не из чего, и отказ о виде базы не говорит — `convert` её
     /// не выбирает. Ключ другой операции `convert` не читает.
     #[test]
-    fn convert_has_no_executor_choice_until_ibcmd_rs_is_measured() {
+    fn convert_rejects_provider_selection_for_its_single_executor() {
         use crate::domain::capability::{Operation, Provider};
 
         let base = tempdir().expect("base");

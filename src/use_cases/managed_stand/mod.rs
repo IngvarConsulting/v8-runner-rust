@@ -1066,6 +1066,7 @@ fn other_cluster_over(
         // PostgreSQL раннера у каждой базы свой: другая база его БД не открывает.
         return None;
     };
+    let target = (normalized_server(&access.server), access.name.as_str());
     config
         .infobases
         .iter()
@@ -1077,14 +1078,8 @@ fn other_cluster_over(
                 .is_some_and(|cluster| cluster.managed.is_some())
         })
         .find(|(name, infobase)| {
-            infobase.dbms.as_ref().is_some_and(|dbms| {
-                dbms.managed.is_none()
-                    && dbms
-                        .server
-                        .as_deref()
-                        .is_some_and(|server| same_address(server, &access.server))
-                    && dbms.name.as_deref() == Some(access.name.as_str())
-            }) && cluster_runs(config, host, name)
+            external_database(infobase).as_ref() == Some(&target)
+                && cluster_runs(config, host, name)
         })
         .map(|(name, _)| name.clone())
 }
@@ -1096,15 +1091,26 @@ fn owned_by_a_cluster(infobase: &str) -> UseCaseError {
     ))
 }
 
-/// Один адрес СУБД в двух записях: регистр и пробелы не различаются, иначе сравнение буквальное.
-fn same_address(left: &str, right: &str) -> bool {
-    let normal = |text: &str| {
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    normal(left) == normal(right)
+/// Замок стенда и проверка работающего кластера различают БД одинаково.
+/// В адресе не важны регистр и лишние пробелы, имя БД сравнивается буквально.
+pub(super) fn external_database(
+    infobase: &crate::config::model::InfobaseConfig,
+) -> Option<(String, &str)> {
+    let dbms = infobase
+        .dbms
+        .as_ref()
+        .filter(|dbms| dbms.managed.is_none())?;
+    let server = normalized_server(dbms.server.as_deref()?);
+    let name = dbms.name.as_deref()?;
+    (!server.is_empty() && !name.trim().is_empty()).then_some((server, name))
+}
+
+fn normalized_server(server: &str) -> String {
+    server
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 struct Stand<'a> {
@@ -1973,7 +1979,7 @@ pub enum ServiceCommand {
     Restart,
 }
 
-/// `dbms start|stop|restart`: команда записи, под замком `workPath`.
+/// `dbms start|stop|restart` выполняются под замком стенда.
 pub fn execute_dbms(
     context: &ExecutionContext,
     config: &AppConfig,

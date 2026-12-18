@@ -100,7 +100,8 @@
 <p class="hint">Результат: <a href="#push-variant-3-outcome">Каталог загружен целиком</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
 <h2 class="command-variant" id="push-variant-4">push --force <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push --force</code></pre>
-<p>Разрешает перезапись основной конфигурации, если база ушла вперёд или памяти обмена ещё нет. Непринятые изменения на стороне базы теряются.</p>
+<p>Разрешает перезапись основной конфигурации, если база ушла вперёд или памяти обмена ещё нет. Непринятые изменения на стороне базы теряются. Команда загружает наборы целиком. Для конфигурации под хранилищем полная загрузка недоступна, в том числе с <code>--full</code>.</p>
+<p>Если конфигурация подключена к хранилищу, захватите изменяемые объекты в этой базе и выполните обычный <code>push</code>. При частичной загрузке захваты проверяет платформа. Раннер не запрашивает и не меняет захваты. При отказе он передаёт сообщение платформы без секретов и не повторяет загрузку целиком. Платформа может назвать только один незахваченный объект.</p>
 <p>Для набора расширения <code>push</code> без <code>--force</code>, в том числе с <code>--no-apply</code>, требует <code>ibcmd</code> и совпадения сохранённого и текущего поколений загруженного расширения от <code>ibcmd</code>. Другой исполнитель, отсутствие сравнимого поколения или расхождение дают <code>non_fast_forward</code> до загрузки. <code>--force</code> пропускает сверку у всех исполнителей, включая <code>ibcmd</code>. Проверки доступа и замки действуют.</p>
 <p class="hint">Результат: <a href="#push-variant-4-outcome">Конфигурация перезаписана</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
 <h2 class="command-variant" id="push-preview">push main --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
@@ -152,20 +153,20 @@ main: отправлен</code></pre>
 <p class="hint">Общие формы и диагностика парсера — в <a href="glossary.html#command-responses">словаре ответов</a>. Ошибка не означает откат; код выхода CLI отличается от кода внешней утилиты.</p>
 <p>При подтверждённой блокировке файловой базы Конфигуратором загрузка останавливается с <a href="glossary.html#response-infobase_designer_busy"><code>infobase_designer_busy</code></a>. Закройте Конфигуратор и повторите команду.</p>
 <h4 id="push-ahead" data-response-class="planned">База ушла вперёд <span class="plan-badge" title="Плановый формат ответа">План</span></h4>
-<p>Для <a href="#op-push">обычного push</a>, <a href="#push-variant-2">--no-apply</a> и <a href="#push-variant-3">--full</a> без <code>--force</code>. <code>non_fast_forward</code>: загрузка не начата, база не изменена. Сначала получите и разберите изменения через <code>pull</code>; перезапись допустима только при осознанном выборе <code>--force</code>.</p>
+<p>Для <a href="#op-push">обычного push</a>, <a href="#push-variant-2">--no-apply</a> и <a href="#push-variant-3">--full</a> без <code>--force</code>. <code>non_fast_forward</code>: загрузка не начата, база не изменена. Сначала получите и разберите изменения через <code>pull</code>. Для конфигурации под хранилищем полная загрузка с <code>--force</code> невозможна.</p>
 <pre data-output-example="push-ahead-refusal" data-output-schema="planned"><code>$ v8-runner push
 ✖ Отправка отклонена: база ушла вперёд с вашей последней выгрузки
   поколение базы:  7f3a…
   ваше:            2b91…
   сперва выполните: v8-runner pull</code></pre>
 <h4 id="push-no-memory" data-response-class="planned">Нет памяти обмена с непустой базой</h4>
-<p>Для <a href="#op-push">обычного push</a>, <a href="#push-variant-2">--no-apply</a> и <a href="#push-variant-3">--full</a> без <code>--force</code>. <span class="plan-badge">План</span> <code>untracked_base</code>: база не изменена. <code>pull</code> позволяет прочитать базу; <a href="#push-variant-4">--force</a> разрешает перезапись. Пустая база не требует прошлой памяти.</p>
+<p>Для <a href="#op-push">обычного push</a>, <a href="#push-variant-2">--no-apply</a> и <a href="#push-variant-3">--full</a> без <code>--force</code>. <span class="plan-badge">План</span> <code>untracked_base</code>: база не изменена. <code>pull</code> позволяет прочитать базу. Полная загрузка с <a href="#push-variant-4">--force</a> недоступна под хранилищем. Пустая база не требует прошлой памяти.</p>
 <pre data-output-example="push-no-memory-refusal" data-output-schema="planned"><code>$ v8-runner push
 ✖ Отправка отклонена: база не пуста, а памяти о ней ещё нет
   поколение базы:  7f3a…
   ваше:            —
   посмотреть, что в базе:  v8-runner pull
-  перезаписать базу:       v8-runner push --force</code></pre>
+  перезаписать базу:       v8-runner push --force (полная загрузка, недоступна под хранилищем)</code></pre>
 <h4 id="push-invalid-settings" data-response-class="refusal">Настройки или набор исходников не подходят</h4>
 <p>Для <a href="#op-push">загрузки</a> и <a href="#push-preview">превью</a>, если набор отсутствует или настройки не прошли проверку. <code>invalid_argument</code>, выход CLI 2. Работа не начата; исправьте настройку, указанную в сообщении.</p>
 <pre data-output-example="push-invalid-settings" data-output-schema="refusal"><code>ERROR: validation error: source-set not found: main</code></pre>
@@ -336,14 +337,14 @@ ERROR: timed out: configuration load timed out</code></pre>
     "command": "push",
     "duration_ms": 0,
     "data": {
-      "message": "✖ Отправка отклонена: база не пуста, а памяти о ней ещё нет\n  поколение базы:  7f3a…\n  ваше:            —\n  посмотреть, что в базе:  v8-runner pull\n  перезаписать базу:       v8-runner push --force"
+      "message": "✖ Отправка отклонена: база не пуста, а памяти о ней ещё нет\n  поколение базы:  7f3a…\n  ваше:            —\n  посмотреть, что в базе:  v8-runner pull\n  перезаписать базу:       v8-runner push --force (полная загрузка, недоступна под хранилищем)"
     },
     "warnings": [],
     "steps": [],
     "error": {
       "code": "untracked_base",
       "kind": "untracked_base",
-      "message": "✖ Отправка отклонена: база не пуста, а памяти о ней ещё нет\n  поколение базы:  7f3a…\n  ваше:            —\n  посмотреть, что в базе:  v8-runner pull\n  перезаписать базу:       v8-runner push --force",
+      "message": "✖ Отправка отклонена: база не пуста, а памяти о ней ещё нет\n  поколение базы:  7f3a…\n  ваше:            —\n  посмотреть, что в базе:  v8-runner pull\n  перезаписать базу:       v8-runner push --force (полная загрузка, недоступна под хранилищем)",
       "base_generation": "7f3a",
       "next": {
         "command": "pull",
