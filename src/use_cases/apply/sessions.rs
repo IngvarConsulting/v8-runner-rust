@@ -53,8 +53,13 @@ pub struct SessionsGate {
     /// Этот же вызов без ключей сеансов: из него отказ строит `next`. Нет его — у MCP, где
     /// ключа нет, — отказ шага не называет.
     call: Option<NextStep>,
-    outcome: Arc<Mutex<Option<SessionsOutcome>>>,
-    cleanup: Arc<std::sync::OnceLock<String>>,
+    state: Arc<Mutex<SessionsState>>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct SessionsState {
+    outcome: Option<SessionsOutcome>,
+    cleanup_error: Option<String>,
 }
 
 impl SessionsGate {
@@ -63,8 +68,7 @@ impl SessionsGate {
         Self {
             policy,
             call: Some(call),
-            outcome: Arc::default(),
-            cleanup: Arc::default(),
+            state: Arc::default(),
         }
     }
 
@@ -74,14 +78,14 @@ impl SessionsGate {
 
     /// Исход `--sessions force`; у `disable` его нет.
     pub fn outcome(&self) -> Option<SessionsOutcome> {
-        self.slot().clone()
+        self.state().outcome.clone()
     }
 
     /// Дописывает исход одного применения: команда применяет наборы по очереди.
     pub(crate) fn note(&self, outcome: SessionsOutcome) {
-        let mut slot = self.slot();
-        match slot.as_mut() {
-            None => *slot = Some(outcome),
+        let mut state = self.state();
+        match state.outcome.as_mut() {
+            None => state.outcome = Some(outcome),
             Some(known) => {
                 known.terminated = match (known.terminated.take(), outcome.terminated) {
                     (Some(mut before), Some(now)) => {
@@ -104,12 +108,12 @@ impl SessionsGate {
         message: String,
     ) -> Result<(), AppError> {
         result.map_err(|error| error.with_context(&message))?;
-        let _ = self.cleanup.set(message);
+        self.state().cleanup_error.get_or_insert(message);
         Ok(())
     }
 
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<SessionsOutcome>> {
-        self.outcome.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> std::sync::MutexGuard<'_, SessionsState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Этот же вызов; с `force` — с ключом `--sessions force`.
@@ -152,18 +156,19 @@ pub(crate) fn stamp_sessions<T: CarriesSessions>(
     mut outcome: crate::use_cases::result::UseCaseResult<T>,
     context: &crate::use_cases::context::ExecutionContext,
 ) -> crate::use_cases::result::UseCaseResult<T> {
-    let Some(sessions) = context.sessions().outcome() else {
+    let state = context.sessions().state().clone();
+    let Some(sessions) = state.outcome else {
         return outcome;
     };
     if let Some(payload) = crate::use_cases::result::payload_mut(&mut outcome) {
         *payload.sessions_mut() = Some(sessions);
     }
-    if let Some(message) = context.sessions().cleanup.get() {
+    if let Some(message) = state.cleanup_error {
         return match outcome {
             Ok(mut result) => {
                 result.failed();
                 Err(crate::use_cases::result::UseCaseFailure::with_payload(
-                    AppError::environment(message.clone()),
+                    AppError::environment(message),
                     result,
                 ))
             }
@@ -519,6 +524,9 @@ mod tests {
         gate.note(outcome(Some(Vec::new()), false));
         gate.after_cleanup(Ok(()), "restore access".into())
             .expect("application succeeded");
+        gate.clone()
+            .after_cleanup(Ok(()), "later error".into())
+            .expect("second application succeeded");
         let payload = crate::domain::apply::ApplyResult {
             provider: None,
             ok: true,
