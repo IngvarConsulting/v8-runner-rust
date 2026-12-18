@@ -430,8 +430,6 @@ pub struct ExecutionContext {
     /// Глобальные ключи командной строки, которые ведут к той же цели.
     pub(super) command_line: CommandLineTarget,
     pub(super) selections: super::source_changes::Selections,
-    pub(crate) prepare_launch: bool,
-    pub(crate) push_scope: Option<std::sync::Arc<super::linked_launch::scope::PushScope>>,
     history: Option<std::sync::Arc<dyn HistoryChannel>>,
     full_pull: Option<std::sync::Arc<super::full_pull_publication::ExternalFullPull>>,
     /// Каким путём найдены изменения каждого набора; отмечает анализ, читает ответ `push`.
@@ -458,8 +456,6 @@ impl ExecutionContext {
             gate_probes: GateProbes::for_command(),
             session: std::sync::Arc::default(),
             command_line: CommandLineTarget::default(),
-            prepare_launch: false,
-            push_scope: None,
             history: None,
             selections: Default::default(),
             full_pull: None,
@@ -644,15 +640,6 @@ impl ExecutionContext {
             self.work.clone(),
         )
         .with_gate_probes(self.gate_probes.clone())
-    }
-
-    /// A launch check may run platform reads, but only creating the client
-    /// dispatches the launch. Keep cancellation and deadlines shared.
-    pub(crate) fn before_launch(&self) -> Self {
-        Self {
-            work: WorkGiven::for_command(),
-            ..self.clone()
-        }
     }
 
     /// Отметка работы исполнителя для этой команды: `provider_dispatched` ответа.

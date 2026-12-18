@@ -297,43 +297,6 @@ impl<'de> Deserialize<'de> for WirePosition {
     }
 }
 
-// The independent push_scope frame retains its total deadline and size limit.
-pub(crate) fn read_frame(
-    limit: u64,
-    interrupted: &mut dyn FnMut() -> bool,
-) -> Result<Option<Vec<u8>>, AppError> {
-    let deadline = Instant::now() + TIMEOUT;
-    let (send, input) = mpsc::sync_channel(1);
-    // A pipe read can block past cancellation. At most one such reader survives
-    // until process exit, since a timeout disables the channel for this command.
-    std::thread::Builder::new()
-        .spawn(move || {
-            let mut bytes = Vec::new();
-            let read = std::io::stdin()
-                .lock()
-                .take(limit + 1)
-                .read_until(b'\n', &mut bytes);
-            if read.is_ok() && !bytes.is_empty() && bytes.len() as u64 <= limit {
-                let _ = send.send(bytes);
-            }
-        })
-        .map_err(|_| AppError::Validation("Cannot start source history reader".into()))?;
-    loop {
-        if interrupted() {
-            return Ok(None);
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        match input.recv_timeout(remaining.min(Duration::from_millis(10))) {
-            Ok(bytes) => return Ok(Some(bytes)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

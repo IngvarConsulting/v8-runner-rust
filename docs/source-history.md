@@ -14,10 +14,7 @@ v8-runner --json-message --events - test --source-history-stdio yaxunit
 
 У ключа нет значения. [Схема](schemas/source-history.schema.json) описывает JSONL v2.
 Без ключа раннер сам читает файлы. У `test --no-push` запросов нет.
-`pull`, `apply` и `launch` не запрашивают состав. У защищённого `push` с
-`--prepare-launch --require-scope-stdin` перед ответами истории передайте
-[отдельный допуск](CAPABILITIES.md#история-исходников-и-связанный-запуск)
-`push_scope` версии 1. Он ограничен 65 536 байтами вместе с LF и 5 секундами.
+`pull`, `apply` и `launch` не запрашивают состав.
 
 ## Запрос и ответ
 

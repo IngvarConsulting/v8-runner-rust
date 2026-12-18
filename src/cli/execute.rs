@@ -1494,127 +1494,46 @@ fn execute_build(
         .with_command_line(command_line.clone())
         .with_sessions(sessions);
     let context = super::source_history::attach(context, presenter);
-    let mut context = context;
-    if args.prepare_launch {
-        if !presenter.is_json()
-            || dry_run
-            || args.no_apply
-            || args.full_rebuild
-            || args.force
-            || clean_before_execution
-        {
-            return Err(render_pre_dispatch_error(
-                presenter,
-                CommandName::Build,
-                UseCaseError::new(
-                    UseCaseErrorKind::Validation,
-                    "--prepare-launch requires a protected JSON push with apply",
-                ),
-            ));
-        }
-        context.prepare_launch = true;
-        context.push_scope = args.scope.clone();
-    }
-    let access = if context.push_scope.is_some() {
-        BaseAccess::ScopedPush
-    } else if args.prepare_launch {
-        BaseAccess::ReadsWithMemory
-    } else {
-        BaseAccess::Writes
-    };
     with_cli_workspace_lock(
         config,
         presenter,
         CommandName::Build,
-        access,
+        BaseAccess::Writes,
         clean_before_execution,
         dry_run,
-        || {
-            let target = args
-                .prepare_launch
-                .then(|| {
-                    crate::use_cases::linked_launch::Target::check_bound(
-                        config,
-                        request.source_set.as_deref(),
-                        context.push_scope.as_deref(),
-                    )
-                })
-                .transpose()
-                .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Build, error))?;
-            if let Some(scope) = &context.push_scope {
-                if presenter.has_leading_warnings() {
-                    scope.reason(crate::domain::build::ScopeReason::Warning);
-                    return Err(render_pre_dispatch_error(
-                        presenter,
-                        CommandName::Build,
-                        AppError::Validation(
-                            "Protected push stopped at a workspace warning".into(),
-                        ),
+        || match build_project::execute(&context, config, &request) {
+            Ok(result) => {
+                if presenter.is_json() {
+                    presenter.print_envelope(&Envelope::ok(
+                        CommandName::Build.as_str(),
+                        result.duration_ms,
+                        result,
                     ));
+                } else {
+                    render_build_text(&result, presenter, true);
                 }
-                scope
-                    .bind(
-                        target
-                            .as_ref()
-                            .expect("protected push requires a launch target"),
-                    )
-                    .map_err(|e| render_pre_dispatch_error(presenter, CommandName::Build, e))?;
+                Ok(())
             }
-            let mut ticket = None;
-            let outcome = match target {
-                Some(target) => build_project::execute_for_launch(
-                    &context,
-                    config,
-                    &request,
-                    target,
-                    &mut ticket,
-                ),
-                None => build_project::execute(&context, config, &request),
-            };
-            match outcome {
-                Ok(result) => {
-                    if presenter.is_json() {
-                        presenter.print_envelope(&Envelope::ok(
+            Err(failure) => {
+                let error = failure.error;
+                if presenter.is_json() {
+                    if let Some(result) = failure.payload {
+                        presenter.print_envelope(&failure_envelope(
                             CommandName::Build.as_str(),
                             result.duration_ms,
-                            crate::command_data::PushData {
-                                result,
-                                launch_receipt: ticket,
-                            },
+                            result,
+                            &error,
                         ));
-                    } else {
-                        render_build_text(&result, presenter, true);
+                    } else if presenter.source_history().is_some() {
+                        print_command_use_case_error(presenter, CommandName::Build, &error);
                     }
-                    Ok(())
+                } else {
+                    if let Some(result) = failure.payload.as_ref() {
+                        render_build_text(result, presenter, false);
+                    }
+                    presenter.print_error(&error.to_string());
                 }
-                Err(failure) => {
-                    let error = failure.error;
-                    if error.cancellation().is_some() {
-                        if let Some(scope) = &context.push_scope {
-                            scope.reason(crate::domain::build::ScopeReason::Cancelled)
-                        }
-                    }
-                    if presenter.is_json() {
-                        if let Some(result) = failure.payload {
-                            presenter.print_envelope(&failure_envelope(
-                                CommandName::Build.as_str(),
-                                result.duration_ms,
-                                result,
-                                &error,
-                            ));
-                        } else if presenter.source_history().is_some()
-                            || context.push_scope.is_some()
-                        {
-                            print_command_use_case_error(presenter, CommandName::Build, &error);
-                        }
-                    } else {
-                        if let Some(result) = failure.payload.as_ref() {
-                            render_build_text(result, presenter, false);
-                        }
-                        presenter.print_error(&error.to_string());
-                    }
-                    Err(error)
-                }
+                Err(error)
             }
         },
     )
@@ -4611,21 +4530,7 @@ fn execute_launch(
     let request = map_launch_request(args, dry_run)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Launch, error))?;
     let context = cli_context(config, CommandName::Launch, cancellation);
-    let access = if args.after_push.is_some() {
-        if args.target != "thin" || clean_before_execution {
-            return Err(render_pre_dispatch_error(
-                presenter,
-                CommandName::Launch,
-                UseCaseError::new(
-                    UseCaseErrorKind::Validation,
-                    "--after-push requires a direct thin launch",
-                ),
-            ));
-        }
-        BaseAccess::ReadsWithMemory
-    } else {
-        BaseAccess::direct_launch(request.target)
-    };
+    let access = BaseAccess::direct_launch(request.target);
     let started = Instant::now();
     with_cli_workspace_lock(
         config,
@@ -4634,56 +4539,50 @@ fn execute_launch(
         access,
         clean_before_execution,
         dry_run,
-        || {
-            let outcome = match &args.after_push {
-                Some(id) => launch_app::execute_linked(&context, config, &request, id),
-                None => launch_app::execute(&context, config, &request),
-            };
-            match outcome {
-                Ok(result) => {
-                    if presenter.is_json() {
-                        presenter.print_envelope(&Envelope::ok(
+        || match launch_app::execute(&context, config, &request) {
+            Ok(result) => {
+                if presenter.is_json() {
+                    presenter.print_envelope(&Envelope::ok(
+                        CommandName::Launch.as_str(),
+                        started.elapsed().as_millis() as u64,
+                        result,
+                    ));
+                } else {
+                    render_launch_text(&result, presenter, Requested::from_dry_run(dry_run));
+                }
+                Ok(())
+            }
+            Err(failure) => {
+                let error = failure.error;
+                if presenter.is_json() {
+                    match failure.payload {
+                        Some(result) => presenter.print_envelope(&failure_envelope(
                             CommandName::Launch.as_str(),
                             started.elapsed().as_millis() as u64,
                             result,
-                        ));
-                    } else {
-                        render_launch_text(&result, presenter, Requested::from_dry_run(dry_run));
+                            &error,
+                        )),
+                        None => presenter.print_envelope(&failure_envelope(
+                            CommandName::Launch.as_str(),
+                            started.elapsed().as_millis() as u64,
+                            crate::cli::output::RefusalData {
+                                message: error.message().to_owned(),
+                            },
+                            &error,
+                        )),
                     }
-                    Ok(())
-                }
-                Err(failure) => {
-                    let error = failure.error;
-                    if presenter.is_json() {
-                        match failure.payload {
-                            Some(result) => presenter.print_envelope(&failure_envelope(
-                                CommandName::Launch.as_str(),
-                                started.elapsed().as_millis() as u64,
-                                result,
-                                &error,
-                            )),
-                            None => presenter.print_envelope(&failure_envelope(
-                                CommandName::Launch.as_str(),
-                                started.elapsed().as_millis() as u64,
-                                crate::cli::output::RefusalData {
-                                    message: error.message().to_owned(),
-                                },
-                                &error,
-                            )),
-                        }
-                    } else {
-                        if let Some(result) = failure.payload.as_ref() {
-                            render_launch_text_with_status(
-                                result,
-                                presenter,
-                                TimelineStatus::Failed,
-                                "Launch",
-                            );
-                        }
-                        presenter.print_error(&error.to_string());
+                } else {
+                    if let Some(result) = failure.payload.as_ref() {
+                        render_launch_text_with_status(
+                            result,
+                            presenter,
+                            TimelineStatus::Failed,
+                            "Launch",
+                        );
                     }
-                    Err(error)
+                    presenter.print_error(&error.to_string());
                 }
+                Err(error)
             }
         },
     )
@@ -7422,9 +7321,6 @@ mod tests {
         assert!(
             map_build_request(
                 &BuildArgs {
-                    prepare_launch: false,
-                    require_scope_stdin: false,
-                    scope: None,
                     source_history_stdio: Default::default(),
                     full_rebuild: true,
                     source_set: SourceSetArg::default(),
@@ -7497,7 +7393,6 @@ mod tests {
         assert_eq!(
             map_launch_request(
                 &LaunchArgs {
-                    after_push: None,
                     debug: None,
                     web_debug: None,
                     via: None,
@@ -7542,7 +7437,6 @@ mod tests {
         assert_eq!(
             map_launch_request(
                 &LaunchArgs {
-                    after_push: None,
                     debug: None,
                     web_debug: None,
                     via: None,
@@ -7563,7 +7457,6 @@ mod tests {
         assert_eq!(
             map_launch_request(
                 &LaunchArgs {
-                    after_push: None,
                     debug: None,
                     web_debug: None,
                     via: None,
@@ -7584,7 +7477,6 @@ mod tests {
         assert_eq!(
             map_launch_request(
                 &LaunchArgs {
-                    after_push: None,
                     debug: None,
                     web_debug: None,
                     via: None,
@@ -7685,7 +7577,6 @@ mod tests {
         .expect_err("dump mode should be rejected");
         let launch_error = map_launch_request(
             &LaunchArgs {
-                after_push: None,
                 debug: None,
                 web_debug: None,
                 via: None,
@@ -7913,9 +7804,6 @@ mod tests {
         );
         assert_eq!(
             command_name(&Command::Build(BuildArgs {
-                prepare_launch: false,
-                require_scope_stdin: false,
-                scope: None,
                 source_history_stdio: Default::default(),
                 full_rebuild: false,
                 source_set: SourceSetArg::default(),
@@ -8000,9 +7888,6 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Build(BuildArgs {
-                prepare_launch: false,
-                require_scope_stdin: false,
-                scope: None,
                 source_history_stdio: Default::default(),
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),
@@ -8139,7 +8024,6 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Launch(LaunchArgs {
-                after_push: None,
                 debug: None,
                 web_debug: None,
                 via: None,
@@ -8219,9 +8103,6 @@ mod tests {
         let _ = execute_command(
             &config,
             &Command::Build(BuildArgs {
-                prepare_launch: false,
-                require_scope_stdin: false,
-                scope: None,
                 source_history_stdio: Default::default(),
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),

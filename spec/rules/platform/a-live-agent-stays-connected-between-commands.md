@@ -4,10 +4,6 @@ check:
   - tests/cli_live_agent_portable.rs::only_a_designer_launch_disconnects_the_idle_agent
   - tests/cli_live_agent_portable.rs::skipped_push_finishes_its_attach_before_launch
   - tests/cli_live_agent_portable.rs::skipped_push_keeps_an_already_finished_attach_until_launch
-  - tests/cli_live_agent_portable.rs::a_single_use_agent_cannot_prepare_a_linked_launch_or_change_the_database
-  - tests/cli_live_agent_portable.rs::releasing_the_agent_invalidates_a_linked_launch
-  - src/platform/agent_keeper/server.rs::same_generation_does_not_restore_authority_after_another_command
-  - src/platform/agent_keeper/server.rs::a_notification_or_incomplete_apply_cannot_confirm_a_generation
   - tests/agent_keeper.rs::a_second_client_reuses_the_live_agent_without_a_new_launch
   - tests/cli_build_agent.rs::a_second_push_does_not_connect_the_live_agent_again
   - tests/cli_live_agent_portable.rs::a_second_command_takes_the_kept_connection_without_connect_ib
@@ -98,12 +94,3 @@ check:
 
 Тесты из `tests/cli_build_agent.rs` идут только на Unix, а тесты из
 `tests/cli_live_agent_portable.rs` в Job без права выхода пропускаются: их проверяет CI.
-
-## Связанный запуск
-
-Для `launch thin --after-push` на именованной файловой базе с одной основной
-конфигурацией и управляемым живым агентом сохранить непрерывное подключение.
-Сторож подтверждает применение и поколение на этом подключении. Держать сессию
-до выдачи ссылки, а при запуске повторно проверить поколение и подтверждение
-того же применения. При разрыве или потере подтверждения отказать до старта.
-Самостоятельный запуск сохраняет подключение без проверки применённой версии.

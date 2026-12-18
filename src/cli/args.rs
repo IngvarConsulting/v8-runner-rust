@@ -678,14 +678,6 @@ impl SourceSetArg {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct BuildArgs {
-    /// Issue a single-use receipt for a linked thin client launch (JSON only)
-    #[arg(long)]
-    pub prepare_launch: bool,
-    /// Require a push_scope v1 frame before a linked push (Windows ibcmd)
-    #[arg(long)]
-    pub require_scope_stdin: bool,
-    #[arg(skip)]
-    pub(crate) scope: Option<std::sync::Arc<crate::use_cases::linked_launch::scope::PushScope>>,
     /// Request project versions over stdin/stdout and emit a JSONL v2 result
     #[arg(long)]
     pub source_history_stdio: bool,
@@ -1335,9 +1327,6 @@ pub enum SyntaxTarget {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct LaunchArgs {
-    /// Launch only the application confirmed by this push receipt
-    #[arg(long, value_name = "ID")]
-    pub after_push: Option<String>,
     /// Launch mode. `web` opens infobase.web.url or the managed standalone web client
     #[arg(value_name = "MODE", value_parser = ["designer", "thin", "thick", "ordinary", "mcp", "web"])]
     pub target: String,
@@ -1536,6 +1525,18 @@ mod tests {
         SyntaxTarget, TestArgs, TestLaunchOptionsArgs, TestRunner, TestScope,
     };
     use clap::Parser;
+
+    #[test]
+    fn push_and_launch_reject_removed_options() {
+        for args in [
+            ["push", "main", "--prepare-launch"],
+            ["push", "main", "--require-scope-stdin"],
+            ["launch", "thin", "--after-push=unused"],
+        ] {
+            let error = Cli::try_parse_from(std::iter::once("v8-runner").chain(args)).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
+    }
 
     #[test]
     fn syntax_config_extension_conflicts_with_all_extensions() {
@@ -1958,7 +1959,6 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
-                after_push: _,
             }) => {
                 assert_eq!(target, "ordinary");
                 assert_eq!(launch.common.c.as_deref(), Some("DoWork"));
@@ -2013,7 +2013,6 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
-                after_push: _,
             }) => {
                 assert_eq!(target, "designer");
                 assert_eq!(launch, DirectLaunchOptionsArgs::default());
@@ -2071,7 +2070,6 @@ mod tests {
                 via: _,
                 debug: _,
                 web_debug: _,
-                after_push: _,
             }) => {
                 assert_eq!(target, "mcp");
                 assert_eq!(launch, DirectLaunchOptionsArgs::default());

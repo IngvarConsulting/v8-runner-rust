@@ -112,9 +112,6 @@ pub enum Request {
 /// Состояние сторожа, как он его отвечает на `status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeeperStatus {
-    /// Loaded generation and unique application in this attachment. Private IPC only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub application: Option<(String, String)>,
     pub keeper_pid: u32,
     pub agent_pid: Option<u32>,
     /// Отпечаток ключа хоста, на котором закреплена сессия сторожа.
