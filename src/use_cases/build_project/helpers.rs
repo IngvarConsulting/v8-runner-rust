@@ -16,6 +16,7 @@ use crate::support::error::AppError;
 use crate::use_cases::build_progress::log_build_step_timeline;
 use crate::use_cases::build_progress::{log_timeline_stage, TimelineStageStatus};
 use crate::use_cases::context::{shell_word, ExecutionContext, InterruptionSafetyClass};
+use crate::use_cases::extension_identity::build_extension_name as extension_name;
 use crate::use_cases::interruption;
 use tracing::debug;
 
@@ -536,14 +537,6 @@ pub(super) fn apply_subject<'a>(
         extension,
         timeline: &source_set.name,
     }
-}
-
-pub(super) fn extension_name(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    source_set: &SourceSetConfig,
-) -> Result<Option<String>, AppError> {
-    crate::use_cases::extension_identity::build_extension_name(context, config, source_set)
 }
 
 pub(crate) fn ensure_platform_success(

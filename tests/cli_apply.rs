@@ -481,6 +481,96 @@ fn an_apply_into_a_base_that_moved_keeps_the_record() {
 
 /// С набором `apply` применяет только его — у расширения с его именем.
 #[test]
+fn apply_uses_the_native_name_after_a_deferred_push_by_alias() {
+    let project = Project::new().with_extension();
+    let yaml = fs::read_to_string(&project.config)
+        .unwrap()
+        .replace("name: ext", "name: sales");
+    fs::write(&project.config, yaml).unwrap();
+    fs::write(project.root().join("token-ext"), format!("{FIRST}\r\n")).unwrap();
+    for args in [&["apply"][..], &["apply", "sales"][..]] {
+        succeeded(&project.run(&["push", "sales", "--force", "--no-apply"]));
+        project.forget_calls();
+        let applied = succeeded(&project.run(args));
+        let steps = applied["data"]["steps"].as_array().unwrap();
+        let sales = steps
+            .iter()
+            .find(|step| step["source_set"] == "sales")
+            .unwrap();
+        assert_eq!(sales["outcome"], "applied", "{applied}");
+        let calls = project.calls();
+        assert_eq!(
+            calls.matches("/UpdateDBCfg -Extension ext").count(),
+            1,
+            "{calls}"
+        );
+        assert!(!calls.contains("-Extension sales"), "{calls}");
+    }
+}
+
+#[test]
+fn apply_rejects_two_owners_of_an_installed_extension_before_any_write() {
+    let project = Project::new().with_extension();
+    let duplicate = project.root().join("second");
+    fs::create_dir(&duplicate).unwrap();
+    fs::write(
+        duplicate.join("Configuration.xml"),
+        "<Configuration><Properties><Name>EXT</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties></Configuration>",
+    )
+    .unwrap();
+    let project_yaml = fs::read_to_string(&project.config)
+        .unwrap()
+        .replace("name: ext", "name: sales");
+    let two_sets = project_yaml.replace(
+        "    path: ext\n",
+        "    path: ext\n  - name: other\n    type: EXTENSION\n    path: second\n",
+    );
+    let tool = format!("{project_yaml}  client_mcp:\n    extension:\n      name: ext\n      source:\n        path: second\n");
+    for yaml in [two_sets, tool] {
+        fs::write(&project.config, yaml).unwrap();
+        for command in [&["apply"][..], &["push", "--force"][..]] {
+            project.forget_calls();
+            let refusal = envelope(&project.run(command));
+            let message = refusal["error"]["message"].as_str().unwrap();
+            assert!(message.contains("same infobase extension"), "{refusal}");
+            let calls = project.calls();
+            assert!(
+                !calls.contains("/LoadConfigFromFiles") && !calls.contains("/UpdateDBCfg"),
+                "{calls}"
+            );
+        }
+    }
+}
+
+#[test]
+fn apply_skips_an_uninstalled_empty_set_but_rejects_invalid_sources() {
+    let project = Project::new().with_extension();
+    let yaml = fs::read_to_string(&project.config)
+        .unwrap()
+        .replace("name: ext", "name: absent");
+    fs::write(&project.config, yaml).unwrap();
+    let marker = project.root().join("ext/Configuration.xml");
+    fs::remove_file(&marker).unwrap();
+    let applied = succeeded(&project.run(&["apply"]));
+    assert_eq!(
+        applied["data"]["steps"][0]["outcome"], "applied",
+        "{applied}"
+    );
+    assert_eq!(
+        applied["data"]["steps"][1]["outcome"], "skipped",
+        "{applied}"
+    );
+    assert_eq!(project.calls().matches("/UpdateDBCfg").count(), 1);
+    project.forget_calls();
+    let explicit = project.run(&["apply", "absent"]);
+    assert!(!explicit.status.success());
+    assert_eq!(envelope(&explicit)["error"]["kind"], "validation");
+    fs::write(&marker, "<Configuration/>").unwrap();
+    assert!(!project.run(&["apply"]).status.success());
+    assert!(!project.calls().contains("/UpdateDBCfg"));
+}
+
+#[test]
 fn an_apply_of_one_set_applies_only_that_set() {
     let project = Project::new().with_extension();
     project.forget_calls();

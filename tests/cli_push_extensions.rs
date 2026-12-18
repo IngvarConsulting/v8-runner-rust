@@ -70,6 +70,46 @@ fn run(root: &Path, sets: &[&str]) -> (bool, Value) {
     )
 }
 #[test]
+fn a_dependency_plan_rejects_two_aliases_of_one_extension_before_any_import() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    fixture(root, "SalesNative", true);
+    fs::create_dir(root.join("second")).unwrap();
+    let xml = fs::read_to_string(root.join("src/Configuration.xml")).unwrap();
+    fs::write(
+        root.join("second/Configuration.xml"),
+        xml.replace("SalesNative", "salesnative"),
+    )
+    .unwrap();
+    let config = root.join("v8project.yaml");
+    let yaml = fs::read_to_string(&config).unwrap().replace(
+        "    path: src\n",
+        "    path: src\n    dependsOn: [main]\n  - name: other\n    type: EXTENSION\n    path: second\n    dependsOn: [main]\n",
+    );
+    fs::write(&config, yaml).unwrap();
+
+    for args in [&[][..], &["--dry-run"][..]] {
+        let (ok, response) = run(root, args);
+        assert!(!ok, "{response}");
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("same infobase extension")
+                && message.contains("sales")
+                && message.contains("other"),
+            "{response}"
+        );
+        let calls = fs::read_to_string(root.join("calls")).unwrap_or_default();
+        assert!(
+            !calls.contains("config import") && !calls.contains("config apply"),
+            "{calls}"
+        );
+    }
+    // The sibling is outside this selection.
+    let (ok, response) = run(root, &["sales"]);
+    assert!(ok, "{response}");
+}
+
+#[test]
 fn a_push_refuses_an_absent_xml_name_without_creating_or_touching_another_extension() {
     let dir = temp_workspace();
     fixture(dir.path(), "sales", true);

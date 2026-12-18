@@ -14,12 +14,21 @@ fn preflight_extensions(
     config: &AppConfig,
     sets: &[&SourceSetConfig],
     loading: &[&SourceSetContext],
+    purpose: BuildPurpose,
     read: impl FnOnce() -> Result<Vec<String>, AppError>,
 ) -> Result<(), (String, AppError)> {
+    // An unchanged dependency still owns its destination. Check the entire selected
+    // graph, but only query the platform for extensions that will actually be loaded.
+    let dependent = sets.iter().any(|set| !set.depends_on.is_empty());
+    let tool = (purpose == BuildPurpose::Push)
+        .then(|| tool_extension::client_mcp_extension(config))
+        .flatten();
     let mut targets = std::collections::HashMap::new();
     for set in sets.iter().filter(|set| {
         set.purpose == SourceSetPurpose::Extension
-            && loading.iter().any(|context| context.name() == set.name)
+            && (dependent
+                || tool.is_some()
+                || loading.iter().any(|context| context.name() == set.name))
     }) {
         if let Some(name) =
             extension_name(context, config, set).map_err(|error| (set.name.clone(), error))?
@@ -27,6 +36,16 @@ fn preflight_extensions(
             targets.insert(set.name.clone(), name);
         }
     }
+    let native = sets.iter().filter_map(|set| {
+        targets
+            .get(&set.name)
+            .map(|name| (set.name.as_str(), name.as_str()))
+    });
+    SourceSetInventory::check_distinct_extensions(
+        tool.map(|ext| ("tools.client_mcp.extension", ext.name.as_str()))
+            .into_iter()
+            .chain(native),
+    )?;
     let Some(first) = loading.iter().find(|set| targets.contains_key(set.name())) else {
         return Ok(());
     };
@@ -384,9 +403,14 @@ fn run_build_with(
     gate.check_foreign(&loading, tool).map_err(|(set, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &set, error)
     })?;
-    preflight_extensions(context, config, &ordered_source_sets, &loading, || {
-        loader.installed_extensions(context, config)
-    })
+    preflight_extensions(
+        context,
+        config,
+        &ordered_source_sets,
+        &loading,
+        purpose,
+        || loader.installed_extensions(context, config),
+    )
     .map_err(|(alias, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &alias, error)
     })?;
@@ -717,26 +741,33 @@ pub(super) fn run_build_ibcmd(
     let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
         loads_into_the_base(set, args.load, analysis_by_name.as_ref())
     });
-    preflight_extensions(context, config, &ordered_source_sets, &loading, || {
-        let binary = locate_designer_loader(
-            Provider::Ibcmd,
-            &mut utilities,
-            &mut None,
-            &mut ibcmd_binary,
-        )?;
-        crate::use_cases::installed_extensions::read_installed_extensions(
-            context,
-            config,
-            Operation::Build,
-            crate::use_cases::installed_extensions::InventorySource::Selected {
-                tool: crate::use_cases::generation_reader::LocatedTool {
-                    provider: Provider::Ibcmd,
-                    binary: Some(&binary),
+    preflight_extensions(
+        context,
+        config,
+        &ordered_source_sets,
+        &loading,
+        purpose,
+        || {
+            let binary = locate_designer_loader(
+                Provider::Ibcmd,
+                &mut utilities,
+                &mut None,
+                &mut ibcmd_binary,
+            )?;
+            crate::use_cases::installed_extensions::read_installed_extensions(
+                context,
+                config,
+                Operation::Build,
+                crate::use_cases::installed_extensions::InventorySource::Selected {
+                    tool: crate::use_cases::generation_reader::LocatedTool {
+                        provider: Provider::Ibcmd,
+                        binary: Some(&binary),
+                    },
+                    utilities: &utilities,
                 },
-                utilities: &utilities,
-            },
-        )
-    })
+            )
+        },
+    )
     .map_err(|(alias, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &alias, error)
     })?;
@@ -1143,26 +1174,33 @@ pub(super) fn run_build_edt(
             .map_err(|(set, error)| {
                 refused_before_the_loads(started, &ordered_source_sets, &set, error)
             })?;
-        preflight_extensions(context, config, &ordered_source_sets, &loading, || {
-            let binary = locate_designer_loader(
-                provider,
-                &mut utilities,
-                &mut designer_binary,
-                &mut ibcmd_binary,
-            )?;
-            crate::use_cases::installed_extensions::read_installed_extensions(
-                context,
-                config,
-                Operation::Build,
-                crate::use_cases::installed_extensions::InventorySource::Selected {
-                    tool: crate::use_cases::generation_reader::LocatedTool {
-                        provider,
-                        binary: Some(&binary),
+        preflight_extensions(
+            context,
+            config,
+            &ordered_source_sets,
+            &loading,
+            purpose,
+            || {
+                let binary = locate_designer_loader(
+                    provider,
+                    &mut utilities,
+                    &mut designer_binary,
+                    &mut ibcmd_binary,
+                )?;
+                crate::use_cases::installed_extensions::read_installed_extensions(
+                    context,
+                    config,
+                    Operation::Build,
+                    crate::use_cases::installed_extensions::InventorySource::Selected {
+                        tool: crate::use_cases::generation_reader::LocatedTool {
+                            provider,
+                            binary: Some(&binary),
+                        },
+                        utilities: &utilities,
                     },
-                    utilities: &utilities,
-                },
-            )
-        })
+                )
+            },
+        )
         .map_err(|(alias, error)| {
             refused_before_the_loads(started, &ordered_source_sets, &alias, error)
         })?;

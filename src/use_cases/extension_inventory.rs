@@ -698,7 +698,10 @@ pub(crate) fn create_from_set(
             "extensions create --source-set requires Designer Configuration.xml".to_owned(),
         ));
     }
-    let path = super::extension_identity::extension_descriptor_path(config, set);
+    let path = super::extension_identity::extension_descriptor_path(
+        config.format,
+        &set.root_in(&config.base_path),
+    );
     let descriptor = read_applied_extension_descriptor(&path).map_err(|error| {
         AppError::Validation(format!("cannot create extension from '{alias}': {error}"))
     })?;

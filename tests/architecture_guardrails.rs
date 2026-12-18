@@ -5942,12 +5942,14 @@ fn installed_extensions_are_matched_in_one_place() {
     ] {
         let tokens = production_tokens(&repo_path(walk));
         assert!(
-            tokens.contains(if walk.ends_with("/reset.rs") {
-                "SourceSetInventory::has_installed_extension("
-            } else {
-                ".installed_packages("
-            }) && tokens.contains("installed_extensions::read_installed_extensions("),
-            "{walk} must match through installed_packages and read through the shared reader"
+            tokens.contains(
+                if walk.ends_with("/reset.rs") || walk.ends_with("/apply.rs") {
+                    "SourceSetInventory::has_installed_extension("
+                } else {
+                    ".installed_packages("
+                }
+            ) && tokens.contains("installed_extensions::read_installed_extensions("),
+            "{walk} must match through SourceSetInventory and read through the shared reader"
         );
     }
     let offenders = collect_rust_files(&repo_path("src"))

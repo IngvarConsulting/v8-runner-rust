@@ -25,7 +25,7 @@ use crate::platform::utilities::PlatformUtilities;
 use crate::support::error::AppError;
 use crate::use_cases::agent_session::{self, AgentHandle};
 use crate::use_cases::context::{shell_word, ExecutionContext};
-use crate::use_cases::extension_identity::extension_name_key;
+use crate::use_cases::extension_identity::{extension_descriptor_path, resolved_extension_name};
 use crate::use_cases::generation_reader::{designer_log_file, read_by_record_tool, LocatedTool};
 use crate::use_cases::generation_record::{self, RecordStep};
 use crate::use_cases::installed_extensions::{self, InventorySource};
@@ -227,9 +227,8 @@ fn walk(
 
 /// Шаги команды по порядку наборов: с набором — он один; без набора — все наборы, а за
 /// ними расширение-инструмент. Внешние наборы в базу не идут. Без набора расширения, которых
-/// в базе нет, пропускаются: состав базы читает и сопоставляет с наборами то же место, что у
-/// `pull --all` (`INV.USE-CASES.INSTALLED-EXTENSIONS-ARE-MATCHED-IN-ONE-PLACE`). Превью
-/// состав базы не читает.
+/// в базе нет, пропускаются. Установленное имя берём из исходников, как при отправке.
+/// Превью состав базы не читает.
 fn targets<'a>(
     context: &ExecutionContext,
     config: &'a AppConfig,
@@ -257,7 +256,7 @@ fn targets<'a>(
             || sets
                 .iter()
                 .any(|set| set.purpose == SourceSetPurpose::Extension));
-    let (not_installed, installed): (Vec<&str>, Vec<String>) = if reads_installed {
+    let installed = if reads_installed {
         let source = if executor.provider() == Provider::Agent {
             let (handle, wait) = executor.session(context, config)?;
             InventorySource::OpenAgent { handle, wait }
@@ -267,56 +266,62 @@ fn targets<'a>(
                 utilities: &executor.utilities,
             }
         };
-        let installed = installed_extensions::read_installed_extensions(
-            context,
-            config,
-            Operation::Apply,
-            source,
-        )?;
-        let packages = inventory.installed_packages(&installed)?;
-        (
-            packages
-                .not_installed
-                .iter()
-                .map(|set| set.name.as_str())
-                .collect(),
-            installed,
-        )
+        installed_extensions::read_installed_extensions(context, config, Operation::Apply, source)?
     } else {
-        (Vec::new(), Vec::new())
+        Vec::new()
+    };
+    let absent = |name: &str| {
+        reads_installed && !SourceSetInventory::has_installed_extension(&installed, name)
     };
     let mut targets: Vec<Target<'a>> = sets
         .into_iter()
         .map(|set| {
+            // An unpopulated, absent set has no descriptor. Never dispatch it as main.
+            let missing = set.purpose == SourceSetPurpose::Extension
+                && absent(&set.name)
+                && matches!(
+                    extension_descriptor_path(config.format, &set.root_in(&config.base_path))
+                        .try_exists(),
+                    Ok(false)
+                );
+            let extension = if missing {
+                None
+            } else {
+                resolved_extension_name(config, set)?
+            };
+            let skip = if set.purpose.is_external() {
+                Some("external files are not loaded into the infobase".to_owned())
+            } else if missing || extension.as_deref().is_some_and(absent) {
+                Some("the extension is not installed in the infobase".to_owned())
+            } else {
+                None
+            };
             Ok(Target {
                 name: set.name.clone(),
                 purpose: set.purpose,
-                extension: crate::use_cases::extension_identity::resolved_extension_name(
-                    config, set,
-                )?,
+                extension,
                 memory: inventory.designer_context(&set.name),
-                skip: if set.purpose.is_external() {
-                    Some("external files are not loaded into the infobase".to_owned())
-                } else if not_installed.contains(&set.name.as_str()) {
-                    Some("the extension is not installed in the infobase".to_owned())
-                } else {
-                    None
-                },
+                skip,
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     if let Some(extension) = tool_extension {
-        let key = extension_name_key(&extension.name);
         targets.push(Target {
             name: format!("tool:{}", extension.name),
             purpose: SourceSetPurpose::Extension,
             extension: Some(extension.name.clone()),
             memory: None,
-            skip: (reads_installed
-                && !installed.iter().any(|name| extension_name_key(name) == key))
-            .then(|| "the extension is not installed in the infobase".to_owned()),
+            skip: absent(&extension.name)
+                .then(|| "the extension is not installed in the infobase".to_owned()),
         });
     }
+    SourceSetInventory::check_distinct_extensions(
+        targets
+            .iter()
+            .filter(|target| target.skip.is_none())
+            .filter_map(|target| Some((target.name.as_str(), target.extension.as_deref()?))),
+    )
+    .map_err(|(_, error)| error)?;
     Ok(targets)
 }
 

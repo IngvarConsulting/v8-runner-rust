@@ -2187,7 +2187,7 @@ impl HeldCommand {
 
 /// Оператор теста: дождаться, пока команда отметится файлом `started`, и отменить. Команду он
 /// не отпускает — отмена снимает её сама. Поток отвечает, дождался ли он отметки.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn cancel_when_started(
     started: &std::path::Path,
     cancellation: CancellationToken,
@@ -2202,7 +2202,7 @@ pub(crate) fn cancel_when_started(
 }
 
 /// Ждёт, пока `condition` не станет верным или не выйдет `deadline`; отвечает, дождался ли.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn wait_until(deadline: std::time::Instant, condition: impl Fn() -> bool) -> bool {
     while !condition() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));

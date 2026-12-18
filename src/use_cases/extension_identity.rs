@@ -28,11 +28,13 @@ pub fn source_extension_name(
     format: SourceFormat,
     root: &Path,
 ) -> Result<Option<String>, AppError> {
-    let marker = match format {
-        SourceFormat::Designer => root.join("Configuration.xml"),
-        SourceFormat::Edt => edt_project::ordinary_root_marker_path(root),
-    };
-    if !marker.is_file() {
+    let marker = extension_descriptor_path(format, root);
+    if !marker.try_exists().map_err(|error| {
+        AppError::Runtime(format!(
+            "cannot inspect extension descriptor '{}': {error}",
+            marker.display()
+        ))
+    })? {
         return Ok(None);
     }
     Ok(
@@ -43,14 +45,10 @@ pub fn source_extension_name(
 }
 
 /// Native metadata marker for the configured format; the set remains an alias.
-pub(crate) fn extension_descriptor_path(
-    config: &AppConfig,
-    set: &SourceSetConfig,
-) -> std::path::PathBuf {
-    let root = set.root_in(&config.base_path);
-    match config.format {
+pub(crate) fn extension_descriptor_path(format: SourceFormat, root: &Path) -> std::path::PathBuf {
+    match format {
         SourceFormat::Designer => root.join("Configuration.xml"),
-        SourceFormat::Edt => edt_project::ordinary_root_marker_path(&root),
+        SourceFormat::Edt => edt_project::ordinary_root_marker_path(root),
     }
 }
 
@@ -104,7 +102,7 @@ pub(crate) fn resolved_extension_name(
         AppError::Validation(format!(
             "source-set '{}' requires an extension Name in '{}'",
             set.name,
-            extension_descriptor_path(config, set).display()
+            extension_descriptor_path(config.format, &root).display()
         ))
     })?;
     if !crate::platform::extension_inventory::is_extension_identifier(&name) {

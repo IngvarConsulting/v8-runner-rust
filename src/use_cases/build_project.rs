@@ -26,6 +26,7 @@ use crate::use_cases::build_progress::{
 };
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::dump_config::helpers::build_ibcmd_dsl;
+use crate::use_cases::extension_identity::build_extension_name as extension_name;
 use crate::use_cases::external_artifacts::{
     discover_designer_external_artifacts, prepare_edt_external_artifacts, source_set_external_kind,
 };
@@ -45,8 +46,8 @@ pub(crate) use inputs::LoadInputs;
 pub(crate) use self::helpers::ensure_platform_success;
 use self::helpers::{
     apply_subject, build_designer_dsl, change_detection_failure, commit_step_state,
-    designer_log_file, extension_name, fail_from_source_set_index, interruption_before_safe_point,
-    loads_whole, map_ibcmd_error, plan_configurator_load_step, plan_edt_export_step,
+    designer_log_file, fail_from_source_set_index, interruption_before_safe_point, loads_whole,
+    map_ibcmd_error, plan_configurator_load_step, plan_edt_export_step,
     plan_generated_designer_load_step, push_build_step, push_loaded_step, read_designer_generation,
     read_ibcmd_generation, remove_storage_path, AfterLoad, AnalysisByName, Loaded, StepCommit,
     StepPlan,

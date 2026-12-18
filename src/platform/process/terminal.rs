@@ -2,15 +2,87 @@
 
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     capture, ProcessError, ProcessExecutionPolicy, ProcessInterruption, ProcessInterruptionReason,
     ProcessInterruptionSafety, ProcessRequest, ProcessResult,
 };
+
+// This bounds waiting for terminal input, never the operation after answering.
+const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(30);
+const DELETE_PROMPTS: &[&str] = &[
+    "Принять изменения и продолжить обновление [y/n]",
+    "Accept the changes and continue update [y/n]",
+    "Өзгерістерді қабылдап, жаңартуды жалғастыру [y/n]",
+];
+
+#[derive(Clone, Copy)]
+enum Confirmation {
+    Waiting,
+    Sending,
+    Unexpected,
+    Repeated,
+    Interrupted(ProcessInterruptionReason),
+}
+
+struct Dialog {
+    state: Mutex<Confirmation>,
+    cancellation: CancellationToken,
+    started: Instant,
+    limit: Duration,
+}
+
+impl Dialog {
+    fn new(policy: &ProcessExecutionPolicy) -> Self {
+        Self {
+            state: Mutex::new(Confirmation::Waiting),
+            cancellation: policy.cancellation.clone(),
+            started: Instant::now(),
+            limit: policy
+                .timeout
+                .unwrap_or(CONFIRMATION_TIMEOUT)
+                .min(CONFIRMATION_TIMEOUT),
+        }
+    }
+
+    // The reader claims the critical phase *before* writing the first byte.
+    // The waiter can stop the process only if it has excluded that transition.
+    fn observe(&self, question: Option<&[u8]>) -> Confirmation {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *state {
+            Confirmation::Waiting => {
+                if self.cancellation.is_cancelled() {
+                    *state = Confirmation::Interrupted(ProcessInterruptionReason::Cancelled);
+                } else if self.started.elapsed() >= self.limit {
+                    *state = Confirmation::Interrupted(ProcessInterruptionReason::TimedOut);
+                } else if let Some(question) = question {
+                    *state = if DELETE_PROMPTS
+                        .iter()
+                        .any(|text| question.ends_with(text.as_bytes()))
+                    {
+                        Confirmation::Sending
+                    } else {
+                        Confirmation::Unexpected
+                    };
+                }
+            }
+            Confirmation::Sending if question.is_some() => *state = Confirmation::Repeated,
+            Confirmation::Sending
+            | Confirmation::Unexpected
+            | Confirmation::Repeated
+            | Confirmation::Interrupted(_) => {}
+        }
+        *state
+    }
+}
 
 /// Only destructive IBCMD deletion uses this path. Its policy must defer interruption.
 pub(super) fn run(
@@ -88,36 +160,49 @@ pub(super) fn run(
     }
 
     let finished = Arc::new(AtomicBool::new(false));
-    let refused = Arc::new(AtomicBool::new(false));
+    let dialog = Arc::new(Dialog::new(policy));
     let output_finished = finished.clone();
-    let output_refused = refused.clone();
+    let output_dialog = dialog.clone();
     let output = std::thread::spawn(move || {
         capture::read_stream(
             ConfirmingReader {
                 reader,
                 writer: Some(writer),
                 finished: output_finished,
-                refused: output_refused,
+                dialog: output_dialog,
                 prompt: Vec::new(),
-                answered: false,
             },
             None,
         )
     });
-    let started = Instant::now();
     let mut interruption = None;
     let outcome = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status.exit_code() as i32),
-            Ok(None) => {}
-            Err(_) => break child.wait().map(|status| status.exit_code() as i32),
+            // A failed poll before consent must not turn into an unbounded wait.
+            Err(_)
+                if matches!(
+                    dialog.observe(None),
+                    Confirmation::Sending | Confirmation::Repeated
+                ) =>
+            {
+                break child.wait().map(|status| status.exit_code() as i32);
+            }
+            Ok(None) | Err(_) => {}
+        }
+        if matches!(
+            dialog.observe(None),
+            Confirmation::Unexpected | Confirmation::Interrupted(_)
+        ) {
+            let _ = child.kill();
+            break child.wait().map(|status| status.exit_code() as i32);
         }
         if interruption.is_none() {
             if policy.cancellation.is_cancelled() {
                 interruption = Some(ProcessInterruptionReason::Cancelled);
             } else if policy
                 .timeout
-                .is_some_and(|limit| started.elapsed() >= limit)
+                .is_some_and(|limit| dialog.started.elapsed() >= limit)
             {
                 interruption = Some(ProcessInterruptionReason::TimedOut);
             }
@@ -127,7 +212,6 @@ pub(super) fn run(
             // Closing the terminal input delivers EOF; the critical operation still gets
             // its terminal outcome before the error is returned.
             drop(terminal.take());
-            break child.wait().map(|status| status.exit_code() as i32);
         }
         std::thread::sleep(Duration::from_millis(10));
     };
@@ -144,23 +228,44 @@ pub(super) fn run(
     stop_reader(&output);
     let captured = output
         .join()
-        .unwrap_or_else(|_| Err(io::Error::other("terminal reader panicked")))
-        .map_err(|source| ProcessError::OutputReadFailed {
-            cmd: rendered.to_owned(),
-            source,
-        })?;
+        .unwrap_or_else(|_| Err(io::Error::other("terminal reader panicked")));
+    let state = *dialog
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let exit_code = outcome.map_err(|source| ProcessError::StartupCheckFailed {
         cmd: rendered.to_owned(),
         source,
     })?;
-    if refused.load(Ordering::Acquire) {
-        return Err(ProcessError::OutputReadFailed {
-            cmd: rendered.to_owned(),
-            source: io::Error::other(
-                "the terminal requested an additional confirmation; input was closed",
-            ),
-        });
+    match state {
+        Confirmation::Interrupted(ProcessInterruptionReason::Cancelled) => {
+            return Err(ProcessError::Cancelled {
+                cmd: rendered.to_owned(),
+                delivered: policy.work.is_some(),
+            });
+        }
+        Confirmation::Interrupted(ProcessInterruptionReason::TimedOut) => {
+            return Err(ProcessError::TimedOut {
+                cmd: rendered.to_owned(),
+                timeout_ms: dialog.limit.as_millis() as u64,
+            });
+        }
+        Confirmation::Unexpected | Confirmation::Repeated => {
+            return Err(ProcessError::OutputReadFailed {
+                cmd: rendered.to_owned(),
+                source: io::Error::other(if matches!(state, Confirmation::Repeated) {
+                    "the terminal requested an additional confirmation; input was closed"
+                } else {
+                    "the terminal requested an unexpected confirmation; input was closed"
+                }),
+            });
+        }
+        Confirmation::Sending | Confirmation::Waiting => {}
     }
+    let captured = captured.map_err(|source| ProcessError::OutputReadFailed {
+        cmd: rendered.to_owned(),
+        source,
+    })?;
     if interruption.is_none() && policy.cancellation.is_cancelled() {
         interruption = Some(ProcessInterruptionReason::Cancelled);
     }
@@ -176,9 +281,8 @@ struct ConfirmingReader {
     reader: Box<dyn Read + Send>,
     writer: Option<Box<dyn Write + Send>>,
     finished: Arc<AtomicBool>,
-    refused: Arc<AtomicBool>,
+    dialog: Arc<Dialog>,
     prompt: Vec<u8>,
-    answered: bool,
 }
 
 impl Read for ConfirmingReader {
@@ -204,20 +308,27 @@ impl Read for ConfirmingReader {
                     while let Some(position) =
                         self.prompt.windows(5).position(|part| part == b"[y/n]")
                     {
-                        if self.answered {
-                            self.refused.store(true, Ordering::Release);
-                            drop(self.writer.take());
-                        } else {
+                        let end = position + 5;
+                        if matches!(
+                            self.dialog.observe(Some(&self.prompt[..end])),
+                            Confirmation::Sending
+                        ) {
                             let Some(writer) = self.writer.as_mut() else {
                                 return Ok(0);
                             };
                             writer.write_all(b"y\r\n")?;
                             writer.flush()?;
-                            self.answered = true;
+                        } else {
+                            drop(self.writer.take());
                         }
-                        self.prompt.drain(position..position + 5);
+                        self.prompt.drain(..end);
                     }
-                    let retained = self.prompt.len().saturating_sub(4);
+                    let longest = DELETE_PROMPTS
+                        .iter()
+                        .map(|text| text.len())
+                        .max()
+                        .unwrap_or(5);
+                    let retained = self.prompt.len().saturating_sub(longest - 1);
                     self.prompt.drain(..retained);
                     return Ok(read);
                 }
@@ -254,7 +365,7 @@ fn stop_reader(_output: &std::thread::JoinHandle<io::Result<capture::CapturedStr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::path::Path;
 
     struct Output(Arc<Mutex<Vec<u8>>>);
 
@@ -275,9 +386,8 @@ mod tests {
             reader: Box::new(io::Cursor::new(question.to_vec())),
             writer: Some(Box::new(Output(input.clone()))),
             finished: Arc::new(AtomicBool::new(false)),
-            refused: Arc::new(AtomicBool::new(false)),
+            dialog: Arc::new(Dialog::new(&ProcessExecutionPolicy::default())),
             prompt: Vec::new(),
-            answered: false,
         };
         // One byte at a time proves a prompt split across reads still receives one answer.
         let mut byte = [0u8];
@@ -288,17 +398,23 @@ mod tests {
 
     #[test]
     fn a_terminal_answers_the_deletion_prompt_once_across_reads() {
-        assert_eq!(read_question(b"continue [y/n]? again [y/n]?"), b"y\r\n");
+        for prompt in DELETE_PROMPTS {
+            let input = format!("ibcmd\r\n{prompt} : {prompt}");
+            assert_eq!(read_question(input.as_bytes()), b"y\r\n");
+        }
     }
 
     #[test]
     fn a_terminal_does_not_answer_an_authentication_or_host_question() {
         assert!(read_question(b"Password: yes/no? continue?").is_empty());
+        assert!(read_question(b"Trust this host? [y/n] :").is_empty());
+        assert!(read_question(b"Continue [y/n]").is_empty());
     }
 
     #[test]
     fn a_terminal_answers_its_cursor_query_before_the_deletion_prompt() {
-        assert_eq!(read_question(b"\x1b[6ncontinue [y/n]"), b"\x1b[1;1Ry\r\n");
+        let prompt = "\x1b[6nПринять изменения и продолжить обновление [y/n]";
+        assert_eq!(read_question(prompt.as_bytes()), b"\x1b[1;1Ry\r\n");
     }
 
     #[test]
@@ -360,11 +476,136 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_refuses_a_live_host_prompt() {
+        let request = terminal_request("terminal_host");
+        let policy = ProcessExecutionPolicy {
+            safety: ProcessInterruptionSafety::CriticalNonAbortable,
+            ..Default::default()
+        };
+        let error = run(&request, &policy).unwrap_err();
+        assert!(
+            error.to_string().contains("unexpected confirmation"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_terminal_bounds_a_password_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let mut request = terminal_request("terminal_password");
+        request.workdir = Some(root.path().to_owned());
+        let mut policy = ProcessExecutionPolicy {
+            safety: ProcessInterruptionSafety::CriticalNonAbortable,
+            ..Default::default()
+        };
+        assert_eq!(Dialog::new(&policy).limit, CONFIRMATION_TIMEOUT);
+        policy.timeout = Some(Duration::from_secs(3));
+        let error = run(&request, &policy).unwrap_err();
+        assert!(root.path().join("ready").exists());
+        assert!(
+            matches!(
+                error,
+                ProcessError::TimedOut {
+                    timeout_ms: 3000,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    fn cancel_at_marker(child: &str) -> Result<ProcessResult, ProcessError> {
+        let root = tempfile::tempdir().unwrap();
+        let mut request = terminal_request(child);
+        request.workdir = Some(root.path().to_owned());
+        let policy = ProcessExecutionPolicy {
+            safety: ProcessInterruptionSafety::CriticalNonAbortable,
+            ..Default::default()
+        };
+        let operator = super::super::cancel_when_started(
+            &root.path().join("ready"),
+            policy.cancellation.clone(),
+        );
+        let release = root.path().join("release");
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                assert!(operator.join().unwrap());
+                std::fs::write(release, []).unwrap();
+            });
+            run(&request, &policy)
+        })
+    }
+
+    #[test]
+    fn cancellation_before_confirmation_stops_the_child() {
+        let error = cancel_at_marker("terminal_password").unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ProcessError::Cancelled {
+                    delivered: true,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn cancellation_after_confirmation_waits_for_the_child() {
+        let result = cancel_at_marker("terminal_after_answer").unwrap();
+        assert_eq!(result.exit_code, 0, "{}", result.stdout);
+        assert_eq!(
+            result.interruption,
+            Some(ProcessInterruption::deferred(
+                ProcessInterruptionReason::Cancelled
+            ))
+        );
+    }
+
+    fn wait_for_input(prompt: &str) {
+        // A regression must fail the parent test instead of hanging its test runner.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(12));
+            std::process::exit(91);
+        });
+        print!("{prompt}");
+        io::stdout().flush().unwrap();
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer).unwrap();
+        assert!(answer.is_empty(), "unexpected input {answer:?}");
+    }
+
+    #[test]
+    #[ignore = "child process fixture for a host prompt"]
+    fn terminal_host() {
+        wait_for_input("Trust this host? [y/n] :");
+    }
+
+    #[test]
+    #[ignore = "child process fixture for a password prompt"]
+    fn terminal_password() {
+        std::fs::write("ready", []).unwrap();
+        wait_for_input("Password: ");
+    }
+
+    #[test]
+    #[ignore = "child process fixture for deferred cancellation"]
+    fn terminal_after_answer() {
+        terminal_child();
+        std::fs::write("ready", []).unwrap();
+        assert!(super::super::wait_until(
+            Instant::now() + Duration::from_secs(10),
+            || Path::new("release").exists()
+        ));
+    }
+
+    #[test]
     #[ignore = "child process fixture, invoked by the terminal test"]
     fn terminal_child() {
         use std::io::IsTerminal;
         assert!(io::stdin().is_terminal());
-        print!("Continue [y/n]");
+        print!("Принять изменения и продолжить обновление [y/n]");
         io::stdout().flush().unwrap();
         let mut answer = String::new();
         io::stdin().read_line(&mut answer).unwrap();
