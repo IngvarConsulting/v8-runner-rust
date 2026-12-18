@@ -283,8 +283,6 @@ fn acquire(
     } else {
         None
     };
-    // Запуск с квитанцией сверяет поколение в памяти. Прямой запуск тонкого клиента
-    // память не использует (`INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
     let memory_lock = if matches!(
         base,
         BaseAccess::Writes | BaseAccess::CreatesNewFile | BaseAccess::ReadsWithMemory

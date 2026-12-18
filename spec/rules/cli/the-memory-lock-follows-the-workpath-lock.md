@@ -1,8 +1,9 @@
 ---
 id: INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK
 check:
-  - tests/cli_project_exchange.rs::thin_launch_skips_memory_but_keeps_workspace_and_file_base_locks
-  - tests/cli_project_exchange.rs::thin_launch_with_wait_skips_server_memory
+  - tests/cli_project_exchange.rs::launch_skips_memory_but_keeps_workspace_and_file_base_locks
+  - tests/cli_project_exchange.rs::launch_including_thin_with_wait_skips_server_memory
+  - src/mcp/port.rs::thick_launch_reaches_via_validation_with_busy_memory
   - src/use_cases/transport.rs::a_write_command_takes_the_memory_lock_after_the_work_path_lock
 ---
 
@@ -16,6 +17,6 @@ check:
 `diff --against`) и команды, базы не открывающие, этого замка не берут. У базы, адрес которой
 не распознан, памяти нет, и замка тоже.
 
-Запуск тонкого клиента не берёт замок памяти ни для файловой, ни для серверной ИБ,
-в том числе при `--wait-for-exit`. Замок `workPath` и обязательный замок файловой ИБ
+Все варианты `launch` в CLI и MCP обходятся без замка памяти файловой и серверной ИБ,
+включая ожидание выхода или готовности клиента. Замок `workPath` и обязательный замок файловой ИБ
 сохраняются. Предпросмотр обходится без замков.

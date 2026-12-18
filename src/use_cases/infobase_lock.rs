@@ -15,7 +15,6 @@ use crate::support::error::AppError;
 use crate::support::fs::AdvisoryLockGuard;
 use crate::support::path::nearest_existing_canonical_path;
 use crate::use_cases::command_lock::{command_lock_holder, take_command_lock};
-use crate::use_cases::request::LaunchTargetRequest;
 
 /// Что команда делает с файловой базой — от этого зависит, берёт ли она замок базы и что
 /// делает, если замок не взять не из-за другой команды.
@@ -29,22 +28,12 @@ pub enum BaseAccess {
     ReadsWithLock,
     /// Read while also locking the selected infobase's local exchange memory.
     ReadsWithMemory,
-    /// Прямой запуск тонкого клиента требует замка файловой ИБ, но не обращается к памяти обмена.
-    ThinLaunch,
+    /// Запуск требует замка файловой ИБ и обходится без замка памяти обмена.
+    Launch,
     /// Создаёт, меняет или заменяет базу либо работает в ней: без замка отказывает.
     Writes,
     /// Locks the admitted parent and leaf spelling without following the final path.
     CreatesNewFile,
-}
-
-impl BaseAccess {
-    pub(crate) fn direct_launch(target: LaunchTargetRequest) -> Self {
-        if target == LaunchTargetRequest::thin_client() {
-            Self::ThinLaunch
-        } else {
-            Self::Writes
-        }
-    }
 }
 
 pub(crate) fn file_infobase_dir(config: &AppConfig) -> Option<PathBuf> {
@@ -144,7 +133,7 @@ pub(crate) fn acquire_infobase_lock(
     let writes = match access {
         BaseAccess::Untouched => return Ok(InfobaseLock::default()),
         BaseAccess::Reads | BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory => false,
-        BaseAccess::Writes | BaseAccess::ThinLaunch | BaseAccess::CreatesNewFile => true,
+        BaseAccess::Writes | BaseAccess::Launch | BaseAccess::CreatesNewFile => true,
     };
     let connection = config.v8_connection();
     let base_dir = if access == BaseAccess::CreatesNewFile {
@@ -773,10 +762,7 @@ mod tests {
         let config = file_base(dir.path(), &base);
         let beside = fs::canonicalize(dir.path()).expect("canonical dir");
 
-        for (command, access) in [
-            ("push", BaseAccess::Writes),
-            ("launch", BaseAccess::ThinLaunch),
-        ] {
+        for (command, access) in [("push", BaseAccess::Writes), ("launch", BaseAccess::Launch)] {
             let refused = acquire_infobase_lock(&config, command, access)
                 .expect_err("the command needs the file lock");
             assert!(matches!(refused, AppError::Runtime(_)), "{refused}");

@@ -119,12 +119,9 @@ impl McpUseCasePort for DefaultMcpUseCasePort {
         config: &AppConfig,
         request: &LaunchRequest,
     ) -> PortAnswer<LaunchResult> {
-        with_workspace_lock(
-            context,
-            config,
-            BaseAccess::direct_launch(request.target),
-            || launch_app::execute(context, config, request),
-        )
+        with_workspace_lock(context, config, BaseAccess::Launch, || {
+            launch_app::execute(context, config, request)
+        })
     }
 
     fn check_syntax(
@@ -139,9 +136,8 @@ impl McpUseCasePort for DefaultMcpUseCasePort {
     }
 }
 
-/// Граница порта: замок `workPath`, затем замок базы и проверка проекции — та же, что у
-/// командной строки. Инструменты MCP — команды записи или базу не открывают; то, что
-/// граница говорит сверх ответа, порт отдаёт рядом с исходом.
+/// Порт использует те же блокировки и проверку проекции, что и CLI.
+/// Замечания о допуске возвращаются вместе с результатом команды.
 fn with_workspace_lock<T>(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -223,9 +219,9 @@ mod tests {
     use crate::mcp::error::{McpBusinessError, McpBusinessErrorKind, McpErrorCode};
     use crate::support::fs::acquire_advisory_lock;
     use crate::use_cases::context::{CommandName, ExecutionContext};
-    use crate::use_cases::request::BuildRequest;
+    use crate::use_cases::request::{BuildRequest, LaunchRequest, LaunchTargetRequest};
     use crate::use_cases::result::UseCaseErrorKind;
-    use crate::use_cases::workspace_lock::workspace_lock_path;
+    use crate::use_cases::workspace_lock::{acquire_memory_lock, workspace_lock_path};
     use std::fs;
     use std::path::{Path, PathBuf};
     use tempfile::tempdir;
@@ -256,6 +252,32 @@ mod tests {
             mcp: Default::default(),
             tests: TestsConfig::default(),
         }
+    }
+
+    #[test]
+    fn thick_launch_reaches_via_validation_with_busy_memory() {
+        let dir = tempdir().unwrap();
+        let mut config = sample_config(&dir.path().join("work"));
+        config.infobase_name = Some("dev".into());
+        let _memory = acquire_memory_lock(&config, "push").unwrap().unwrap();
+
+        let failure = DefaultMcpUseCasePort
+            .launch_app(
+                &ExecutionContext::mcp_stdio(CommandName::Launch),
+                &config,
+                &LaunchRequest {
+                    target: LaunchTargetRequest::thick_client(),
+                    interactive_login: false,
+                    launch: Default::default(),
+                    client_mcp: None,
+                    via: Some(crate::domain::launch::LaunchVia::Web),
+                    dry_run: false,
+                },
+            )
+            .outcome
+            .expect_err("thick client does not support via");
+        assert_eq!(failure.error.kind(), UseCaseErrorKind::Validation);
+        assert!(failure.error.to_string().contains("--via"));
     }
 
     #[test]

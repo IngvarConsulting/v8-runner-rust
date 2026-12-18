@@ -130,36 +130,64 @@ impl Project {
     }
 }
 
+const LAUNCH_TARGETS: [&str; 6] = ["thin", "thick", "ordinary", "designer", "mcp", "web"];
+
+fn launch_with_busy_memory(project: &Project) {
+    for target in LAUNCH_TARGETS {
+        let result = project.run("dev", &["launch", target]);
+        if target == "web" {
+            // No URL in the fixture. Reach address validation without opening a browser.
+            assert_eq!(result["error"]["code"], "invalid_argument", "{result}");
+            assert!(result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("infobase.web.url"));
+        } else {
+            project.check_started_client(&result);
+        }
+    }
+}
+
 #[test]
-fn thin_launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
+fn launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
     let project = Project::new();
     let root = project.0.path();
     let push = project.run("dev", &["push", "main"]);
     assert_eq!(push["ok"], true, "{push}");
-    let direct = ["launch", "thin"];
 
     let memory = fs::File::create(root.join(".local/infobases/dev/.lock")).unwrap();
     memory.try_lock().unwrap();
-    let result = project.run("dev", &["launch", "thick"]);
+    let result = project.run("dev", &["push", "main"]);
     assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
-    let started = project.run("dev", &direct);
-    project.check_started_client(&started);
+    launch_with_busy_memory(&project);
     drop(memory);
 
     let base = fs::File::create(root.join(".dev.v8-runner.infobase.lock")).unwrap();
     base.try_lock().unwrap();
-    let result = project.run("dev", &direct);
-    assert_eq!(result["error"]["code"], "infobase_busy", "{result}");
+    for target in LAUNCH_TARGETS {
+        let result = project.run("dev", &["launch", target]);
+        assert_eq!(
+            result["error"]["code"], "infobase_busy",
+            "{target}: {result}"
+        );
+    }
     drop(base);
     let _workspace = support::hold_workspace_lock(&root.join("work"));
-    let result = project.run("dev", &direct);
-    assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+    for target in LAUNCH_TARGETS {
+        let result = project.run("dev", &["launch", target]);
+        assert_eq!(
+            result["error"]["code"], "workspace_busy",
+            "{target}: {result}"
+        );
+    }
 }
 
 #[test]
-fn thin_launch_with_wait_skips_server_memory() {
+fn launch_including_thin_with_wait_skips_server_memory() {
     let project = Project::new();
     let root = project.0.path();
+    let push = project.run("dev", &["push", "main"]);
+    assert_eq!(push["ok"], true, "{push}");
     fs::write(
         root.join("v8project.local.yaml"),
         json!({"infobases":{"dev":{"connection":"Srvr=test;Ref=sample"}}}).to_string(),
@@ -167,8 +195,7 @@ fn thin_launch_with_wait_skips_server_memory() {
     .unwrap();
     let memory = fs::File::create(root.join(".local/infobases/dev/.lock")).unwrap();
     memory.try_lock().unwrap();
-    let result = project.run("dev", &["launch", "thick"]);
-    assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+    launch_with_busy_memory(&project);
     let result = project.run(
         "dev",
         &[

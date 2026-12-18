@@ -4530,13 +4530,12 @@ fn execute_launch(
     let request = map_launch_request(args, dry_run)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Launch, error))?;
     let context = cli_context(config, CommandName::Launch, cancellation);
-    let access = BaseAccess::direct_launch(request.target);
     let started = Instant::now();
     with_cli_workspace_lock(
         config,
         presenter,
         CommandName::Launch,
-        access,
+        BaseAccess::Launch,
         clean_before_execution,
         dry_run,
         || match launch_app::execute(&context, config, &request) {

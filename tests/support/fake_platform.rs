@@ -542,17 +542,24 @@ fn f5(root: &Path, args: &[OsString]) -> bool {
             .find(|w| w[0] == key)
             .map(|w| Path::new(&w[1]))
     };
-    let client = args.iter().any(|arg| arg == "ENTERPRISE");
+    let client = args
+        .iter()
+        .any(|arg| arg == "ENTERPRISE" || arg == "DESIGNER");
     if args
         .iter()
         .any(|a| a.to_string_lossy().contains("RunUnitTests="))
     {
         return false;
     }
-    if client && option("/S") == Some(Path::new(r"test\sample")) {
-        return true;
-    }
-    let db = if client {
+    let db = if client && option("/S") == Some(Path::new(r"test\sample")) {
+        if matches!(
+            option("/C").and_then(Path::to_str),
+            Some("DoWork" | "\"DoWork\"")
+        ) {
+            return true;
+        }
+        Some(root.join("dev"))
+    } else if client {
         option("/IBConnectionString")
             .and_then(|value| value.to_str()?.strip_prefix("File="))
             .map(std::path::PathBuf::from)
