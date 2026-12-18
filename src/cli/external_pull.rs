@@ -605,6 +605,7 @@ fn execute(
         CommandName::Dump,
         base_access,
         cli.dry_run,
+        false,
         |notes| {
             warnings
                 .borrow_mut()
@@ -679,6 +680,7 @@ pub(crate) fn run_merge_baseline(
             &config,
             CommandName::Dump,
             BaseAccess::ReadsWithMemory,
+            false,
             false,
             |notes| {
                 for note in notes {

@@ -1,17 +1,23 @@
 ---
 id: INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK
 check:
+  - tests/cli_dbms.rs::dbms_only_needs_the_workspace_lock_for_cleaning
+  - tests/cli_dbms.rs::dbms_refuses_a_busy_stand_before_cleaning_or_running
   - src/use_cases/transport.rs::a_stand_command_takes_the_local_lock_after_the_work_path_lock
   - src/use_cases/transport.rs::aliases_of_one_external_database_share_only_the_stand_lock
   - src/use_cases/transport.rs::file_stands_share_the_bsp_id_or_the_canonical_directory
 ---
 
-# Замок стенда выбранной ИБ берётся после замка `workPath`
+# Если нужны оба замка, `workPath` берётся перед замком стенда
 
 Команды `start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`,
 `infobase create` для управляемого стенда и `publish` для управляемого веб-сервера
-берут замок `<localPath>/infobases/<ключ>/.stand.lock` после замка `workPath`.
-Занятый `workPath` отказывает раньше, и `localPath` тогда не заводится.
+берут замок `<localPath>/infobases/<ключ>/.stand.lock`.
+
+`dbms start|stop|restart` без очистки берут только замок стенда.
+С `--clean-before-execution` они, как и остальные перечисленные команды,
+сначала берут замок `workPath`. Если он занят, `localPath` не создаётся.
+Очистка журналов начинается только после захвата обоих замков.
 
 Для внешней СУБД с заданными `dbms.server` и `dbms.name` ключ вычисляется по этой паре.
 Адрес сравнивается без учёта регистра и лишних пробелов, имя БД — буквально

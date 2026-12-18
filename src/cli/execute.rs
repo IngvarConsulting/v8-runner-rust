@@ -4613,6 +4613,7 @@ pub(crate) fn with_cli_workspace_lock<T>(
         command,
         base,
         preview,
+        clean_before_execution,
         |notes| {
             for note in notes {
                 presenter.note_leading_warning(note.phase.as_str(), &note.warning);
@@ -4649,6 +4650,7 @@ fn dispatch_under_cli_workspace_lock<T>(
         config,
         command,
         base,
+        clean_before_execution,
         |notes| {
             for note in notes {
                 presenter.note_leading_warning(note.phase.as_str(), &note.warning);

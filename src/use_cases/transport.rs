@@ -34,21 +34,23 @@ pub struct BoundaryNote {
     pub warning: Warning,
 }
 
-/// Runs an adapter dispatch under the shared workspace lock and, for a command that opens a
-/// file infobase, under the infobase lock taken after it.
+/// Запускает команду под нужными ей замками. Для `dbms start|stop|restart`
+/// замок `workPath` нужен только при очистке журналов.
 ///
 /// Занятый каталог отказывает здесь своим родом `WorkspaceBusy`, занятая база —
 /// `InfobaseBusy` для всякой команды: словарь провода выбирает транспорт, а не граница
-/// замка. Перед запуском вызывается обработчик под обоими
+/// замка. Перед запуском вызывается обработчик под захваченными
 /// замками и получает то, что граница говорит сверх ответа команды.
 pub fn dispatch_with_workspace_lock<TResult>(
     config: &AppConfig,
     command: CommandName,
     base: BaseAccess,
+    clean_before_execution: bool,
     before_dispatch: impl FnOnce(&[BoundaryNote]) -> Result<(), UseCaseError>,
     run: impl FnOnce() -> TResult,
 ) -> Result<TResult, BoundaryRefusal> {
-    let (_workspace_lock, _infobase_lock, notes) = acquire(config, command, base)?;
+    let (_workspace_lock, _infobase_lock, notes) =
+        acquire(config, command, base, clean_before_execution)?;
     before_dispatch(&notes).map_err(|error| BoundaryRefusal {
         phase: InfobaseTransferPhase::WorkspacePreparation,
         error,
@@ -61,6 +63,7 @@ pub(crate) fn dispatch_with_workspace_boundary<TResult>(
     command: CommandName,
     base: BaseAccess,
     preview: bool,
+    clean_before_execution: bool,
     before_dispatch: impl FnOnce(&[BoundaryNote]) -> Result<(), UseCaseError>,
     run: impl FnOnce() -> TResult,
 ) -> Result<TResult, BoundaryRefusal> {
@@ -72,7 +75,14 @@ pub(crate) fn dispatch_with_workspace_boundary<TResult>(
         })?;
         Ok(run())
     } else {
-        dispatch_with_workspace_lock(config, command, base, before_dispatch, run)
+        dispatch_with_workspace_lock(
+            config,
+            command,
+            base,
+            clean_before_execution,
+            before_dispatch,
+            run,
+        )
     }
 }
 
@@ -204,7 +214,7 @@ fn same_path(left: &Path, right: &Path) -> bool {
 pub(crate) struct CommandLocks {
     _memory: Option<AdvisoryLockGuard>,
     _local: Option<AdvisoryLockGuard>,
-    _workspace: AdvisoryLockGuard,
+    _workspace: Option<AdvisoryLockGuard>,
 }
 
 /// Меняет ли команда стенд под `localPath` (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
@@ -241,12 +251,22 @@ fn acquire(
     config: &AppConfig,
     command: CommandName,
     base: BaseAccess,
+    clean_before_execution: bool,
 ) -> Result<(CommandLocks, InfobaseLock, Vec<BoundaryNote>), BoundaryRefusal> {
-    let workspace_lock =
-        acquire_workspace_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
-            phase: InfobaseTransferPhase::WorkspaceLock,
-            error: error.into(),
-        })?;
+    let workspace_lock = if !clean_before_execution
+        && matches!(
+            command,
+            CommandName::DbmsStart | CommandName::DbmsStop | CommandName::DbmsRestart
+        ) {
+        None
+    } else {
+        Some(
+            acquire_workspace_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
+                phase: InfobaseTransferPhase::WorkspaceLock,
+                error: error.into(),
+            })?,
+        )
+    };
     let local_lock = config
         .infobase_name
         .as_deref()
@@ -494,6 +514,7 @@ mod tests {
             &config,
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || {
                 ran.set(true);
@@ -539,16 +560,42 @@ mod tests {
         let canonical_work = fs::canonicalize(&first.work_path).expect("canonical work");
         let workspace =
             acquire_advisory_lock(&workspace_lock_path(&canonical_work)).expect("workspace lock");
-        let refusal = dispatch_with_workspace_lock(
-            &first,
+        for (command, clean) in [
+            (CommandName::ClusterStart, false),
+            (CommandName::DbmsStart, true),
+        ] {
+            let refusal = dispatch_with_workspace_lock(
+                &first,
+                command,
+                BaseAccess::Untouched,
+                clean,
+                |_| Ok(()),
+                || (),
+            )
+            .expect_err("busy workspace");
+            assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
+            assert!(!first.local_path.exists(), "the local lock comes later");
+        }
+        for command in [
             CommandName::DbmsStart,
-            BaseAccess::Untouched,
-            |_| Ok(()),
-            || (),
-        )
-        .expect_err("busy workspace");
-        assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
-        assert!(!first.local_path.exists(), "the local lock comes later");
+            CommandName::DbmsStop,
+            CommandName::DbmsRestart,
+        ] {
+            dispatch_with_workspace_lock(
+                &first,
+                command,
+                BaseAccess::Untouched,
+                false,
+                |_| Ok(()),
+                || {
+                    assert!(first
+                        .local_path
+                        .join("infobases/origin/.stand.lock")
+                        .exists())
+                },
+            )
+            .expect("dbms without cleaning only locks the stand");
+        }
         drop(workspace);
 
         let origin = first.local_path.join("infobases/origin");
@@ -556,12 +603,14 @@ mod tests {
             &first,
             CommandName::ClusterStart,
             BaseAccess::Untouched,
+            false,
             |_| Ok(()),
             || {
                 let refusal = dispatch_with_workspace_lock(
                     &second,
                     CommandName::DbmsStop,
                     BaseAccess::Untouched,
+                    false,
                     |_| Ok(()),
                     || (),
                 )
@@ -577,6 +626,7 @@ mod tests {
                         &second,
                         command,
                         BaseAccess::Untouched,
+                        false,
                         |_| Ok(()),
                         || (),
                     )
@@ -589,6 +639,7 @@ mod tests {
                     &other,
                     CommandName::DbmsStop,
                     BaseAccess::Untouched,
+                    false,
                     |_| Ok(()),
                     || (),
                 )
@@ -598,6 +649,7 @@ mod tests {
                     &second,
                     CommandName::Build,
                     BaseAccess::Writes,
+                    false,
                     |_| Ok(()),
                     || {
                         assert!(!first.local_path.join(".lock").exists());
@@ -667,12 +719,14 @@ mod tests {
                 &server,
                 CommandName::StandaloneStart,
                 BaseAccess::Untouched,
+                false,
                 |_| Ok(()),
                 || {
                     let result = dispatch_with_workspace_lock(
                         &file,
                         command,
                         BaseAccess::Untouched,
+                        false,
                         |_| Ok(()),
                         || (),
                     );
@@ -745,6 +799,7 @@ mod tests {
                 config,
                 CommandName::StandaloneStart,
                 BaseAccess::Untouched,
+                false,
                 |_| Ok(()),
                 || (),
             )
@@ -754,6 +809,7 @@ mod tests {
             &first,
             CommandName::Init,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || {
                 assert!(first.local_path.join("infobases/origin/.lock").is_file());
@@ -763,6 +819,7 @@ mod tests {
                     &alias,
                     CommandName::Build,
                     BaseAccess::Writes,
+                    false,
                     |_| Ok(()),
                     || assert!(alias.local_path.join("infobases/second/.lock").is_file()),
                 )
@@ -799,6 +856,7 @@ mod tests {
             &first,
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || (),
         )
@@ -811,12 +869,14 @@ mod tests {
             &first,
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || {
                 let refusal = dispatch_with_workspace_lock(
                     &second,
                     CommandName::Dump,
                     BaseAccess::Writes,
+                    false,
                     |_| Ok(()),
                     || (),
                 )
@@ -832,6 +892,7 @@ mod tests {
                     &second,
                     CommandName::Status,
                     BaseAccess::Reads,
+                    false,
                     |_| Ok(()),
                     || (),
                 )
@@ -861,12 +922,14 @@ mod tests {
             &sample_config(&first_work),
             CommandName::Build,
             BaseAccess::Writes,
+            false,
             |_| Ok(()),
             || {
                 dispatch_with_workspace_lock(
                     &second,
                     CommandName::Test,
                     BaseAccess::Writes,
+                    false,
                     |_| Ok(()),
                     || ran.set(true),
                 )
