@@ -902,7 +902,7 @@ impl<'a> GenerationGate<'a> {
             .context
             .advised_command(&format!("pull {}", shell_word(set)));
         let message = format!(
-            "cannot push extension source-set '{set}': {reason}; record the loaded generation with {pull} using ibcmd, or explicitly overwrite with {force}"
+            "cannot push extension source-set '{set}': {reason}; record the loaded generation with {pull} using ibcmd, or explicitly overwrite with {force}. If not installed, first run extensions create --source-set {}", shell_word(set)
         );
         AppError::Refused(Box::new(
             UseCaseError::new(UseCaseErrorKind::NonFastForward, message)

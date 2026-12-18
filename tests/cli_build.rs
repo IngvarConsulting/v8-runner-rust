@@ -105,7 +105,7 @@ fn write_native_edt_project(
         path.join("src")
             .join("Configuration")
             .join("Configuration.mdo"),
-        &format!("<Configuration><name>{project_name}</name></Configuration>\n"),
+        format!("<Configuration><name>{project_name}</name></Configuration>\n"),
     )
     .expect("configuration marker");
     fs::write(

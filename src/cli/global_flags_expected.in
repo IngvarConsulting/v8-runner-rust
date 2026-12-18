@@ -75,6 +75,7 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
     "extensions info",
     "extensions create",
     "extensions delete",
+    "extensions set",
     "extensions activate",
     "push",
     "apply",

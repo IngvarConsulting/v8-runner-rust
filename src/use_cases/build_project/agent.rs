@@ -208,6 +208,7 @@ impl SourceSetLoader for AgentLoader {
         context: &ExecutionContext,
         config: &AppConfig,
     ) -> Result<Vec<String>, AppError> {
+        self.locate()?;
         let (handle, wait) = self.handle(context, config)?;
         crate::use_cases::installed_extensions::read_installed_extensions(
             context,

@@ -381,14 +381,14 @@ fn run_build_with(
     let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
         loads_into_the_base(set, args.load, analysis_by_name.as_ref())
     });
+    gate.check_foreign(&loading, tool).map_err(|(set, error)| {
+        refused_before_the_loads(started, &ordered_source_sets, &set, error)
+    })?;
     preflight_extensions(context, config, &ordered_source_sets, &loading, || {
         loader.installed_extensions(context, config)
     })
     .map_err(|(alias, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &alias, error)
-    })?;
-    gate.check_foreign(&loading, tool).map_err(|(set, error)| {
-        refused_before_the_loads(started, &ordered_source_sets, &set, error)
     })?;
     gate.check_early(&loading, tool, |set| {
         let Some((index, source_set)) = source_set_named(&ordered_source_sets, set.name()) else {
