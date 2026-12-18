@@ -220,10 +220,15 @@ class Bench:
         before = self.version_file() if self.verify else None
         ex.write_files(self.stand.src, {rel: ex.marked(originals[rel], marker) for rel in rels})
         self.base_marked = True  # set before the call: a failed push may have loaded part of it
-        row, _ = self.runner.run(f"push-{scn.name}-{executor}", "push", self.stand.source_set, *scn.runner_args)
+        row, payload = self.runner.run(f"push-{scn.name}-{executor}", "push", self.stand.source_set, *scn.runner_args)
         if row["rc"]:
             self.needs_resync = True  # the load may have reached the base before the failure
             raise ex.StepFailed(f"push rc={row['rc']} {row['error']}: {row['message']}")
+        data = payload.get("data") or {}
+        if len(data.get("steps", [])) == 1:
+            step = data["steps"][0]
+            row.update(mode=step.get("mode"), applied=step.get("applied"), source_set=step.get("source_set"),
+                       step_ok=step.get("ok"), provider=(data.get("provider") or {}).get("selected"))
         commit(self.stand.project, f"bench {marker}")
         if self.verify:
             # Independent of the runner: what changed in the base against the version file of

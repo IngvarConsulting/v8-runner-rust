@@ -126,7 +126,7 @@ def agent_status_commands(dump_rel, changes_rel, version_rel):
 def timed(cmd, **kw):
     t0 = time.perf_counter()
     q = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, **kw)
-    return round(time.perf_counter() - t0, 2), q
+    return time.perf_counter() - t0, q
 
 
 def tail(data, n=300):
@@ -183,6 +183,32 @@ def file_sha256(path):
     return h.hexdigest()
 
 
+def wait_for_exit(pid, timeout_ms=60000):
+    """Wait only for a process identified by this project's stop receipt. Never signal it."""
+    if os.name != "nt" or not pid:
+        return
+    import ctypes
+    from ctypes import wintypes as win
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.OpenProcess.argtypes = win.DWORD, win.BOOL, win.DWORD
+    api.OpenProcess.restype = win.HANDLE
+    api.WaitForSingleObject.argtypes = win.HANDLE, win.DWORD
+    api.WaitForSingleObject.restype = win.DWORD
+    api.CloseHandle.argtypes = (win.HANDLE,)
+    api.CloseHandle.restype = win.BOOL
+    handle = api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        if ctypes.get_last_error() == 87:  # ERROR_INVALID_PARAMETER: the PID no longer exists
+            return
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if api.WaitForSingleObject(handle, timeout_ms) != 0:
+            raise StepFailed("agent process exit was not confirmed")
+    finally:
+        api.CloseHandle(handle)
+
+
 class Runner:
     def __init__(self, exe, stand, traces, trace=True):
         self.exe, self.stand, self.traces, self.trace = exe, stand, traces, trace
@@ -224,8 +250,20 @@ class Runner:
         return row, payload
 
     def stop_agents(self):
-        subprocess.run([self.exe, "--config", self.stand.config, "agent", "stop", "--all"], capture_output=True,
-                       stdin=subprocess.DEVNULL, cwd=self.stand.project)
+        _, reply = self.must("stop", "agent", "stop")
+        data = reply.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("stopped"), list):
+            raise StepFailed("invalid stop receipt")
+        for item in data["stopped"]:
+            if not isinstance(item, dict) or type(item.get("keeper_pid")) is not int:
+                raise StepFailed("invalid keeper in stop receipt")
+            if item.get("agent_pid") is not None and type(item["agent_pid"]) is not int:
+                raise StepFailed("invalid agent in stop receipt")
+        if data.get("refused") or any(item.get("closing") for item in data["stopped"]):
+            raise StepFailed("the project's live agent has not stopped")
+        for item in data["stopped"]:
+            wait_for_exit(item.get("agent_pid"))
+            wait_for_exit(item["keeper_pid"])
 
     def release_agents(self):
         """A live agent stays connected between commands (#644) and holds the base for
