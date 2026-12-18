@@ -135,9 +135,9 @@ window.RUNNER_DATA = (function () {
       cmd: function (ctx) { return 'v8-runner push'; },
       applies: function (ctx) { return notExternal(ctx, 'push') || needEdt(ctx); },
       target: function (ctx) {
-        if (ctx.target === 'standalone') return { chain: [P.designer, P.agent], config: ['connection — прямой шлюз', 'standalone.gate и exchange — для agent', 'source-set[]'], note: 'Конфигуратор по прямому шлюзу читает исходники у раннера; agent — load-config-from-files + update-db-cfg одной сессией, файлы через канал обмена' };
+        if (ctx.target === 'standalone') return { chain: [P.agent, P.designer], config: ['connection — прямой шлюз', 'standalone.gate и exchange — для agent', 'source-set[]'], note: 'Конфигуратор по прямому шлюзу читает исходники у раннера; agent — load-config-from-files + update-db-cfg одной сессией, файлы через канал обмена' };
         if (ctx.target === 'cluster') return { chain: [P.agent, P.designer], config: ['connection', 'source-set[]'], note: 'одна сессия агента на всю команду; без агента — Designer' };
-        return { chain: [P.agent, P.designer, P.ibcmd], config: ['connection', 'source-set[]'], note: 'одна сессия агента на всю команду; без агента — Designer; когда все наборы идут целиком (--force, --full, без снимка), первым идёт ibcmd' };
+        return { chain: [P.agent, P.designer, P.ibcmd], config: ['connection', 'source-set[]'], note: 'одна сессия агента на всю команду; без агента — Designer; когда все наборы идут целиком (--force, --full, без снимка), после агента идёт ibcmd' };
       }
     },
     {
@@ -146,7 +146,7 @@ window.RUNNER_DATA = (function () {
       cmd: function (ctx) { return 'v8-runner apply'; },
       applies: function (ctx) { return notExternal(ctx, 'apply') || needEdt(ctx); },
       target: function (ctx) {
-        if (ctx.target === 'standalone') return { chain: [P.designer, P.agent], config: ['connection', 'standalone.gate — для agent'], note: '/UpdateDBCfg по прямому шлюзу; agent — update-db-cfg по SSH' };
+        if (ctx.target === 'standalone') return { chain: [P.agent, P.designer], config: ['connection', 'standalone.gate — для agent'], note: '/UpdateDBCfg по прямому шлюзу; agent — update-db-cfg по SSH' };
         if (ctx.target === 'cluster') return { chain: [P.agent, P.designer], config: ['connection'], note: '/UpdateDBCfg' };
         return { chain: [P.agent, P.designer, P.ibcmd], config: ['connection'], note: '/UpdateDBCfg или ibcmd config apply' };
       }
@@ -199,9 +199,9 @@ window.RUNNER_DATA = (function () {
       cmd: function (ctx) { return 'v8-runner pull'; },
       applies: function (ctx) { return notExternal(ctx, 'pull') || needEdt(ctx); },
       target: function (ctx) {
-        if (ctx.target === 'standalone') return { chain: [P.designer, P.agent], config: ['connection', 'source-set[]', 'standalone.gate и exchange — для agent'], note: 'Конфигуратор пишет выгрузку у раннера; agent — dump-config-to-files по SSH, результат через объявленный канал обмена' };
+        if (ctx.target === 'standalone') return { chain: [P.agent, P.designer], config: ['connection', 'source-set[]', 'standalone.gate и exchange — для agent'], note: 'Конфигуратор пишет выгрузку у раннера; agent — dump-config-to-files по SSH, результат через объявленный канал обмена' };
         if (ctx.target === 'cluster') return { chain: [P.agent, P.designer], config: ['connection', 'source-set[]'], note: 'выгрузка агента соответствует выгрузке Конфигуратора' };
-        return { chain: [P.agent, P.designer, P.ibcmd], config: ['connection', 'source-set[]'], note: 'выгрузка агента соответствует выгрузке Конфигуратора; полную выгрузку (--force, без годного файла версий) первым делает ibcmd' };
+        return { chain: [P.agent, P.designer, P.ibcmd], config: ['connection', 'source-set[]'], note: 'выгрузка агента соответствует выгрузке Конфигуратора; полную выгрузку (--force, без годного файла версий) после агента выполняет ibcmd' };
       }
     },
     {
@@ -229,7 +229,7 @@ window.RUNNER_DATA = (function () {
       cmd: function (ctx) { return (ctx.type === 'EXTENSION' ? 'v8-runner download my-ext --output ext.cfe' : 'v8-runner download --output main.cf'); },
       applies: function (ctx) { return notExternal(ctx, 'экспорт конфигурации'); },
       target: function (ctx) {
-        if (ctx.target === 'standalone') return { chain: [P.designer, P.agent], config: ['connection'], note: '--state db — только Конфигуратор по прямому шлюзу; dump-cfg по SSH отдаёт основную' };
+        if (ctx.target === 'standalone') return { chain: [P.agent, P.designer], config: ['connection'], note: '--state db — только Конфигуратор по прямому шлюзу; dump-cfg по SSH отдаёт основную' };
         if (ctx.target === 'cluster') return { chain: [P.agent, P.designer], config: ['connection'], note: '' };
         return { chain: [P.agent, P.designer, P.ibcmd], config: ['connection'], note: '' };
       }
@@ -252,7 +252,7 @@ window.RUNNER_DATA = (function () {
       target: function (ctx) {
         if (ctx.target === 'standalone') return { chain: [P.agent, P.designer], config: ['standalone.gate', 'connection — для имён'], note: 'свойства — группой config extensions по SSH-шлюзу; имена — /DumpDBCfgList по прямому шлюзу' };
         if (ctx.target === 'cluster') return { chain: [P.agent, P.designer], config: ['connection'], note: 'Конфигуратор перечислит имена (/DumpDBCfgList), свойства — только агент; ibcmd не использует кластерную строку connection' };
-        return { chain: [P.ibcmd, P.agent], config: ['connection'], note: 'состав и свойства — ibcmd; агент — по ключу' };
+        return { chain: [P.agent, P.ibcmd], config: ['connection'], note: 'агент читает состав, ibcmd подтверждает префиксы' };
       }
     },
     {

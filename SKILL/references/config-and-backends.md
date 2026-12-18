@@ -40,13 +40,13 @@ matrix, and `providers.<operation>` names one explicitly.
   executor for a single-executor operation is a config error. The loader rejects
   `providers.syntax`, `providers.check`, `providers.publish`, and `providers.sessions` as unknown keys.
 - Defaults: `push`, `pull`, `download` — file base `agent → designer → ibcmd`, cluster
-  `agent → designer`, standalone server Designer through the direct gate, then the agent
-  through the SSH gate. Without a key a file-base `push`/`pull` where every set goes whole runs
-  `ibcmd → agent → designer` (receipt `reason: whole`), except with an attached agent; by
+  `agent → designer`, standalone server agent through SSH with an exchange channel,
+  then Designer through the direct gate. Without a key a file-base `push`/`pull` where every set goes whole runs
+  `agent → ibcmd → designer` (receipt `reason: whole`), except with an attached agent; by
   changes the agent leads (`reason: by_changes`). `infobase.create` — file `ibcmd → designer`,
   cluster Designer; `infobase.dump`/`infobase.restore` — `agent → designer` (POSIX file DT
   also accepts explicit `ibcmd`); `upload` and `syntax` are Designer-only; `extensions` — file
-  `ibcmd → agent`, cluster `agent → designer`. `format: EDT` drops the agent from `push`/`pull`.
+  `agent → ibcmd`, cluster `agent → designer`. `format: EDT` drops the agent from `push`/`pull`.
 - An override is strict: if the named executor is not ready the command refuses with a reason
   and never falls back to the default chain.
 - The key is allowed in `v8project.local.yaml` too; the response receipt names the file it came from.

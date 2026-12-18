@@ -17,8 +17,8 @@ use crate::domain::sessions::{ApplicationCode, SessionEntry};
 /// Что исполнитель обновления делает с чужими сеансами. Ключ у каждого свой: у Конфигуратора
 /// `-SessionTerminate force` (сообщения у ключа нет), у `ibcmd` `--session-terminate=force`
 /// с обязательным `--session-terminate-message` — без него `ibcmd` с 8.3.25 ждёт ввода — и явный
-/// `--session-terminate=disable` без принуждения. Файловой базе ключ не помогает: сеанс он не
-/// завершает ни у одного исполнителя (замер #211), и туда его не передают.
+/// `--session-terminate=disable` без принуждения. В файловой базе ключ доступен для веб-сеансов
+/// начиная с 8.5.4. Прямые клиенты должны выйти самостоятельно.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionTerminate<'a> {
     /// Чужие сеансы не трогать.

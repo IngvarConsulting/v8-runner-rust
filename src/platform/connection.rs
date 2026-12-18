@@ -215,6 +215,11 @@ impl V8Connection {
         true
     }
 
+    pub(crate) fn for_update(mut self, code: Option<&str>) -> Self {
+        self.maintenance_code = code.map(str::to_owned);
+        self
+    }
+
     pub(crate) fn maintenance_code(&self) -> Option<&str> {
         self.maintenance_code.as_deref()
     }

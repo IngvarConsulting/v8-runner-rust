@@ -736,9 +736,8 @@ fn an_unapplied_mark_survives_a_dump_by_another_tool() {
     assert_eq!(record["applied"], false, "{record}");
 }
 
-/// Проект без ключа `providers.push` с установкой, где есть и Конфигуратор, и `ibcmd`:
-/// полную отправку файловой базы раннер отдаёт `ibcmd` (#559).
-fn project_without_a_push_key() -> Project {
+/// Отправку обслуживает двойник ibcmd, выбор исполнителя для последующего pull свободен.
+fn project_with_ibcmd_push() -> Project {
     let project = Project::new("File=ib");
     let root = project.root().to_path_buf();
     let bin = root.join("platform").join("8.3.27.2074").join("bin");
@@ -747,7 +746,7 @@ fn project_without_a_push_key() -> Project {
     fs::write(
         &project.config,
         format!(
-            "workPath: work\nformat: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: sources\ntools:\n  platform:\n    path: '{}'\n    strict: true\n    version: '8.3.27'\n",
+            "workPath: work\nformat: DESIGNER\nproviders:\n  push: ibcmd\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: sources\ntools:\n  platform:\n    path: '{}'\n    strict: true\n    version: '8.3.27'\n",
             root.join("platform").display()
         ),
     )
@@ -759,13 +758,20 @@ fn project_without_a_push_key() -> Project {
 /// в каталог набора опись не попадает, а следующий `pull` идёт по изменившемуся по этой копии.
 #[test]
 fn a_full_ibcmd_push_refreshes_the_runner_copy_and_the_next_pull_goes_by_it() {
-    let project = project_without_a_push_key();
+    let project = project_with_ibcmd_push();
     project.base_generation(FIRST);
 
     let pushed = succeeded(&project.run(&["push", "--force"]));
 
     assert_eq!(pushed["data"]["provider"]["selected"], "ibcmd", "{pushed}");
-    assert_eq!(pushed["data"]["provider"]["reason"], "whole", "{pushed}");
+    assert_eq!(
+        pushed["data"]["provider"]["origin"]["kind"], "override",
+        "{pushed}"
+    );
+    assert!(
+        pushed["data"]["provider"].get("reason").is_none(),
+        "{pushed}"
+    );
     assert!(
         project.calls().contains("export info"),
         "{}",
@@ -795,7 +801,7 @@ fn a_full_ibcmd_push_refreshes_the_runner_copy_and_the_next_pull_goes_by_it() {
 /// база ему равна, свежая опись верна, и её запись снимает отметку.
 #[test]
 fn a_full_push_after_a_pull_with_unknown_removals_refreshes_the_copy_and_clears_the_mark() {
-    let project = project_without_a_push_key();
+    let project = project_with_ibcmd_push();
     project.base_generation(FIRST);
     let memory = project
         .root()
@@ -828,20 +834,7 @@ fn a_full_push_after_a_pull_with_unknown_removals_refreshes_the_copy_and_clears_
 /// пропавшие элементы, чьи файлы остались в каталоге, — и ответ это называет.
 #[test]
 fn a_partial_push_after_a_pull_with_unknown_removals_leaves_the_copy_and_says_so() {
-    let project = project_without_a_push_key();
-    // Частичную отправку по умолчанию ведёт живой агент, а заглушка `1cv8` им не стартует:
-    // `ibcmd` назначен явно, и освежение после загрузки было бы его `config export info`.
-    fs::write(
-        &project.config,
-        fs::read_to_string(&project.config)
-            .expect("config")
-            .replacen(
-                "format: DESIGNER\n",
-                "format: DESIGNER\nproviders:\n  push: ibcmd\n",
-                1,
-            ),
-    )
-    .expect("config");
+    let project = project_with_ibcmd_push();
     project.base_generation(FIRST);
     succeeded(&project.run(&["push", "--force"]));
     let memory = project
@@ -879,7 +872,7 @@ fn a_partial_push_after_a_pull_with_unknown_removals_leaves_the_copy_and_says_so
 /// молчит.
 #[test]
 fn a_push_without_the_generation_after_the_load_says_the_copy_was_not_refreshed() {
-    let project = project_without_a_push_key();
+    let project = project_with_ibcmd_push();
     project.base_generation(FIRST);
     let bin = project
         .root()

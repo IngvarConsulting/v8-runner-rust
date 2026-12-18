@@ -70,7 +70,7 @@ pub fn execute(
             }
         }
         change @ (Request::Deny { .. } | Request::Allow) => backend
-            .change_lock(change)
+            .change_lock(change, None)
             .map(SessionsResult::Lock)
             .map_err(UseCaseFailure::without_payload),
     }
@@ -395,44 +395,116 @@ impl<'a> Backend<'a> {
     }
 }
 
-pub(crate) fn terminate_for_apply(
+/// Reuse the same RAS connection and the same selected infobase through restoration.
+pub(crate) fn with_update_sessions(
     context: &ExecutionContext,
     config: &AppConfig,
     message: &str,
-) -> Result<
-    (
-        Vec<crate::domain::sessions::SessionEntry>,
-        bool,
-        Option<AppError>,
-    ),
-    AppError,
-> {
-    let backend = Backend::open(context, config, &ProcessExecutor, &Request::List)?;
-    let awake: Vec<_> = backend
-        .list()?
-        .into_iter()
-        .filter(|session| !session.asleep)
-        .collect();
-    let (result, error) = backend.terminate_listed(Terminate::All, Some(message), awake.clone())?;
-    let error = error.map(|error| {
-        let details = result
-            .errors
-            .iter()
-            .map(|failure| format!("{}: {}", failure.session_id, failure.message))
-            .collect::<Vec<_>>()
-            .join("; ");
-        if details.is_empty() {
-            error
-        } else {
-            error.with_context(details)
+    update: impl FnOnce(Option<&str>) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    use crate::domain::sessions::{SessionLock, SessionLockState, SessionsOutcome};
+    let mut backend = Backend::open(context, config, &ProcessExecutor, &Request::List)?;
+    let code = Uuid::new_v4().simple().to_string();
+    let cleanup = context
+        .clone()
+        .with_cancellation(tokio_util::sync::CancellationToken::new());
+    let window = if matches!(backend.endpoint, Endpoint::Cluster { .. }) {
+        let lock = match backend.change_lock(
+            Request::Deny {
+                message: Some(message),
+                code: Some(&code),
+                jobs: true,
+            },
+            None,
+        ) {
+            Ok(lock) => lock,
+            Err(error) => {
+                // RAC can lose the reply after the server has already closed the infobase.
+                backend.context = &cleanup;
+                return Err(match backend.change_lock(Request::Allow, Some(&code)) {
+                    Ok(_) => error,
+                    Err(_) => error.with_context("check infobase access before retrying; use sessions allow only for your own maintenance window"),
+                });
+            }
+        };
+        if !lock.changed {
+            return Err(AppError::environment(
+                "the infobase is already under maintenance",
+            ));
         }
-    });
-    let ended = awake
-        .into_iter()
-        .filter(|session| result.terminated_session_ids.contains(&session.id))
-        .map(rac::Session::into_entry)
-        .collect();
-    Ok((ended, result.managed_ras, error))
+        Some(code.as_str())
+    } else {
+        None
+    };
+    let result = (|| {
+        let (terminated, managed_ras, error) = backend.end_awake(message)?;
+        context.sessions().note(SessionsOutcome {
+            lock: if window.is_some() {
+                SessionLock {
+                    state: SessionLockState::Own,
+                    message: Some(message.to_owned()),
+                }
+            } else {
+                SessionLock::unknown()
+            },
+            message_delivered: !terminated.is_empty(),
+            terminated: Some(terminated),
+            managed_ras,
+        });
+        if let Some(e) = error {
+            return Err(e);
+        }
+        update(window)
+    })();
+    if window.is_some() {
+        backend.context = &cleanup;
+        if let Err(e) = backend.change_lock(Request::Allow, Some(&code)) {
+            let note = format!("could not restore infobase access, check sessions allow: {e}");
+            return context.sessions().after_cleanup(result, note);
+        }
+    }
+    result
+}
+
+impl Backend<'_> {
+    fn end_awake(
+        &self,
+        message: &str,
+    ) -> Result<
+        (
+            Vec<crate::domain::sessions::SessionEntry>,
+            bool,
+            Option<AppError>,
+        ),
+        AppError,
+    > {
+        let awake: Vec<_> = self
+            .list()?
+            .into_iter()
+            .filter(|session| !session.asleep)
+            .collect();
+        let (result, error) =
+            self.terminate_listed(Terminate::All, Some(message), awake.clone())?;
+        let error = error.map(|error| {
+            let details = result
+                .errors
+                .iter()
+                .map(|failure| format!("{}: {}", failure.session_id, failure.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if details.is_empty() {
+                error
+            } else {
+                error.with_context(details)
+            }
+        });
+        let ended = awake
+            .into_iter()
+            .filter(|session| result.terminated_session_ids.contains(&session.id))
+            .map(rac::Session::into_entry)
+            .collect();
+        Ok((ended, result.managed_ras, error))
+    }
 }
 
 fn rac_call(

@@ -40,7 +40,7 @@ case "$*" in
     : > "$out"
     exit 0 ;;
   *'/UpdateDBCfg'*)
-    if [ -f '{sessions}' ]; then cp '{measured}' "$out"; exit 1; fi ;;
+    if [ -f '{sessions}' ]; then [ -z "$out" ] || cp '{measured}' "$out"; exit 1; fi ;;
   *'/LoadConfigFromFiles'*)
     if [ -f '{designer}' ]; then
       printf '%s\n' 'Ошибка блокировки информационной базы для конфигурирования.' 'Возможно, информационная база уже открыта Конфигуратором.' > "$out"
@@ -314,12 +314,9 @@ fn a_file_base_open_in_the_designer_refuses_the_load() {
     );
 }
 
-/// Кластер не раннера: `rac` его раннер не спрашивает, а у пакетного Конфигуратора улики нет —
-/// rc=1 общий с любым отказом, и текст ничего не решает. `--sessions force` не повторяет
-/// применение и ключ завершения платформе не отдаёт: отказ доходит как отказ платформы, а
-/// исхода `sessions` в ответе нет (#613).
+/// Без доступа к RAS закрыть вход в выбранную базу нельзя.
 #[test]
-fn force_on_a_cluster_without_evidence_keeps_the_platform_refusal() {
+fn force_on_a_cluster_requires_administration_before_apply() {
     let project = Project::new("Srvr=server;Ref=main");
     succeeded(&project.run(&["push", "--force"]));
     project.mark("sessions");
@@ -336,16 +333,15 @@ fn force_on_a_cluster_without_evidence_keeps_the_platform_refusal() {
         .lines()
         .filter(|line| line.contains("/UpdateDBCfg"))
         .collect::<Vec<_>>();
-    assert_eq!(updates.len(), 1, "{calls}");
-    assert!(!updates[0].contains("-SessionTerminate"), "{calls}");
+    assert!(updates.is_empty(), "{calls}");
 }
 
-/// Кластер, `--sessions force`, а применению никто не мешал: ключ завершения платформе не
+/// Файловая база, `--sessions force`, а применению никто не мешал: ключ завершения платформе не
 /// отдаётся, и ответ `push` и `apply` несёт поле `sessions` — пустой список завершённых,
-/// `lock.state: unknown`, сообщения не было.
+/// `lock.state: own`, сообщения не было.
 #[test]
 fn force_nobody_held_names_no_terminated_sessions() {
-    let project = Project::new("Srvr=server;Ref=main");
+    let project = Project::file();
     succeeded(&project.run(&["push", "--force"]));
     let _ = fs::remove_file(project.root().join("calls.log"));
 
@@ -356,7 +352,7 @@ fn force_nobody_held_names_no_terminated_sessions() {
     for answer in [&pushed, &applied] {
         let sessions = &answer["data"]["sessions"];
         assert_eq!(sessions["terminated"], serde_json::json!([]), "{answer}");
-        assert_eq!(sessions["lock"]["state"], "unknown", "{answer}");
+        assert_eq!(sessions["lock"]["state"], "own", "{answer}");
         assert_eq!(sessions["message_delivered"], false, "{answer}");
     }
     let calls = project.calls();

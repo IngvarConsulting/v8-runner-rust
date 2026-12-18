@@ -708,8 +708,8 @@ pub struct BuildArgs {
 #[derive(Args, Debug, Default)]
 pub struct SessionsArgs {
     /// Other sessions of the infobase when the database configuration needs exclusive access:
-    /// disable (default) refuses and names them; force ends them by the executor's own key —
-    /// on a standalone server or in a cluster; a file infobase is refused either way
+    /// disable (default) leaves sessions alone. Force prepares the selected infobase
+    /// for update and ends eligible sessions. Direct file clients must exit themselves
     #[arg(long, value_enum, value_name = "MODE")]
     pub sessions: Option<SessionsMode>,
 

@@ -295,6 +295,13 @@ pub struct IbcmdDsl<'a> {
     locale: Option<String>,
 }
 
+/// 8.3.24 accepts the termination policy but rejects the reason parameter.
+pub(crate) fn supports_termination_message(binary: &std::path::Path) -> bool {
+    use super::locator::{platform_version_of, UtilityType};
+    platform_version_of(UtilityType::Ibcmd, binary)
+        .is_none_or(|v| (v.major, v.minor, v.patch) >= (8, 3, 25))
+}
+
 impl<'a> IbcmdDsl<'a> {
     /// Creates a new DSL bound to a resolved `ibcmd` binary and target infobase.
     ///
@@ -652,7 +659,9 @@ impl<'a> IbcmdDsl<'a> {
             SessionTerminate::Keep => args.push("--session-terminate=disable".to_owned()),
             SessionTerminate::Force { message } => {
                 args.push("--session-terminate=force".to_owned());
-                args.push(format!("--session-terminate-message={message}"));
+                if supports_termination_message(&self.binary) {
+                    args.push(format!("--session-terminate-message={message}"));
+                }
             }
         }
         self.run(&args)
@@ -1215,6 +1224,16 @@ mod tests {
     /// Без принуждения `ibcmd` слышит явный запрет завершать сеансы; с ним — ключ завершения
     /// и всегда сообщение: без него `ibcmd` с 8.3.25 ждёт ввода
     /// (`INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS`).
+    #[test]
+    fn termination_messages_require_ibcmd_8_3_25() {
+        assert!(!super::supports_termination_message(std::path::Path::new(
+            "8.3.24.1819/bin/ibcmd"
+        )));
+        assert!(super::supports_termination_message(std::path::Path::new(
+            "8.3.25.1633/bin/ibcmd"
+        )));
+    }
+
     #[test]
     fn config_apply_names_what_it_does_with_foreign_sessions() {
         let runner = CapturingRunner::default();

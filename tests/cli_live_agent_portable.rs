@@ -629,11 +629,8 @@ fn status_deep_reports_reusing_the_generation_agent() {
 }
 
 /// `status --deep`, поколение которого спросил агент, читает состав расширений в той же сессии
-/// (#631): квитанция `extensions.provider` называет агента и его точку входа, `ibcmd`, первый в
-/// цепочке `extensions` файловой базы, пропущен с причиной и не запускается. Ответ совпадает с
-/// ответом `ibcmd` той же базы (`INV.USE-CASES.THE-GENERATION-AGENT-LISTS-THE-EXTENSIONS`). Сессия
-/// у живого и у разового агента (в закрытом Job) одна и та же, поэтому проверка от Job не
-/// зависит.
+/// (#631). Агент стоит первым, поэтому пропущенных исполнителей нет. Ответ сверяется
+/// с ответом явно назначенного ibcmd той же базы. Проверка работает и с разовым агентом.
 #[test]
 fn status_deep_lists_the_extensions_in_the_generation_agent_session() {
     let bench = Bench::new(
@@ -656,10 +653,7 @@ fn status_deep_lists_the_extensions_in_the_generation_agent_session() {
         extensions["provider"]["endpoint"], payload["data"]["provider"]["endpoint"],
         "one session for the generation and the extensions: {payload}"
     );
-    assert_eq!(
-        extensions["provider"]["skipped"][0]["provider"], "ibcmd",
-        "{payload}"
-    );
+    assert!(extensions["provider"].get("skipped").is_none(), "{payload}");
     assert_eq!(
         bench.sent("config extensions properties get --all-extensions"),
         1,
@@ -714,86 +708,51 @@ fn status_deep_lists_the_extensions_in_the_generation_agent_session() {
     assert_eq!(extensions["installed"], through_agent, "{payload}");
 }
 
-/// `extensions list` при живом агенте рабочей копии берёт список у него (#631): квитанция
-/// называет агента, `ibcmd`, первый в цепочке файловой базы, пропущен с причиной и не
-/// запускается, `name_prefix` — `null`. Остальные поля те же, что у ответа `ibcmd` той же базы,
-/// который префикс подтверждает (`INV.USE-CASES.EXTENSIONS-LIST-TAKES-THE-LIVE-AGENT`). Без
-/// живого агента список читает `ibcmd`, как прежде.
+/// Агент получает список расширений и при первом обращении, и в живой сессии.
+/// Явный выбор ibcmd даёт те же поля и дополнительно префикс имени (#631).
 #[test]
 fn extensions_list_takes_the_live_agent_and_reports_no_prefix() {
-    let bench = Bench::new(
-        "    live: true
-",
-    );
+    let bench = Bench::new("    live: true\n");
     bench.with_ibcmd();
 
-    let (code, through_ibcmd) = bench.run(&["extensions", "list"]);
-    assert_eq!(code, 0, "{through_ibcmd}");
-    assert_eq!(
-        through_ibcmd["data"]["provider"]["selected"], "ibcmd",
-        "no live agent yet: {through_ibcmd}"
-    );
-    assert_eq!(
-        through_ibcmd["data"]["extensions"][0]["name_prefix"], "Зо_",
-        "{through_ibcmd}"
-    );
-    let ibcmd_calls = bench.ibcmd_calls().len();
+    let (code, first) = bench.run(&["extensions", "list"]);
+    assert_eq!(code, 0, "{first}");
+    let provider = &first["data"]["provider"];
+    assert_eq!(provider["selected"], "agent", "{first}");
+    assert_eq!(provider["origin"]["kind"], "default", "{first}");
+    assert!(provider.get("skipped").is_none(), "{first}");
+    let entries = &first["data"]["extensions"];
+    assert_eq!(entries.as_array().map(Vec::len), Some(1), "{first}");
+    assert!(entries[0]["name_prefix"].is_null(), "{first}");
 
-    // Живой агент рабочей копии поднимает `status --deep`.
-    let (code, payload) = bench.run(&["status", "--deep"]);
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
-        return;
+    if !in_a_closed_job(&first) {
+        let (code, status) = bench.run(&["status", "--deep"]);
+        assert_eq!(code, 0, "{status}");
+        assert_eq!(live(&status)["reused"], true, "{status}");
+        let (code, reused) = bench.run(&["extensions", "list"]);
+        assert_eq!(code, 0, "{reused}");
+        assert_eq!(reused["data"]["provider"]["selected"], "agent", "{reused}");
+        assert_eq!(live(&reused)["reused"], true, "{reused}");
+        assert_eq!(&reused["data"]["extensions"], entries, "{reused}");
     }
+    assert!(bench.ibcmd_calls().is_empty(), "no ibcmd process");
 
-    let (code, through_agent) = bench.run(&["extensions", "list"]);
-
-    assert_eq!(code, 0, "{through_agent}");
-    let provider = &through_agent["data"]["provider"];
-    assert_eq!(provider["selected"], "agent", "{through_agent}");
-    assert_eq!(
-        provider["skipped"][0]["provider"], "ibcmd",
-        "{through_agent}"
-    );
-    assert_eq!(
-        provider["endpoint"]["live"]["reused"], true,
-        "{through_agent}"
-    );
-    assert_eq!(bench.ibcmd_calls().len(), ibcmd_calls, "no ibcmd process");
-    let mut by_agent = through_agent["data"]["extensions"][0].clone();
-    assert!(by_agent["name_prefix"].is_null(), "{through_agent}");
-    let mut by_ibcmd = through_ibcmd["data"]["extensions"][0].clone();
-    by_agent["name_prefix"] = Value::Null;
-    by_ibcmd["name_prefix"] = Value::Null;
-    assert_eq!(by_agent, by_ibcmd, "the other fields agree");
-    assert_eq!(
-        through_agent["data"]["extensions"].as_array().map(Vec::len),
-        Some(1),
-        "{through_agent}"
-    );
-
-    // Ключ `providers.extensions` порядок не отдаёт живому агенту: список читает `ibcmd`.
     bench.assign("extensions", "ibcmd");
     let (code, assigned) = bench.run(&["extensions", "list"]);
-
     assert_eq!(code, 0, "{assigned}");
     assert_eq!(
         assigned["data"]["provider"]["selected"], "ibcmd",
         "{assigned}"
     );
-    assert!(
-        bench.ibcmd_calls().len() > ibcmd_calls,
-        "ibcmd read the list"
-    );
-    assert_eq!(
-        assigned["data"]["extensions"][0]["name_prefix"], "Зо_",
-        "{assigned}"
-    );
+    assert!(!bench.ibcmd_calls().is_empty(), "ibcmd read the list");
+    let mut by_ibcmd = assigned["data"]["extensions"][0].clone();
+    assert_eq!(by_ibcmd["name_prefix"], "Зо_", "{assigned}");
+    by_ibcmd["name_prefix"] = Value::Null;
+    assert_eq!(entries[0], by_ibcmd, "the other fields agree");
 }
 
-/// `pull --all` по изменившемуся читает состав расширений своим исполнителем — агентом; `ibcmd`,
-/// первый в цепочке `extensions` файловой базы, состав не читает (#631). Набор `main` без памяти
-/// выгружается целиком, и это уже дело его собственного исполнителя.
+/// `pull --all` читает состав расширений своим исполнителем — агентом (#631).
+/// Даже с установленным ibcmd команда не запускает его для чтения состава.
 #[test]
 fn pull_all_lists_the_extensions_with_the_agent_and_not_with_ibcmd() {
     let bench = Bench::new(
@@ -805,8 +764,7 @@ fn pull_all_lists_the_extensions_with_the_agent_and_not_with_ibcmd() {
     let (_, payload) = bench.run(&["pull", "--all"]);
 
     // Предмет — только чтение состава (`INV.CLI.PULL-ALL-READS-THE-INSTALLED-EXTENSIONS-WITH-THE-PULL-PROVIDER`),
-    // исход выгрузки наборов здесь не проверяется: `main` без памяти выгружает целиком `ibcmd`, и
-    // в каталоге без git сторож замены ему отказывает. Что состав прочитан, говорит `declared`:
+    // исход полной выгрузки в каталог без git здесь не проверяется. О чтении говорит `declared`:
     // обход ставит его, только прочитав состав базы.
     assert_eq!(
         payload["data"]["provider"]["selected"], "agent",

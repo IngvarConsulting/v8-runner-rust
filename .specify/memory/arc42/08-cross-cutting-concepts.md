@@ -123,7 +123,7 @@
 
 Правила: [умолчания живут в коде](../../../spec/rules/use-cases/provider-defaults-live-in-code.md),
 [у кластерной цели исполнитель есть у каждой операции](../../../spec/rules/use-cases/a-cluster-target-is-served-by-every-operation.md),
-[автономный сервер: Конфигуратор первым](../../../spec/rules/use-cases/a-standalone-target-goes-to-the-designer-first.md),
+[автономный сервер выбирает агента первым](../../../spec/rules/use-cases/a-standalone-target-goes-to-the-agent-first.md),
 [исполнителю автономной цели нужен объявленный путь](../../../spec/rules/config/a-standalone-executor-needs-its-declared-way.md),
 [агент стоит первым](../../../spec/rules/use-cases/the-agent-leads-a-default-chain.md),
 [в строках кластера нет `ibcmd`](../../../spec/rules/use-cases/a-cluster-row-does-not-name-ibcmd.md),

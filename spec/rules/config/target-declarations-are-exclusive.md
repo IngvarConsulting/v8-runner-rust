@@ -1,7 +1,7 @@
 ---
 id: INV.CONFIG.TARGET-DECLARATIONS-ARE-EXCLUSIVE
 check:
-  - tests/cli_agent_standalone.rs::a_direct_gate_address_next_to_the_ssh_gate_puts_the_designer_first
+  - tests/cli_agent_standalone.rs::a_direct_gate_address_next_to_the_ssh_gate_keeps_the_agent_first
   - tests/cli_agent_standalone.rs::a_file_address_next_to_the_standalone_section_is_refused
   - tests/cli_infobases.rs::a_connection_without_a_supported_shape_is_refused_as_neither_file_nor_server
   - tests/cli_publish.rs::a_web_connection_string_is_refused_as_an_administrative_channel

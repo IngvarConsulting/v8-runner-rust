@@ -1,7 +1,12 @@
 ---
 id: INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS
 check:
-  - src/use_cases/apply/act.rs::a_server_apply_with_force_ends_the_sessions_and_names_them
+  - src/use_cases/apply/act.rs::a_direct_standalone_uses_the_native_termination_key_once
+  - src/use_cases/apply/sessions.rs::a_cleanup_failure_is_reported_after_the_successful_apply
+  - src/use_cases/sessions/maintenance.rs::only_the_matching_automatic_attempt_is_cleared_after_a_refused_deny
+  - src/use_cases/apply/act.rs::http_termination_requires_platform_8_5_4
+  - src/platform/ibcmd.rs::termination_messages_require_ibcmd_8_3_25
+  - src/platform/file_base_hold.rs::an_update_releases_only_its_own_lock_even_on_failure
   - src/use_cases/apply/act.rs::a_server_apply_without_force_keeps_the_platform_refusal
   - src/use_cases/apply/act.rs::a_forced_apply_nobody_held_terminates_nothing
   - src/use_cases/apply/act.rs::a_cluster_refusal_without_executor_evidence_names_the_awake_rac_sessions
@@ -14,7 +19,8 @@ check:
   - src/use_cases/apply/act.rs::an_agent_update_always_forbids_dynamic_update
   - src/use_cases/apply/sessions.rs::the_agent_is_held_by_sessions_only_by_its_error_type_or_its_question
   - src/use_cases/apply/sessions.rs::a_sessions_refusal_names_the_connected_live_agents_and_agent_release
-  - src/use_cases/apply/sessions.rs::a_file_base_never_gets_the_key_that_ends_sessions
+  - src/use_cases/apply/sessions.rs::a_plain_file_base_does_not_offer_termination
+  - src/use_cases/apply/sessions.rs::a_busy_file_publication_does_not_offer_force_again
   - src/use_cases/apply/sessions.rs::a_relative_quoted_file_base_is_probed_where_the_platform_opens_it
   - src/use_cases/apply/sessions.rs::a_server_is_held_by_the_awake_sessions_of_its_own_list
   - src/platform/designer.rs::update_db_cfg_always_forbids_dynamic_update
@@ -33,19 +39,13 @@ check:
   - tests/cli_apply_sessions.rs::force_does_not_end_sessions_of_a_file_base
   - tests/cli_apply_sessions.rs::a_push_held_by_sessions_keeps_the_load_and_names_the_same_push
   - tests/cli_apply_sessions.rs::a_file_base_open_in_the_designer_refuses_the_load
-  - tests/cli_apply_sessions.rs::force_on_a_cluster_without_evidence_keeps_the_platform_refusal
+  - tests/cli_apply_sessions.rs::force_on_a_cluster_requires_administration_before_apply
   - tests/cli_apply_sessions.rs::force_nobody_held_names_no_terminated_sessions
   - tests/cli_apply_sessions.rs::a_sessions_message_without_force_is_refused
   - tests/cli_apply_sessions.rs::push_without_apply_takes_no_sessions_key
 ---
 
 # `--sessions` решает судьбу чужих сеансов
-
-У кластерного агента есть запасной путь после подтверждённого отказа из-за сеансов.
-Если повтор с ключом завершения отвергнут с `CommandFormatError`, раннер завершает
-подходящие сеансы выбранной базы по RAC и повторяет применение. Он использует уже
-доступный RAS либо поднимает его под замком. Квитанция называет подтверждённые
-завершения, доставку сообщения и `managed_ras: true` для временного RAS.
 
 `push` и `apply` принимают `--sessions disable|force` и `--sessions-message <текст>`; без
 ключа — `disable`. `make` ключа не принимает: база сборки своя. `push --no-apply` его тоже не
@@ -78,14 +78,13 @@ check:
 
 Признак говорит, что базу держат живые сеансы, а не что отказ вызван именно ими: если
 применение отказало по другой причине, пока открыт чужой сеанс, ответ — `infobase_sessions` с
-текстом отказа исполнителя в конце, а `--sessions force` завершит этот сеанс и повторит
-применение, и повтор откажет той же причиной. После `ibcmd` список сервера не спрашивают:
+текстом отказа исполнителя в конце. Освобождение базы не устраняет другие причины отказа. После `ibcmd` список сервера не спрашивают:
 с прямым доступом к БД он сеансов сервера не видит и применяет мимо них (замер #613).
 
 Список, который не получен (кластер не раннера, источник не ответил — у `ibsrv` над файловой
 базой, где сеансов ещё не было, `ibcmd` отвечает rc=−1; через шлюз `ibcmd` сверяет ключ
 хоста с `~/.ssh/known_hosts`, и с незнакомым ключом на Linux падает — замер #188, на Windows
-путь через шлюз не замерен), признаком не служит: отказ остаётся отказом исполнителя. Так у пакетного Конфигуратора и `ibcmd` (общий код возврата) и у агента
+проверен путь с заданным отпечатком ключа), признаком не служит: отказ остаётся отказом исполнителя. Так у пакетного Конфигуратора и `ibcmd` (общий код возврата) и у агента
 SSH-шлюза автономного сервера, который отказывает из-за сеансов итогом `canceled` без
 `error-type` (замер #613 на 8.3.27, 8.5.1 и 8.5.4.2028): `canceled` признаком не служит.
 
@@ -118,42 +117,32 @@ SSH-шлюза автономного сервера, который отказ�
 платформа не называет ни компьютер, ни пользователя, — `terminable: false`, `next` — тот же
 вызов без ключей. Конфигуратор раннер не закрывает: там могут быть несохранённые правки.
 
-**Файловая база.** Сеансы файловой базы не завершает ни один ключ: ни `-SessionTerminate
-force`, ни `--session-terminate=force` у агента и `ibcmd` (замер #211 на 8.3.27 и 8.5.1, #613 на
-8.5.4.2028).
-Процессы 1С раннер не снимает. Поэтому у файловой базы `terminable: false`, `--sessions force`
-отказывает так же и с тем же списком, блокировку `1Cv8.cdn` раннер не ставит, а агенту
-`--session-terminate=force` не передаёт никогда: на нём агент не отказывает, а спрашивает и
-ждёт ответа. `lock.state` — `foreign`, если `1Cv8.cdn` стоит, иначе `none`.
+**Принудительное применение.** Раннер готовит выбранную ИБ перед применением.
+Остальные базы и их сеансы не затрагиваются. При ошибке и отмене раннер также
+восстанавливает исходный режим доступа. Чужой запрет остаётся на месте.
+Ошибка восстановления после успешного применения возвращается команде.
+Память сохраняет факт состоявшегося применения.
 
-**Сервер — автономный и кластер.** `--sessions force` завершает сеансы ключом самого
-исполнителя, без блокировки начала сеансов: `-SessionTerminate force` у Конфигуратора,
-`--session-terminate=force` с обязательным `--session-terminate-message` у `ibcmd`,
-`--session-terminate=force` у агента. Применение идёт сначала без ключа; повтор с ключом — только
-когда признак говорит, что базу держат сеансы. Отказ по другой причине или без признака
-возвращается как есть: ключ не отдаётся, сеансы не трогаются, исхода `sessions` нет.
-`terminable: true`, `lock.state: unknown`: узнать о блокировке раннер не может. Исход
-записывается, как только ключ отдан платформе, — и при удаче, и при отказе второго запуска. Если
-кто-то успел войти, будет отказ, и вызов повторяют. На сервере агент на этом ключе не
-спрашивает, а завершает сеансы (замер #613); если он спросит, раннер ответит «Отмена», и отказ
-назовёт сеансы.
+- Внешний и управляемый кластеры обслуживаются через RAS. Раннер запрещает
+  подключения и регламентные задания, завершает по UUID активные рабочие сеансы
+  этой ИБ, применяет обновление и возвращает прежний режим. Спящие и защищённые
+  служебные сеансы пропускает. Без доступа к администрированию применение не начинает.
+- На автономном сервере раннер обращается к своему процессу по PID или к внешнему
+  серверу через SSH-шлюз. Рабочие сеансы завершает адресно. Новые входы остаются
+  возможны. Если объявлен только прямой шлюз, используется `-SessionTerminate force`
+  Конфигуратора. Для управляемого файлового `ibsrv` при отказе после завершения
+  сеансов без признаков занятости раннер предлагает `standalone restart`.
+- Для файловой базы раннер создаёт временный `1Cv8.cdn`. Конфигуратор получает
+  `/UC`. Если клиент мешает применению, даём ему до минуты на штатное завершение.
+  Прямые клиенты закрываются самостоятельно. Для файловой веб-публикации с 8.5.4
+  доступен ключ завершения HTTP-сеансов у агента и Конфигуратора. При сохранении
+  занятости управляемый Apache можно остановить на время применения и вернуть
+  в прежнее состояние. Чужой Apache раннер не останавливает. Если после `force` файловая
+  база остаётся занята, раннер предлагает закрыть сеансы и повторить без `force`.
 
-**Версии.** Ключ завершения у агента кластера работает с 8.3.24 (замер #613 на 8.3.24.1819,
-8.3.26.1656, 8.3.27 и 8.5.1). Ключа сообщения
-`--session-terminate-message` агент до 8.3.27 не знает (`CommandFormatError`), и раннер не
-передаёт его агенту ни на какой версии: `--sessions-message` доходит до пользователей только
-через `ibcmd`, у Конфигуратора и агента платформа пишет своё. На `ibsrv` 8.5.4.2028 над файловой
-базой после завершения сеанса при живом процессе клиента обновление падает «Ошибка определения
-принадлежности клиентского и серверного процессов одному компьютеру.», пока `ibsrv` не
-перезапустят (`standalone restart`); над СУБД и на 8.3.27 этого нет (замер #613). Отказ
-приходит отказом платформы. Решение — по состоянию, а не по тексту: если цель — свой
-`ibsrv` над файловой базой (`standalone.managed.db-path`), ключ завершения отдан, а повтор
-отказал и признака сеансов уже нет, отказ называет выход `next: standalone restart`.
-
-**Ключ по умолчанию.** Без `force` `ibcmd config apply` получает явный
-`--session-terminate=disable`; Конфигуратор и агент — ничего.
-
-**Ответ после `force`.** Формы `push` и `apply` несут `sessions: {terminated, lock,
-message_delivered}`: завершённые сеансы из списка первого отказа (пусто — завершать было
-некого; `null` — список не получен), блокировку и то, передал ли раннер платформе сообщение
-(только `ibcmd`).
+**Версии и результат.** Без `force` у `ibcmd config apply` действует
+`--session-terminate=disable`. У `ibcmd` 8.3.24 ключа сообщения нет, с 8.3.25 он доступен.
+Агенту раннер сообщение не передаёт. В `data.sessions` поле `terminated` называет
+завершённые сеансы по списку перед завершением, пустой список означает отсутствие
+завершений, `null` — список неизвестен. `lock` описывает режим при применении,
+`message_delivered` — передачу сообщения при завершении, `managed_ras: true` — временный RAS.

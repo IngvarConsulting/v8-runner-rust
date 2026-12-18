@@ -76,7 +76,6 @@ impl CommandName {
     /// Меняет ли команда стенд. Перечень полный: новая команда решает это явно.
     pub const fn stand_change(self) -> StandChange {
         match self {
-            Self::SessionsDeny | Self::SessionsAllow => StandChange::Always,
             Self::DbmsStart
             | Self::DbmsStop
             | Self::DbmsRestart
@@ -122,6 +121,8 @@ impl CommandName {
             | Self::AgentStatus
             | Self::SessionsList
             | Self::SessionsTerminate
+            | Self::SessionsDeny
+            | Self::SessionsAllow
             | Self::Status => StandChange::Never,
         }
     }

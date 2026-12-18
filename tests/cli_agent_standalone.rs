@@ -1441,9 +1441,8 @@ fn a_standalone_server_without_a_declared_channel_is_refused_before_any_session(
     assert!(commands(&harness).is_empty(), "{:?}", commands(&harness));
 }
 
-/// Канал обмена конфигурация требует только у SSH-шлюза без строки прямого шлюза. Когда
-/// строка объявлена, но команду исполняет агент — Конфигуратора на машине нет, — сессия
-/// без канала не открывается: отказ называет ключ до обращения к шлюзу.
+/// Явно назначенный агент требует канал обмена и при наличии прямого шлюза.
+/// Отказ называет ключ до открытия сессии.
 #[test]
 fn an_agent_chosen_next_to_the_direct_gate_without_a_channel_is_refused_before_any_session() {
     let harness = harness();
@@ -1454,7 +1453,7 @@ fn an_agent_chosen_next_to_the_direct_gate_without_a_channel_is_refused_before_a
             password = AGENT_PASSWORD,
             port = harness.port
         ),
-        "",
+        "providers:\n  pull: agent\n",
     );
 
     let (code, payload) = run(&harness, &["dump", "--force"]);
@@ -1526,12 +1525,9 @@ fn launch_keys_do_not_apply_to_a_standalone_server() {
     assert!(commands(&harness).is_empty());
 }
 
-/// Секция `standalone` первична, строка рядом с ней — адрес прямого шлюза: конфиг
-/// принимается без предупреждений, и Конфигуратор стоит в цепочке первым. Платформы на
-/// машине раннера нет, поэтому квитанция называет его пропущенным, и команду исполняет
-/// агент через SSH-шлюз; строка прямого шлюза шлюзу не уходит ни в каком виде.
+/// Агент обслуживает выгрузку первым и не получает адрес соседнего прямого шлюза.
 #[test]
-fn a_direct_gate_address_next_to_the_ssh_gate_puts_the_designer_first() {
+fn a_direct_gate_address_next_to_the_ssh_gate_keeps_the_agent_first() {
     let harness = harness();
     let infobase = format!(
         "  connection: 'Srvr=127.0.0.1:1541;Ref=demo'\n{}",
@@ -1544,12 +1540,8 @@ fn a_direct_gate_address_next_to_the_ssh_gate_puts_the_designer_first() {
     assert_eq!(code, 0, "{payload}");
     let receipt = &payload["data"]["provider"];
     assert_eq!(receipt["selected"], "agent", "{payload}");
-    assert_eq!(receipt["skipped"][0]["provider"], "designer", "{payload}");
-    assert_eq!(
-        receipt["skipped"].as_array().map(Vec::len),
-        Some(1),
-        "{payload}"
-    );
+    assert_eq!(receipt["origin"]["kind"], "default", "{payload}");
+    assert!(receipt.get("skipped").is_none(), "{payload}");
     let commands = commands(&harness);
     assert!(
         !commands.is_empty(),

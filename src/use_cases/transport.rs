@@ -592,6 +592,16 @@ mod tests {
                     "{}",
                     refusal.error.message()
                 );
+                for command in [CommandName::SessionsDeny, CommandName::SessionsAllow] {
+                    dispatch_with_workspace_lock(
+                        &second,
+                        command,
+                        BaseAccess::Untouched,
+                        |_| Ok(()),
+                        || (),
+                    )
+                    .expect("session access belongs to the selected infobase");
+                }
                 // `status` и рабочие команды замка `localPath` не ждут.
                 dispatch_with_workspace_lock(
                     &second,

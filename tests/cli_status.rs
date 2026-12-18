@@ -107,7 +107,7 @@ impl Project {
         .expect("config");
         fs::write(
             root.join("v8project.local.yaml"),
-            "infobases:\n  origin:\n    connection: 'File=ib'\n  test:\n    connection: 'File=ib-test'\n",
+            "providers:\n  extensions: ibcmd\ninfobases:\n  origin:\n    connection: 'File=ib'\n  test:\n    connection: 'File=ib-test'\n",
         )
         .expect("local layer");
         Self { dir, config }

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use super::sessions::{self, SessionsPolicy};
 use crate::config::model::AppConfig;
-use crate::domain::capability::Provider;
+use crate::domain::capability::TargetKind;
 use crate::domain::progress::ProgressPhase;
 use crate::domain::sessions::{SessionEntry, SessionsOutcome};
 use crate::platform::agent::{AgentError, AgentErrorType, WaitPolicy};
@@ -63,17 +63,6 @@ pub(crate) enum Applier<'a> {
     },
 }
 
-impl Applier<'_> {
-    /// Инструмент применения.
-    pub(crate) const fn tool(&self) -> Provider {
-        match self {
-            Self::Designer { .. } => Provider::Designer,
-            Self::Ibcmd { .. } => Provider::Ibcmd,
-            Self::Agent { .. } => Provider::Agent,
-        }
-    }
-}
-
 /// Род того, что применяется.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubjectKind {
@@ -106,13 +95,7 @@ pub(crate) struct Subject<'a> {
 /// до запуска, останавливает здесь — до записи в базу; начатое применение доходит до конца,
 /// а отмена, которую оно отложило, попадает в `deferrals` раньше проверки итога.
 ///
-/// Отказ, при котором базу держат, решается по состоянию ([`super::sessions`]): без
-/// `--sessions force` — отказ со списком сеансов; с ним у сервера — второе применение с ключом
-/// завершения сеансов, и исход называет завершённые из списка первого отказа. Без признака
-/// отказ возвращается как есть и с `force`: ключ завершения не отдаётся, и сеансы не трогаются.
-/// Файловой базе ключ не помогает (замер #211), и туда он не идёт: отказ тот же, что без
-/// `force`. Признак сервера без улики исполнителя — чужие живые сеансы из его собственного
-/// списка ([`crate::use_cases::managed_stand::awake_server_sessions`]).
+/// При force освобождаем выбранную ИБ перед применением. Без него только объясняем отказ.
 pub(crate) fn apply(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -120,12 +103,48 @@ pub(crate) fn apply(
     subject: &Subject<'_>,
     deferrals: &mut Deferrals,
 ) -> Result<(), AppError> {
-    apply_with(context, config, applier, subject, deferrals, &|| {
-        crate::use_cases::managed_stand::awake_server_sessions(context, config)
-    })
+    let server_sessions =
+        || crate::use_cases::managed_stand::awake_server_sessions(context, config);
+    let update = |code: Option<&str>| {
+        apply_with(
+            context,
+            config,
+            applier,
+            subject,
+            deferrals,
+            &server_sessions,
+            code,
+        )
+    };
+    if let SessionsPolicy::Force { message } = context.sessions().policy() {
+        let administered = match config.target_kind() {
+            TargetKind::Cluster => true,
+            TargetKind::Standalone => config
+                .infobase
+                .standalone
+                .as_ref()
+                .is_some_and(|s| s.managed.is_some() || s.gate.is_some()),
+            TargetKind::File => false,
+        };
+        if administered {
+            before_apply(context, subject)?;
+            return crate::use_cases::sessions::with_update_sessions(
+                context, config, message, update,
+            );
+        }
+    }
+    update(None)
 }
 
-/// [`apply`] с данным источником сеансов сервера.
+fn before_apply(context: &ExecutionContext, subject: &Subject<'_>) -> Result<(), AppError> {
+    let step = format!(
+        "update_db_cfg for {} '{}'",
+        subject.kind.as_str(),
+        subject.name
+    );
+    interruption::interruption_before_safe_point(context, step).map_or(Ok(()), Err)
+}
+
 fn apply_with(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -133,147 +152,196 @@ fn apply_with(
     subject: &Subject<'_>,
     deferrals: &mut Deferrals,
     server_sessions: &dyn Fn() -> Option<Vec<SessionEntry>>,
+    code: Option<&str>,
 ) -> Result<(), AppError> {
-    // `ibcmd` с прямым доступом к БД серверной базы сеансов сервера не видит и применяет мимо
-    // них (замер #613): его отказ сеансами не объясняется, и список сервера для него не улика.
-    let no_list = || None;
-    let server_sessions: &dyn Fn() -> Option<Vec<SessionEntry>> =
-        if matches!(applier, Applier::Ibcmd { .. }) {
-            &no_list
-        } else {
-            server_sessions
-        };
-    let verb = match &applier {
-        Applier::Ibcmd { .. } => "ibcmd apply",
-        Applier::Designer { .. } | Applier::Agent { .. } => "update_db_cfg",
-    };
-    let safe_point = format!("{verb} for {} '{}'", subject.kind.as_str(), subject.name);
-    if let Some(error) = interruption::interruption_before_safe_point(context, safe_point.clone()) {
-        return Err(error);
-    }
-    tracing::debug!(
-        subject = subject.name,
-        tool = applier.tool().as_str(),
-        "applying the main configuration to the database configuration"
-    );
+    before_apply(context, subject)?;
     let gate = context.sessions();
-    let force = sessions::force_message(gate.policy(), config);
     let attempts = StageAttempts::new();
-    let refused = match run(
-        context,
-        config,
-        &mut applier,
-        subject,
-        deferrals,
-        SessionTerminate::Keep,
-        &attempts,
-    ) {
-        Ok(()) => {
-            if matches!(gate.policy(), SessionsPolicy::Force { .. }) {
-                gate.note(SessionsOutcome {
-                    terminated: Some(Vec::new()),
-                    lock: sessions::session_lock(config),
-                    message_delivered: false,
-                    managed_ras: false,
-                });
-            }
-            return Ok(());
+    if let SessionsPolicy::Force { message } = gate.policy() {
+        if config.target_kind() == TargetKind::File {
+            let agent = matches!(applier, Applier::Agent { .. });
+            let http = config.infobase.web.is_some()
+                && match &applier {
+                    Applier::Designer { binary, .. } => supports_http_force(binary),
+                    Applier::Agent { handle, .. } => handle
+                        .platform_version
+                        .as_ref()
+                        .is_some_and(|v| (v.major, v.minor, v.patch) >= (8, 5, 4)),
+                    Applier::Ibcmd { .. } => false,
+                };
+            return apply_file(context, config, message, agent, http, |key, policy| {
+                before_apply(context, subject).map_err(Refused::from)?;
+                run(
+                    context,
+                    config,
+                    &mut applier,
+                    subject,
+                    deferrals,
+                    policy,
+                    &attempts,
+                    Some(key),
+                )
+            });
         }
-        Err(refused) => refused,
-    };
-    if refused.error.file_access_was_refused() || refused.error.cancellation().is_some() {
-        return Err(refused.error);
     }
-    let holder = sessions::holder(
-        config,
-        refused.executor,
-        &refused.evidence(),
-        server_sessions,
-    );
-    let Some(message) = force else {
-        return Err(refuse(gate, config, holder, refused.error));
+    // У автономного сервера с одним прямым шлюзом нет списка сеансов и команд по UUID.
+    let direct = config
+        .infobase
+        .standalone
+        .as_ref()
+        .is_some_and(|s| s.managed.is_none() && s.gate.is_none());
+    let policy = match gate.policy() {
+        SessionsPolicy::Force { message } if direct => SessionTerminate::Force { message },
+        _ => SessionTerminate::Keep,
     };
-    // Сервер: сеансы завершает ключ исполнителя, и только когда признак говорит, что базу держат
-    // сеансы. Без признака — список сервера не получен или пуст, отказ по другой причине —
-    // ключ не отдаётся: отказ доходит до команды как есть.
-    let verified_holder = matches!(holder, Some(sessions::Holder::Sessions(_)));
-    let terminated = match holder {
-        Some(sessions::Holder::Sessions(list)) => list,
-        Some(sessions::Holder::Listed(list)) => Some(list),
-        Some(sessions::Holder::Designer) => {
-            return Err(refuse(gate, config, holder, refused.error));
-        }
-        None => return Err(refused.error),
-    };
-    if let Some(error) = interruption::interruption_before_safe_point(context, safe_point) {
-        return Err(error);
-    }
     let result = run(
         context,
         config,
         &mut applier,
         subject,
         deferrals,
-        SessionTerminate::Force { message: &message },
+        policy,
         &attempts,
+        code,
     );
-    let result = match result {
-        Err(refused) if refused.error.file_access_was_refused() => {
-            return Err(refused.error);
+    if matches!(policy, SessionTerminate::Force { .. }) {
+        gate.note(SessionsOutcome {
+            terminated: None,
+            lock: sessions::session_lock(config),
+            message_delivered: false,
+            managed_ras: false,
+        });
+    }
+    result.map_err(|r| {
+        if r.error.file_access_was_refused() || r.error.cancellation().is_some() {
+            return r.error;
         }
-        other => other,
-    };
-    if let Err(refused) = &result {
-        if verified_holder
-            && config.target_kind() == crate::domain::capability::TargetKind::Cluster
-            && refused.agent_error == Some(AgentErrorType::CommandFormatError)
+        // Прямой доступ ibcmd к БД обходит сервер и его сеансы.
+        let listed = || {
+            if matches!(applier, Applier::Ibcmd { .. }) {
+                None
+            } else {
+                server_sessions()
+            }
+        };
+        let holder = sessions::holder(config, r.executor, &r.evidence(), &listed);
+        if holder.is_none()
+            && sessions::restart_heals(config)
+            && gate
+                .outcome()
+                .and_then(|o| o.terminated)
+                .is_some_and(|list| !list.is_empty())
         {
-            let (terminated, managed_ras, error) =
-                crate::use_cases::sessions::terminate_for_apply(context, config, &message)?;
-            gate.note(SessionsOutcome {
-                lock: sessions::session_lock(config),
-                message_delivered: !terminated.is_empty(),
-                terminated: Some(terminated),
-                managed_ras,
-            });
-            if let Some(error) = error {
+            return sessions::restart_refusal(r.error);
+        }
+        refuse(gate, config, holder, r.error)
+    })
+}
+
+fn apply_file(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    message: &str,
+    agent: bool,
+    http_force: bool,
+    mut perform: impl FnMut(&str, SessionTerminate<'_>) -> Result<(), Refused>,
+) -> Result<(), AppError> {
+    use crate::domain::sessions::{SessionLock, SessionLockState};
+    use crate::platform::file_base_hold as file;
+    let base = config
+        .v8_connection()
+        .file_infobase_dir(&config.base_path)
+        .ok_or_else(|| AppError::Validation("file infobase directory required".into()))?;
+    let gate = context.sessions();
+    let mut held = None;
+    let mut applied = false;
+    let result = file::with_session_lock(&base, message, |code| {
+        let occupied = || file::sessions_hold(&base).is_ok_and(file::Hold::is_held);
+        let mut attempt =
+            |policy, unknown, held: &mut Option<sessions::Holder>| match perform(code, policy) {
+                Ok(()) => {
+                    applied = true;
+                    *held = None;
+                    gate.note(SessionsOutcome {
+                        lock: SessionLock {
+                            state: SessionLockState::Own,
+                            message: Some(message.to_owned()),
+                        },
+                        terminated: if unknown { None } else { Some(vec![]) },
+                        message_delivered: false,
+                        managed_ras: false,
+                    });
+                    Ok(())
+                }
+                Err(r) => {
+                    *held = sessions::holder(config, r.executor, &r.evidence(), &|| None);
+                    Err(r.error)
+                }
+            };
+        // An attached agent itself holds the file. Only its refusal proves contention.
+        if agent || !occupied() || file::designer_hold(&base).is_ok_and(file::Hold::is_held) {
+            let first = attempt(SessionTerminate::Keep, false, &mut held);
+            if !agent
+                || !matches!(held, Some(sessions::Holder::Sessions(_)))
+                || first
+                    .as_ref()
+                    .is_err_and(|e| e.cancellation().is_some() || e.file_access_was_refused())
+            {
+                return first;
+            }
+        }
+        for _ in 0..60 {
+            if let Some(error) =
+                interruption::interruption_before_safe_point(context, "waiting for file sessions")
+            {
                 return Err(error);
             }
-            return run(
+            if !occupied() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        let force = http_force && occupied();
+        let policy = if force {
+            SessionTerminate::Force { message }
+        } else {
+            SessionTerminate::Keep
+        };
+        let result = attempt(policy, force, &mut held);
+        if result
+            .as_ref()
+            .is_err_and(|e| e.cancellation().is_none() && !e.file_access_was_refused())
+            && config.infobase.web.as_ref().is_some_and(|w| w.managed)
+            && occupied()
+            && matches!(held, Some(sessions::Holder::Sessions(_)))
+        {
+            return crate::use_cases::managed_stand::while_web_stopped(
                 context,
                 config,
-                &mut applier,
-                subject,
-                deferrals,
-                SessionTerminate::Keep,
-                &attempts,
-            )
-            .map_err(|refused| refused.error);
+                result,
+                || attempt(SessionTerminate::Keep, true, &mut held),
+            );
+        }
+        result
+    });
+    if applied {
+        if let Err(error) = result {
+            return gate.after_cleanup(Ok(()), error.to_string());
         }
     }
-    gate.note(SessionsOutcome {
-        terminated,
-        lock: sessions::session_lock(config),
-        message_delivered: matches!(applier, Applier::Ibcmd { .. }),
-        managed_ras: false,
-    });
-    result.map_err(|refused| {
-        if refused.error.cancellation().is_some() {
-            return refused.error;
+    result.map_err(|e| {
+        if e.cancellation().is_some() || e.file_access_was_refused() {
+            e
+        } else {
+            refuse(gate, config, held, e)
         }
-        let holder = sessions::holder(
-            config,
-            refused.executor,
-            &refused.evidence(),
-            server_sessions,
-        );
-        // Сеансы завершены, а повтор не прошёл: свой `ibsrv` над файловой базой после этого
-        // отказывает, пока его не перезапустят (замер #613 на 8.5.4.2028) — выход называется.
-        if holder.is_none() && sessions::restart_heals(config) {
-            return sessions::restart_refusal(refused.error);
-        }
-        refuse(gate, config, holder, refused.error)
     })
+}
+
+fn supports_http_force(binary: &Path) -> bool {
+    use crate::platform::locator::{platform_version_of, UtilityType};
+    platform_version_of(UtilityType::V8, binary)
+        .is_some_and(|v| (v.major, v.minor, v.patch) >= (8, 5, 4))
 }
 
 /// Отказ, при котором базу держат, — отказ «базу держат»; иначе — отказ исполнителя как есть.
@@ -328,6 +396,7 @@ impl From<AppError> for Refused {
 }
 
 /// Один запуск исполнителя с данным ключом сеансов.
+#[allow(clippy::too_many_arguments)]
 fn run(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -336,6 +405,7 @@ fn run(
     deferrals: &mut Deferrals,
     sessions: SessionTerminate<'_>,
     attempts: &StageAttempts,
+    code: Option<&str>,
 ) -> Result<(), Refused> {
     let executor = match applier {
         Applier::Designer { .. } => "Конфигуратор",
@@ -363,7 +433,7 @@ fn run(
         } => {
             let result = DesignerDsl::new(
                 binary.to_path_buf(),
-                config.v8_connection(),
+                config.v8_connection().for_update(code),
                 *runner,
                 Some(log_file.clone()),
                 context.process_policy(InterruptionSafetyClass::CriticalNonAbortable, None),
@@ -427,10 +497,7 @@ fn run(
 /// `config update-db-cfg [--extension=X] --dynamic-disable [--session-terminate=force]`.
 /// Динамическое обновление запрещено всегда, как у Конфигуратора (`-Dynamic-`) и `ibcmd`
 /// (`--dynamic=disable`): без ключа платформа его разрешает
-/// (`INV.USE-CASES.A-DB-UPDATE-NEVER-GOES-DYNAMIC`). Ключ завершения сеансов идёт только к
-/// серверу: у файловой базы агент на него не отказывает, а спрашивает «Отмена»/«Повторить» и
-/// ждёт ответа (замер #211). Сообщение (`--session-terminate-message`) агент знает только с
-/// 8.3.27, и раннер его агенту не передаёт.
+/// (`INV.USE-CASES.A-DB-UPDATE-NEVER-GOES-DYNAMIC`).
 fn agent_update_command(extension: Option<&str>, sessions: SessionTerminate<'_>) -> String {
     let mut command = String::from("config update-db-cfg");
     if let Some(extension) = extension {
@@ -677,6 +744,7 @@ mod tests {
                 },
                 deferrals,
                 &|| awake.clone(),
+                None,
             )
         })
         .map(|_| ())
@@ -709,42 +777,41 @@ mod tests {
         ))
     }
 
-    /// Кластер раннера, `--sessions force`: Конфигуратор отказал, `rac` называет неспящий сеанс —
-    /// улика есть, второе применение идёт с `-SessionTerminate force`, а исход называет
-    /// завершённые сеансы из списка `rac` до завершения
-    /// (`INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS`).
     #[test]
-    fn a_server_apply_with_force_ends_the_sessions_and_names_them() {
+    fn a_direct_standalone_uses_the_native_termination_key_once() {
         let dir = tempdir().expect("tempdir");
-        let config = server_config(dir.path());
-        let runner = Scripted::new(vec![(1, MEASURED_LIST_RU), (0, "")]);
+        let mut config = server_config(dir.path());
+        config.infobase.standalone = Some(crate::config::model::StandaloneConfig {
+            managed: None,
+            gate: None,
+            host_fingerprint: None,
+            exchange: None,
+        });
+        let runner = Scripted::new(vec![
+            (0, "29579ceccaf9ef9b04b0e500bc90ab1aec7370ab"),
+            (0, ""),
+        ]);
         let context = forced("apply");
-
-        designer_apply_seeing(
-            &context,
-            &config,
-            &runner,
-            dir.path(),
-            Some(vec![rac_session()]),
-        )
-        .expect("applied");
-
+        designer_apply(&context, &config, &runner, dir.path()).expect("applied");
         let calls = runner.calls();
-        assert_eq!(calls.len(), 2, "{calls:?}");
-        assert!(!calls[0].iter().any(|arg| arg == "-SessionTerminate"));
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].iter().any(|arg| arg == "/GetConfigGenerationID"));
         assert!(calls[1].ends_with(&["-SessionTerminate".to_owned(), "force".to_owned()]));
-        let outcome = context.sessions().outcome().expect("outcome");
-        let terminated = outcome.terminated.expect("terminated");
-        assert_eq!(
-            terminated,
-            vec![rac_session()],
-            "the list of rac, not of the text"
-        );
-        assert_eq!(outcome.lock.state, SessionLockState::Unknown);
-        assert!(
-            !outcome.message_delivered,
-            "the Designer key carries no message"
-        );
+        assert!(context
+            .sessions()
+            .outcome()
+            .expect("outcome")
+            .terminated
+            .is_none());
+    }
+
+    #[test]
+    fn http_termination_requires_platform_8_5_4() {
+        assert!(!super::supports_http_force(Path::new(
+            "8.5.1.1529/bin/1cv8"
+        )));
+        assert!(super::supports_http_force(Path::new("8.5.4.2028/bin/1cv8")));
+        assert!(!super::supports_http_force(Path::new("1cv8")));
     }
 
     /// Кластер раннера без улики исполнителя: Конфигуратор отказал общим кодом, а `rac` называет
@@ -864,36 +931,18 @@ mod tests {
             host_fingerprint: None,
             exchange: None,
         });
-        let runner = Scripted::new(vec![(1, MEASURED_LIST_RU), (1, "")]);
+        let runner = Scripted::new(vec![(1, "")]);
         let context = forced("apply");
-        let mut awake = Some(vec![rac_session()]);
-        let listed = std::cell::RefCell::new(&mut awake);
-
-        let error = collecting_deferrals(|deferrals| {
-            apply_with(
-                &context,
-                &config,
-                Applier::Designer {
-                    binary: Path::new("1cv8"),
-                    runner: &runner,
-                    log_file: {
-                        std::fs::create_dir_all(dir.path().join("logs")).expect("logs");
-                        dir.path().join("logs").join("update.log")
-                    },
-                },
-                &Subject {
-                    kind: SubjectKind::SourceSet,
-                    name: "main",
-                    extension: None,
-                    timeline: "main",
-                },
-                deferrals,
-                &|| listed.borrow_mut().take(),
-            )
-        })
-        .expect_err("refused");
-
-        assert_eq!(runner.calls().len(), 2);
+        context
+            .sessions()
+            .note(crate::domain::sessions::SessionsOutcome {
+                terminated: Some(vec![rac_session()]),
+                lock: crate::domain::sessions::SessionLock::unknown(),
+                message_delivered: true,
+                managed_ras: false,
+            });
+        let error = designer_apply(&context, &config, &runner, dir.path()).expect_err("refused");
+        assert_eq!(runner.calls().len(), 1);
         let refusal = crate::use_cases::result::UseCaseError::from(error);
         assert_eq!(
             refusal.next().map(|next| next.command.as_str()),
@@ -929,6 +978,7 @@ mod tests {
                 },
                 deferrals,
                 &|| Some(vec![rac_session()]),
+                None,
             )
         })
         .expect_err("refused");
@@ -975,7 +1025,8 @@ mod tests {
     #[test]
     fn a_forced_apply_nobody_held_terminates_nothing() {
         let dir = tempdir().expect("tempdir");
-        let config = server_config(dir.path());
+        let mut config = config(dir.path());
+        config.infobase = InfobaseConfig::file(format!("File={}", dir.path().display()));
         let runner = Scripted::new(vec![(0, "")]);
         let context = forced("push");
 
@@ -1024,7 +1075,12 @@ mod tests {
             );
             let sessions = refusal.sessions().expect("sessions");
             assert!(!sessions.terminable);
-            assert_eq!(sessions.list.as_ref().map(Vec::len), Some(2));
+            if matches!(context.sessions().policy(), SessionsPolicy::Disable) {
+                assert_eq!(sessions.list.as_ref().map(Vec::len), Some(2));
+            } else {
+                assert!(!base.join("1Cv8.cdn").exists());
+                assert!(runner.calls()[0].iter().any(|arg| arg == "/UC"));
+            }
             assert_eq!(sessions.lock.state, SessionLockState::None);
             let next = refusal.next().expect("next");
             assert_eq!(next.command, "apply");

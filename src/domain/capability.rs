@@ -318,15 +318,10 @@ pub fn capabilities(operation: Operation, target: TargetKind) -> &'static [Capab
     // Шлюз прогнан раннером на живом `ibsrv` 8.3.27 15.09.2026: build (полная и частичная
     // загрузка), dump (полная и пропуск по поколению), make cf, export cf, extensions.
     const GATE_ONLY: &[Capability] = &[implemented(Agent, LiveVerified)];
-    // Автономный сервер: Конфигуратор первым — по прямому шлюзу, как в кластер, агент
-    // вторым — по SSH-шлюзу. Команды Конфигуратора через прямой шлюз замерены вручную
-    // (#178, #179, 06.10.2026, 8.3.27.2074): `/LoadConfigFromFiles`, `/DumpConfigToFiles`,
-    // `/UpdateDBCfg`, `/CheckConfig`, `/CompareCfg`, `/DumpDBCfg`, `/DumpIB`, `/RestoreIB`;
-    // путь раннера проверен по командной строке. Кому из них путь объявлен, решает
-    // конфигурация (`AppConfig::missing_way`), а не строка матрицы.
-    const DIRECT_GATE_THEN_GATE: &[Capability] = &[
-        implemented(Designer, ArgvTested),
+    // Используем SSH-шлюз, когда операция доступна через него.
+    const GATE_THEN_DIRECT: &[Capability] = &[
         implemented(Agent, LiveVerified),
+        implemented(Designer, ArgvTested),
     ];
     const DIRECT_GATE_ONLY: &[Capability] = &[implemented(Designer, ArgvTested)];
     // Откат непринятого: `/RollbackCfg` и `ibcmd config reset` замерены вручную у файловой
@@ -355,12 +350,12 @@ pub fn capabilities(operation: Operation, target: TargetKind) -> &'static [Capab
     // throwaway infobase. Convert's independent provider chain stays on ibcmd.
     const CONVERT: &[Capability] = &[implemented(Ibcmd, ArgvTested)];
     // Агент: `config extensions …` — list/info/create/activate/delete и снятие защиты
-    // прогнаны раннером на 8.3.27 15.09.2026. У файловой базы состав и свойства первым
-    // читает `ibcmd`; у кластера за агентом идёт пакетный Конфигуратор. На 8.3.27
+    // прогнаны раннером на 8.3.27 15.09.2026. У файловой базы за агентом
+    // идёт `ibcmd`; у кластера за агентом идёт пакетный Конфигуратор. На 8.3.27
     // подтверждён только список имён (`/DumpDBCfgList -AllExtensions`, #428).
     const EXTENSIONS_FILE: &[Capability] = &[
-        implemented(Ibcmd, LiveVerified),
         implemented(Agent, LiveVerified),
+        implemented(Ibcmd, LiveVerified),
     ];
     const EXTENSIONS_CLUSTER: &[Capability] = &[
         implemented(Agent, LiveVerified),
@@ -426,7 +421,7 @@ pub fn capabilities(operation: Operation, target: TargetKind) -> &'static [Capab
         (
             Operation::Build | Operation::Apply | Operation::Dump | Operation::ConfigurationExport,
             TargetKind::Standalone,
-        ) => DIRECT_GATE_THEN_GATE,
+        ) => GATE_THEN_DIRECT,
         (
             Operation::Load
             | Operation::Reset
@@ -529,20 +524,17 @@ pub const fn ordered_by_size(operation: Operation, target: TargetKind) -> bool {
     )
 }
 
-/// Цепочка умолчаний для объёма: целиком — `ibcmd` первым, остальные в порядке строки;
-/// по изменившемуся — строка как есть. Цепочку без `ibcmd` объём не меняет. Замер,
-/// по которому решено (#559): полная выгрузка и полная загрузка файловой базы через `ibcmd`
-/// вдвое быстрее Конфигуратора и агента, частичная — медленнее.
-pub fn chain_for_size(chain: Vec<Provider>, size: OperationSize) -> Vec<Provider> {
-    match size {
-        OperationSize::ByChanges => chain,
-        OperationSize::Whole => {
-            let (ibcmd, rest): (Vec<_>, Vec<_>) = chain
-                .into_iter()
-                .partition(|provider| *provider == Provider::Ibcmd);
-            ibcmd.into_iter().chain(rest).collect()
-        }
+/// При полной операции ibcmd опережает пакетный Конфигуратор (#559).
+/// Приоритет доступного агента не зависит от размера.
+pub fn chain_for_size(mut chain: Vec<Provider>, size: OperationSize) -> Vec<Provider> {
+    if size == OperationSize::Whole {
+        chain.sort_by_key(|provider| match provider {
+            Provider::Agent => 0,
+            Provider::Ibcmd => 1,
+            _ => 2,
+        });
     }
+    chain
 }
 
 /// Есть ли у пары «операция и цель» настоящая развилка.
@@ -1152,11 +1144,9 @@ mod tests {
         }
     }
 
-    /// Объём упорядочивает только `push` и `pull` файловой базы (#559): целиком `ibcmd` идёт
-    /// первым, остальные в порядке строки и с сужением формой проекта; по изменившемуся строка
-    /// не меняется. Кластер, автономный сервер и другие операции объём не упорядочивает.
+    /// Объём меняет только порядок запасных исполнителей файловой базы.
     #[test]
-    fn a_whole_push_or_pull_of_a_file_base_leads_with_ibcmd() {
+    fn a_whole_file_exchange_keeps_the_agent_ahead_of_ibcmd() {
         use Provider::{Agent, Designer, Ibcmd};
         let edt = ProjectShape {
             edt_sources: true,
@@ -1169,7 +1159,7 @@ mod tests {
             let row = default_chain(operation, TargetKind::File);
             assert_eq!(
                 chain_for_size(row.clone(), OperationSize::Whole),
-                [Ibcmd, Agent, Designer]
+                [Agent, Ibcmd, Designer]
             );
             assert_eq!(chain_for_size(row.clone(), OperationSize::ByChanges), row);
             assert_eq!(
@@ -1262,7 +1252,7 @@ mod tests {
         );
         assert_eq!(
             default_chain_for(Operation::Build, TargetKind::Standalone, edt),
-            [Designer, Agent]
+            [Agent, Designer]
         );
         for operation in Operation::ALL {
             for target in TargetKind::ALL {

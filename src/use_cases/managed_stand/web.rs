@@ -618,6 +618,38 @@ impl<'a> Web<'a> {
     }
 }
 
+/// Only a running Apache owned by this infobase can be paused for an update.
+pub(crate) fn while_web_stopped(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    original: Result<(), crate::support::error::AppError>,
+    update: impl FnOnce() -> Result<(), crate::support::error::AppError>,
+) -> Result<(), crate::support::error::AppError> {
+    use crate::support::error::AppError;
+    let error = |e: UseCaseError| AppError::environment(e.to_string());
+    let web = Web::new(config, context, &ProcessExecutor, &RealHost::CURRENT).map_err(error)?;
+    let Observed::Own(record) = web.observe() else {
+        return original;
+    };
+    let ownership = if record.explicit {
+        Ownership::Explicit
+    } else {
+        Ownership::ClusterStep
+    };
+    web.stop(StopScope::Any).map_err(error)?;
+    let result = update();
+    let cleanup = context
+        .clone()
+        .with_cancellation(tokio_util::sync::CancellationToken::new());
+    let restored = Web::new(config, &cleanup, &ProcessExecutor, &RealHost::CURRENT)
+        .and_then(|web| web.start(ownership));
+    if let Err(e) = restored {
+        let message = format!("could not restore managed Apache after update: {e}");
+        return context.sessions().after_cleanup(result, message);
+    }
+    result
+}
+
 fn address(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
