@@ -36,7 +36,7 @@ fn fixture(root: &Path, installed: &str, answer_generation: bool) {
             r#"printf '%s\n' "$*" >> '{root}/calls'
 case "$*" in
  *'extension list'*) cat '{root}/inventory' ;;
- *'config import'*) if test -f '{root}/switch'; then sed -i 's/SalesNative/OtherNative/g' '{root}/src/Configuration.xml'; fi ;;
+ *'config import'*) if test -f '{root}/replacement.xml'; then cp '{root}/replacement.xml' '{root}/src/Configuration.xml' || exit 1; fi ;;
  *'generation-id'*) {generation} ;;
 esac
 exit 0"#,
@@ -148,7 +148,12 @@ fn a_push_without_a_generation_answer_reports_work_and_keeps_no_generation_confi
 fn changing_the_descriptor_during_import_cannot_redirect_apply_or_generation() {
     let dir = temp_workspace();
     fixture(dir.path(), "SalesNative", true);
-    fs::write(dir.path().join("switch"), "").unwrap();
+    let descriptor = fs::read_to_string(dir.path().join("src/Configuration.xml")).unwrap();
+    fs::write(
+        dir.path().join("replacement.xml"),
+        descriptor.replace("SalesNative", "OtherNative"),
+    )
+    .unwrap();
     let (ok, response) = run(dir.path(), &["sales"]);
     assert!(ok, "{response}");
     assert!(fs::read_to_string(dir.path().join("src/Configuration.xml"))
