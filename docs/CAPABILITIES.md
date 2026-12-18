@@ -1125,11 +1125,14 @@ v8-runner extensions activate --name <NAME> --active <yes|no> [--dry-run]
   Ключ `providers.extensions: designer`
   выбирает это чтение. Без ключа выбирается агент: управляемому нужна та же утилита `1cv8`,
   подключённый готов всегда. Ошибка запуска уже выбранного агента завершает команду.
-  Для `info`, `create`, `delete`, `activate` и правки свойств явный выбор `designer` даёт
-  `capability_unavailable` с указанием агента.
+  Для `info`, `create`, `set`, `activate` и правки свойств явный выбор `designer` даёт
+  `capability_unavailable` с указанием агента. Для `delete` нужен `ibcmd`.
 - `extensions create --source-set sales` создаёт пустое расширение по полям `Name`,
   `NamePrefix` и `ConfigurationExtensionPurpose` из `Configuration.xml` набора Designer.
-  Для защищённой отправки выберите `providers.push: ibcmd` и выполните `push sales`. Перед записью раннер ищет установленное расширение
+  Для первой отправки с проверкой поколения **до создания** задайте
+  `providers.extensions: ibcmd` и `providers.push: ibcmd`. Только `ibcmd` читает поколение
+  загруженного расширения, необходимое для сравнения. После создания выполните `push sales`.
+  Перед записью раннер ищет установленное расширение
   по имени из исходников даже с `--force`. UUID у разных экземпляров может совпадать.
   Для переименования используйте Конфигуратор. Если после записи поколение не удалось
   подтвердить, проверьте состояние базы перед повторной отправкой.
