@@ -55,7 +55,50 @@ pub fn designer_hold(base: &Path) -> io::Result<Hold> {
     probe(&base.join(DESIGNER_FILE), Access::Shared)
 }
 
-/// Блокировка начала сеансов у базы. Раннер её не ставит, поэтому стоящая — чужая; сообщение —
+/// Install a bounded file maintenance window without replacing an existing restriction.
+pub(crate) fn with_session_lock(
+    base: &Path,
+    message: &str,
+    update: impl FnOnce(&str) -> Result<(), crate::support::error::AppError>,
+) -> Result<(), crate::support::error::AppError> {
+    use crate::support::error::AppError;
+    use std::io::Write;
+    let code = uuid::Uuid::new_v4().simple().to_string();
+    let now = chrono::Local::now();
+    let record = format!(
+        "\u{feff}{{1,{},{},\"{}\",\"{}\",\"\",0}}",
+        (now - chrono::Duration::seconds(1)).format("%Y%m%d%H%M%S"),
+        (now + chrono::Duration::hours(1)).format("%Y%m%d%H%M%S"),
+        message.replace('"', "\"\""),
+        code
+    );
+    let path = base.join(SESSION_LOCK_FILE);
+    let io_error =
+        |e: io::Error| AppError::environment(format!("cannot manage {SESSION_LOCK_FILE}: {e}"));
+    let mut file = std::fs::File::create_new(&path).map_err(io_error)?;
+    let written = file.write_all(record.as_bytes());
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(io_error(e));
+    }
+    let result = update(&code);
+    let cleanup = match std::fs::read(&path) {
+        Ok(bytes) if bytes == record.as_bytes() => std::fs::remove_file(path).map_err(io_error),
+        Ok(_) => Err(AppError::environment(
+            "1Cv8.cdn was replaced during the update",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_error(e)),
+    };
+    match (result, cleanup) {
+        (Err(error), Err(cleanup)) => Err(error.with_context(cleanup.to_string())),
+        (result, Ok(())) => result,
+        (Ok(()), Err(error)) => Err(error),
+    }
+}
+
+/// Блокировка начала сеансов у базы. Обнаруженная до обновления блокировка чужая. Сообщение —
 /// четвёртое поле записи `{1,<начало>,<конец>,"<сообщение>","<код>",…}`. Нечитаемый файл тоже
 /// блокировка: испорченный `1Cv8.cdn` не пускает никого (#468).
 pub fn session_lock(base: &Path) -> SessionLock {
@@ -280,6 +323,30 @@ mod tests {
             .open(&path)
             .expect("session handle");
         assert!(sessions_hold(dir.path()).expect("probe").is_held());
+    }
+
+    #[test]
+    fn an_update_releases_only_its_own_lock_even_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let path = base.join(SESSION_LOCK_FILE);
+        let result = with_session_lock(base, "maintenance", |code| {
+            assert!(!code.is_empty());
+            assert_eq!(session_lock(base).message.as_deref(), Some("maintenance"));
+            Err(crate::support::error::AppError::environment("failed"))
+        });
+        assert!(result.is_err());
+        assert!(!path.exists());
+        std::fs::write(&path, "foreign").unwrap();
+        assert!(with_session_lock(base, "maintenance", |_| panic!("unexpected update")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "foreign");
+        std::fs::remove_file(&path).unwrap();
+        assert!(with_session_lock(base, "maintenance", |_| {
+            std::fs::write(&path, "replacement").unwrap();
+            Ok(())
+        })
+        .is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "replacement");
     }
 
     #[test]

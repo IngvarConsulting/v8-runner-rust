@@ -29,11 +29,11 @@
       "standalone": [
         {
           "implemented": true,
-          "provider": "designer"
+          "provider": "agent"
         },
         {
           "implemented": true,
-          "provider": "agent"
+          "provider": "designer"
         }
       ]
     },
@@ -109,11 +109,11 @@
       "standalone": [
         {
           "implemented": true,
-          "provider": "designer"
+          "provider": "agent"
         },
         {
           "implemented": true,
-          "provider": "agent"
+          "provider": "designer"
         }
       ]
     },
@@ -131,11 +131,11 @@
       "file": [
         {
           "implemented": true,
-          "provider": "ibcmd"
+          "provider": "agent"
         },
         {
           "implemented": true,
-          "provider": "agent"
+          "provider": "ibcmd"
         }
       ],
       "standalone": [
@@ -303,11 +303,11 @@
       "standalone": [
         {
           "implemented": true,
-          "provider": "designer"
+          "provider": "agent"
         },
         {
           "implemented": true,
-          "provider": "agent"
+          "provider": "designer"
         }
       ]
     },
@@ -339,11 +339,11 @@
       "standalone": [
         {
           "implemented": true,
-          "provider": "designer"
+          "provider": "agent"
         },
         {
           "implemented": true,
-          "provider": "agent"
+          "provider": "designer"
         }
       ]
     },

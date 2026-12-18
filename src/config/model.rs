@@ -996,10 +996,17 @@ impl AppConfig {
         operation: Operation,
         shape: capability::ProjectShape,
     ) -> Vec<Provider> {
-        capability::default_chain_for(operation, self.target_kind(), shape)
-            .into_iter()
-            .filter(|provider| self.missing_way(operation, *provider).is_none())
-            .collect()
+        let mut chain = capability::default_chain_for(operation, self.target_kind(), shape);
+        chain.retain(|provider| self.missing_way(operation, *provider).is_none());
+        if let Some(server) = &self.infobase.standalone {
+            if chain.contains(&Provider::Designer)
+                && (server.exchange.is_none()
+                    || !capability::serves_project(operation, Provider::Agent, shape))
+            {
+                chain.retain(|provider| *provider != Provider::Agent);
+            }
+        }
+        chain
     }
 
     /// The provider an operation would dispatch to, or `None` where the target has no
@@ -1748,8 +1755,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_ssh_only_gate_keeps_its_executor_for_shape_diagnostics() {
+        use crate::domain::capability::{Operation, Provider};
+        let mut config = project_on("");
+        config.infobase.standalone =
+            Some(serde_yaml::from_str("gate: host:1543\nexchange: sftp").expect("gate"));
+        config.format = super::SourceFormat::Edt;
+        for op in [Operation::Build, Operation::Dump] {
+            assert_eq!(config.selected_provider(op), Provider::Agent);
+        }
+        config.infobase.connection = "Srvr=host;Ref=ib".into();
+        assert_eq!(
+            config.selected_provider(Operation::Build),
+            Provider::Designer
+        );
+        config.format = super::SourceFormat::Designer;
+        assert_eq!(config.selected_provider(Operation::Build), Provider::Agent);
+        config.infobase.standalone.as_mut().unwrap().exchange = None;
+        assert_eq!(
+            config.selected_provider(Operation::Build),
+            Provider::Designer
+        );
+        assert_eq!(
+            config.selected_provider(Operation::Extensions),
+            Provider::Agent
+        );
+    }
+
     /// Без ключа у `push` и `pull` файловой базы цепочку упорядочивает объём (#559): целиком —
-    /// `ibcmd`, агент, Конфигуратор; по изменившемуся — строка матрицы. Квитанция называет
+    /// агент, `ibcmd`, Конфигуратор; по изменившемуся — строка матрицы. Квитанция называет
     /// причину только у такого умолчания: ключ строгий, кластер, подключённый агент и другие
     /// операции держат свою цепочку без причины.
     #[test]
@@ -1765,7 +1800,7 @@ mod tests {
                 file.provider_plan_sized(operation, Whole),
                 (
                     ProviderPlan::Default {
-                        chain: vec![Ibcmd, Agent, Designer]
+                        chain: vec![Agent, Ibcmd, Designer]
                     },
                     Some(Whole)
                 ),

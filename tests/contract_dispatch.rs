@@ -3,7 +3,7 @@
 //!
 //! Проверка парная и боевая, без превью. На одном образце исполнители — заглушки, которые
 //! отмечают вызов в журнале и выходят с нулём, и признак обязан совпасть с журналом: `true`,
-//! если заглушку запустили, `false`, если работы не было. Исход команды не проверяется —
+//! если заглушке передали работу, `false`, если работы не было. Исход команды не проверяется —
 //! заглушка ничего не производит, и многие команды после неё падают, но работу исполнитель
 //! уже получил. На другом образце исполнителей нет вовсе, и `true` не отвечает ни одна
 //! строка.
@@ -93,13 +93,12 @@ fn write_sample(dir: &Path, with_executors: Option<&ManagedAgentDouble>) {
                 ),
             );
         }
-        // `clone` выгружает через агента, первого в цепочке `pull`: заглушка `1cv8` в
-        // агентском режиме поднимает раскладку двойника, называет ему порт и ключ хоста и живёт до сигнала,
-        // как платформа.
+        // Запуск агента только открывает сессию. Работу отмечает сам двойник
+        // в журнале команд. Обычный запуск Конфигуратора отмечает скрипт.
         write_shell_script(
             &bin.join("1cv8"),
             &format!(
-                "printf '%s\\n' 1cv8 >> '{journal}'\ncase \"$*\" in *'/AgentMode'*) ;; *) exit 0 ;; esac\nbase=''\nprev=''\nport=''\nkey=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '/AgentBaseDir' ]; then base=\"$arg\"; fi\n  if [ \"$prev\" = '/AgentPort' ]; then port=\"$arg\"; fi\n  if [ \"$prev\" = '/AgentSSHHostKey' ]; then key=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nprintf '%s\\n%s\\n' \"$port\" \"$key\" > '{launch}.tmp' && mv '{launch}.tmp' '{launch}'\nmkdir -p \"$base/0\"\nprintf '{{\"usersInfo\":[{{\"name\":\"\",\"dir\":\"0\"}}]}}' > \"$base/agentbasedir.json\"\nprintf '%s' \"$base\" > '{base_dir_file}'\ntrap 'exit 0' TERM INT\nwhile :; do sleep 1; done",
+                "case \"$*\" in *'/AgentMode'*) ;; *) printf '%s\\n' 1cv8 >> '{journal}'; exit 0 ;; esac\nbase=''\nprev=''\nport=''\nkey=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '/AgentBaseDir' ]; then base=\"$arg\"; fi\n  if [ \"$prev\" = '/AgentPort' ]; then port=\"$arg\"; fi\n  if [ \"$prev\" = '/AgentSSHHostKey' ]; then key=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nprintf '%s\\n%s\\n' \"$port\" \"$key\" > '{launch}.tmp' && mv '{launch}.tmp' '{launch}'\nmkdir -p \"$base/0\"\nprintf '{{\"usersInfo\":[{{\"name\":\"\",\"dir\":\"0\"}}]}}' > \"$base/agentbasedir.json\"\nprintf '%s' \"$base\" > '{base_dir_file}'\ntrap 'exit 0' TERM INT\nwhile :; do sleep 1; done",
                 journal = journal.display(),
                 base_dir_file = agent.base_dir_file.display(),
                 launch = launch_request_file(&agent.base_dir_file).display(),
@@ -186,8 +185,7 @@ fn rows(dir: &Path) -> Vec<Dispatching> {
         ),
         given(&["convert"], "convert"),
         given(&["extensions", "list"], "extensions-inventory"),
-        // Заглушка молчит, и запись о расширении не находится уже после того, как `ibcmd`
-        // запрос получил: отказ после работы отвечает формой чтения.
+        // Поиск отсутствующего расширения тоже передаёт исполнителю работу.
         given(
             &["extensions", "info", "--name", "client_mcp"],
             "extensions-inventory",
@@ -220,7 +218,7 @@ fn rows(dir: &Path) -> Vec<Dispatching> {
             "extensions",
         ),
         given(&["extensions", "--installed-name", "Demo"], "extensions"),
-        // Без цели работы нет: ни процесса, ни сессии.
+        // Без цели даже открытая сессия не получает работы.
         idle(&["extensions"], "extensions"),
         given(&["infobase", "create", &fresh], "infobase-create"),
         // База образца уже заведена, создавать нечего.
@@ -345,6 +343,7 @@ fn the_flag_says_whether_a_stub_executor_ran() {
         // Каждая строка — на свежем образце: состояние, записанное одной командой, лишило
         // бы работы следующую.
         let dir = temp_workspace();
+        fs::write(&agent.commands_log, "").expect("reset agent log");
         write_sample(dir.path(), Some(&agent));
         let row = rows(dir.path()).swap_remove(index);
         let payload = run(dir.path(), &row.arguments, "/usr/bin:/bin");
@@ -354,10 +353,14 @@ fn the_flag_says_whether_a_stub_executor_ran() {
         // Клиент `launch` пишет журнал сам, уже после ответа раннера, поэтому запуск
         // заглушки ждётся. Отсутствие вызова ждать нечем: синхронная команда его бы уже
         // записала.
-        let ran = if row.work {
+        let agent_work = fs::read_to_string(&agent.commands_log)
+            .expect("agent log")
+            .lines()
+            .any(|line| line.starts_with("config ") || line.starts_with("infobase-tools "));
+        let ran = if row.work && !agent_work {
             wait_for_file(&calls(dir.path()), Duration::from_secs(10))
         } else {
-            calls(dir.path()).exists()
+            agent_work || calls(dir.path()).exists()
         };
         assert_eq!(
             ran, row.work,

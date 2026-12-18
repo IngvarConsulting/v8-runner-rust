@@ -51,7 +51,7 @@ impl Fixture {
         fs::write(
             &fixture.config,
             format!(
-                "format: DESIGNER\nproviders:\n  download: ibcmd\n  infobase.create: ibcmd\ninfobase:\n  connection: 'File={}'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  platform:\n    path: '{}'\n",
+                "format: DESIGNER\nproviders:\n  download: ibcmd\n  extensions: ibcmd\n  apply: ibcmd\n  infobase.create: ibcmd\ninfobase:\n  connection: 'File={}'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  platform:\n    path: '{}'\n",
                 fixture.base.display(),
                 ibcmd.display(),
             ),
@@ -139,6 +139,7 @@ fn a_running_ibsrv_blocks_direct_download_and_extension_inventory() {
     for args in [
         &["download", "main", "--output", "probe.cf"][..],
         &["extensions", "list"][..],
+        &["apply", "main", "--sessions", "force"][..],
         &["upload", "probe.cfe", "--ref", "Probe", "--mode", "load"][..],
         &["infobase", "create", "--recreate"][..],
     ] {
@@ -150,6 +151,9 @@ fn a_running_ibsrv_blocks_direct_download_and_extension_inventory() {
         assert_eq!(status.code(), Some(3), "{envelope}");
         assert_eq!(envelope["error"]["code"], "infobase_busy", "{envelope}");
         match args[0] {
+            "apply" => {
+                assert!(!fixture.base.join("1Cv8.cdn").exists());
+            }
             "extensions" => {
                 // Inventory uses the common error form before any platform work.
                 assert!(envelope["data"]["message"].is_string(), "{envelope}");

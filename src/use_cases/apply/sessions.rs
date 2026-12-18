@@ -10,10 +10,7 @@
 //! сервера (замер #613). Текст отказа даёт только список сеансов, и тот разобран целиком или не
 //! дан вовсе.
 //!
-//! Завершать сеансы раннер умеет только у сервера ключом самого исполнителя, и только когда
-//! признак говорит, что базу держат сеансы. У файловой базы их не завершает ни один ключ (замер
-//! #211, #613), а процессы людей раннер не снимает: отказ называет сеансы, и выход из него —
-//! тот же вызов, когда их закроют.
+//! При force порядок освобождения ИБ задаёт общий акт применения.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -56,7 +53,13 @@ pub struct SessionsGate {
     /// Этот же вызов без ключей сеансов: из него отказ строит `next`. Нет его — у MCP, где
     /// ключа нет, — отказ шага не называет.
     call: Option<NextStep>,
-    outcome: Arc<Mutex<Option<SessionsOutcome>>>,
+    state: Arc<Mutex<SessionsState>>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct SessionsState {
+    outcome: Option<SessionsOutcome>,
+    cleanup_error: Option<String>,
 }
 
 impl SessionsGate {
@@ -65,7 +68,7 @@ impl SessionsGate {
         Self {
             policy,
             call: Some(call),
-            outcome: Arc::default(),
+            state: Arc::default(),
         }
     }
 
@@ -75,14 +78,14 @@ impl SessionsGate {
 
     /// Исход `--sessions force`; у `disable` его нет.
     pub fn outcome(&self) -> Option<SessionsOutcome> {
-        self.slot().clone()
+        self.state().outcome.clone()
     }
 
     /// Дописывает исход одного применения: команда применяет наборы по очереди.
     pub(crate) fn note(&self, outcome: SessionsOutcome) {
-        let mut slot = self.slot();
-        match slot.as_mut() {
-            None => *slot = Some(outcome),
+        let mut state = self.state();
+        match state.outcome.as_mut() {
+            None => state.outcome = Some(outcome),
             Some(known) => {
                 known.terminated = match (known.terminated.take(), outcome.terminated) {
                     (Some(mut before), Some(now)) => {
@@ -98,8 +101,19 @@ impl SessionsGate {
         }
     }
 
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<SessionsOutcome>> {
-        self.outcome.lock().unwrap_or_else(PoisonError::into_inner)
+    // Commit the actual application before reporting a failure to restore access.
+    pub(crate) fn after_cleanup(
+        &self,
+        result: Result<(), AppError>,
+        message: String,
+    ) -> Result<(), AppError> {
+        result.map_err(|error| error.with_context(&message))?;
+        self.state().cleanup_error.get_or_insert(message);
+        Ok(())
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, SessionsState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Этот же вызов; с `force` — с ключом `--sessions force`.
@@ -116,15 +130,22 @@ impl SessionsGate {
 /// Форма, несущая исход `--sessions force`: `push` и `apply`.
 pub(crate) trait CarriesSessions {
     fn sessions_mut(&mut self) -> &mut Option<SessionsOutcome>;
+    fn failed(&mut self);
 }
 
 impl CarriesSessions for crate::domain::build::BuildResult {
+    fn failed(&mut self) {
+        self.ok = false;
+    }
     fn sessions_mut(&mut self) -> &mut Option<SessionsOutcome> {
         &mut self.sessions
     }
 }
 
 impl CarriesSessions for crate::domain::apply::ApplyResult {
+    fn failed(&mut self) {
+        self.ok = false;
+    }
     fn sessions_mut(&mut self) -> &mut Option<SessionsOutcome> {
         &mut self.sessions
     }
@@ -135,11 +156,28 @@ pub(crate) fn stamp_sessions<T: CarriesSessions>(
     mut outcome: crate::use_cases::result::UseCaseResult<T>,
     context: &crate::use_cases::context::ExecutionContext,
 ) -> crate::use_cases::result::UseCaseResult<T> {
-    let Some(sessions) = context.sessions().outcome() else {
+    let state = context.sessions().state().clone();
+    let Some(sessions) = state.outcome else {
         return outcome;
     };
     if let Some(payload) = crate::use_cases::result::payload_mut(&mut outcome) {
         *payload.sessions_mut() = Some(sessions);
+    }
+    if let Some(message) = state.cleanup_error {
+        return match outcome {
+            Ok(mut result) => {
+                result.failed();
+                Err(crate::use_cases::result::UseCaseFailure::with_payload(
+                    AppError::environment(message),
+                    result,
+                ))
+            }
+            Err(mut failure) => {
+                let combined = format!("{}. {message}", failure.error.message());
+                failure.error = failure.error.with_message(combined);
+                Err(failure)
+            }
+        };
     }
     outcome
 }
@@ -265,19 +303,9 @@ pub(crate) fn session_lock(config: &AppConfig) -> SessionLock {
     }
 }
 
-/// Сообщение, с которым применение повторяется ключом завершения сеансов: только при
-/// `--sessions force` и только у сервера. Файловой базе ключ не помогает ни у одного
-/// исполнителя, а агент на нём ждёт ответа (замер #211), поэтому туда он не идёт никогда.
-pub(crate) fn force_message(policy: &SessionsPolicy, config: &AppConfig) -> Option<String> {
-    match policy {
-        SessionsPolicy::Force { message } if terminable(config) => Some(message.clone()),
-        SessionsPolicy::Force { .. } | SessionsPolicy::Disable => None,
-    }
-}
-
-/// Может ли раннер завершить сеансы базы: у сервера — ключом исполнителя, у файловой — нет.
+/// Прямые файловые клиенты выходят сами. Веб-сеансы можно освободить отдельно.
 pub(crate) fn terminable(config: &AppConfig) -> bool {
-    config.target_kind() != TargetKind::File
+    config.target_kind() != TargetKind::File || config.infobase.web.is_some()
 }
 
 /// Тот же компьютер: имена сравниваются без домена и без учёта регистра.
@@ -317,7 +345,8 @@ fn refusal_naming(
             "the infobase is open in the Designer, and the runner does not close it: the changes there may be unsaved; close the Designer and repeat the command".to_owned(),
         ),
         Some((list, evidence)) => {
-            let terminable = terminable(config);
+            let terminable = terminable(config)
+                && !(config.target_kind() == TargetKind::File && matches!(gate.policy(), SessionsPolicy::Force { .. }));
             let named = list.as_deref().map_or_else(
                 || "the platform did not list them".to_owned(),
                 name_sessions,
@@ -325,7 +354,7 @@ fn refusal_naming(
             let way_out = if terminable {
                 "end them with --sessions force, or close them and repeat the command"
             } else {
-                "the runner does not end sessions of a file infobase: close them and repeat the command"
+                "close the remaining file infobase sessions and repeat the command"
             };
             let held = match evidence {
                 SessionsEvidence::Executor => "other sessions hold the infobase",
@@ -485,6 +514,32 @@ mod tests {
             from_this_machine: false,
             excluded: false,
         }
+    }
+
+    #[test]
+    fn a_cleanup_failure_is_reported_after_the_successful_apply() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        let context = ExecutionContext::cli(CommandName::Apply);
+        let gate = context.sessions();
+        gate.note(outcome(Some(Vec::new()), false));
+        gate.after_cleanup(Ok(()), "restore access".into())
+            .expect("application succeeded");
+        gate.clone()
+            .after_cleanup(Ok(()), "later error".into())
+            .expect("second application succeeded");
+        let payload = crate::domain::apply::ApplyResult {
+            provider: None,
+            ok: true,
+            provider_dispatched: true,
+            steps: Vec::new(),
+            duration_ms: 0,
+            sessions: None,
+        };
+        let failed = stamp_sessions(Ok(payload), &context).expect_err("report restoration failure");
+        assert!(failed.error.message().contains("restore access"));
+        let payload = failed.payload.unwrap();
+        assert!(!payload.ok);
+        assert!(payload.sessions.is_some());
     }
 
     #[test]
@@ -652,21 +707,37 @@ mod tests {
         );
     }
 
-    /// Ключ завершения сеансов не идёт к файловой базе ни при каком `--sessions`: агент на нём
-    /// ждёт ответа, а сеанс он не завершает ни у одного исполнителя (замер #211).
     #[test]
-    fn a_file_base_never_gets_the_key_that_ends_sessions() {
+    fn a_busy_file_publication_does_not_offer_force_again() {
         let dir = tempfile::tempdir().expect("dir");
-        let force = SessionsPolicy::Force {
-            message: "m".to_owned(),
-        };
-        assert_eq!(force_message(&force, &file_config(dir.path())), None);
+        let mut config = file_config(dir.path());
+        config.infobase.web = Some(Default::default());
+        let gate = SessionsGate::new(
+            SessionsPolicy::Force {
+                message: "update".into(),
+            },
+            NextStep::command("apply"),
+        );
+        let error = refusal(
+            &gate,
+            &config,
+            Holder::Sessions(None),
+            &AppError::environment("busy"),
+        );
+        let failure = UseCaseError::from(error);
+        assert!(!failure.sessions().unwrap().terminable);
+        assert!(failure.next().unwrap().keys.is_empty());
+    }
+
+    #[test]
+    fn a_plain_file_base_does_not_offer_termination() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(!terminable(&file_config(dir.path())));
         let server = AppConfig {
             infobase: crate::config::model::InfobaseConfig::file("Srvr=host;Ref=ib"),
             ..file_config(dir.path())
         };
-        assert_eq!(force_message(&force, &server).as_deref(), Some("m"));
-        assert_eq!(force_message(&SessionsPolicy::Disable, &server), None);
+        assert!(terminable(&server));
     }
 
     /// Каталог базы — от каталога проекта и без кавычек, как его понимает платформа.

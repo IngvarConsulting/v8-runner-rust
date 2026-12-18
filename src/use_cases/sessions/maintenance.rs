@@ -192,6 +192,33 @@ enum Window {
     },
 }
 
+#[test]
+fn only_the_matching_automatic_attempt_is_cleared_after_a_refused_deny() {
+    let target = InfobaseTarget {
+        cluster: "cluster",
+        id: "base",
+        cluster_auth: Credentials::default(),
+        auth: rac::MaintenanceAuth::Infobase(Credentials::default()),
+    };
+    let mut lock = rac::lock_info("infobase : base\nsessions-deny : off\nscheduled-jobs-deny : off\ndenied-parameter : \"\"\ndenied-message : \"\"\npermission-code : \"\"\n", &target).unwrap();
+    let intent = Intent {
+        window: Window::Local {
+            local_token: "token".into(),
+        },
+        changed_jobs: true,
+        previous_jobs: false,
+        allowing: false,
+        message_hash: field_hash("token", ""),
+        code_hash: field_hash("token", "current"),
+    };
+    let codes = Codes::default();
+    assert!(intent.restored(&lock, &codes, Some("current")));
+    assert!(!intent.restored(&lock, &codes, None));
+    assert!(!intent.restored(&lock, &codes, Some("other")));
+    lock.jobs_denied = true;
+    assert!(!intent.restored(&lock, &codes, Some("current")));
+}
+
 impl Window {
     fn token(&self) -> &str {
         match self {
@@ -232,6 +259,14 @@ impl Intent {
             && field_hash(self.window.token(), &lock.message) == self.message_hash
             && field_hash(self.window.token(), &lock.code) == self.code_hash
             && lock.jobs_denied == (self.previous_jobs || self.changed_jobs)
+    }
+
+    fn restored(&self, lock: &LockInfo, codes: &Codes, expected: Option<&str>) -> bool {
+        // Manual deny retries reuse their original arguments. An automatic attempt
+        // uses a new random code, so discard its intent once RAC confirms no change.
+        let ours =
+            expected.is_some_and(|code| field_hash(self.window.token(), code) == self.code_hash);
+        (self.allowing || ours) && self.matches_original(lock, codes)
     }
 
     fn matches_original(&self, lock: &LockInfo, codes: &Codes) -> bool {
@@ -529,6 +564,7 @@ impl Backend<'_> {
     pub(super) fn change_lock(
         &self,
         operation: Request<'_>,
+        expected_code: Option<&str>,
     ) -> Result<SessionsLockResult, AppError> {
         let owner_code = maintenance_code(self.context)
             .map(|code| {
@@ -587,6 +623,10 @@ impl Backend<'_> {
             let _guard = lock_maintenance_operation(&path)?;
             ensure_no_pending_restore(&path.with_extension("restore-pending"))?;
             let before = read(false)?;
+            // An automatic allow must never lift another window of this same working copy.
+            if expected_code.is_some_and(|code| before.sessions_denied && code != before.code) {
+                return Err(foreign_lock());
+            }
             let mut update = |current: &LockInfo, change: LockUpdate<'_>| {
                 let command =
                     rac::infobase_update(admin.rac(), admin.address(), &target, current, change);
@@ -643,8 +683,8 @@ impl Backend<'_> {
                     foreign_lock()
                 });
             }
-            if let Some(completed) = existing
-                .take_if(|intent| intent.allowing && intent.matches_original(&before, &codes))
+            if let Some(completed) =
+                existing.take_if(|intent| intent.restored(&before, &codes, expected_code))
             {
                 completed.finish(&path)?;
             }

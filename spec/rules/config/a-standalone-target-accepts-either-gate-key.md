@@ -3,7 +3,7 @@ id: INV.CONFIG.A-STANDALONE-TARGET-ACCEPTS-EITHER-GATE-KEY
 check:
   - src/config/validate.rs::a_standalone_target_takes_either_way_and_refuses_neither
   - tests/cli_standalone_direct_gate.rs::a_standalone_server_with_only_the_direct_gate_is_served_by_the_designer
-  - tests/cli_agent_standalone.rs::a_direct_gate_address_next_to_the_ssh_gate_puts_the_designer_first
+  - tests/cli_agent_standalone.rs::a_direct_gate_address_next_to_the_ssh_gate_keeps_the_agent_first
 ---
 
 # Автономной цели достаточно строки прямого шлюза или SSH-шлюза

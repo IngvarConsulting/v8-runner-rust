@@ -82,11 +82,9 @@ fn every_operation_with_an_executor_answers_with_a_receipt() {
     let artifact = dir.path().join("main.cf").display().to_string();
 
     let expectations: Vec<(Vec<&str>, &str)> = vec![
-        // У файловой базы полные `push` и `pull` первым пробуют `ibcmd` (#559): у первой
-        // отправки памяти исходников нет, и набор грузится целиком; по изменившемуся первым
-        // идёт агент — это проверяет `a_file_base_picks_the_executor_by_the_size_of_the_operation`.
-        (vec!["build", "--dry-run"], "ibcmd"),
-        (vec!["dump", "--force", "--dry-run"], "ibcmd"),
+        // При установленном 1cv8 агент ведёт и полную отправку, и полную выгрузку.
+        (vec!["build", "--dry-run"], "agent"),
+        (vec!["dump", "--force", "--dry-run"], "agent"),
         // Файловую базу первым создаёт `ibcmd`: сразу с основной конфигурацией (#204).
         (vec!["infobase", "create", "--dry-run"], "ibcmd"),
         // `make` использует базу сборки: первым в цепочке стоит Конфигуратор.
@@ -99,7 +97,7 @@ fn every_operation_with_an_executor_answers_with_a_receipt() {
             vec!["syntax", "designer-config", "--thin-client"],
             "designer",
         ),
-        (vec!["extensions", "list", "--dry-run"], "ibcmd"),
+        (vec!["extensions", "list", "--dry-run"], "agent"),
     ];
     for (command, expected) in expectations {
         let (_code, payload) = run(&config_path, &command);
@@ -154,10 +152,8 @@ fn a_default_chain_reports_who_was_skipped_and_why() {
     }
 }
 
-/// Без ключа у файловой базы исполнителя `push` и `pull` выбирает объём (#559): целиком —
-/// `ibcmd`, по изменившемуся — агент; квитанция называет причину полем `reason`. Без `ibcmd`
-/// цепочка идёт дальше прежним порядком, а ключ `providers.pull` остаётся строгим и причины
-/// не называет.
+/// Агент первым получает и полный, и частичный обмен. Объём определяет порядок
+/// остальных исполнителей. Ключ providers.pull остаётся строгим и причины не называет.
 #[test]
 fn a_file_base_picks_the_executor_by_the_size_of_the_operation() {
     let dir = temp_workspace();
@@ -175,7 +171,8 @@ fn a_file_base_picks_the_executor_by_the_size_of_the_operation() {
         &["build", "--force", "--dry-run"][..],
     ] {
         let provider = receipt(whole);
-        assert_eq!(provider["selected"], "ibcmd", "{provider}");
+        assert_eq!(provider["selected"], "agent", "{provider}");
+        assert!(provider.get("skipped").is_none(), "{provider}");
         assert_eq!(provider["reason"], "whole", "{provider}");
         assert_eq!(provider["origin"]["kind"], "default", "{provider}");
     }
@@ -185,18 +182,16 @@ fn a_file_base_picks_the_executor_by_the_size_of_the_operation() {
     assert_eq!(provider["selected"], "agent", "{provider}");
     assert_eq!(provider["reason"], "by_changes", "{provider}");
 
-    fs::remove_file(
-        dir.path()
-            .join("platform")
-            .join("8.3.27.2074")
-            .join("bin")
-            .join("ibcmd"),
-    )
-    .expect("remove ibcmd");
+    fs::remove_file(dir.path().join("platform/8.3.27.2074/bin/1cv8")).expect("remove 1cv8");
     let provider = receipt(&["dump", "--force", "--dry-run"]);
-    assert_eq!(provider["selected"], "agent", "{provider}");
+    assert_eq!(provider["selected"], "ibcmd", "{provider}");
     assert_eq!(provider["reason"], "whole", "{provider}");
-    assert_eq!(provider["skipped"][0]["provider"], "ibcmd", "{provider}");
+    assert_eq!(provider["skipped"][0]["provider"], "agent", "{provider}");
+    assert_eq!(
+        provider["skipped"].as_array().unwrap().len(),
+        1,
+        "{provider}"
+    );
 
     let config_path = write_project(
         dir.path(),

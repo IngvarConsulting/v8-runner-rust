@@ -7,7 +7,7 @@ mod recreate;
 mod standalone;
 mod web;
 pub use web::{execute_web, web_status, WebCommand};
-pub(crate) use web::{managed_publication_url, publication, ManagedPublication};
+pub(crate) use web::{managed_publication_url, publication, while_web_stopped, ManagedPublication};
 
 pub(crate) use cluster::ClusterBase;
 pub use cluster::ClusterCommand;

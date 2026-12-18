@@ -41,6 +41,7 @@ use crate::use_cases::interruption::{CommandFailure, Deferrals};
 
 /// Открытая точка входа и учётные данные, которые ход её команд не показывает.
 pub(crate) struct AgentHandle {
+    pub(crate) platform_version: Option<crate::platform::locator::PlatformVersion>,
     point: AgentPoint,
     /// Известные секреты для маски хода: учётные данные базы, СУБД и кластера
     /// ([`progress_secrets`]). Учётные данные SSH агента — те же, что у базы.
@@ -577,6 +578,8 @@ pub(crate) fn connect(
     early: Option<EarlyAgent>,
 ) -> Result<AgentHandle, AppError> {
     let handle = AgentHandle {
+        platform_version: v8
+            .and_then(|path| crate::platform::locator::platform_version_of(UtilityType::V8, path)),
         point: open_handle(context, config, utilities, v8, transcript_log, wait, early)?,
         secrets: progress_secrets(config),
     };
@@ -1043,32 +1046,6 @@ pub(crate) fn own_live_home(
     };
     let registry = crate::platform::live_registry::Registry::of_account()?;
     crate::platform::agent_keeper::KeeperHome::of(&registry, &config.work_path, &key).map(Some)
-}
-
-/// Жив ли уже агент этой рабочей копии под утилитой `v8` (#631): `live` включён, управляемая
-/// точка входа файловой или кластерной базы, а сторож ключа есть и жив. Ничего не создаёт и не
-/// поднимает.
-pub(crate) fn live_agent_is_up(config: &AppConfig, v8: &Path) -> bool {
-    if !config.tools.designer_agent.live_enabled()
-        || config.infobase.standalone.is_some()
-        || !matches!(
-            config.tools.designer_agent.mode(),
-            Ok(DesignerAgentMode::Managed { .. })
-        )
-    {
-        return false;
-    }
-    match own_live_home(config, v8) {
-        Ok(Some(home)) => matches!(
-            crate::platform::agent_keeper::client::KeeperClient::attach(home),
-            Ok(Some(_))
-        ),
-        Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(%error, "the live agent of this working copy cannot be keyed");
-            false
-        }
-    }
 }
 
 /// Снимает живого агента этой рабочей копии, если он есть: с `live: false` его не остаётся.

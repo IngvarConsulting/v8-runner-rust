@@ -2599,8 +2599,8 @@ fi
         }
     }
 
-    /// Ключ `providers.push: ibcmd` и умолчание без ключа: у полной отправки файловой базы
-    /// оба выбирают `ibcmd` (`INV.USE-CASES.THE-AGENT-LEADS-A-DEFAULT-CHAIN`).
+    /// Без 1cv8 агент недоступен, и полную отправку в файловую базу получает ibcmd.
+    /// Проверяем этот выбор наряду с явным назначением ibcmd.
     fn ibcmd_by_key_and_by_default() -> [(
         &'static str,
         std::collections::BTreeMap<
@@ -2642,7 +2642,7 @@ fi
 
     /// `push --full` через `ibcmd` не передаёт внешние наборы в `ibcmd config import`:
     /// конфигурация и расширение загружаются, внешние наборы получают успешный пропуск — и
-    /// при ключе `providers.push: ibcmd`, и при выборе умолчанием по объёму (#658,
+    /// при ключе `providers.push: ibcmd`, и при недоступном агенте (#658,
     /// `INV.USE-CASES.A-PUSH-NEVER-LOADS-AN-EXTERNAL-SET`).
     #[cfg(unix)]
     #[test]

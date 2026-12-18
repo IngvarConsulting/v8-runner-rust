@@ -1,6 +1,6 @@
-//! Прямой шлюз автономного сервера: Конфигуратор идёт в него строкой
-//! `Srvr=<host>:<port>;Ref=<name>`, как в кластер, и стоит первым исполнителем; агент по
-//! SSH-шлюзу — вторым (#205).
+//! Прямой шлюз автономного сервера доступен Конфигуратору по строке
+//! подключения Srvr=<host>:<port>;Ref=<name>. При двух доступных шлюзах агент
+//! идёт первым, а прямой шлюз можно выбрать ключом исполнителя.
 //!
 //! Команды Конфигуратора через прямой шлюз замерены вручную (#178, #179,
 //! `references/1c/confirmed-runtime-measurements.md`); здесь проверяется путь раннера —
@@ -278,13 +278,26 @@ fn a_standalone_server_with_only_the_direct_gate_is_served_by_the_designer() {
     }
 }
 
-/// При обоих шлюзах первым стоит Конфигуратор у `push`, `pull` и `download` рабочей
-/// конфигурации: команда идёт в прямой шлюз, а SSH-шлюз, на порту которого никто не
-/// слушает, не тронут.
+/// При наличии двух шлюзов ключ исполнителя выбирает работающий прямой шлюз.
+/// Обращение к SSH-шлюзу на порту, который никто не слушает, сорвало бы команду.
 #[test]
-fn the_designer_leads_the_chain_when_both_gates_are_declared() {
+fn a_designer_override_uses_the_direct_gate_when_both_gates_are_declared() {
     let project = Project::both_gates();
     let package = project.root().join("dist").join("main.cf");
+    // Без ключа агент доступен и выбирается раньше установленного Конфигуратора.
+    for command in [
+        &["push", "--force", "--dry-run"][..],
+        &["pull", "--force", "--dry-run"][..],
+    ] {
+        let preview = succeeded(&project.run(command));
+        let provider = &preview["data"]["provider"];
+        assert_eq!(provider["selected"], "agent", "{preview}");
+        assert_eq!(provider["origin"]["kind"], "default", "{preview}");
+        assert!(provider.get("skipped").is_none(), "{preview}");
+    }
+    let mut config = fs::read_to_string(&project.config).expect("config");
+    config.push_str("providers:\n  push: designer\n  pull: designer\n  download: designer\n");
+    fs::write(&project.config, config).expect("configure direct gate");
 
     let push = succeeded(&project.run(&["push", "--force"]));
     let pull = succeeded(&project.run(&["pull", "--force"]));
@@ -303,7 +316,7 @@ fn the_designer_leads_the_chain_when_both_gates_are_declared() {
             "{payload}"
         );
         assert_eq!(
-            payload["data"]["provider"]["origin"]["kind"], "default",
+            payload["data"]["provider"]["origin"]["kind"], "override",
             "{payload}"
         );
     }
