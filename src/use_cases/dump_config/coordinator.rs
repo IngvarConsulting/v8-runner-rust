@@ -1051,7 +1051,7 @@ fn whole_consequences(
                 )
                 | DestructionConsent::Granted
                 | DestructionConsent::RunnerOwned => format!(
-                    "; run {} to replace the directory with the base and record its hashes",
+                    "; save local changes before running {} to replace the directory with the base and record its hashes",
                     context.advised_pull_force(&resolved.source_set_name)
                 ),
             };

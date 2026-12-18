@@ -685,7 +685,8 @@ pub struct BuildArgs {
     pub full_rebuild: bool,
 
     /// Overwrite the infobase: load every selected set in full even when the infobase moved
-    /// ahead or this working copy has no memory of it; changes made there are lost
+    /// ahead or this working copy has no memory of it; changes made there are lost.
+    /// The platform rejects full loads for configurations connected to a configuration repository.
     #[arg(long)]
     pub force: bool,
 

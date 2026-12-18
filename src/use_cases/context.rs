@@ -536,6 +536,16 @@ impl ExecutionContext {
         format!("`{command}`{place}{same_connection}")
     }
 
+    /// Keep the repository restriction outside the runnable command. The runner does
+    /// not know whether this infobase is connected to a configuration repository.
+    pub(crate) fn advised_push_force(&self, source_set: Option<&str>) -> String {
+        let command = self.advised_command(&match source_set {
+            Some(set) => format!("push {} --force", shell_word(set)),
+            None => "push --force".to_owned(),
+        });
+        format!("{command} (full load, unavailable for configurations connected to a configuration repository)")
+    }
+
     /// [`Self::advised_command`] for `pull <SET> --force`: the one spelling of the full
     /// replacement of a source set that refusals send the caller to.
     pub fn advised_pull_force(&self, source_set: &str) -> String {
