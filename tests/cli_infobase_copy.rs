@@ -74,6 +74,7 @@ if [ -n "$dump" ]; then
   exit 0
 fi
 case "$*" in
+  *'/DumpDBCfgList'*) echo ext > "$out"; exit 0 ;;
   *'/GetConfigGenerationID'*)
     if [ -f '{no_generation}' ]; then : > "$out"; else printf '{TOKEN}\r\n' > "$out"; fi
     exit 0 ;;
@@ -926,7 +927,7 @@ fn a_push_of_one_set_keeps_the_copy_mark_until_every_set_is_remembered() {
     fs::create_dir_all(wt.join("ext")).expect("ext");
     fs::write(
         wt.join("ext").join("Configuration.xml"),
-        "<Configuration/>\n",
+        "<Configuration><Properties><Name>ext</Name></Properties></Configuration>\n",
     )
     .expect("ext source");
     let project = fs::read_to_string(&worktree).expect("project");
