@@ -248,10 +248,10 @@
 <thead><tr><th>состояние ссылки</th><th>что это значит</th><th>чем переходят</th></tr></thead>
 <tbody>
 <tr><td class="k">есть с обеих сторон</td><td>обычная работа</td><td><code>push</code>, <code>pull</code></td></tr>
-<tr><td class="k">есть в проекте, нет в базе</td><td>расширение ещё не заведено</td><td><code>push my-ext</code> заводит его сам <span class="ref">(<a href="platform.html#t39">39</a>)</span></td></tr>
+<tr><td class="k">есть в проекте, нет в базе</td><td>расширение ещё не заведено</td><td><code>extensions create --source-set sales</code>, затем <code>push sales</code> <span class="ref">(<a href="platform.html#t39">39</a>)</span></td></tr>
 <tr><td class="k">есть в базе, нет в проекте</td><td>поставил кто-то другой или пришло с обновлением</td><td><code>pull my-ext</code> после объявления набора исходников</td></tr>
-<tr><td class="k">выключено</td><td>установлено, но не действует</td><td><code>extensions set my-ext --active no</code></td></tr>
-<tr><td class="k">больше не нужно</td><td>уводит данные, которые добавляло <span class="ref">(<a href="platform.html#t42">42</a>)</span></td><td><code>push --delete my-ext</code></td></tr>
+<tr><td class="k">выключено</td><td>установлено, но не действует</td><td><code>extensions set --name SalesExtension --active no</code></td></tr>
+<tr><td class="k">больше не нужно</td><td>при удалении теряются добавленные расширением данные <span class="ref">(<a href="platform.html#t42">42</a>)</span></td><td><code>extensions delete --name SalesExtension</code></td></tr>
 </tbody>
 </table></div>
 

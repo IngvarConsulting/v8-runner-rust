@@ -18,7 +18,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::config::model::AppConfig;
-use crate::domain::extensions::InstalledExtension;
+use crate::domain::extensions::{ExtensionSettings, InstalledExtension};
 use crate::platform::agent::{
     AgentError, AgentErrorType, AgentMessageType, AgentReply, WaitPolicy,
 };
@@ -81,12 +81,16 @@ impl ExtensionAgent {
         name: &str,
         deferrals: &mut Deferrals,
     ) -> Result<(), AppError> {
-        let command = format!(
-            "config extensions properties set --extension={} --safe-mode=no \
-             --unsafe-action-protection=no",
-            argument(name)
-        );
-        self.run(action, &command, deferrals)
+        self.set_properties(
+            action,
+            name,
+            ExtensionSettings {
+                safe_mode: Some(false),
+                unsafe_action_protection: Some(false),
+                ..Default::default()
+            },
+            deferrals,
+        )
     }
 
     pub(crate) fn set_active(
@@ -96,11 +100,31 @@ impl ExtensionAgent {
         active: bool,
         deferrals: &mut Deferrals,
     ) -> Result<(), AppError> {
-        let command = format!(
-            "config extensions properties set --extension={} --active={}",
-            argument(name),
-            if active { "yes" } else { "no" }
+        self.set_properties(
+            action,
+            name,
+            ExtensionSettings {
+                active: Some(active),
+                ..Default::default()
+            },
+            deferrals,
+        )
+    }
+
+    pub(crate) fn set_properties(
+        &mut self,
+        action: &str,
+        name: &str,
+        settings: ExtensionSettings,
+        deferrals: &mut Deferrals,
+    ) -> Result<(), AppError> {
+        let mut command = format!(
+            "config extensions properties set --extension={}",
+            argument(name)
         );
+        for (flag, value) in settings.options() {
+            command.push_str(&format!(" {flag}={value}"));
+        }
         self.run(action, &command, deferrals)
     }
 
@@ -180,16 +204,6 @@ impl ExtensionAgent {
                     None => failure,
                 }
             })
-    }
-
-    pub(crate) fn delete(
-        &mut self,
-        action: &str,
-        name: &str,
-        deferrals: &mut Deferrals,
-    ) -> Result<(), AppError> {
-        let command = format!("config extensions delete --extension={}", argument(name));
-        self.run(action, &command, deferrals)
     }
 
     pub(crate) fn close(self, context: &ExecutionContext) {

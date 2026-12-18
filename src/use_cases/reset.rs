@@ -18,7 +18,6 @@ use self::act::RollingBack;
 use crate::config::model::{AppConfig, SourceSetConfig};
 use crate::domain::capability::{Operation, Provider};
 use crate::domain::reset::{HashMemoryFate, ResetOutcome, ResetResult};
-use crate::domain::source_set::SourceSetPurpose;
 use crate::domain::status::{GenerationAfter, GenerationRecordFate};
 use crate::platform::locator::UtilityType;
 use crate::platform::utilities::PlatformUtilities;
@@ -90,7 +89,9 @@ fn run(
         binary: selected.location.map(|location| location.path),
         utilities,
     };
-    let extension = (set.purpose == SourceSetPurpose::Extension).then_some(set.name.as_str());
+    let extension_name = crate::use_cases::extension_identity::resolved_extension_name(config, set)
+        .map_err(ResetFailure::without_payload)?;
+    let extension = extension_name.as_deref();
     let outcome = if request.dry_run {
         result.outcome = ResetOutcome::Planned;
         result.message = Some(format!(
@@ -135,7 +136,7 @@ fn target<'a>(
         Some("") => {
             return Err(AppError::Validation(
                 "reset source-set requires a non-empty name".to_owned(),
-            ))
+            ));
         }
         Some(name) => inventory.named(name)?,
         None => match inventory.main_configuration() {
@@ -180,8 +181,8 @@ fn discard(
     mut executor: Executor,
     result: &mut ResetResult,
 ) -> Result<(), AppError> {
-    if extension.is_some() {
-        executor.require_installed(context, config, inventory, set)?;
+    if let Some(name) = extension {
+        executor.require_installed(context, config, set, name)?;
     }
     let unapplied = executor
         .unapplied(context, config, extension)
@@ -224,7 +225,7 @@ fn discard(
                             || (executor.provider == Provider::Ibcmd
                                 && error.file_access_was_refused()) =>
                     {
-                        return Err(error)
+                        return Err(error);
                     }
                     Err(error) => {
                         tracing::debug!(%error, "the generation before the reset is not known");
@@ -289,12 +290,7 @@ fn discard(
             ),
             Before::Token(token) if token == record.token => {
                 let after = executor.read_generation(context, config, record.tool, set, extension);
-                generation_record::carry_record(
-                    RecordStep::Reset,
-                    memory,
-                    &record,
-                    after,
-                )?
+                generation_record::carry_record(RecordStep::Reset, memory, &record, after)?
             }
             // После отката поколение может вернуться к записи (правили в Конфигураторе, не
             // применив) — тогда отправка пройдёт; иначе она откажет.
@@ -361,8 +357,8 @@ impl Executor {
         &self,
         context: &ExecutionContext,
         config: &AppConfig,
-        inventory: &SourceSetInventory<'_>,
         set: &SourceSetConfig,
+        name: &str,
     ) -> Result<(), AppError> {
         let installed = installed_extensions::read_installed_extensions(
             context,
@@ -376,15 +372,10 @@ impl Executor {
                 utilities: &self.utilities,
             },
         )?;
-        let packages = inventory.installed_packages(&installed)?;
-        if packages
-            .not_installed
-            .iter()
-            .any(|missing| missing.name == set.name)
-        {
+        if !SourceSetInventory::has_installed_extension(&installed, name) {
             return Err(AppError::Validation(format!(
                 "{} is not installed in the infobase: reset has nothing to discard",
-                subject(set, Some(&set.name))
+                subject(set, Some(name))
             )));
         }
         Ok(())
@@ -451,7 +442,7 @@ impl Executor {
                 return Err(crate::use_cases::unimplemented_provider(
                     Operation::Reset,
                     other,
-                ))
+                ));
             }
         };
         act::roll_back(context, config, tool, &set.name, extension, deferrals)

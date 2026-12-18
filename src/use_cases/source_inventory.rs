@@ -11,7 +11,7 @@ use crate::platform::extension_inventory::is_windows_device_name;
 use crate::support::error::AppError;
 use crate::use_cases::context::CommandName;
 use crate::use_cases::extension_identity::{
-    extension_name_key, platform_extension_name, source_extension_name,
+    extension_name_key, platform_extension_name, resolved_extension_name, source_extension_name,
 };
 use crate::use_cases::result::UseCaseError;
 
@@ -71,6 +71,24 @@ impl<'a> SourceSetInventory<'a> {
         ordered_by_purpose(&self.config.source_sets)
     }
 
+    /// Each write target has a single owner. Keep the original order for diagnostics.
+    pub(crate) fn check_distinct_extensions<'n>(
+        targets: impl IntoIterator<Item = (&'n str, &'n str)>,
+    ) -> Result<(), (String, AppError)> {
+        let mut owners = HashMap::new();
+        for (alias, name) in targets {
+            if let Some(owner) = owners.insert(extension_name_key(name), alias) {
+                return Err((
+                    alias.to_owned(),
+                    AppError::Validation(format!(
+                    "source-sets '{owner}' and '{alias}' name the same infobase extension '{name}'"
+                )),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Prepare the load order for a single infobase before touching its provider.
     pub(crate) fn exchange_source_sets(
         &self,
@@ -95,18 +113,13 @@ impl<'a> SourceSetInventory<'a> {
                     .into(),
             ));
         }
-        let mut extensions = HashMap::new();
-        for set in ordered
-            .iter()
-            .filter(|set| set.purpose == SourceSetPurpose::Extension)
-        {
-            let name = platform_extension_name(set);
-            if let Some(existing) = extensions.insert(extension_name_key(name), name) {
-                return Err(AppError::Validation(format!(
-                    "source-sets '{existing}' and '{name}' name the same infobase extension"
-                )));
-            }
-        }
+        Self::check_distinct_extensions(
+            ordered
+                .iter()
+                .filter(|set| set.purpose == SourceSetPurpose::Extension)
+                .map(|set| (set.name.as_str(), platform_extension_name(set))),
+        )
+        .map_err(|(_, error)| error)?;
         Ok(ordered)
     }
 
@@ -133,15 +146,18 @@ impl<'a> SourceSetInventory<'a> {
             )));
         }
         let yaxunit = extension_name_key("YaXUnit");
-        let names_yaxunit = |set: &SourceSetConfig| {
-            set.purpose == SourceSetPurpose::Extension
-                && extension_name_key(platform_extension_name(set)) == yaxunit
-        };
-        if names_yaxunit(test)
-            || !ordered
-                .iter()
-                .any(|set| set.name != selected && names_yaxunit(set))
-        {
+        let mut has_yaxunit = false;
+        for set in &ordered {
+            if let Some(name) = resolved_extension_name(self.config, set)? {
+                if extension_name_key(&name) == yaxunit {
+                    has_yaxunit = set.name != selected;
+                    if !has_yaxunit {
+                        break;
+                    }
+                }
+            }
+        }
+        if !has_yaxunit {
             return Err(AppError::Validation(format!(
                 "test source-set '{selected}' must declare a dependency on the YaXUnit extension"
             )));
@@ -223,6 +239,12 @@ impl<'a> SourceSetInventory<'a> {
             );
         }
         Err(error)
+    }
+
+    /// Named rollback uses the same name comparison as inventory walks.
+    pub(crate) fn has_installed_extension(installed: &[String], name: &str) -> bool {
+        let key = extension_name_key(name);
+        installed.iter().any(|item| extension_name_key(item) == key)
     }
 
     /// Пакеты конфигурации проекта по составу базы: набор расширения есть в базе, когда в
@@ -608,7 +630,22 @@ mod tests {
 
     #[test]
     fn test_preparation_requires_the_declared_yaxunit_dependency() {
+        let root = tempfile::tempdir().unwrap();
         let mut config = config(SourceFormat::Designer);
+        config.base_path = root.path().to_owned();
+        let descriptor = |folder: &str, name: &str| {
+            let dir = root.path().join("extensions").join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("Configuration.xml"),
+                format!(
+                    "<Configuration><Properties><Name>{name}</Name></Properties></Configuration>"
+                ),
+            )
+            .unwrap();
+        };
+        descriptor("ext", "ext");
+        descriptor("yaxunit", "YaXUnit");
         config.source_sets.push(SourceSetConfig {
             name: "YaXUnit".into(),
             depends_on: vec!["main".into()],
@@ -630,6 +667,15 @@ mod tests {
             .map(|set| set.name.as_str())
             .collect();
         assert_eq!(names, ["main", "YaXUnit", "ext"]);
+
+        descriptor("yaxunit", "Other");
+        assert!(inventory.test_preparation_source_sets("ext").is_err());
+        descriptor("yaxunit", "YAXUNIT");
+        config.source_sets.last_mut().unwrap().name = "framework".into();
+        config.source_sets[0].depends_on = vec!["framework".into()];
+        assert!(SourceSetInventory::new(&config)
+            .test_preparation_source_sets("ext")
+            .is_ok());
     }
 
     #[test]

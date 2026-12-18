@@ -64,6 +64,11 @@ fn write_build_script(path: &Path, calls_log: &Path, fail: bool) {
         calls_log.display(),
         fail_branch
     );
+    let body = body.replace(
+        "exit 0",
+        r#"case "$args" in *DumpDBCfgList*) echo client_mcp > "$out" ;; esac
+exit 0"#,
+    );
     write_script(path, &body);
 }
 
@@ -104,7 +109,7 @@ fn write_native_edt_project(
         path.join("src")
             .join("Configuration")
             .join("Configuration.mdo"),
-        "<Configuration />\n",
+        format!("<Configuration><name>{project_name}</name></Configuration>\n"),
     )
     .expect("configuration marker");
     fs::write(

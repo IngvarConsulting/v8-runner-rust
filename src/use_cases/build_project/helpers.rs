@@ -16,6 +16,7 @@ use crate::support::error::AppError;
 use crate::use_cases::build_progress::log_build_step_timeline;
 use crate::use_cases::build_progress::{log_timeline_stage, TimelineStageStatus};
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
+use crate::use_cases::extension_identity::build_extension_name as extension_name;
 use crate::use_cases::interruption;
 use tracing::debug;
 
@@ -82,14 +83,15 @@ pub(super) fn change_detection_failure(
 ) -> Result<String, AppError> {
     Ok(match error {
         analyzer::ChangeDetectionError::Interrupted => {
-            return Err(
-                interruption::pending_interruption_error(context, "during source analysis")
-                    .unwrap_or_else(|| {
-                        AppError::Runtime(
-                            "source analysis interrupted without a command cancellation".to_owned(),
-                        )
-                    }),
+            return Err(interruption::pending_interruption_error(
+                context,
+                "during source analysis",
             )
+            .unwrap_or_else(|| {
+                AppError::Runtime(
+                    "source analysis interrupted without a command cancellation".to_owned(),
+                )
+            }));
         }
         analyzer::ChangeDetectionError::ForeignMemory { source_set, .. } => {
             format!(
@@ -525,22 +527,15 @@ pub(super) fn interruption_before_safe_point(
 }
 
 /// Предмет применения для набора.
-pub(super) fn apply_subject(
-    source_set: &SourceSetConfig,
-) -> crate::use_cases::apply::act::Subject<'_> {
+pub(super) fn apply_subject<'a>(
+    source_set: &'a SourceSetConfig,
+    extension: Option<&'a str>,
+) -> crate::use_cases::apply::act::Subject<'a> {
     crate::use_cases::apply::act::Subject {
         kind: crate::use_cases::apply::act::SubjectKind::SourceSet,
         name: &source_set.name,
-        extension: extension_name(source_set),
+        extension,
         timeline: &source_set.name,
-    }
-}
-
-pub(super) fn extension_name(source_set: &SourceSetConfig) -> Option<&str> {
-    match source_set.purpose {
-        SourceSetPurpose::Configuration => None,
-        SourceSetPurpose::Extension => Some(source_set.name.as_str()),
-        SourceSetPurpose::ExternalDataProcessors | SourceSetPurpose::ExternalReports => None,
     }
 }
 
@@ -645,7 +640,7 @@ pub(super) fn read_designer_generation(
                 )?,
             })
         },
-        extension_name(source_set),
+        extension_name(context, config, source_set)?.as_deref(),
     )
 }
 
@@ -662,6 +657,6 @@ pub(super) fn read_ibcmd_generation(
         context,
         config,
         || Ok(GenerationProcess::Ibcmd { binary, runner }),
-        extension_name(source_set),
+        extension_name(context, config, source_set)?.as_deref(),
     )
 }

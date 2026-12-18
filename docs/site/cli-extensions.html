@@ -76,7 +76,7 @@
 
 <main class="page">
 <h1>extensions</h1>
-<p class="lede">Посмотрите список расширений и управляйте их активностью.</p>
+<p class="lede">Создайте расширение, проверьте и измените его свойства или удалите его из базы.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-extensions">extensions list <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
@@ -122,29 +122,44 @@
 
 <pre class="sh"><code>v8-runner push                    все наборы исходников
 v8-runner push main               только конфигурацию
-v8-runner push my-ext             только расширение
+v8-runner push sales              только расширение
 v8-runner pull --all              и расширения, которых в проекте ещё нет</code></pre>
 
 <h3>Имя здесь и имя там — разные имена</h3>
 
-<p>Набор исходников называется так, как удобно проекту: это псевдоним, как <code>origin</code>. Расширение в базе называется так, как записано в его <code>Configuration.xml</code>, вместе с префиксом имён и назначением <span class="ref">(<a href="platform.html#t36">36</a>)</span>, и в базе это имя уникально <span class="ref">(<a href="platform.html#t37">37</a>)</span>. Объявлять соответствие в конфигурации не нужно: раннер читает имя из исходников.</p>
+<p>В этом проекте набор <code>sales</code> содержит исходники расширения <code>SalesExtension</code>. Расширение в базе называется так, как записано в его <code>Configuration.xml</code>, вместе с префиксом имён и назначением <span class="ref">(<a href="platform.html#t36">36</a>)</span>, и в базе это имя уникально <span class="ref">(<a href="platform.html#t37">37</a>)</span>. Объявлять соответствие в конфигурации не нужно: раннер читает имя из исходников.</p>
 
 <pre class="sh"><code>source-set:
-  - name: my-ext        # псевдоним в проекте
+  - name: main
+    type: configuration
+    path: src/main
+  - name: sales         # псевдоним в проекте
     type: extension
     path: src/ext       # в src/ext/Configuration.xml: Name, NamePrefix, назначение</code></pre>
 
-<p>Платформе имя, префикс и назначение нужны при заведении расширения <span class="ref">(<a href="platform.html#t35">35</a>)</span>. Раз они лежат в <code>Configuration.xml</code>, отправка создаёт отсутствующее расширение сама <span class="ref">(<a href="platform.html#t39">39</a>)</span>, как <code>git push -u</code> создаёт отсутствующую ветку. Расширение можно также зарегистрировать отдельно через <code>extensions create --name &lt;имя&gt; --name-prefix &lt;префикс&gt;</code>.</p>
+<h2 class="command-variant" id="extensions-create">extensions create</h2>
+<pre data-output-command><code>v8-runner extensions create --source-set sales</code></pre>
+<p>Перед первой отправкой создайте расширение в базе. Раннер читает имя, префикс и назначение из <code>Configuration.xml</code> набора <code>sales</code> <span class="ref">(<a href="platform.html#t35">35</a>, <a href="platform.html#t39">39</a>)</span>. Затем выполните <a href="cli-push.html#op-push"><code>push sales</code></a>, чтобы загрузить исходники.</p>
+<p>Если расширение создано, но прочитать поколение не удалось, проверьте состояние базы перед отправкой. Повторно создавать расширение не нужно. Для переименования используйте Конфигуратор.</p>
+<h2 class="command-variant" id="extensions-info">extensions info</h2>
+<pre data-output-command><code>v8-runner extensions info --name SalesExtension</code></pre>
+<p>Укажите имя из <a href="#op-extensions"><code>extensions list</code></a>. Проверьте свойства установленного расширения перед изменением.</p>
 
 <h3>У расширения в базе без проекта есть имя</h3>
 
 <p>Расширение, установленное в базе и отсутствующее в проекте, — обычное состояние: его мог поставить кто-то другой или оно пришло с обновлением. <code>status --deep</code> показывает его так же, как гит показывает ветку, за которой никто не следит: с прочерком слева. <code>pull --all</code> выгружает и такие расширения: для каждого обычного расширения без набора создаются каталог <code>src/ext/&lt;имя&gt;</code> и запись в <code>v8project.yaml</code>. Служебное расширение клиентского MCP пропускается.</p>
 
 <p><a href="project.html#keys">Настройка исполнителей и конфигурации проекта</a>.</p>
-<h2 class="command-variant" id="extensions-activate">extensions activate <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
-<pre data-output-command><code>v8-runner extensions activate --name Sales --active yes</code></pre>
-<p>Укажите имя расширения из <a href="#op-extensions"><code>extensions list</code></a>. Для отключения передайте <code>--active no</code>. Расширение остаётся в базе. В ответе смотрите результат шага для этого расширения.</p>
+<h2 class="command-variant" id="extensions-activate">extensions set <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
+<pre data-output-command><code>v8-runner extensions set --name SalesExtension --active yes --safe-mode yes --unsafe-action-protection yes</code></pre>
+<p>Укажите имя установленного расширения и хотя бы одно свойство. Для активности (<code>--active</code>), безопасного режима (<code>--safe-mode</code>) и защиты от опасных действий (<code>--unsafe-action-protection</code>) используйте <code>yes</code> или <code>no</code>. Раннер меняет только указанные свойства. При <code>--active no</code> расширение и его данные остаются в базе.</p>
 <p>Для предпросмотра добавьте <code>--dry-run</code>. Вызов Unica <code>extensions.set</code> поддерживает и изменение, и предпросмотр.</p>
+<h2 class="command-variant" id="extensions-delete">extensions delete <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0 для удаления расширения через extensions delete" title="Используется в Unica 0.17.0 для удаления расширения через extensions delete"></h2>
+<pre data-output-command><code>v8-runner extensions delete --name SalesExtension</code></pre>
+<p><strong>Удаление необратимо.</strong> Вместе с расширением база теряет добавленные им данные <span class="ref">(<a href="platform.html#t42">42</a>)</span>. Сверьте имя и сохраните резервную копию. Введите <code>y</code> для подтверждения. При любом другом ответе команда ничего не меняет.</p>
+<p>После подтверждения раннер через <code>ibcmd</code> сначала отключает расширение, затем удаляет его. Если второй шаг завершился ошибкой, проверьте активность через <code>extensions info</code>.</p>
+<p>Фрагмент ответа после успешного удаления</p>
+<pre data-output-example="extensions-delete-result" data-output-schema="extensions"><code>SalesExtension: delete -&gt; ok</code></pre>
 </main>
 <script type="application/json" id="output-examples">{
   "extensions-variant-1": {
@@ -210,6 +225,20 @@ v8-runner pull --all              и расширения, которых в п�
       },
       "extensions": [],
       "duration_ms": 0
+    },
+    "warnings": [],
+    "steps": []
+  },
+  "extensions-delete-result": {
+    "ok": true,
+    "command": "extensions",
+    "duration_ms": 12,
+    "data": {
+      "provider": {"selected": "ibcmd", "origin": {"kind": "default"}},
+      "ok": true,
+      "provider_dispatched": true,
+      "steps": [{"target": "SalesExtension", "action": "delete", "ok": true, "duration_ms": 10}],
+      "duration_ms": 12
     },
     "warnings": [],
     "steps": []

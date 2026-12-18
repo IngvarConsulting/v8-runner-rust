@@ -294,7 +294,13 @@ fn forms_carrying_the_flag() -> BTreeMap<String, bool> {
 /// `V8TR_CONFIG` снимается вместе с ключом — чужое окружение увело бы образец в другой
 /// проект.
 fn run(dir: &Path, arguments: &[String], path: &str) -> Value {
-    let output = v8_runner_command()
+    let mut command = v8_runner_command();
+    if matches!(arguments, [cmd, action, ..] if cmd == "extensions" && action == "delete") {
+        let answer = dir.join("confirm-delete");
+        fs::write(&answer, "y\n").expect("confirmation");
+        command.stdin(fs::File::open(answer).expect("open confirmation"));
+    }
+    let output = command
         .current_dir(dir)
         .env_remove("V8TR_CONFIG")
         .env("PATH", path)

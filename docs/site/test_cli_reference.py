@@ -303,13 +303,18 @@ for (const page of input.pages) {
         self.assertNotIn("platform_resolution", web)
         self.assertNotEqual(web["binary"], "/opt/1cv8/bin/1cv8")
         self.assertIn("message", web)
-        source, push, _, outputs = examples(ROOT / "cli-push.html")
-        deleted = push["push-variant-5"]["data"]["extensions"]
-        self.assertEqual(deleted, [{"name": "my-ext", "action": "delete", "state": "removed"}])
-        deleted_text = next(output["text"] for output in outputs if output["id"] == "push-variant-5")
-        self.assertIn("my-ext", deleted_text)
-        self.assertNotIn("main:", deleted_text)
-        self.assertIn("v8-runner push --delete my-ext", source)
+        source, push, _, _ = examples(ROOT / "cli-push.html")
+        self.assertNotIn("push --delete", source)
+        self.assertNotIn("push-variant-5", push)
+        extensions, changes, _, outputs = examples(ROOT / "cli-extensions.html")
+        deleted = changes["extensions-delete-result"]["data"]["steps"]
+        self.assertEqual([(step["target"], step["action"], step["ok"]) for step in deleted],
+                         [("SalesExtension", "delete", True)])
+        deleted_text = next(output["text"] for output in outputs if output["id"] == "extensions-delete-result")
+        self.assertIn("SalesExtension: delete -> ok", deleted_text)
+        for command in ("create --source-set sales", "info --name SalesExtension",
+                        "set --name SalesExtension --active yes", "delete --name SalesExtension"):
+            self.assertIn("v8-runner extensions " + command, extensions)
         for page in ROOT.glob("cli-*.html"):
             _, fixtures, _, _ = examples(page)
             for key, fixture in fixtures.items():

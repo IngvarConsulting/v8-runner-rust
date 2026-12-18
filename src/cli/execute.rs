@@ -1131,11 +1131,22 @@ fn execute_extension_command(
                 config,
                 &context,
                 presenter,
-                ExtensionChangeRequest::Create {
-                    name: args.name.clone(),
-                    name_prefix: args.name_prefix.clone(),
-                    synonym: args.synonym.clone(),
-                    purpose: args.purpose.clone(),
+                match &args.source_set {
+                    Some(alias) => {
+                        extension_inventory::create_from_set(config, alias).map_err(|error| {
+                            render_pre_dispatch_error(presenter, CommandName::Extensions, error)
+                        })?
+                    }
+                    None => ExtensionChangeRequest::Create {
+                        name: args.name.clone().expect("clap requires --name"),
+                        name_prefix: args
+                            .name_prefix
+                            .clone()
+                            .expect("clap requires --name-prefix"),
+                        synonym: args.synonym.clone(),
+                        purpose: args.purpose.clone(),
+                        source_set: None,
+                    },
                 },
                 dry_run,
             ),
@@ -1145,6 +1156,23 @@ fn execute_extension_command(
                 presenter,
                 ExtensionChangeRequest::Delete {
                     name: args.name.clone(),
+                },
+                dry_run,
+            ),
+            ExtensionsCommand::Set(args) => run_extension_change(
+                config,
+                &context,
+                presenter,
+                ExtensionChangeRequest::Set {
+                    name: args.name.clone(),
+                    settings: crate::domain::extensions::ExtensionSettings {
+                        active: args.active.as_deref().map(|value| value == "yes"),
+                        safe_mode: args.safe_mode.as_deref().map(|value| value == "yes"),
+                        unsafe_action_protection: args
+                            .unsafe_action_protection
+                            .as_deref()
+                            .map(|value| value == "yes"),
+                    },
                 },
                 dry_run,
             ),
@@ -1210,7 +1238,12 @@ fn run_extension_change(
     request: ExtensionChangeRequest,
     dry_run: bool,
 ) -> Result<(), UseCaseError> {
-    match extension_inventory::change(context, config, &request, dry_run) {
+    let confirm_delete = |name: &str| {
+        eprintln!("Delete extension '{name}'? All its data will be permanently lost. [y/N]");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).is_ok() && answer.trim().eq_ignore_ascii_case("y")
+    };
+    match extension_inventory::change(context, config, &request, dry_run, confirm_delete) {
         Ok(result) => {
             if presenter.is_json() {
                 presenter.print_envelope(&Envelope::ok(
@@ -4671,6 +4704,7 @@ fn extension_base_access(command: &ExtensionsCommand) -> BaseAccess {
         ExtensionsCommand::List | ExtensionsCommand::Info(_) => BaseAccess::Reads,
         ExtensionsCommand::Create(_)
         | ExtensionsCommand::Delete(_)
+        | ExtensionsCommand::Set(_)
         | ExtensionsCommand::Activate(_) => BaseAccess::Writes,
     }
 }

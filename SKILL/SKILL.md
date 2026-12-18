@@ -156,6 +156,15 @@ v8-runner infobase create
   Use the verified file at `data.artifact.path` and its checksum at `data.artifact.sha256`.
   For `runtime_failure`, use `error.download_reason` when present. Keep the failure generic when it is absent.
 - Vanessa Automation debugging or scenario authoring: use `v8-runner launch mcp va --wait-ready ...` to start the client MCP server with VA loaded and verify the VA MCP tools before driving `.feature` workflows.
+- For a protected first push of a Designer extension, select ibcmd for both
+  `providers.extensions` and `providers.push` before running `extensions create --source-set sales`.
+  Then run `push sales`. Only ibcmd supplies a comparable loaded extension generation.
+  The set selects sources. The installed target must match XML `Name`, even with `--force`.
+  Never infer a rename from UUID. Rename in Designer. Check generation warnings before retrying.
+  Inspect with `extensions list` or `extensions info --name <NAME>`. Use `extensions set --name <NAME>`
+  with one or more of `--active`, `--safe-mode`, `--unsafe-action-protection` (yes/no).
+  Only `extensions delete --name <NAME>` removes an extension. Requires ibcmd and explicit confirmation
+  before deactivation and irreversible data loss. Never confirm on a user's behalf without authorization.
 - Extension security properties: use `extensions --name <SOURCE_SET>` or
   `extensions --installed-name <PLATFORM_NAME>` for a separately loaded CFE such as YAXUNIT.
   Repeat/combine selectors for explicit targets; neither selector means all configured extensions.
@@ -326,7 +335,7 @@ v8-runner infobase create
   Vendor distribution `.cf` and update `.cfu` use `--mode update --settings <FILE>`.
 - Release artifacts need to be built or external artifacts published: use `v8-runner make ...` or the `artifacts` alias. `make` builds from the sources in the persistent build infobase (Designer, then `ibcmd`) and never opens the project base: no `origin` needed, `--infobase` and `providers.make: agent` are refused. Use `make --full` to recreate it. Unexported Designer edits do not reach the package: `pull` first, or take the base's package with `download`.
 - Need to know which extensions are installed in an infobase, or to change that composition:
-  use `v8-runner extensions list|info|create|delete|activate`. These subcommands address the
+  use `v8-runner extensions list|info|create|set|delete|activate`. These subcommands address the
   infobase. Through the SSH gate, `create` reads the working configuration's language codes
   before creating anything. Supply a configured code in `--synonym "ru='Text'"` if the base
   has neither `ru` nor `en`. If the gate reports a failure after creation was attempted, check

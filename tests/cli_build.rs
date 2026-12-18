@@ -35,6 +35,10 @@ fn write_build_script(path: &Path, fail_pattern: Option<&str>) {
         "args=\"$*\"\nout=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"/Out\" ]; then out=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$out\" ]; then printf 'designer log for %s\\n' \"$args\" > \"$out\"; fi\n{}\nexit 0",
         pattern_branch
     );
+    let body = body.replace(
+        "exit 0",
+        "case \"$*\" in *DumpDBCfgList*) printf 'ext\\nclient_mcp\\n' > \"$out\" ;; esac\nexit 0",
+    );
     write_script(path, &body);
 }
 
@@ -51,6 +55,23 @@ fn write_ibcmd_script(path: &Path, calls_log: &Path, fail_pattern: Option<&str>)
         "args=\"$*\"\nprintf '%s\\n' \"$args\" >> \"{}\"\n{}\nexit 0",
         calls_log.display(),
         pattern_branch
+    );
+    let body = body.replace(
+        "exit 0",
+        r#"case "$*" in *'extension list'*) cat <<'INVENTORY'
+name : "ext"
+version :
+active : yes
+purpose : add-on
+safe-mode : yes
+security-profile-name :
+unsafe-action-protection : yes
+used-in-distributed-infobase : no
+scope : infobase
+hash-sum : "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+INVENTORY
+;; esac
+exit 0"#,
     );
     write_script(path, &body);
 }
@@ -84,7 +105,7 @@ fn write_native_edt_project(
         path.join("src")
             .join("Configuration")
             .join("Configuration.mdo"),
-        "<Configuration />\n",
+        format!("<Configuration><name>{project_name}</name></Configuration>\n"),
     )
     .expect("configuration marker");
     fs::write(
@@ -189,6 +210,7 @@ fn setup_project() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     )
     .expect("ext bsl");
 
+    fs::write(base_path.join("ext/Configuration.xml"), "<Configuration><Properties><Name>ext</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties></Configuration>").expect("extension descriptor");
     write_build_script(&binary_path, None);
     write_config(&config_path, &base_path, &work_path, &binary_path);
     remember(
@@ -245,6 +267,7 @@ fn setup_ibcmd_project() -> (
     )
     .expect("ext bsl");
 
+    fs::write(base_path.join("ext/Configuration.xml"), "<Configuration><Properties><Name>ext</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties></Configuration>").expect("extension descriptor");
     write_ibcmd_script(&binary_path, &calls_log, None);
     write_config_with_builder(
         &config_path,
@@ -2028,6 +2051,7 @@ for arg in "$@"; do
   previous="$arg"
 done
 case "$*" in
+  *'/DumpDBCfgList'*) printf 'client_mcp\n' > "$out"; exit 0 ;;
   *'/GetConfigGenerationID'*) printf '{zero}\n' > "$out"; exit 0 ;;
 esac
 if [ -n "$out" ]; then : > "$out"; fi

@@ -77,6 +77,23 @@ const IBCMD_SESSION_INPUT_MARKERS: &[(&str, &str)] = &[
     ("src/platform/ibsrv.rs", "Имя пользователя: Пароль:"),
 ];
 
+/// Only authorise terminal input for the already confirmed delete operation.
+/// These strings never determine whether the platform completed the operation.
+const IBCMD_DELETE_INPUT_MARKERS: &[(&str, &str)] = &[
+    (
+        "src/platform/process/terminal.rs",
+        "Принять изменения и продолжить обновление [y/n]",
+    ),
+    (
+        "src/platform/process/terminal.rs",
+        "Accept the changes and continue update [y/n]",
+    ),
+    (
+        "src/platform/process/terminal.rs",
+        "Өзгерістерді қабылдап, жаңартуды жалғастыру [y/n]",
+    ),
+];
+
 /// Measured refusal signatures in the private /Out of an unsuccessful CLI infobase check.
 const INFOBASE_CHECK_OUT_SIGNATURES: &[(&str, &str)] = &[
     ("src/use_cases/infobase_check.rs", "компьютер:"),
@@ -434,6 +451,7 @@ fn tool_prose_never_decides_and_the_declared_debt_only_shrinks() {
     let declared = PROSE_DEBT
         .iter()
         .chain(IBCMD_SESSION_INPUT_MARKERS)
+        .chain(IBCMD_DELETE_INPUT_MARKERS)
         .chain(INFOBASE_CHECK_OUT_SIGNATURES)
         .chain(FILE_DT_CREATE_OUT_SIGNATURES)
         .map(|(file, literal)| ((*file).to_owned(), (*literal).to_owned()))

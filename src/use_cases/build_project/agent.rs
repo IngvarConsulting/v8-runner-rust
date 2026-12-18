@@ -203,6 +203,24 @@ impl SourceSetLoader for AgentLoader {
         Provider::Agent
     }
 
+    fn installed_extensions(
+        &mut self,
+        context: &ExecutionContext,
+        config: &AppConfig,
+    ) -> Result<Vec<String>, AppError> {
+        self.locate()?;
+        let (handle, wait) = self.handle(context, config)?;
+        crate::use_cases::installed_extensions::read_installed_extensions(
+            context,
+            config,
+            crate::domain::capability::Operation::Build,
+            crate::use_cases::installed_extensions::InventorySource::OpenAgent {
+                handle,
+                wait: &wait,
+            },
+        )
+    }
+
     /// Поколение спрашивается в той же сессии, что и загрузка: она открывается здесь, если
     /// её ещё нет. После отмены сессия команд запроса не отдаёт и отвечает отменой.
     fn read_generation(
@@ -213,7 +231,12 @@ impl SourceSetLoader for AgentLoader {
         _step_index: usize,
     ) -> Result<Option<String>, AppError> {
         let (handle, wait) = self.handle(context, config)?;
-        generation_id(handle, extension_name(source_set), &wait).map(Some)
+        generation_id(
+            handle,
+            extension_name(context, config, source_set)?.as_deref(),
+            &wait,
+        )
+        .map(Some)
     }
 
     fn load(
@@ -276,7 +299,10 @@ impl SourceSetLoader for AgentLoader {
                     (relative, source_context.path(), remote.as_deref())
                 }
             };
-            let extension = extension_name(source_set);
+            crate::use_cases::extension_identity::check_load_target(context, source_set, root)
+                .inspect_err(|_| unstage(handle, &exchange, &exposed))?;
+            let extension_name = extension_name(context, config, source_set)?;
+            let extension = extension_name.as_deref();
 
             let outcome = load_and_update(
                 context,
@@ -326,7 +352,7 @@ impl SourceSetLoader for AgentLoader {
             "config dump-config-to-files --dir={} --config-dump-info-only",
             argument(&relative)
         );
-        if let Some(extension) = extension_name(source_set) {
+        if let Some(extension) = extension_name(context, config, source_set)?.as_deref() {
             command.push_str(&format!(" --extension={}", argument(extension)));
         }
         let dumped = handle
@@ -358,7 +384,10 @@ impl SourceSetLoader for AgentLoader {
                 handle,
                 wait: &wait,
             },
-            &apply_subject(source_set),
+            &apply_subject(
+                source_set,
+                extension_name(context, config, source_set)?.as_deref(),
+            ),
             deferrals,
         )
     }
@@ -442,7 +471,10 @@ fn load_and_update(
             context,
             config,
             crate::use_cases::apply::act::Applier::Agent { handle, wait },
-            &apply_subject(source_set),
+            &apply_subject(
+                source_set,
+                extension_name(context, config, source_set)?.as_deref(),
+            ),
             deferrals,
         ) {
             Ok(()) => AfterLoad::Applied,

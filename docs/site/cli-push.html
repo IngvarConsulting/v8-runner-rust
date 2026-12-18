@@ -84,6 +84,7 @@
 <h2 class="command-variant" id="op-push">push main <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push main</code></pre>
 <p>Загружает выбранный набор конфигурации или расширения и применяет изменения. Объявленные зависимости набора включаются в эту же отправку.</p>
+<p>Для <code>push sales</code> раннер берёт имя расширения из <code>Configuration.xml</code> набора <code>sales</code>. Если такого расширения в базе нет, отправка останавливается до записи. Сначала выполните <a href="cli-extensions.html#extensions-create"><code>extensions create --source-set sales</code></a>. Для удаления служит отдельная команда <a href="cli-extensions.html#extensions-delete"><code>extensions delete</code></a>.</p>
 <p class="hint">Результат: <a href="#push-variant-1-outcome">Исходники загружены</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
 <h2 class="command-variant" id="push-all">push <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push</code></pre>
@@ -103,10 +104,6 @@
 <p>Если конфигурация подключена к хранилищу, захватите изменяемые объекты в этой базе и выполните обычный <code>push</code>. При частичной загрузке захваты проверяет платформа. Раннер не запрашивает и не меняет захваты. При отказе он передаёт сообщение платформы без секретов и не повторяет загрузку целиком. Платформа может назвать только один незахваченный объект.</p>
 <p>Для набора расширения <code>push</code> без <code>--force</code>, в том числе с <code>--no-apply</code>, требует <code>ibcmd</code> и совпадения сохранённого и текущего поколений загруженного расширения от <code>ibcmd</code>. Другой исполнитель, отсутствие сравнимого поколения или расхождение дают <code>non_fast_forward</code> до загрузки. <code>--force</code> пропускает сверку у всех исполнителей, включая <code>ibcmd</code>. Проверки доступа и замки действуют.</p>
 <p class="hint">Результат: <a href="#push-variant-4-outcome">Конфигурация перезаписана</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
-<h2 class="command-variant" id="push-variant-5">push --delete &lt;ссылка&gt; <span class="plan-badge">План</span></h2>
-<pre data-output-command><code>v8-runner push --delete my-ext</code></pre>
-<p>Удаляет выбранное расширение из базы вместе с его данными. Имя указывает расширение, которое нужно удалить. Unica выполняет этот сценарий через <code>extensions delete</code> <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0 для удаления расширения через extensions delete" title="Используется в Unica 0.17.0 для удаления расширения через extensions delete">.</p>
-<p class="hint">Результат: <a href="#push-variant-5-outcome">Расширение удалено</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
 <h2 class="command-variant" id="push-preview">push main --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push main --dry-run</code></pre>
 <p>Проверяет настройки, доступность исполнителя и подготавливает план загрузки. Платформу не запускает; базу и выходные файлы не меняет.</p>
@@ -122,7 +119,7 @@
   <li>Читает настройки проекта, выбирает базу и наборы исходников, проверяет исполнителя и доступ к <code>workPath</code>.</li>
   <li>Проверяет сохранённое поколение базы. <span class="plan-badge">План</span> Без <code>--force</code> отказывает, если база ушла вперёд относительно сохранённого поколения или нет памяти обмена с непустой базой. Неприменённые изменения после собственного <code>push --no-apply</code> сами по себе не означают расхождения поколений.</li>
   <li>Определяет изменённые файлы; для EDT сначала экспортирует исходники в XML. <code>--full</code> и <code>--force</code> выбирают полную загрузку. Без них она остаётся там, где нечего сравнивать или удаление нельзя подтвердить: <a href="project.html#push-settings">условия</a>.</li>
-  <li>Загружает основную конфигурацию, затем расширения. Без <code>--no-apply</code> применяет изменения к базе данных. У <code>--delete</code> вместо загрузки выполняет удаление выбранного расширения.</li>
+  <li>Загружает основную конфигурацию, затем расширения. Без <code>--no-apply</code> применяет изменения к базе данных.</li>
   <li>После успешного обмена сохраняет состояние. При сбое возвращает факты уже выполненных шагов; общий откат не обещается.</li>
 </ol>
 <dl class="mode-behavior" aria-label="Исполнение по режимам доступа">
@@ -149,10 +146,6 @@ main: отправлен</code></pre>
 <p>Для <a href="#push-variant-4">--force</a>. Исходники отправлены, непринятые изменения основной конфигурации заменены. <span class="plan-badge">План</span> Пример результата обмена:</p>
 <pre data-output-example="push-variant-4" data-output-schema="planned"><code>origin: Srvr=&quot;srv:1541&quot;;Ref=&quot;demo&quot;
 main: отправлен</code></pre>
-<h4 id="push-variant-5-outcome" data-response-class="success">Расширение удалено</h4>
-<p>Для <a href="#push-variant-5">--delete</a>. Выбранное расширение и его данные удалены из базы. <span class="plan-badge">План</span> Пример результата:</p>
-<pre data-output-example="push-variant-5" data-output-schema="planned"><code>origin: Srvr=&quot;srv:1541&quot;;Ref=&quot;demo&quot;
-my-ext: удалён</code></pre>
 <h4 id="push-example-outcome" data-response-class="preview">План загрузки подготовлен</h4>
 <p>Для <a href="#push-preview">--dry-run</a>. Настройки проверены; шаги показывают будущую работу. База, исходники и выходные файлы не изменены; успешный план не означает успешную загрузку. Фрагмент CLI-ответа:</p>
 <pre data-output-example="push-example" data-output-schema="push"><code>Build completed successfully</code></pre>
@@ -178,7 +171,7 @@ my-ext: удалён</code></pre>
 <p>Для <a href="#op-push">загрузки</a> и <a href="#push-preview">превью</a>, если набор отсутствует или настройки не прошли проверку. <code>invalid_argument</code>, выход CLI 2. Работа не начата; исправьте настройку, указанную в сообщении.</p>
 <pre data-output-example="push-invalid-settings" data-output-schema="refusal"><code>ERROR: validation error: source-set not found: main</code></pre>
 <h4 id="push-target-refused" data-response-class="refusal">Выбран неподходящий предмет или способ исполнения</h4>
-<p>Для <a href="#op-push">загрузки</a> и <a href="#push-variant-5">удаления расширения</a>, если предмет или исполнитель не поддерживает вариант. <code>subject</code>, <code>target</code> или <code>capability_unavailable</code>, выход CLI 2. База не изменена. Пример для внешней обработки вместо конфигурации:</p>
+<p>Для <a href="#op-push">загрузки</a>, если предмет или исполнитель не поддерживает вариант. <code>subject</code>, <code>target</code> или <code>capability_unavailable</code>, выход CLI 2. База не изменена. Пример для внешней обработки вместо конфигурации:</p>
 <pre data-output-example="push-target-refused" data-output-schema="refusal"><code>ERROR: capability unavailable: push requires a configuration or extension source-set</code></pre>
 <h4 id="push-environment" data-response-class="refusal">Не найдена нужная утилита</h4>
 <p>Для <a href="#op-push">загрузки</a> и <a href="#push-preview">превью</a>. <code>environment_unavailable</code>, выход CLI 2. Подготовка остановлена до изменения базы; настройте доступный исполнитель.</p>
@@ -195,7 +188,7 @@ ERROR: platform error: extension load failed</code></pre>
 <pre data-output-example="push-load-failed" data-output-schema="push"><code>Build failed
 ERROR: platform error: configuration load failed</code></pre>
 <h4 id="push-interrupted" data-response-class="interruption">Выполнение отменено или истёк срок</h4>
-<p>Для <a href="#op-push">загрузки</a>, <a href="#push-variant-3">--full</a>, <a href="#push-variant-4">--force</a> и <a href="#push-variant-5">удаления</a> после начала исполнения. <code>cancelled</code> или <code>timed_out</code>, выход CLI 4. Завершённые шаги сохраняются в ответе; незавершённый шаг не доказывает, что база осталась прежней. Сначала проверьте её состояние. В этом примере таймаут прервал загрузку до начала применения:</p>
+<p>Для <a href="#op-push">загрузки</a>, <a href="#push-variant-3">--full</a> и <a href="#push-variant-4">--force</a> после начала исполнения. <code>cancelled</code> или <code>timed_out</code>, выход CLI 4. Завершённые шаги сохраняются в ответе; незавершённый шаг не доказывает, что база осталась прежней. Сначала проверьте её состояние. В этом примере таймаут прервал загрузку до начала применения:</p>
 <pre data-output-example="push-interrupted" data-output-schema="push"><code>Build failed
 ERROR: timed out: configuration load timed out</code></pre>
 
@@ -284,23 +277,6 @@ ERROR: timed out: configuration load timed out</code></pre>
         {
           "name": "main",
           "state": "sent"
-        }
-      ]
-    },
-    "warnings": [],
-    "steps": []
-  },
-  "push-variant-5": {
-    "ok": true,
-    "command": "push",
-    "duration_ms": 0,
-    "data": {
-      "infobase": "origin",
-      "extensions": [
-        {
-          "name": "my-ext",
-          "action": "delete",
-          "state": "removed"
         }
       ]
     },

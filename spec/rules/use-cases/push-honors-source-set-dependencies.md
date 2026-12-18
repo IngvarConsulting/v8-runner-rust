@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.PUSH-HONORS-SOURCE-SET-DEPENDENCIES
 check:
+  - src/use_cases/source_inventory.rs::test_preparation_requires_the_declared_yaxunit_dependency
+  - tests/cli_push_extensions.rs::a_dependency_plan_rejects_two_aliases_of_one_extension_before_any_import
   - src/config/source_dependencies.rs::scoped_build_expands_reversed_declarations_and_leaves_unrelated_extensions_out
   - src/config/source_dependencies.rs::a_diamond_builds_the_shared_base_once_in_stable_order
   - src/config/source_dependencies.rs::reports_the_closed_cycle_instead_of_a_dependent_branch
@@ -25,7 +27,9 @@ check:
 Граф с циклом, неизвестной ссылкой или несколькими корневыми конфигурациями у одного
 расширения отклоняется до вызова платформы. Если в проекте с зависимостями несколько
 конфигураций, для отправки в ИБ требуется явно выбрать набор. Если план с объявленными
-зависимостями называет одно расширение ИБ через несколько наборов, отправка отклоняется.
+зависимостями называет одно расширение ИБ через несколько наборов, отправка отклоняется. Для этого сравниваются имена расширений из исходников без учёта
+регистра по всему выбранному плану, включая неизменённые зависимости. Зависимость
+от YaXUnit также определяется по имени расширения в исходниках.
 `push --no-apply` отказывается от плана с зависимостями до выбора исполнителя:
 отдельный `apply` ещё не проверяет, какие зависимости загрузила эта отправка.
 Без зависимостей сохраняется прежний выбор. Порядок обхода пакетов в `pull --all`, `make` и `download`

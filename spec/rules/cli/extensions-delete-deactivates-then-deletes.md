@@ -1,12 +1,13 @@
 ---
-id: INV.CLI.PUSH-DELETE-DEACTIVATES-THEN-DELETES
-check: []
-gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/218
+id: INV.CLI.EXTENSIONS-DELETE-DEACTIVATES-THEN-DELETES
+check:
+  - tests/cli_extensions.rs::extensions_delete_refuses_before_any_write_without_confirmation
+  - tests/cli_extensions.rs::extensions_delete_deactivates_before_deleting_the_confirmed_target
 ---
 
-# `push --delete` сначала выключает расширение, потом удаляет
+# `extensions delete` сначала выключает расширение, потом удаляет
 
-`push --delete <ссылка>` снимает с расширения активность и только затем удаляет его. Данные
+`extensions delete --name <NAME>` снимает с расширения активность и только затем удаляет его. Данные
 расширения при удалении теряются безвозвратно ([замер](../../../references/1c/confirmed-runtime-measurements.md)), поэтому подтверждение
 спрашивает сам раннер и прямо называет эту потерю. Оба шага выполняет `ibcmd`: вопрос
 платформы об удалении раннер подтверждает сам через псевдотерминал, потому что ключа

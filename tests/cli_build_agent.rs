@@ -67,6 +67,7 @@ fn harness_holding_credentials(hold: Option<Hold>, user: &str, password: &str) -
         base_dir_file.clone(),
         designer_pid_file.clone(),
     );
+    agent.extensions.lock().unwrap()[0].name = "ext".to_owned();
     agent.hold = hold;
     agent.any_credentials = !user.is_empty() || password != AGENT_PASSWORD;
     agent.connect_log = (password != AGENT_PASSWORD).then_some("previous connection diagnostic");
@@ -1006,7 +1007,11 @@ fn harness_with_an_extension_recorded_by_ibcmd() -> Harness {
     let root = harness.dir.path().to_path_buf();
     let ext = root.join("project").join("ext");
     fs::create_dir_all(&ext).expect("extension sources");
-    fs::write(ext.join("Configuration.xml"), "<Configuration/>").expect("extension root");
+    fs::write(
+        ext.join("Configuration.xml"),
+        "<Configuration><Properties><Name>ext</Name></Properties></Configuration>",
+    )
+    .expect("extension root");
     let config = fs::read_to_string(&harness.config_path).expect("config");
     fs::write(
         &harness.config_path,

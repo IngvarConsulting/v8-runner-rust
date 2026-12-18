@@ -361,7 +361,7 @@ fn verify_generation(
         &mut utilities,
         provider,
         "working-merge-generation",
-        exchange_guard::extension_of(config, set),
+        exchange_guard::extension_of(context, config, set)?.as_deref(),
     )?;
     let token = match answer {
         RecordToolAnswer::Token(token) if token == expected => token,

@@ -136,7 +136,9 @@ fn main() {
             return;
         }
     }
-    if std::env::var_os("V8_RUNNER_FAKE_COLD").is_some() {
+    if std::env::var_os("V8_RUNNER_FAKE_COLD").is_some()
+        || std::env::var_os("V8_RUNNER_FAKE_PLATFORM_YAXUNIT_CONFIG").is_some()
+    {
         let option = |key: &str| {
             arguments
                 .windows(2)
@@ -164,12 +166,17 @@ fn main() {
                 .windows(2)
                 .any(|pair| pair[0] == "extension" && pair[1] == "info");
             if inventory || info {
+                let hash = if std::env::var_os("V8_RUNNER_FAKE_PLATFORM_YAXUNIT_CONFIG").is_some() {
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                } else {
+                    "ERERERERERERERERERERERERERE="
+                };
                 for name in ["Tests", "YAXUNIT", "Plain"] {
                     if info && option("--name") != Some(name) {
                         continue;
                     }
                     let safe = if trusted(name).is_file() { "no" } else { "yes" };
-                    print!("name: {name}\nversion: \nactive: yes\npurpose: add-on\nsafe-mode: {safe}\nsecurity-profile-name: \nunsafe-action-protection: yes\nused-in-distributed-infobase: no\nscope: infobase\nhash-sum: ERERERERERERERERERERERERERE=\n\n");
+                    print!("name: {name}\nversion: \nactive: yes\npurpose: add-on\nsafe-mode: {safe}\nsecurity-profile-name: \nunsafe-action-protection: yes\nused-in-distributed-infobase: no\nscope: infobase\nhash-sum: {hash}\n\n");
                 }
                 return;
             }

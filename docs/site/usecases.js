@@ -119,7 +119,8 @@ window.RUNNER_USECASES = [
     who: 'разработчик расширения',
     pre: 'есть исходники расширения',
     steps: [
-      { id: 'push', cmd: 'v8-runner push my-ext', in: ['repo'], out: ['ib'], note: 'первая отправка заводит расширение сама' },
+      { id: 'extensions', cmd: 'v8-runner extensions create --source-set sales', in: ['repo'], out: ['ib'], note: 'создаём расширение по свойствам из Configuration.xml' },
+      { id: 'push', cmd: 'v8-runner push sales', in: ['repo'], out: ['ib'], note: 'загружаем исходники в созданное расширение' },
       { id: 'extensions', in: ['ib'], out: ['extlist'], note: 'смотрим состав и свойства' }
     ] },
 

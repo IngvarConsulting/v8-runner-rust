@@ -114,3 +114,23 @@ pub struct ExtensionInventoryResult {
     pub extensions: Vec<ExtensionInventoryEntry>,
     pub duration_ms: u64,
 }
+
+/// Only explicitly selected properties are sent to the platform.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExtensionSettings {
+    pub active: Option<bool>,
+    pub safe_mode: Option<bool>,
+    pub unsafe_action_protection: Option<bool>,
+}
+
+impl ExtensionSettings {
+    pub fn options(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        [
+            ("--active", self.active),
+            ("--safe-mode", self.safe_mode),
+            ("--unsafe-action-protection", self.unsafe_action_protection),
+        ]
+        .into_iter()
+        .filter_map(|(flag, setting)| setting.map(|value| (flag, if value { "yes" } else { "no" })))
+    }
+}
