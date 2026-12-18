@@ -29,18 +29,13 @@ pub fn temp_workspace() -> TempDir {
     tempdir().expect("tempdir")
 }
 
-/// Чужой владелец замка `workPath`: его файл уже лежит в каталоге, и команда, которая
-/// берёт замок, отказывает `workspace_busy`.
-pub fn hold_workspace_lock(work: &Path) {
+/// Keep the OS lock alive until the test finishes running the competing command.
+#[must_use]
+pub fn hold_workspace_lock(work: &Path) -> fs::File {
     fs::create_dir_all(work).expect("work");
-    fs::write(
-        work.join(".v8-runner.workspace.lock"),
-        format!(
-            "{{\"tool\":\"v8-runner\",\"pid\":{},\"owner_id\":\"test-owner\",\"created_at\":\"2026-09-02T00:00:00Z\"}}",
-            std::process::id()
-        ),
-    )
-    .expect("workspace lock");
+    let file = fs::File::create(work.join(".v8-runner.workspace.lock.system")).expect("lock file");
+    file.try_lock().expect("hold workspace lock");
+    file
 }
 
 /// Фиксирует всё, что лежит под `dir`, в репозитории гита (заводит его, если нет). Каталог

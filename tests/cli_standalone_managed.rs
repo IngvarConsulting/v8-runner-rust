@@ -42,7 +42,7 @@ fn run(dir: &Path, arguments: &[&str]) -> (i32, Value) {
 fn status_answers_while_another_command_holds_the_work_path() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
-    hold_workspace_lock(&dir.path().join("work"));
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let (code, answer) = run(dir.path(), &["standalone", "status"]);
     assert_eq!(code, 0, "{answer}");
     assert_eq!(answer["command"], "standalone status");
@@ -139,7 +139,7 @@ fn the_work_path_of_the_run_is_the_one_the_record_is_read_from() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
     let other = dir.path().join("other");
-    hold_workspace_lock(&other);
+    let _workspace_lock = hold_workspace_lock(&other);
     let (code, answer) = run(
         dir.path(),
         &[

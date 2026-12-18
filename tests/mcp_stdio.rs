@@ -1968,7 +1968,7 @@ fn assert_refused_as_busy(response: &rmcp::model::CallToolResult) {
 #[tokio::test]
 async fn mcp_stdio_edt_syntax_refuses_a_busy_workspace() {
     let (dir, config_path) = setup_edt_project();
-    hold_workspace_lock(&dir.path().join("work"));
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let client = serve_stdio(&config_path).await;
 
     let response = client

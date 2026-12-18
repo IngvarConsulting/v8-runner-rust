@@ -4,8 +4,7 @@
 
 /// Whether a process with `pid` exists on this machine. A process that exists but may not
 /// be inspected counts as alive; on Unix an unreaped zombie counts as alive too, so a
-/// caller that waits for its own child to be reaped sees the difference. Whether the
-/// process still runs is [`is_process_running`].
+/// caller that waits for its own child to be reaped sees the difference.
 #[cfg(unix)]
 pub fn is_process_alive(pid: u32) -> bool {
     observe_unix_process(pid) == Some(true)
@@ -90,6 +89,7 @@ pub fn is_process_alive(_pid: u32) -> bool {
 /// (state `Z` or `X` in `/proc/<pid>/stat`) does not run. A runner killed with `kill -9`
 /// stays such a zombie until its parent waits for it. Other Unix systems give no portable
 /// way to tell, so there a zombie still counts as running.
+#[cfg(test)]
 pub fn is_process_running(pid: u32) -> bool {
     is_process_alive(pid) && !has_ended_unreaped(pid)
 }
@@ -103,7 +103,7 @@ fn has_ended_unreaped(pid: u32) -> bool {
         .is_ok_and(|stat| matches!(proc_stat_field(&stat, 3), Some("Z" | "X")))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), any(target_os = "macos", test)))]
 fn has_ended_unreaped(_pid: u32) -> bool {
     false
 }
@@ -832,8 +832,7 @@ mod tests {
         assert!(is_process_running(std::process::id()));
     }
 
-    /// A runner killed with `kill -9` stays a zombie until its parent waits for it, and
-    /// the record it left must already count as left by a stopped owner.
+    /// An unreaped child has stopped running even though its PID still exists.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_killed_unreaped_child_is_not_running() {

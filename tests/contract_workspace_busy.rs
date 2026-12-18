@@ -317,7 +317,7 @@ fn every_leaf_taking_the_lock_answers_workspace_busy_on_a_busy_work_path() {
 
     let mut wrong = Vec::new();
     for (leaf, arguments, command, work_path) in locking_leaves(dir.path()) {
-        hold_workspace_lock(&work_path);
+        let _workspace_lock = hold_workspace_lock(&work_path);
         let (code, envelopes) = run(dir.path(), &arguments);
         let payload = envelopes.first().cloned().unwrap_or(Value::Null);
         let answer = (

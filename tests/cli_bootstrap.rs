@@ -762,7 +762,7 @@ fn clone_refuses_a_busy_workspace_before_writing_the_project() {
     let platform_path = dir.path().join("1cv8");
     let calls_log = dir.path().join("calls.log");
     write_designer_dump_script(&platform_path, &calls_log, 0);
-    hold_workspace_lock(&project_dir.join(".build").join("v8-runner"));
+    let _workspace_lock = hold_workspace_lock(&project_dir.join(".build").join("v8-runner"));
 
     let mut args = bootstrap_args(
         &project_dir,
@@ -1689,7 +1689,7 @@ fn clone_refuses_a_non_empty_directory_before_writing_anything() {
         "user file"
     );
 
-    hold_workspace_lock(&project_dir.join(".build").join("v8-runner"));
+    let _workspace_lock = hold_workspace_lock(&project_dir.join(".build").join("v8-runner"));
     let (code, payload) = run_clone_json(bootstrap_args(
         &project_dir,
         &platform_path,

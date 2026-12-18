@@ -10,7 +10,6 @@ use uuid::Uuid;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING};
 
-use crate::support::machine::{host_name, is_process_running};
 use crate::support::path::{filesystem_object_identity, open_file_identity};
 
 pub const TOOL_NAME: &str = "v8-runner";
@@ -120,17 +119,6 @@ pub struct AdvisoryLockMetadata {
     pub pid: u32,
     pub owner_id: String,
     pub created_at: DateTime<Utc>,
-    /// The record was published while its owner held the system lock, and the owner
-    /// removes it before letting that lock go. Whoever holds the system lock and still
-    /// finds such a record knows its owner died. Records without the mark come from
-    /// writers that did not hold the system lock and stay fail-closed.
-    #[serde(default)]
-    pub system_lock: bool,
-    /// Machine the owner ran on: `pid` means something only there. A marked record
-    /// without it is taken as written on this machine only when this machine has no
-    /// name either; otherwise it stays until removed by hand.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
 }
 
 /// A held advisory lock: the OS lock on the `.system` file and the owner record next
@@ -315,10 +303,6 @@ pub fn acquire_advisory_lock(path: &Path) -> std::io::Result<AdvisoryLockGuard> 
 /// still pending is waited out for up to about a second before the lock is reported
 /// busy.
 pub fn try_acquire_advisory_lock(path: &Path) -> std::io::Result<AdvisoryLockGuard> {
-    try_acquire_advisory_lock_impl(path)
-}
-
-fn try_acquire_advisory_lock_impl(path: &Path) -> std::io::Result<AdvisoryLockGuard> {
     let parent = parent_dir(path).unwrap_or_else(|| Path::new("."));
     ensure_dir(parent)?;
 
@@ -327,21 +311,18 @@ fn try_acquire_advisory_lock_impl(path: &Path) -> std::io::Result<AdvisoryLockGu
         pid: std::process::id(),
         owner_id: Uuid::new_v4().to_string(),
         created_at: Utc::now(),
-        system_lock: true,
-        host: host_name(),
     };
     let encoded = serde_json::to_vec_pretty(&metadata)
         .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
     let system_path = advisory_system_lock_path(path)?;
     let file = lock_named_system_file(path, &system_path)?;
-    // From here on the guard owns the system file: a failed publication drops it, and
-    // the drop removes the system file under the lock before releasing it.
     let guard = AdvisoryLockGuard {
         file: Some(file),
         system_path,
         path: path.to_path_buf(),
         metadata,
     };
+    // Replace the acquisition ID under the OS lock so stale diagnostics cannot match it.
     publish_advisory_lock_metadata(path, parent, &encoded)?;
     Ok(guard)
 }
@@ -536,48 +517,8 @@ fn publish_advisory_lock_metadata(
     write_advisory_lock_metadata(candidate.as_file_mut(), encoded)?;
     candidate.as_file().sync_all()?;
 
-    match candidate.persist_noclobber(path) {
-        Ok(_) => {
-            let _ = best_effort_fsync_dir(parent);
-            Ok(())
-        }
-        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
-            refuse_unless_left_by_dead_owner(path)?;
-            error.file.persist(path).map_err(|error| error.error)?;
-            let _ = best_effort_fsync_dir(parent);
-            Ok(())
-        }
-        Err(error) => Err(error.error),
-    }
-}
-
-/// The caller holds the system lock and found an owner record in place. Only a record
-/// marked as written under the system lock, whose process is known to be gone, may be
-/// replaced. A marked record whose process still runs here, although the caller holds
-/// the system lock, means either that the pid was reused by an unrelated process or
-/// that the file system ignored the system lock (some network file systems do).
-/// Neither ends by waiting, so the record stays until removed by hand. A record from
-/// another machine cannot be checked from here, and an unmarked one may belong to a
-/// writer that never takes the system lock; both stay until removed by hand too.
-fn refuse_unless_left_by_dead_owner(path: &Path) -> std::io::Result<()> {
-    let Ok(metadata) = read_advisory_lock_metadata(path) else {
-        return Err(legacy_lock_requires_offline_cleanup(path));
-    };
-    if !metadata.system_lock {
-        return Err(legacy_lock_requires_offline_cleanup(path));
-    }
-    // A marked record without a host comes only from a writer that could not learn its
-    // own host name; it is taken as written here only by a reader in the same position.
-    if metadata.host != host_name() {
-        return Err(owner_on_another_host(
-            path,
-            metadata.pid,
-            metadata.host.as_deref(),
-        ));
-    }
-    if is_process_running(metadata.pid) {
-        return Err(owner_process_still_running(path, metadata.pid));
-    }
+    candidate.persist(path).map_err(|error| error.error)?;
+    let _ = best_effort_fsync_dir(parent);
     Ok(())
 }
 
@@ -585,40 +526,6 @@ fn lock_already_held(path: &Path) -> std::io::Error {
     std::io::Error::new(
         ErrorKind::WouldBlock,
         format!("lock is already held: {}", path.display()),
-    )
-}
-
-fn owner_process_still_running(path: &Path, pid: u32) -> std::io::Error {
-    std::io::Error::new(
-        ErrorKind::AlreadyExists,
-        format!(
-            "lock at '{}' is owned by process {pid}, which is still running; if that process is not v8-runner, remove this file manually",
-            path.display()
-        ),
-    )
-}
-
-fn owner_on_another_host(path: &Path, pid: u32, owner_host: Option<&str>) -> std::io::Error {
-    let host = owner_host.map_or_else(
-        || "an unrecorded host".to_owned(),
-        |host| format!("host '{host}'"),
-    );
-    std::io::Error::new(
-        ErrorKind::AlreadyExists,
-        format!(
-            "lock at '{}' is owned by process {pid} on {host}, which this machine cannot check; once that process has stopped, remove this file manually",
-            path.display()
-        ),
-    )
-}
-
-fn legacy_lock_requires_offline_cleanup(path: &Path) -> std::io::Error {
-    std::io::Error::new(
-        ErrorKind::AlreadyExists,
-        format!(
-            "legacy or crash owner lock remains at '{}'; stop all old and new v8-runner processes, then remove this file manually",
-            path.display()
-        ),
     )
 }
 
@@ -1826,7 +1733,6 @@ mod tests {
         ReplaceFileTestPoint, CP1251_HIGH, REPLACE_FILE_TEST_HOOK, TEST_SYSTEM_LOCK_OPENED_HOOK,
         TOOL_NAME,
     };
-    use crate::support::machine::host_name;
     use std::fs;
     use std::io::ErrorKind;
     use std::path::Path;
@@ -2003,8 +1909,6 @@ mod tests {
             pid: i32::MAX as u32,
             owner_id: "killed-owner".to_owned(),
             created_at: chrono::Utc::now(),
-            system_lock: true,
-            host: host_name(),
         };
         fs::write(
             &lock_path,
@@ -2028,12 +1932,13 @@ mod tests {
     #[test]
     fn a_failed_acquisition_leaves_no_system_file() {
         let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("refused.lock");
-        fs::write(&lock_path, b"legacy owner").expect("legacy lock");
+        let path = dir.path().join("unwritable.lock");
+        fs::create_dir(&path).unwrap();
 
-        try_acquire_advisory_lock(&lock_path).expect_err("legacy owner keeps the lock");
-
-        assert_eq!(directory_entries(dir.path()), ["refused.lock"]);
+        let error = try_acquire_advisory_lock(&path).unwrap_err();
+        assert_ne!(error.kind(), ErrorKind::WouldBlock);
+        assert_eq!(directory_entries(dir.path()), ["unwritable.lock"]);
+        assert!(path.is_dir());
     }
 
     /// Holders remove the system file while still holding it, so a contender may open the
@@ -2077,150 +1982,49 @@ mod tests {
         assert!(directory_entries(dir.path()).is_empty());
     }
 
-    fn write_owner_record(lock_path: &Path, pid: u32, host: Option<String>) {
-        let record = AdvisoryLockMetadata {
-            tool: TOOL_NAME.to_owned(),
-            pid,
-            owner_id: "recorded-owner".to_owned(),
-            created_at: chrono::Utc::now(),
-            system_lock: true,
-            host,
-        };
-        fs::write(
-            lock_path,
-            serde_json::to_vec_pretty(&record).expect("record"),
-        )
-        .expect("owner record");
-    }
-
-    fn recorded_owner_id(lock_path: &Path) -> String {
-        read_advisory_lock_metadata(lock_path)
-            .expect("owner record")
-            .owner_id
-    }
-
-    /// Where the OS lock is ignored (some network file systems), the system file no
-    /// longer keeps a second process out, and a marked record of a running owner is the
-    /// only sign that the lock is held. The same record with a reused pid would never
-    /// clear by itself, so acquisition refuses at once instead of waiting.
     #[test]
-    fn a_marked_record_of_a_running_owner_is_not_replaced() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("running.lock");
-        write_owner_record(&lock_path, std::process::id(), host_name());
-
-        let error = try_acquire_advisory_lock(&lock_path).expect_err("the owner still runs");
-
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert!(error
-            .to_string()
-            .contains(&format!("process {}", std::process::id())));
-        assert!(error.to_string().contains("remove this file manually"));
-        assert_eq!(recorded_owner_id(&lock_path), "recorded-owner");
-        assert_eq!(directory_entries(dir.path()), ["running.lock"]);
-
-        let started = std::time::Instant::now();
-        let error = acquire_advisory_lock(&lock_path).expect_err("blocking acquisition refuses");
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert_eq!(recorded_owner_id(&lock_path), "recorded-owner");
-    }
-
-    #[test]
-    fn a_marked_record_of_a_stopped_owner_on_this_host_is_replaced() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("stopped.lock");
-        write_owner_record(&lock_path, i32::MAX as u32, host_name());
-
-        let guard = try_acquire_advisory_lock(&lock_path).expect("the owner has stopped");
-
-        assert_eq!(
-            recorded_owner_id(&lock_path),
-            advisory_lock_owner_id(&guard)
-        );
-        drop(guard);
-        assert!(directory_entries(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn a_marked_record_from_another_host_is_not_replaced() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("remote.lock");
-        let other_host = format!("{}-elsewhere", host_name().unwrap_or_default());
-        write_owner_record(&lock_path, i32::MAX as u32, Some(other_host));
-
-        let error = try_acquire_advisory_lock(&lock_path)
-            .expect_err("a process on another host cannot be checked");
-
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert!(error.to_string().contains("remove this file manually"));
-        assert_eq!(recorded_owner_id(&lock_path), "recorded-owner");
-        assert_eq!(directory_entries(dir.path()), ["remote.lock"]);
-    }
-
-    /// Only a writer that could not learn its host name leaves a marked record without
-    /// one, so a reader that knows its own name cannot take the record as written here.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_marked_record_without_a_host_is_not_replaced() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("hostless.lock");
-        write_owner_record(&lock_path, i32::MAX as u32, None);
-
-        let error =
-            try_acquire_advisory_lock(&lock_path).expect_err("the host of the owner is unknown");
-
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert!(error.to_string().contains("remove this file manually"));
-        assert_eq!(recorded_owner_id(&lock_path), "recorded-owner");
-        assert_eq!(directory_entries(dir.path()), ["hostless.lock"]);
-    }
-
-    /// A runner killed with `kill -9` stays a zombie until its parent waits for it, and
-    /// its record already counts as left by a stopped owner.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_marked_record_of_a_killed_unreaped_owner_is_replaced() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("zombie.lock");
-        let mut owner = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn owner");
-        owner.kill().expect("kill owner");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while crate::support::machine::is_process_running(owner.id())
-            && std::time::Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
+    fn stale_records_never_decide_lock_admission() {
+        let dir = tempdir().unwrap();
+        let lock = dir.path().join("stale.lock");
+        let mut record = serde_json::json!({
+            "tool": "v8-runner", "owner_id": "old", "pid": std::process::id(),
+            "created_at": "2026-09-02T00:00:00Z"
+        });
+        let legacy = record.to_string();
+        record["system_lock"] = true.into();
+        let no_host = record.to_string();
+        record["host"] = serde_json::json!(crate::support::machine::host_name());
+        let reused_pid = record.to_string();
+        record["host"] = "other-host".into();
+        for stale in [
+            legacy,
+            no_host,
+            reused_pid,
+            record.to_string(),
+            "broken".into(),
+        ] {
+            for acquire in [try_acquire_advisory_lock, acquire_advisory_lock] {
+                fs::write(&lock, &stale).unwrap();
+                let held = acquire(&lock).unwrap();
+                let current = read_advisory_lock_metadata(&lock).unwrap();
+                assert_eq!(current.owner_id, advisory_lock_owner_id(&held));
+                assert_ne!(current.owner_id, "old");
+                drop(held);
+                assert!(directory_entries(dir.path()).is_empty());
+            }
         }
-        assert!(
-            crate::support::machine::is_process_alive(owner.id()),
-            "the killed owner is not reaped yet"
-        );
-        write_owner_record(&lock_path, owner.id(), host_name());
-
-        let acquired = try_acquire_advisory_lock(&lock_path);
-        owner.wait().expect("reap owner");
-
-        let guard = acquired.expect("a killed owner waiting to be reaped has stopped");
-        assert_eq!(
-            recorded_owner_id(&lock_path),
-            advisory_lock_owner_id(&guard)
-        );
-        drop(guard);
-        assert!(directory_entries(dir.path()).is_empty());
     }
 
     #[test]
-    fn a_published_record_carries_this_host() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("host.lock");
-        let _guard = try_acquire_advisory_lock(&lock_path).expect("lock");
-
-        let record = read_advisory_lock_metadata(&lock_path).expect("owner record");
-
-        assert_eq!(record.host, host_name());
+    fn removing_the_record_does_not_release_the_system_lock() {
+        let dir = tempdir().unwrap();
+        let lock = dir.path().join("busy.lock");
+        let held = acquire_advisory_lock(&lock).unwrap();
+        fs::remove_file(&lock).unwrap();
+        let error = try_acquire_advisory_lock(&lock).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        drop(held);
+        assert!(directory_entries(dir.path()).is_empty());
     }
 
     /// A process killed while writing its record leaves the candidate behind; it must
@@ -2303,50 +2107,6 @@ mod tests {
         let denial = pending_removal_access_error(error);
         assert_eq!(denial.kind(), ErrorKind::PermissionDenied);
         assert_eq!(denial.to_string(), "access denied");
-    }
-
-    #[test]
-    fn dead_legacy_lock_metadata_is_fail_closed() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("stale.lock");
-        let stale = AdvisoryLockMetadata {
-            tool: TOOL_NAME.to_owned(),
-            pid: i32::MAX as u32,
-            owner_id: "stale-owner".to_owned(),
-            created_at: chrono::Utc::now(),
-            system_lock: false,
-            host: None,
-        };
-        fs::write(
-            &lock_path,
-            serde_json::to_vec_pretty(&stale).expect("metadata"),
-        )
-        .expect("stale lock");
-
-        let error = try_acquire_advisory_lock(&lock_path).expect_err("legacy lock remains busy");
-
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert!(error.to_string().contains("remove this file manually"));
-        assert_eq!(
-            read_advisory_lock_metadata(&lock_path)
-                .expect("stale metadata")
-                .owner_id,
-            "stale-owner"
-        );
-    }
-
-    #[test]
-    fn blocking_acquisition_fails_fast_for_legacy_owner_lock() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("legacy.lock");
-        fs::write(&lock_path, b"legacy owner").expect("legacy lock");
-        let started = std::time::Instant::now();
-
-        let error = acquire_advisory_lock(&lock_path).expect_err("legacy lock must fail fast");
-
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(error.to_string().contains("remove this file manually"));
     }
 
     #[test]
@@ -2545,49 +2305,6 @@ mod tests {
     }
 
     #[test]
-    fn fresh_corrupt_lock_file_cannot_be_stolen() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("corrupt.lock");
-        let original = b"{not valid json".to_vec();
-        fs::write(&lock_path, &original).expect("lock");
-
-        let error =
-            try_acquire_advisory_lock(&lock_path).expect_err("fresh malformed lock is busy");
-
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&lock_path).expect("lock"), original);
-    }
-
-    #[test]
-    fn live_advisory_lock_metadata_remains_busy() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("live.lock");
-        let metadata = AdvisoryLockMetadata {
-            tool: TOOL_NAME.to_owned(),
-            pid: std::process::id(),
-            owner_id: "live-owner".to_owned(),
-            created_at: chrono::Utc::now(),
-            system_lock: false,
-            host: None,
-        };
-        fs::write(
-            &lock_path,
-            serde_json::to_vec_pretty(&metadata).expect("metadata"),
-        )
-        .expect("live lock");
-
-        let error = try_acquire_advisory_lock(&lock_path).expect_err("busy lock");
-
-        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(
-            read_advisory_lock_metadata(&lock_path)
-                .expect("metadata")
-                .owner_id,
-            "live-owner"
-        );
-    }
-
-    #[test]
     fn concurrent_acquisition_cannot_enter_during_metadata_write() {
         let dir = tempdir().expect("tempdir");
         let lock_path = dir.path().join("publish.lock");
@@ -2611,48 +2328,6 @@ mod tests {
         let first_guard = handle.join().expect("join first").expect("first lock");
         let published = read_advisory_lock_metadata(&lock_path).expect("complete metadata");
         assert_eq!(published.owner_id, advisory_lock_owner_id(&first_guard));
-    }
-
-    #[test]
-    fn legacy_writer_can_win_without_being_overwritten_by_new_protocol() {
-        let dir = tempdir().expect("tempdir");
-        let lock_path = dir.path().join("legacy-race.lock");
-        let (hook_ready_tx, hook_ready_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let lock_path_clone = lock_path.clone();
-
-        let handle = thread::spawn(move || {
-            let hook = move || {
-                hook_ready_tx.send(()).expect("signal hook");
-                release_rx.recv().expect("release hook");
-            };
-            try_acquire_advisory_lock_with_hook(&lock_path_clone, hook)
-        });
-
-        hook_ready_rx.recv().expect("hook reached");
-        let legacy = AdvisoryLockMetadata {
-            tool: TOOL_NAME.to_owned(),
-            pid: std::process::id(),
-            owner_id: "legacy-owner".to_owned(),
-            created_at: chrono::Utc::now(),
-            system_lock: false,
-            host: None,
-        };
-        fs::write(
-            &lock_path,
-            serde_json::to_vec_pretty(&legacy).expect("legacy metadata"),
-        )
-        .expect("legacy lock");
-        release_tx.send(()).expect("release hook");
-
-        let result = handle.join().expect("join new protocol");
-        assert!(matches!(result, Err(error) if error.kind() == ErrorKind::AlreadyExists));
-        assert_eq!(
-            read_advisory_lock_metadata(&lock_path)
-                .expect("legacy metadata")
-                .owner_id,
-            "legacy-owner"
-        );
     }
 
     #[test]

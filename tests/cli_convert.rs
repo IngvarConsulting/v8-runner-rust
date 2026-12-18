@@ -289,36 +289,6 @@ fn write_config(
     fs::write(path, config).expect("config");
 }
 
-fn write_live_workspace_lock(work_path: &Path, command: &str) {
-    let canonical_work = fs::canonicalize(work_path).expect("canonical work");
-    let lock_owner = "integration-test-lock-owner";
-    let started_at = chrono::Utc::now().to_rfc3339();
-
-    fs::write(
-        canonical_work.join(".v8-runner.workspace.lock"),
-        serde_json::json!({
-            "tool": "v8-runner",
-            "pid": std::process::id(),
-            "owner_id": lock_owner,
-            "created_at": started_at,
-        })
-        .to_string(),
-    )
-    .expect("workspace lock");
-    fs::write(
-        canonical_work.join(".v8-runner.workspace.lock.json"),
-        serde_json::json!({
-            "pid": std::process::id(),
-            "lock_owner": lock_owner,
-            "command": command,
-            "started_at": started_at,
-            "canonical_work_path": canonical_work,
-        })
-        .to_string(),
-    )
-    .expect("workspace lock sidecar");
-}
-
 fn setup_project() -> (
     tempfile::TempDir,
     PathBuf,
@@ -755,7 +725,7 @@ fn convert_unknown_source_set_json_keeps_convert_command_identity_before_workspa
         None,
     );
     write_designer_source(&base_path.join("main"), "BaseProject", false);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
 
     let output = v8_runner_command()
         .args([
@@ -797,7 +767,7 @@ fn convert_workspace_lock_conflict_answers_workspace_busy_after_valid_preflight(
         None,
     );
     write_designer_source(&base_path.join("main"), "BaseProject", false);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
 
     let output = v8_runner_command()
         .args([
@@ -1109,7 +1079,7 @@ fn convert_output_root_rejects_source_overlap_before_workspace_lock() {
         None,
     );
     write_designer_source(&base_path.join("main"), "BaseProject", false);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
 
     let output = v8_runner_command()
         .args([
@@ -1159,7 +1129,7 @@ fn convert_single_source_output_rejects_unselected_source_set_overlap() {
     );
     write_designer_source(&base_path.join("main"), "BaseProject", false);
     write_designer_source(&base_path.join("ext"), "SalesExtension", true);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
 
     let output = v8_runner_command()
         .args([
@@ -1203,7 +1173,7 @@ fn convert_output_root_rejects_base_path_child_before_workspace_lock() {
         None,
     );
     write_designer_source(&base_path.join("main"), "BaseProject", false);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
 
     let output = v8_runner_command()
         .args([
@@ -1245,7 +1215,7 @@ fn convert_output_root_rejects_work_path_child_before_workspace_lock() {
         None,
     );
     write_designer_source(&base_path.join("main"), "BaseProject", false);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
 
     let output = v8_runner_command()
         .args([
@@ -1291,7 +1261,7 @@ fn convert_output_root_rejects_filesystem_root_before_workspace_lock() {
         None,
     );
     write_designer_source(&base_path.join("main"), "BaseProject", false);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
     let root_output = std::path::MAIN_SEPARATOR.to_string();
 
     let output = v8_runner_command()
@@ -1342,7 +1312,7 @@ fn convert_output_root_rejects_overlapping_targets_before_workspace_lock() {
     );
     write_designer_source(&base_path, "BaseProject", false);
     write_designer_source(&base_path.join("nested"), "NestedExtension", true);
-    write_live_workspace_lock(&work_path, "convert");
+    let _workspace_lock = support::hold_workspace_lock(&work_path);
     let output_root = base_path.parent().expect("parent").join("converted");
 
     let output = v8_runner_command()

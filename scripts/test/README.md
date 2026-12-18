@@ -66,7 +66,7 @@ live-mcp-http.py
   test-only platform fixture; это сохраняет end-to-end проверку маршрутизации, staging и
   публикации на Windows без требования установленной платформы 1С. Тот же scope запускает
   процессные тесты внешней публикации полного `pull`, cross-process contention smoke
-  и unit-регрессии общего OS/legacy lock protocol.
+  и модульные проверки системных блокировок.
   Для `--workdir` проверяются отказ на файле перед `..` и совпадение идентичности цели Windows после junction и `..`.
 - Linux и macOS contract scope запускают полный `cargo test --locked`; неизвестный OS label
   считается ошибкой конфигурации CI, а не неявным Linux/macOS fallback.
