@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 pub const LOCAL_DIR_GITIGNORE: &str = ".gitignore";
 /// Содержимое этого файла: всё в каталоге — не исходник.
 const LOCAL_DIR_GITIGNORE_CONTENT: &str = "*\n";
-/// Замок команд, меняющих стенд: `<localPath>/.lock`.
+/// Замок памяти ИБ в её каталоге.
 pub const LOCAL_LOCK_FILE_NAME: &str = ".lock";
+/// Независимый замок служб той же ИБ.
+pub const STAND_LOCK_FILE_NAME: &str = ".stand.lock";
 
 /// `localPath` и проект, которому он принадлежит.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,11 +37,6 @@ impl LocalDir {
     /// приняла чужой сервер за свой.
     pub fn project(&self) -> &Path {
         &self.project
-    }
-
-    /// Файл замка команд, меняющих стенд.
-    pub fn lock_path(&self) -> PathBuf {
-        self.path.join(LOCAL_LOCK_FILE_NAME)
     }
 
     /// Заводит каталог и кладёт в него `.gitignore` со строкой `*`. Файл, который уже лежит

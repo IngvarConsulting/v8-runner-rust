@@ -2,9 +2,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::config::model::AppConfig;
+use crate::domain::source_set::{connection_memory_key, infobase_memory_dir};
 use crate::support::error::AppError;
-use crate::support::fs::AdvisoryLockGuard;
-use crate::support::path::nearest_existing_canonical_path;
+use crate::support::fs::{open_regular_file_without_following_leaf, AdvisoryLockGuard};
+use crate::support::path::{nearest_existing_canonical_path, stable_path_identity};
 use crate::use_cases::command_lock::{command_lock_holder, take_command_lock};
 
 const WORKSPACE_LOCK_FILE_NAME: &str = ".v8-runner.workspace.lock";
@@ -44,22 +45,64 @@ pub(crate) fn acquire_workspace_lock(
     })
 }
 
-/// Замок `<localPath>/.lock` команды, меняющей стенд. Берётся после замка `workPath`: запуски
+/// БСП хранит UUID в первой строке. Остальной текст зависит от языка приложения.
+fn bsp_id(dir: &Path) -> Option<uuid::Uuid> {
+    use std::io::{BufRead, BufReader, Read};
+
+    let file = open_regular_file_without_following_leaf(
+        std::fs::OpenOptions::new().read(true),
+        &dir.join("DoNotCopy.txt"),
+    )
+    .ok()?;
+    let mut first = String::new();
+    // Для UUID с UTF-8 BOM и CRLF достаточно 41 байта. Не принимаем обрезанную строку.
+    if BufReader::new(file.take(64)).read_line(&mut first).ok()? == 64 {
+        return None;
+    }
+    let id = uuid::Uuid::parse_str(first.trim_start_matches('\u{feff}').trim()).ok()?;
+    (!id.is_nil()).then_some(id)
+}
+
+fn file_stand_key(config: &AppConfig) -> Option<String> {
+    // У файлового ibsrv есть db-path. Для create загрузчик, как и для web, даёт File=.
+    let dir = config
+        .infobase
+        .standalone
+        .as_ref()
+        .and_then(|server| server.managed.as_ref()?.db_path.as_ref())
+        .map(|path| nearest_existing_canonical_path(path).unwrap_or_else(|_| path.clone()))
+        .or_else(|| crate::use_cases::infobase_lock::file_infobase_dir(config))?;
+    Some(match bsp_id(&dir) {
+        Some(id) => format!("@bsp-{id}"),
+        None => format!("@file-{}", stable_path_identity(&dir)),
+    })
+}
+
+/// Замок стенда выбранной ИБ. Берётся после замка `workPath`: запуски
 /// одного проекта с разными `workPath` (`--workdir`) не меняют один стенд разом
 /// (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`). Замок — первый писатель в
 /// `localPath`: каталог заводит [`LocalDir::prepare`](crate::support::local_dir::LocalDir::prepare).
 pub(crate) fn acquire_local_lock(
     config: &AppConfig,
     command_name: &str,
+    infobase: &str,
 ) -> Result<AdvisoryLockGuard, AppError> {
     let local = config.local_dir();
-    local.prepare().map_err(|error| {
-        AppError::Runtime(format!(
-            "failed to prepare localPath '{}': {error}",
-            local.path().display()
-        ))
-    })?;
-    let lock_path = local.lock_path();
+    // Длина адреса разделяет поля даже при наличии разделителя в имени БД.
+    let key = crate::use_cases::managed_stand::external_database(&config.infobase)
+        .map(|(server, name)| connection_memory_key(&format!("{}:{server}{name}", server.len())))
+        .or_else(|| file_stand_key(config));
+    let dir = infobase_memory_dir(local.path(), key.as_deref().unwrap_or(infobase));
+    local
+        .prepare()
+        .and_then(|()| std::fs::create_dir_all(&dir))
+        .map_err(|error| {
+            AppError::Runtime(format!(
+                "failed to prepare stand directory '{}': {error}",
+                dir.display()
+            ))
+        })?;
+    let lock_path = dir.join(crate::support::local_dir::STAND_LOCK_FILE_NAME);
     let canonical_work_path = nearest_existing_canonical_path(&config.work_path)
         .unwrap_or_else(|_| config.work_path.clone());
     take_command_lock(&lock_path, command_name, &canonical_work_path).map_err(|error| {
@@ -76,7 +119,7 @@ pub(crate) fn acquire_local_lock(
                     None => "is already in use by another command".to_owned(),
                 };
                 AppError::WorkspaceBusy(format!(
-                    "cannot start {command_name}: localPath '{}' {holder}; {error}",
+                    "cannot start {command_name}: stand '{infobase}' under localPath '{}' {holder}; {error}",
                     local.path().display()
                 ))
             }
@@ -92,7 +135,7 @@ pub(crate) fn acquire_local_lock(
 /// базу. Память лежит под `localPath` и общая для запусков с разными `workPath` (`--workdir`,
 /// проекция Unica), поэтому её охраняет свой замок, а не замок `workPath`
 /// (`INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK`). Берётся после замков `workPath` и
-/// `localPath`; занятый — отказ `WorkspaceBusy`. Замок — первый писатель памяти: `localPath`
+/// стенда. Занятый замок даёт отказ `WorkspaceBusy`. Замок — первый писатель памяти: `localPath`
 /// заводится вместе со своим `.gitignore`. База, адрес которой не распознан, памяти не имеет, и
 /// замка нет.
 pub(crate) fn acquire_memory_lock(
@@ -143,7 +186,7 @@ pub(crate) fn acquire_memory_lock(
         })
 }
 
-/// Файл замка памяти базы: тот же `.lock`, что у `localPath`, но в каталоге памяти.
+/// Замок памяти ИБ не зависит от замка её стенда.
 pub(crate) fn memory_lock_path(memory: &Path) -> PathBuf {
     memory.join(crate::support::local_dir::LOCAL_LOCK_FILE_NAME)
 }
