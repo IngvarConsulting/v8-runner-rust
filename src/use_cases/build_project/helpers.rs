@@ -15,7 +15,7 @@ use crate::platform::result::PlatformCommandResult;
 use crate::support::error::AppError;
 use crate::use_cases::build_progress::log_build_step_timeline;
 use crate::use_cases::build_progress::{log_timeline_stage, TimelineStageStatus};
-use crate::use_cases::context::{shell_word, ExecutionContext, InterruptionSafetyClass};
+use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::interruption;
 use tracing::debug;
 
@@ -93,9 +93,9 @@ pub(super) fn change_detection_failure(
         }
         analyzer::ChangeDetectionError::ForeignMemory { source_set, .. } => {
             format!(
-                "{error}. If the infobase holds the right state, run a full pull {}, which replaces the directory of source-set '{source_set}' and discards its uncommitted changes, to record it; if the source directory does, run {}, which loads it whole and replaces the configuration in the infobase",
+                "{error}. If the infobase holds the right state, save local changes before running a full pull {}, which replaces the directory of source-set '{source_set}' and discards its uncommitted changes, to record it; if the source directory does, run {}, which loads it whole and replaces the configuration in the infobase",
                 context.advised_pull_force(source_set),
-                context.advised_command(&format!("push {} --force", shell_word(source_set))),
+                context.advised_push_force(Some(source_set)),
             )
         }
         analyzer::ChangeDetectionError::StorageHard { .. }

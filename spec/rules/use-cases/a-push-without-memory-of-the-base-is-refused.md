@@ -16,7 +16,7 @@ check:
 прав каталог. Полная загрузка `--full` тоже проходит проверку. Обходит её только `push --force`.
 
 Что считается памятью, держит `INV.USE-CASES.WHAT-COUNTS-AS-MEMORY-OF-THE-BASE`. Выходы
-уточняют правила для хранилища (`INV.USE-CASES.UNDER-A-REPOSITORY-A-REFUSAL-OFFERS-PULL-FORCE`)
+уточняют правила для хранилища (`INV.USE-CASES.THE-PLATFORM-CHECKS-REPOSITORY-LOCKS`)
 и копии до первой отправки (`INV.USE-CASES.A-COPIED-BASE-OFFERS-NO-PULL-BEFORE-ITS-FIRST-PUSH`).
 Без памяти поколение до отправки не запрашивается. Базы, которой нет,
 отказ не касается: выходы называет `INV.CLI.A-REFUSAL-WITHOUT-AN-OWN-BASE-NAMES-THE-WAYS-OUT`.

@@ -43,6 +43,7 @@ case "$*" in
   *'/LoadConfigFromFiles'*)
     if [ -f '{fail}' ]; then
       if [ -f '{drift}' ]; then cp '{drift}' '{token}'; fi
+      cat '{fail}' > "$out"
       exit 1
     fi ;;
   *'/DumpConfigToFiles'*)
@@ -198,6 +199,113 @@ fn succeeded(output: &Output) -> Value {
     let payload = envelope(output);
     assert!(output.status.success(), "{payload}");
     payload
+}
+
+#[test]
+fn repository_advice_follows_the_selected_set_and_infobase() {
+    let project = Project::new("File=ib");
+    let config = fs::read_to_string(&project.config).expect("config");
+    fs::write(&project.config, config.replace("name: main", "name: sales")).expect("rename set");
+    fs::write(
+        project.root().join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    connection: 'File=ib'\n  second:\n    connection: 'File=other'\n",
+    )
+    .expect("local layer");
+    project.base_generation(FIRST);
+    let push = || envelope(&project.run(&["--infobase", "second", "push", "sales"]));
+    let check = |reply: Value, code: &str| {
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        let message = reply["error"]["message"].as_str().expect("message");
+        for part in [
+            "--infobase second pull sales`",
+            "--infobase second push sales --force`",
+            "full load",
+            "configuration repository",
+        ] {
+            assert!(message.contains(part), "missing {part}: {message}");
+        }
+    };
+    check(push(), "untracked_base");
+    succeeded(&project.run(&["--infobase", "second", "push", "sales", "--force"]));
+    project.edit();
+    project.base_generation(SECOND);
+    check(push(), "non_fast_forward");
+}
+
+#[test]
+fn repository_load_refusals_keep_platform_diagnostics_without_retry_or_password() {
+    let project = Project::new("File=ib");
+    fs::write(
+        project.root().join("v8project.local.yaml"),
+        "infobases:\n  origin:\n    connection: 'File=ib'\n    user: Admin\n    password: repo-secret-220\n",
+    )
+    .expect("local layer");
+    project.base_generation(FIRST);
+    support::commit_sources(project.root());
+    let pulled = succeeded(&project.run(&["pull", "main"]));
+    assert!(project.calls().contains("/DumpConfigToFiles"));
+    let advice = pulled["data"]["message"].as_str().expect("dump advice");
+    for part in [
+        "save local changes",
+        "pull main --force",
+        "replace the directory",
+    ] {
+        assert!(advice.contains(part), "{advice}");
+    }
+    // The first dump over existing files has no hash baseline. Replace this test tree
+    // with the infobase contents before exercising partial loads.
+    succeeded(&project.run(&["pull", "main", "--force"]));
+    let edit_root = |revision: u8| {
+        let xml = format!(
+            r#"<MetaDataObject><Configuration edited="{revision}"><ChildObjects/></Configuration></MetaDataObject>"#
+        );
+        fs::write(project.sources.join("Configuration.xml"), xml).expect("edit");
+    };
+    edit_root(1);
+    let pushed = succeeded(&project.run(&["push", "main"]));
+    assert_eq!(
+        pushed["data"]["steps"][0]["mode"]["partial"]["file_count"], 1,
+        "{pushed}"
+    );
+    edit_root(2);
+    for (args, diagnostic) in [
+        (
+            &["push", "main"][..],
+            "Объект метаданных Справочник.Товары не захвачен в хранилище!",
+        ),
+        (
+            &["push", "main", "--force"][..],
+            "Текущая конфигурация помещена в хранилище",
+        ),
+    ] {
+        assert!(!project.calls().contains("/ConfigurationRepository"));
+        project.forget_calls();
+        fs::write(
+            project.root().join("fail"),
+            format!("{diagnostic} repo-secret-220\n"),
+        )
+        .expect("failure");
+        let output = project.run(args);
+        let reply = envelope(&output);
+        assert!(!output.status.success(), "{reply}");
+        assert!(reply.to_string().contains(diagnostic), "{reply}");
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains("repo-secret-220"));
+        }
+        let calls = project.calls();
+        let mut loads = calls
+            .lines()
+            .filter(|line| line.contains("/LoadConfigFromFiles"));
+        let load = loads.next().expect("one load");
+        assert_eq!(
+            load.contains("-partial"),
+            !args.contains(&"--force"),
+            "{calls}"
+        );
+        assert!(loads.next().is_none(), "{calls}");
+        assert!(!calls.contains("/UpdateDBCfg"), "{calls}");
+    }
+    assert!(!project.calls().contains("/ConfigurationRepository"));
 }
 
 /// Без памяти о базе `push` отказывает до платформы и называет оба выхода: `pull` следующим
@@ -865,6 +973,14 @@ fn a_partial_push_after_a_pull_with_unknown_removals_leaves_the_copy_and_says_so
             .contains("did not learn which elements the infobase dropped"),
         "{pushed}"
     );
+    let warning = pushed.to_string();
+    for part in [
+        "save local changes",
+        "pull main --force",
+        "replace the source directory",
+    ] {
+        assert!(warning.contains(part), "{warning}");
+    }
     assert!(memory.join("removals-unknown").exists(), "the mark stays");
 }
 
