@@ -8,15 +8,14 @@ check:
   - tests/cli_convert.rs::convert_a_package_direction_without_ibcmd_answers_an_environment_failure
   - tests/cli_convert.rs::convert_a_failed_ibcmd_step_removes_the_base_and_keeps_the_receipt
   - tests/cli_convert.rs::convert_without_source_set_processes_all_source_sets_into_work_path_out
-  - src/config/validate.rs::convert_has_no_executor_choice_until_ibcmd_rs_is_measured
+  - src/config/validate.rs::convert_rejects_provider_selection_for_its_single_executor
 ---
 
 # Направление `convert` с пакетом выполняет цепочка исполнителей
 
 Направления с пакетом исполняет строка `convert` матрицы, и квитанция `data.provider`
-называет выбранного исполнителя — и в ответе, и в превью, и в отказе после выбора. Пока
-`ibcmd-rs` не замерен (`INV.USE-CASES.IBCMD-RS-FOLLOWS-IBCMD-IN-THE-CONVERT-CHAIN`), в
-строке один `ibcmd`, и ключу `providers.convert` выбирать не из чего: валидация его
+называет выбранного исполнителя — и в ответе, и в превью, и в отказе после выбора.
+В строке один `ibcmd`, и ключу `providers.convert` выбирать не из чего: валидация его
 отклоняет, не называя вида базы. Для сборки `ibcmd` использует постоянную базу `make`
 (`INV.USE-CASES.IBCMD-BUILDS-A-PACKAGE-IN-THE-BUILD-INFOBASE`), для разбора —
 временную базу прогона (`INV.USE-CASES.IBCMD-EXPORTS-A-PACKAGE-IN-A-THROWAWAY-BASE`).

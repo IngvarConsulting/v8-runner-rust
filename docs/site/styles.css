@@ -13,8 +13,6 @@
   --batch-soft: #e7e6fb;
   --ibcmd: #9d174d;
   --ibcmd-soft: #fbe4ee;
-  --rs: #52525b;
-  --rs-soft: #ececef;
   --ok: #137333;
   --warn: #8a5a00;
   --no: #b3261e;
@@ -57,8 +55,6 @@
     --batch-soft: #22233f;
     --ibcmd: #f472b6;
     --ibcmd-soft: #3a1a2a;
-    --rs: #a1a1aa;
-    --rs-soft: #26262b;
     --ok: #7fd18f;
     --warn: #e8b84a;
     --no: #f38b83;
@@ -89,7 +85,7 @@
 :root[data-theme="dark"] {
   --ground: #232428; --paper: #1e1f22; --ink: #dfe1e5; --ink-2: #caccd1; --ink-3: #9a9ea6;
   --line: #3c3f45; --accent: #3574f0; --accent-soft: #1f3252; --agent: #2dd4bf; --agent-soft: #10302d;
-  --batch: #a5b4fc; --batch-soft: #22233f; --ibcmd: #f472b6; --ibcmd-soft: #3a1a2a; --rs: #a1a1aa; --rs-soft: #26262b;
+  --batch: #a5b4fc; --batch-soft: #22233f; --ibcmd: #f472b6; --ibcmd-soft: #3a1a2a;
   --ok: #7fd18f; --warn: #e8b84a; --no: #f38b83; --inline-code: #2f3136;
   --d-run: #1e3350; --d-run-line: #6fa3d6;
   --d-sw: #1f3a25; --d-sw-line: #7fb56a;
@@ -191,7 +187,6 @@ td.c { text-align: center; }
 .pill.batch { background: var(--batch-soft); color: var(--batch); }
 .pill.agent { background: var(--agent-soft); color: var(--agent); }
 .pill.ibcmd { background: var(--ibcmd-soft); color: var(--ibcmd); }
-.pill.rs { background: var(--rs-soft); color: var(--rs); }
 .pill.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
 .pill.warn { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
 .pill.no { background: color-mix(in srgb, var(--no) 12%, transparent); color: var(--no); }
