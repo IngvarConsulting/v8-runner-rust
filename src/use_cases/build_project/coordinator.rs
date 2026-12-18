@@ -1139,6 +1139,10 @@ pub(super) fn run_build_edt(
         ) {
             return Err(BuildExecutionFailure::without_payload(error));
         }
+        gate.check_foreign(&loading, provider)
+            .map_err(|(set, error)| {
+                refused_before_the_loads(started, &ordered_source_sets, &set, error)
+            })?;
         preflight_extensions(context, config, &ordered_source_sets, &loading, || {
             let binary = locate_designer_loader(
                 provider,
@@ -1162,10 +1166,6 @@ pub(super) fn run_build_edt(
         .map_err(|(alias, error)| {
             refused_before_the_loads(started, &ordered_source_sets, &alias, error)
         })?;
-        gate.check_foreign(&loading, provider)
-            .map_err(|(set, error)| {
-                refused_before_the_loads(started, &ordered_source_sets, &set, error)
-            })?;
         gate.check_early(&loading, provider, |set| {
             let Some((index, source_set)) = source_set_named(&ordered_source_sets, set.name())
             else {

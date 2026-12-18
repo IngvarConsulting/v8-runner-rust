@@ -39,6 +39,7 @@ for arg in "$@"; do
   previous="$arg"
 done
 case "$*" in
+  *'/DumpDBCfgList'*) printf 'ext\nРасширение\n' > "$out"; exit 0 ;;
   *'/GetConfigGenerationID'*)
     if [ -f '{token}' ]; then cat '{token}' > "$out"; fi
     exit 0 ;;
@@ -87,7 +88,13 @@ impl Project {
         for set in ["sources", "ext"] {
             let path = root.join(set);
             fs::create_dir_all(&path).expect("sources");
-            fs::write(path.join("Configuration.xml"), "<Configuration/>\n").expect("source");
+            fs::write(
+                path.join("Configuration.xml"),
+                format!(
+                    "<Configuration><Properties><Name>{set}</Name></Properties></Configuration>\n"
+                ),
+            )
+            .expect("source");
             fs::write(path.join("Module.bsl"), "Procedure A()\nEndProcedure\n").expect("module");
         }
         let bin = root.join("bin");
@@ -159,7 +166,13 @@ impl Project {
     fn with_extension_set(self, name: &str) -> Self {
         let path = self.root().join(name);
         fs::create_dir_all(&path).expect("sources");
-        fs::write(path.join("Configuration.xml"), "<Configuration/>\n").expect("source");
+        fs::write(
+            path.join("Configuration.xml"),
+            format!(
+                "<Configuration><Properties><Name>{name}</Name></Properties></Configuration>\n"
+            ),
+        )
+        .expect("source");
         let text = fs::read_to_string(&self.config).expect("config").replace(
             "tools:\n",
             &format!("  - name: {name}\n    type: EXTENSION\n    path: {name}\ntools:\n"),
@@ -396,6 +409,7 @@ fn status_deep_compares_the_loaded_ibcmd_extension_generation() {
         config.replace(support::DESIGNER_LEADS, "providers:\n  push: ibcmd\n"),
     )
     .expect("config");
+    project.installed(&["ext"]);
     project.remember(FIRST);
 
     for (token, verdict) in [
