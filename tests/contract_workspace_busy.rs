@@ -138,7 +138,11 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
         ("test va", vec!["test", "va"], "test"),
         ("status", vec!["status"], "status"),
         ("diff", vec!["diff"], "diff"),
-        ("sessions list", vec!["sessions", "list"], "sessions list"),
+        (
+            "sessions list",
+            vec!["--clean-before-execution", "sessions", "list"],
+            "sessions list",
+        ),
         (
             "sessions terminate",
             vec!["sessions", "terminate", "--all"],

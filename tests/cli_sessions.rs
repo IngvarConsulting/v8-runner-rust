@@ -142,6 +142,29 @@ esac"#,
     }
 
     #[test]
+    fn sessions_list_requires_a_free_workspace_only_for_cleanup() {
+        let project = project("'session list') exit 0;;", "");
+        let work = project.config.with_file_name("work");
+        let _lock = support::hold_workspace_lock(&work);
+        let path = work.to_str().unwrap();
+        let (output, listed) = run(&project.config, &["--workdir", path, "sessions", "list"]);
+        assert!(output.status.success(), "{listed}");
+        assert_eq!(listed["data"]["sessions"], serde_json::json!([]));
+        let (output, refused) = run(
+            &project.config,
+            &[
+                "--workdir",
+                path,
+                "--clean-before-execution",
+                "sessions",
+                "list",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(3), "{refused}");
+        assert_eq!(refused["error"]["code"], "workspace_busy", "{refused}");
+    }
+
+    #[test]
     fn terminate_all_includes_application_jobs_and_leaves_protected_sessions() {
         let listing = [
             session(CLIENT, 8, "1CV8C"),

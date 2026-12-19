@@ -1707,6 +1707,14 @@ fn check_early_attach(order: AttachScenario) {
             assert_eq!(result["error"]["code"], "cancelled", "{terminal}");
         }
         // The push has released both locks, but the keeper is still busy.
+        // Listing sessions must reach the file target refusal even with a busy agent.
+        for args in [
+            &["sessions", "list"][..],
+            &["--clean-before-execution", "sessions", "list"],
+        ] {
+            let (_, list) = bench.run(args);
+            assert_eq!(list["error"]["code"], "target", "{list}");
+        }
         let busy = launch();
         assert_eq!(busy["ok"], false, "{busy}");
         assert!(!log.exists());
