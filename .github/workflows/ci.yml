@@ -117,17 +117,6 @@ jobs:
         continue-on-error: true
         run: cargo deny check advisories bans
 
-      - name: Verify issue 760 on Linux (50 consecutive runs)
-        if: matrix.os == 'ubuntu-latest' && github.head_ref == 'codex/launch-760'
-        run: |
-          for i in {1..50}; do
-            if ! cargo test --test cli_launch launch_mcp_va_wait_ready_fails_when_vanessa_tools_are_missing 2>&1 | grep -F 'test result: ok. 1 passed; 0 failed' >/dev/null; then
-              echo "Run $i of 50 failed"
-              exit 1
-            fi
-            echo "Passed $i of 50"
-          done
-
       - name: Run contract regression scope
         run: |
           V8_RUNNER_CI_SCOPE=contract bash scripts/test/ci-rust.sh
