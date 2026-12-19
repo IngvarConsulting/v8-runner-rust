@@ -1,6 +1,11 @@
 ---
 id: INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK
 check:
+  - tests/cli_live_agent_portable.rs::full_push_reconnects_before_apply_and_keeps_the_new_connection
+  - tests/cli_live_agent_portable.rs::failed_disconnect_stops_before_connect_and_apply
+  - tests/cli_live_agent_portable.rs::failed_reconnect_neither_applies_nor_repeats_the_load
+  - tests/cli_build_agent.rs::an_agent_push_without_apply_leaves_the_update_to_apply
+  - tests/cli_build_agent.rs::a_forced_extension_push_connects_and_loads_through_the_agent
   - tests/cli_build_agent.rs::a_managed_build_loads_and_updates_in_one_session_and_records_the_generation
   - tests/cli_build_agent.rs::a_build_without_changes_opens_no_session
   - tests/cli_build_agent.rs::a_push_with_nothing_to_load_leaves_the_early_agent_connected_without_work
@@ -23,5 +28,14 @@ check:
 Сессия обслуживает одну команду одной рабочей копии. Это её разговор с агентом у сторожа (`begin` … `end`). Процесс живого агента,
 его сессию SSH и его подключение к базе держит сторож, и они живут дольше замка
 (`INV.PLATFORM.A-MANAGED-AGENT-OUTLIVES-THE-COMMAND`,
-`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`). У разового агента сессия команды
-и есть его подключение к базе (`common connect-ib` … `common disconnect-ib`).
+`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`). Разовый агент подключается к базе в начале сессии и отключается в конце.
+
+После полной загрузки исходников основной конфигурации с немедленным применением
+агент выполняет `common disconnect-ib` и `common connect-ib` в той же сессии.
+Замки команды сохраняются. При отказе любого шага раннер останавливается до
+применения и сообщает об отказе применения без повторной загрузки.
+Частичная загрузка, расширения и `--no-apply` обходятся без переподключения.
+
+Порядок сверки поколений сохраняется. Между отключением и подключением раннер
+поколение не проверяет. Если внешний инструмент за это время заменит загруженную
+конфигурацию, агент может применить чужие изменения.

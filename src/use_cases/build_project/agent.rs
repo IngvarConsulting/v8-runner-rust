@@ -11,13 +11,13 @@ use super::helpers::apply_subject;
 use super::*;
 use crate::change_detection::runner_dirs::RunnerDirs;
 use crate::domain::progress::ProgressPhase;
-use crate::platform::agent::WaitPolicy;
+use crate::platform::agent::{WaitPolicy, CONNECT_COMMAND, DISCONNECT_COMMAND};
 use crate::platform::locator::UtilityLocation;
 use crate::support::error::{CancelledAt, EnvironmentLayer};
 use crate::use_cases::agent_session::{
-    argument, collect_into_dir, connect, expose_dir, generation_id, make_output_dir, run_critical,
-    run_id, tidy, transcript_log, unstage, wait_policy, write_bytes, AgentHandle, EarlyAgent,
-    EarlySession, Exchange,
+    argument, collect_into_dir, connect, expose_dir, generation_id, make_output_dir, run_command,
+    run_critical, run_id, tidy, transcript_log, unstage, wait_policy, write_bytes, AgentHandle,
+    EarlyAgent, EarlySession, Exchange,
 };
 use crate::use_cases::interruption::Deferrals;
 
@@ -465,6 +465,17 @@ fn load_and_update(
 
     if apply == ApplyPolicy::Defer {
         return Ok(AfterLoad::Deferred);
+    }
+    // Полная загрузка завершена. Перед применением основной конфигурации
+    // меняем только подключение к ИБ, сохраняя сессию и замки команды.
+    if partial_paths.is_none() && extension.is_none() {
+        for command in [DISCONNECT_COMMAND, CONNECT_COMMAND] {
+            if let Err(error) = run_command(handle, command, wait) {
+                return Ok(AfterLoad::Failed(
+                    error.with_context(format!("agent {command} before apply")),
+                ));
+            }
+        }
     }
     Ok(
         match crate::use_cases::apply::act::apply(

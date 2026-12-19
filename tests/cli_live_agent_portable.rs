@@ -14,7 +14,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -76,6 +77,7 @@ struct Bench {
     config_path: PathBuf,
     /// Каталог файлов поддельного `1cv8`.
     marks: PathBuf,
+    fail_connect: Arc<AtomicBool>,
 }
 
 impl Bench {
@@ -84,10 +86,10 @@ impl Bench {
     }
 
     fn held(agent_yaml: &str) -> Self {
-        Self::with_hold(agent_yaml, Some("config dump-cfg"))
+        Self::with_hold(agent_yaml, Some(("config dump-cfg", HoldReply::Normal)))
     }
 
-    fn with_hold(agent_yaml: &str, command: Option<&str>) -> Self {
+    fn with_hold(agent_yaml: &str, command: Option<(&str, HoldReply)>) -> Self {
         let state = if cfg!(unix) {
             tempfile::Builder::new()
                 .prefix("v8rp")
@@ -105,7 +107,7 @@ impl Bench {
         Self::sharing(
             agent_yaml,
             std::rc::Rc::clone(&self.state),
-            Some("config dump-cfg"),
+            Some(("config dump-cfg", HoldReply::Normal)),
         )
     }
 
@@ -126,7 +128,7 @@ impl Bench {
     fn sharing(
         agent_yaml: &str,
         state: std::rc::Rc<tempfile::TempDir>,
-        held: Option<&str>,
+        held: Option<(&str, HoldReply)>,
     ) -> Self {
         let dir = temp_workspace();
         let root = dir.path().to_path_buf();
@@ -153,12 +155,13 @@ impl Bench {
             marks.join("base-dir.txt"),
             marks.join("designer.pid"),
         );
-        agent.hold = held.map(|command| Hold {
+        agent.hold = held.map(|(command, reply)| Hold {
             command: command.to_owned(),
             started: marks.join("held.started"),
             release: marks.join("held.release"),
-            reply: HoldReply::Normal,
+            reply,
         });
+        let fail_connect = agent.fail_connect.clone();
         let port = serve_managed_launches_on_a_reserved_port(agent, None);
         let config_path = root.join("v8project.yaml");
         fs::write(
@@ -177,6 +180,7 @@ impl Bench {
             state,
             config_path,
             marks,
+            fail_connect,
         }
     }
 
@@ -1270,6 +1274,90 @@ fn a_second_command_takes_the_kept_connection_without_connect_ib() {
     );
 }
 
+#[test]
+fn full_push_reconnects_before_apply_and_keeps_the_new_connection() {
+    let bench = Bench::new("");
+    let (code, reply) = bench.run(&["push", "--full", "--force"]);
+    assert_eq!(code, 0, "{reply}");
+    let lines = bench.agent_commands();
+    let load = lines
+        .iter()
+        .position(|s| s.starts_with("config load-config-from-files"))
+        .unwrap();
+    assert!(!lines[load].contains("--partial"));
+    assert_eq!(
+        &lines[load + 1..load + 4],
+        &[
+            "common disconnect-ib",
+            "common connect-ib",
+            "config update-db-cfg --dynamic-disable",
+        ]
+    );
+    assert_eq!(lines[load + 4], "config generation-id", "{lines:?}");
+    if !in_a_closed_job(&reply) {
+        let (code, reply) = bench.download();
+        assert_eq!(code, 0, "{reply}");
+        assert_eq!(bench.sent("common connect-ib"), 2);
+        assert_eq!(bench.sent("common disconnect-ib"), 1);
+    }
+}
+
+#[test]
+fn failed_disconnect_stops_before_connect_and_apply() {
+    let bench = Bench::with_hold("", Some(("common disconnect-ib", HoldReply::Error)));
+    bench.release_held();
+    let (code, reply) = bench.run(&["push", "--full", "--force"]);
+    assert_ne!(code, 0, "{reply}");
+    assert_eq!(reply["data"]["steps"][0]["applied"], false, "{reply}");
+    assert_eq!(reply["error"]["next"]["command"], "apply", "{reply}");
+    assert_eq!(bench.sent("common connect-ib"), 1);
+    assert!(bench.sent("common disconnect-ib") >= 1);
+    assert!(!bench
+        .agent_commands()
+        .iter()
+        .any(|s| s.starts_with("config update-db-cfg")));
+}
+
+#[test]
+fn failed_reconnect_neither_applies_nor_repeats_the_load() {
+    let bench = Bench::with_hold(
+        "",
+        Some(("config load-config-from-files", HoldReply::Normal)),
+    );
+    let child = bench
+        .command(&["push", "--full", "--force"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let loading = wait_until(Duration::from_secs(30), || bench.held_started().exists());
+    bench.fail_connect.store(true, Ordering::SeqCst);
+    bench.release_held();
+    let output = child.wait_with_output().unwrap();
+    assert!(loading);
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let code = output.status.code().unwrap();
+    assert_ne!(code, 0, "{reply}");
+    assert_eq!(reply["data"]["steps"][0]["applied"], false, "{reply}");
+    assert_eq!(reply["error"]["next"]["command"], "apply", "{reply}");
+    let lines = bench.agent_commands();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|s| s.starts_with("config load-config-from-files"))
+            .count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(bench.sent("common disconnect-ib") >= 1);
+    assert_eq!(bench.sent("common connect-ib"), 2);
+    assert!(!lines.iter().any(|s| s.starts_with("config update-db-cfg")));
+    bench.fail_connect.store(false, Ordering::SeqCst);
+    let (code, reply) = bench.download();
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(bench.sent("common connect-ib"), 3);
+}
+
 /// Один и тот же 1cv8 запускает и Предприятие, и Конфигуратор.
 /// Только реальный запуск Конфигуратора должен освободить базу.
 #[test]
@@ -1460,7 +1548,7 @@ fn refused_analysis_does_not_wait_for_an_early_attach() {
 }
 
 fn check_early_attach(order: AttachScenario) {
-    let bench = Bench::with_hold("", Some("common connect-ib"));
+    let bench = Bench::with_hold("", Some(("common connect-ib", HoldReply::Normal)));
     let log = bench.install_client();
     let root = bench.dir.path();
     fs::write(
