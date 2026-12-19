@@ -1,6 +1,8 @@
 ---
 id: INV.CLI.AGENT-STOP-AND-STATUS-ARE-ACCOUNT-WIDE
 check:
+  - tests/cli_live_agent_portable.rs::a_busy_workspace_blocks_agent_hold_but_not_release
+  - tests/cli_live_agent_portable.rs::agent_release_removes_the_mark_without_disconnecting_a_busy_agent
   - tests/cli_live_agent_portable.rs::agent_stop_removes_the_live_agent_and_status_lists_it
   - tests/architecture_guardrails.rs::every_scenario_is_dispatched_under_the_workspace_lock
 ---
@@ -18,4 +20,6 @@ check:
 - С `--all` команда работает со всеми живыми агентами учётной записи ОС и проекта не требует:
   без `v8project.yaml` она не отказывает.
 
-`agent hold` и `agent release` по-прежнему берут замок `workPath`.
+`agent hold` берёт замок `workPath`. Все формы `agent release` работают без этого замка
+и требуют проект для выбора агента. Держателя можно снять во время команды.
+Пока сессия занята, сторож сохраняет подключение к базе (`disconnected: false`).
