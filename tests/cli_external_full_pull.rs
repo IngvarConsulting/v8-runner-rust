@@ -2297,6 +2297,56 @@ fn the_workspace_lock_is_held_while_waiting_for_both_caller_decisions() {
 }
 
 #[test]
+fn native_full_ibcmd_pull_checks_generation_once_after_export_even_without_an_answer() {
+    let before = "2".repeat(40);
+    let changed = "3".repeat(40);
+    for after in [before.as_str(), changed.as_str(), ""] {
+        let project = Project::new("ibcmd", false);
+        project.seed_baseline();
+        let old = project.generation();
+        let pulled = project
+            .command()
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", &before)
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION_AFTER_DUMP", after)
+            .args(["--json-message", "pull", "main", "--force"])
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&pulled.stdout).unwrap();
+        assert!(pulled.status.success(), "{reply}");
+        let calls = fs::read_to_string(&project.calls).unwrap();
+        let (first, last) = calls
+            .split_once(r#""config", "export""#)
+            .expect("full export");
+        assert_eq!(first.matches(r#""generation-id""#).count(), 1, "{calls}");
+        assert_eq!(last.matches(r#""generation-id""#).count(), 1, "{calls}");
+        assert!(!last.contains(r#""config", "export""#), "{calls}");
+        if after.is_empty() {
+            assert_eq!(project.generation(), old);
+            continue;
+        }
+        assert_eq!(project.generation()["token"], before);
+        assert_eq!(
+            reply["data"]["message"]
+                .to_string()
+                .contains("was changed while"),
+            after == changed,
+            "{reply}"
+        );
+        if after == changed {
+            fs::write(project.sources.join("Module.bsl"), "local edit").unwrap();
+            let pushed = project
+                .command()
+                .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", after)
+                .args(["--json-message", "push", "main"])
+                .output()
+                .unwrap();
+            let error: Value = serde_json::from_slice(&pushed.stdout).unwrap();
+            assert_eq!(error["error"]["code"], "non_fast_forward", "{error}");
+        }
+    }
+}
+
+#[test]
 fn ordinary_external_publication_records_the_generation_before_a_concurrent_change() {
     for provider in ["designer", "ibcmd"] {
         let project = Project::new(provider, false);
