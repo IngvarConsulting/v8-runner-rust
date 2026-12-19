@@ -106,7 +106,7 @@
 [файлы замка убирает только держатель](../../../spec/rules/use-cases/a-lock-file-is-removed-only-by-its-holder.md),
 [сбой метаданных не снимает замок](../../../spec/rules/cli/sidecar-failure-does-not-release-the-lock.md),
 [вложенные шаги не берут замок повторно](../../../spec/rules/cli/nested-orchestration-does-not-relock.md),
-[файловая база занята на всё время команды](../../../spec/rules/cli/a-file-base-is-locked-for-the-whole-command.md),
+[целевая файловая база занята на всё время команды](../../../spec/rules/cli/a-file-base-is-locked-for-the-whole-command.md),
 [замок базы живёт, пока жива команда](../../../spec/rules/cli/a-base-lock-lives-with-its-command.md),
 [без замка базы команда записи отказывает](../../../spec/rules/cli/without-its-lock-a-write-is-refused.md),
 [занятый каталог отвечает `workspace_busy`](../../../spec/rules/wire/a-busy-workspace-answers-workspace-busy.md).

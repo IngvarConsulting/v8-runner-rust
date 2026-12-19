@@ -75,7 +75,7 @@ use crate::use_cases::dump_config;
 use crate::use_cases::extension_inventory;
 use crate::use_cases::extension_inventory::ExtensionChangeRequest;
 use crate::use_cases::infobase_export;
-use crate::use_cases::infobase_lock::BaseAccess;
+use crate::use_cases::infobase_lock::{BaseAccess, InfobaseLock};
 use crate::use_cases::init_project::{self, InitRequest};
 use crate::use_cases::interruption::record_cancellation;
 use crate::use_cases::launch_app;
@@ -1439,10 +1439,9 @@ fn execute_init(
         clean_before_execution,
         dry_run,
         || {
-            // Источник `--from` читается целиком: его замок берёт граница вслед за замками
-            // своей базы, и держится он до конца команды. Источник, которого нет, называет
-            // сценарий своим отказом; превью замков не берёт.
-            let _source_lock = match args
+            // Проверяем занятость источника до замены цели при `--recreate`.
+            // Сценарий освобождает замок сразу после проверки снимка.
+            let source_lock = match args
                 .from
                 .as_deref()
                 .filter(|_| !dry_run)
@@ -1462,7 +1461,7 @@ fn execute_init(
                     }
                 },
             };
-            run_init_use_case(&context, config, &request, presenter)
+            run_init_use_case(&context, config, &request, source_lock, presenter)
         },
     )
 }
@@ -1471,9 +1470,10 @@ fn run_init_use_case(
     context: &crate::use_cases::context::ExecutionContext,
     config: &AppConfig,
     request: &InitRequest,
+    source_lock: Option<InfobaseLock>,
     presenter: &Presenter,
 ) -> Result<(), UseCaseError> {
-    match init_project::execute(context, config, request) {
+    match init_project::execute(context, config, request, source_lock) {
         Ok(result) => {
             if presenter.is_json() {
                 presenter.print_envelope(&Envelope::ok(
