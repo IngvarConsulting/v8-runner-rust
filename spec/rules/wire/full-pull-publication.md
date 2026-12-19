@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.FULL-PULL-PUBLICATION
-version: 9
+version: 10
 artifact: docs/schemas/full-pull-publication.schema.json
 check:
   - src/cli/external_pull.rs::generated_publication_schema_is_current
@@ -16,6 +16,10 @@ check:
 ---
 
 # Полная выгрузка согласует внешнюю публикацию по JSONL
+
+**Что изменила версия 10.** Схема терминального ответа включает общий конверт
+версии 15. Поле `error.target_present` относится только к `infobase restore`
+и в этом протоколе не передаётся.
 
 **Что изменила версия 9.** Терминальный кадр использует общий конверт версии 14 без кода `unsupported_value`.
 

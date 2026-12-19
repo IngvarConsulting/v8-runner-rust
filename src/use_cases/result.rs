@@ -268,6 +268,7 @@ enum RefusalDetail {
     /// Слой, который отказал, у отказа `environment_unavailable`, когда он определён.
     EnvironmentLayer(EnvironmentLayer),
     Download(DownloadReason),
+    RestoreTargetPresent(bool),
 }
 
 /// Оба поколения отказа «база ушла вперёд».
@@ -294,7 +295,8 @@ impl UseCaseError {
     pub fn sessions(&self) -> Option<&InfobaseSessions> {
         match self.detail.as_deref()? {
             RefusalDetail::Sessions(sessions) => Some(sessions),
-            RefusalDetail::Generations(_)
+            RefusalDetail::RestoreTargetPresent(_)
+            | RefusalDetail::Generations(_)
             | RefusalDetail::PlatformRelease(_)
             | RefusalDetail::EnvironmentLayer(_)
             | RefusalDetail::Download(_) => None,
@@ -309,7 +311,8 @@ impl UseCaseError {
         }
         match self.detail.as_deref()? {
             RefusalDetail::EnvironmentLayer(layer) => Some(*layer),
-            RefusalDetail::Generations(_)
+            RefusalDetail::RestoreTargetPresent(_)
+            | RefusalDetail::Generations(_)
             | RefusalDetail::PlatformRelease(_)
             | RefusalDetail::Sessions(_)
             | RefusalDetail::Download(_) => None,
@@ -327,7 +330,8 @@ impl UseCaseError {
     pub fn platform_release(&self) -> Option<&PlatformReleaseRefusal> {
         match self.detail.as_deref()? {
             RefusalDetail::PlatformRelease(refusal) => Some(refusal),
-            RefusalDetail::Generations(_)
+            RefusalDetail::RestoreTargetPresent(_)
+            | RefusalDetail::Generations(_)
             | RefusalDetail::Sessions(_)
             | RefusalDetail::EnvironmentLayer(_)
             | RefusalDetail::Download(_) => None,
@@ -338,10 +342,29 @@ impl UseCaseError {
     pub fn generations(&self) -> Option<&Generations> {
         match self.detail.as_deref()? {
             RefusalDetail::Generations(generations) => Some(generations),
-            RefusalDetail::PlatformRelease(_)
+            RefusalDetail::RestoreTargetPresent(_)
+            | RefusalDetail::PlatformRelease(_)
             | RefusalDetail::Sessions(_)
             | RefusalDetail::EnvironmentLayer(_)
             | RefusalDetail::Download(_) => None,
+        }
+    }
+
+    /// Наличие файловой ИБ известно только при конфликте режима восстановления.
+    #[must_use]
+    pub(crate) fn with_restore_target_present(mut self, present: bool) -> Self {
+        self.detail = Some(Box::new(RefusalDetail::RestoreTargetPresent(present)));
+        self
+    }
+
+    pub(crate) fn restore_target_present(&self) -> Option<bool> {
+        match self.detail.as_deref()? {
+            RefusalDetail::RestoreTargetPresent(present)
+                if self.kind == UseCaseErrorKind::Validation =>
+            {
+                Some(*present)
+            }
+            _ => None,
         }
     }
 
@@ -358,7 +381,8 @@ impl UseCaseError {
         }
         match self.detail.as_deref()? {
             RefusalDetail::Download(reason) => Some(*reason),
-            RefusalDetail::Generations(_)
+            RefusalDetail::RestoreTargetPresent(_)
+            | RefusalDetail::Generations(_)
             | RefusalDetail::PlatformRelease(_)
             | RefusalDetail::Sessions(_)
             | RefusalDetail::EnvironmentLayer(_) => None,

@@ -68,6 +68,7 @@ fn cli_envelope_error(error: &UseCaseError) -> EnvelopeError {
     envelope.sessions = error.sessions().cloned().map(Box::new);
     envelope.layer = error.environment_layer();
     envelope.download_reason = error.download_reason();
+    envelope.target_present = error.restore_target_present();
     envelope
 }
 

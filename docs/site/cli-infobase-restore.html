@@ -76,20 +76,26 @@
 
 <main class="page">
 <h1>infobase restore</h1>
-<p class="lede">Восстанавливает конфигурацию и данные из DT в новую или существующую ИБ.</p>
+<p class="lede">Восстанавливает конфигурацию и данные из DT в существующую ИБ или создаёт новую файловую ИБ.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-infobase-restore">infobase restore --replace / --create <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner infobase restore --input build/main.dt --replace</code></pre>
-<p><code>--replace</code> заменяет содержимое существующей базы. <code>--create</code> создаёт новую файловую базу из DT. В одном вызове нужно указать один из этих ключей.</p>
-<p>Для файловой ИБ раннер проверяет наличие <code>1Cv8.1CD</code> до выбора исполнителя и повторно под блокировкой. Для серверной ИБ используется <code>--replace</code>. Результат подтверждает платформа.</p>
+<p>Укажите ровно один режим. <code>--replace</code> заменяет содержимое существующей базы данными из DT. <code>--create</code> создаёт новую файловую базу. Раннер не переключает режим автоматически.</p>
+<p>В кластере и на автономном сервере доступен только <code>--replace</code>. Перед запуском проверьте, какую базу вы заменяете. Запрос с <code>--create</code> раннер отклоняет до запуска исполнителя независимо от наличия базы.</p>
+<p>Для файловой ИБ раннер проверяет наличие <code>1Cv8.1CD</code> до выбора исполнителя и повторно под блокировкой. Если режим не подходит, в JSON возвращается код <code>invalid_argument</code>. У поля <code>error.target_present</code> два возможных значения.</p>
+<ul>
+<li><code>true</code> — выбран <code>--create</code>, но файловая база уже существует.</li>
+<li><code>false</code> — выбран <code>--replace</code>, но файловая база отсутствует.</li>
+</ul>
+<p>Если состояние файловой ИБ неизвестно, цель серверная или причина отказа другая, поля <code>error.target_present</code> нет.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
 <tbody><tr data-response-class="success"><td>База восстановлена</td><td>restored — true; target_mode отдельно сообщает create / replace.</td></tr>
 <tr data-response-class="preview"><td>План подготовлен</td><td>restored — false, target_state — unchanged; база ещё не менялась.</td></tr>
-<tr data-response-class="refusal"><td>Восстановление не разрешено</td><td>DT пуст или не читается, исполнитель недоступен либо режим не подходит для файловой цели: <code>--create</code> при существующей ИБ или <code>--replace</code> при отсутствующей.</td></tr>
+<tr data-response-class="refusal"><td>Восстановление не разрешено</td><td>DT пуст или не читается, исполнитель недоступен либо выбранный режим не подходит для этой базы.</td></tr>
 <tr data-response-class="failure"><td>Восстановление не завершилось</td><td>restored — false. После запуска платформы состояние базы может быть uncertain; это не гарантия, что она осталась прежней.</td></tr>
 <tr data-response-class="invalid_output"><td>Результат восстановления не подтверждён</td><td>execution.status — invalid_output; факт успешного восстановления не установлен.</td></tr>
 <tr data-response-class="interruption"><td>Выполнение прервано</td><td>cancelled / timed_out; при критическом изменении базы прерывание может быть отложено, а завершение сопровождаться предупреждением.</td></tr>

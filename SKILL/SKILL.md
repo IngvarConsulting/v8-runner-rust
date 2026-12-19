@@ -277,9 +277,10 @@ v8-runner infobase create
   platform process. Treat `mode=preview` and `provider_dispatched=false` as the non-execution proof.
 - Need to load a complete infobase back from a DT image: use
   `v8-runner infobase restore --input <file.dt>` with exactly one target mode — `--replace` to
-  discard the data of an existing infobase, `--create` to create an absent one. A mode that does
-  not match the observed target is refused before the platform starts; neither provider asks, and
-  there is no staging step that could undo a load. Append `--dry-run` first to see the selected
+  discard existing data or `--create` for an absent file infobase. Cluster and standalone
+  targets require `--replace`. On a file mode conflict, `invalid_argument` includes
+  `error.target_present` (true for an existing target, false for a missing target).
+  Never switch to replacement without confirmation. Append `--dry-run` first to see the selected
   provider and the planned input without touching the infobase. For a new file infobase,
   Designer skips the separate `user` and `password` fields until subsequent commands can
   sign in with the users from the restored image.

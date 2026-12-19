@@ -109,10 +109,10 @@ window.RUNNER_USECASES = [
 
   { id: 'transfer', title: 'Перенести базу на другой контур',
     who: 'администратор',
-    pre: 'доступ к обеим базам',
+    pre: 'есть доступ к исходной ИБ и каталог для новой файловой базы',
     steps: [
       { id: 'ib-dump', cmd: 'v8-runner infobase dump --output ib.dt', in: ['ib'], out: ['dt'], note: 'снимок базы вместе с данными' },
-      { id: 'ib-dump', cmd: 'v8-runner infobase restore --input ib.dt --create', in: ['dt'], out: ['ib'], note: 'разворачиваем на целевом контуре' }
+      { id: 'ib-dump', cmd: 'v8-runner infobase restore --input ib.dt --create', in: ['dt'], out: ['ib'], note: 'создаём новую файловую базу из снимка' }
     ] },
 
   { id: 'ext', title: 'Первая установка расширения',

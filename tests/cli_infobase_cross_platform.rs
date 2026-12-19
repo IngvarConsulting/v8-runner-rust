@@ -1460,6 +1460,103 @@ fn designer_check_skips_memory_but_keeps_workspace_and_file_base_locks() {
     );
 }
 
+fn use_standalone_restore_defaults(config: &Path) {
+    // A standalone target has just one restore executor and forbids an override.
+    let project = fs::read_to_string(config).unwrap();
+    let (header, rest) = project.split_once("providers:\n").unwrap();
+    let (_, settings) = rest.split_once("\ninfobase:\n").unwrap();
+    fs::write(config, format!("{header}infobase:\n{settings}")).unwrap();
+}
+
+fn restore_refusal_before_dispatch(
+    root: &Path,
+    config: &Path,
+    mode: &str,
+    expected: Option<bool>,
+) -> Value {
+    let input = root.join("backup.dt");
+    fs::write(&input, b"fixture").expect("DT input");
+    let calls = root.join("calls");
+    let output = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
+        .arg("--config")
+        .arg(config)
+        .args(["--json-message", "infobase", "restore", mode, "--input"])
+        .arg(&input)
+        .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &calls)
+        .output()
+        .expect("restore");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!calls.exists(), "refused restore dispatched Designer");
+    let reply: Value = serde_json::from_slice(&output.stdout).expect("JSON envelope");
+    assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
+    support::command_data::assert_matches_envelope(&reply, "restore refusal");
+    assert_eq!(
+        reply["error"].get("target_present"),
+        expected.map(Value::Bool).as_ref(),
+        "{reply}"
+    );
+    assert!(reply["data"].get("provider").is_none(), "{reply}");
+    assert_eq!(reply["data"]["target_state"], "unchanged", "{reply}");
+    assert_eq!(reply["data"]["restored"], false, "{reply}");
+    reply
+}
+
+#[test]
+fn restore_refuses_server_creation_before_dispatch() {
+    let root = tempdir().expect("tempdir");
+    let platform = compile_fake_designer(&root.path().join("platform"));
+    let config = write_config(root.path(), &platform);
+    for (connection, section, target) in [
+        ("Srvr=fixture;Ref=restore", "", "cluster"),
+        (
+            "Srvr=fixture:1541;Ref=restore",
+            "    standalone: {}\n",
+            "standalone server",
+        ),
+    ] {
+        fs::write(
+            root.path().join("v8project.local.yaml"),
+            format!("infobases:\n  origin:\n    connection: '{connection}'\n{section}"),
+        )
+        .expect("local config");
+        if !section.is_empty() {
+            use_standalone_restore_defaults(&config);
+        }
+        let reply = restore_refusal_before_dispatch(root.path(), &config, "--create", None);
+        assert_eq!(
+            reply["error"]["message"],
+            format!("infobase restore on a {target} supports only --replace")
+        );
+    }
+}
+
+#[test]
+fn only_file_restore_mode_conflicts_report_target_presence() {
+    let root = tempdir().expect("tempdir");
+    let platform = compile_fake_designer(&root.path().join("platform"));
+    let config = write_config(root.path(), &platform);
+    let marker = root.path().join("ib/1Cv8.1CD");
+    restore_refusal_before_dispatch(root.path(), &config, "--create", Some(true));
+    assert_eq!(fs::read(&marker).unwrap(), b"database");
+    fs::remove_file(&marker).unwrap();
+    restore_refusal_before_dispatch(root.path(), &config, "--replace", Some(false));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn restore_does_not_report_an_unobservable_file_target_as_present_or_absent() {
+    let root = tempdir().expect("tempdir");
+    let platform = compile_fake_designer(&root.path().join("platform"));
+    let config = write_config(root.path(), &platform);
+    let marker = root.path().join("ib/1Cv8.1CD");
+    fs::remove_file(&marker).expect("remove fixture");
+    fs::create_dir(&marker).expect("invalid marker");
+    for mode in ["--create", "--replace"] {
+        restore_refusal_before_dispatch(root.path(), &config, mode, None);
+        assert!(marker.is_dir());
+    }
+}
+
 #[test]
 fn designer_dt_restore_authenticates_only_existing_targets() {
     const USER: &str = "fixture-restore-user";
@@ -1475,15 +1572,21 @@ fn designer_dt_restore_authenticates_only_existing_targets() {
     let file_connection = format!("File={}", root.path().join("ib").display());
     let local_config = root.path().join("v8project.local.yaml");
 
-    for (connection, mode, state) in [
-        (file_connection.as_str(), "--create", "created"),
-        (file_connection.as_str(), "--replace", "replaced"),
-        (r"Srvr=fixture;Ref=restore", "--replace", "replaced"),
+    for (connection, section, mode, state) in [
+        (file_connection.as_str(), "", "--create", "created"),
+        (file_connection.as_str(), "", "--replace", "replaced"),
+        ("Srvr=fixture;Ref=restore", "", "--replace", "replaced"),
+        (
+            "Srvr=fixture:1541;Ref=restore",
+            "    standalone: {}\n",
+            "--replace",
+            "replaced",
+        ),
     ] {
         fs::write(
             &local_config,
             format!(
-                "infobases:\n  origin:\n    connection: '{connection}'\n    user: {USER}\n    password: {PASSWORD}\n"
+                "infobases:\n  origin:\n    connection: '{connection}'\n    user: {USER}\n    password: {PASSWORD}\n{section}"
             ),
         )
         .expect("local config");
@@ -1498,6 +1601,9 @@ fn designer_dt_restore_authenticates_only_existing_targets() {
             command
         };
 
+        if !section.is_empty() {
+            use_standalone_restore_defaults(&config);
+        }
         let preview = command().arg("--dry-run").output().expect("preview");
         assert!(preview.status.success(), "{preview:?}");
         let preview_data: Value = serde_json::from_slice(&preview.stdout).expect("JSON envelope");
@@ -1545,6 +1651,7 @@ fn designer_dt_restore_authenticates_only_existing_targets() {
             }
             let data: Value = serde_json::from_str(&stdout).expect("JSON envelope");
             assert_eq!(data["error"]["code"], "platform_failure");
+            assert!(data["error"].get("target_present").is_none(), "{data}");
             assert!(
                 data["error"]["message"]
                     .as_str()

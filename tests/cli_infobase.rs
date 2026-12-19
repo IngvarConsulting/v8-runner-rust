@@ -885,6 +885,7 @@ fn restore_without_a_target_mode_is_refused_before_provider_selection() {
     let envelope: Value = serde_json::from_slice(&command.stdout).expect("json envelope");
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["code"], "invalid_argument");
+    assert!(envelope["error"].get("target_present").is_none());
     assert!(
         envelope["error"]["message"]
             .as_str()
@@ -897,7 +898,7 @@ fn restore_without_a_target_mode_is_refused_before_provider_selection() {
 
 #[test]
 fn restore_create_over_an_existing_infobase_is_refused_as_a_validation_error() {
-    let (dir, config, _base, calls) = setup("DESIGNER");
+    let (dir, config, base, calls) = setup("DESIGNER");
     let input = write_dt(&dir.path().join("transfer/base.dt"));
     let command = v8_runner_command()
         .args([
@@ -916,14 +917,19 @@ fn restore_create_over_an_existing_infobase_is_refused_as_a_validation_error() {
     assert!(!command.status.success());
     let envelope: Value = serde_json::from_slice(&command.stdout).expect("json envelope");
     assert_eq!(envelope["error"]["code"], "invalid_argument");
-    assert!(
-        envelope["error"]["message"]
-            .as_str()
-            .expect("message")
-            .contains("already exists"),
-        "{envelope:#?}"
+    assert_eq!(envelope["error"]["target_present"], true);
+    let message = "--create was requested but the target infobase already exists; pass --replace to discard its data";
+    assert_eq!(envelope["error"]["message"], message);
+    assert_eq!(
+        envelope["steps"][0]["message"],
+        format!("validation error: {message}")
     );
     assert_eq!(envelope["data"]["target_state"], "unchanged");
+    assert!(envelope["data"].get("provider").is_none());
+    assert_eq!(
+        fs::read_to_string(base.join("ib/1Cv8.1CD")).expect("existing target"),
+        "database"
+    );
     assert!(!calls.exists(), "a refused request must not dispatch");
 }
 
@@ -949,13 +955,16 @@ fn restore_replace_of_an_absent_infobase_is_refused_as_a_validation_error() {
     assert!(!command.status.success());
     let envelope: Value = serde_json::from_slice(&command.stdout).expect("json envelope");
     assert_eq!(envelope["error"]["code"], "invalid_argument");
-    assert!(
-        envelope["error"]["message"]
-            .as_str()
-            .expect("message")
-            .contains("does not exist"),
-        "{envelope:#?}"
+    assert_eq!(envelope["error"]["target_present"], false);
+    let message = "--replace was requested but the target infobase does not exist; pass --create to create it";
+    assert_eq!(envelope["error"]["message"], message);
+    assert_eq!(
+        envelope["steps"][0]["message"],
+        format!("validation error: {message}")
     );
+    assert_eq!(envelope["data"]["target_state"], "unchanged");
+    assert!(envelope["data"].get("provider").is_none());
+    assert!(!base.join("ib/1Cv8.1CD").exists());
     assert!(!calls.exists(), "a refused request must not dispatch");
 }
 
@@ -981,6 +990,7 @@ fn restore_rejects_a_non_dt_input_and_an_unreadable_one_before_dispatch() {
         assert!(!command.status.success(), "{}", input.display());
         let envelope: Value = serde_json::from_slice(&command.stdout).expect("json envelope");
         assert_eq!(envelope["error"]["code"], "invalid_argument");
+        assert!(envelope["error"].get("target_present").is_none());
     }
     assert!(!calls.exists(), "a refused request must not dispatch");
 }

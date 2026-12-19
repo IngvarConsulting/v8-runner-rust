@@ -319,6 +319,13 @@
             }
           ],
           "description": "Кто держит базу; заполняется отказами `infobase_sessions` и `infobase_designer_busy`."
+        },
+        "target_present": {
+          "description": "File infobase presence confirmed by an infobase restore mode conflict.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::config::model::AppConfig;
 use crate::domain::capability::{
     database_configuration_exporters, exports_database_configuration, Operation, Provider,
-    ProviderPlan, ProviderReceipt, SkippedProvider,
+    ProviderPlan, ProviderReceipt, SkippedProvider, TargetKind,
 };
 use crate::domain::execution::{
     ExecutionError, ExecutionInterruptionPhase, ExecutionOutcome, ExecutionStatus, StepResult,
@@ -514,26 +514,59 @@ pub(crate) fn validate_transfer_input(input: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Refuses a restore whose requested target mode does not match the observed infobase.
-///
-/// This runs before provider selection and again under the workspace lock, because the
-/// provider replaces the infobase in place and no staging step can undo it.
-pub(crate) fn validate_restore_target(
+/// Check the requested mode before provider selection and again under the lock.
+/// Only a file infobase can provide evidence for a target conflict.
+#[allow(clippy::result_large_err)] // Preserve the restore payload on either rejection.
+fn validate_restore_target(
+    context: &ExecutionContext,
     config: &AppConfig,
-    mode: RestoreTargetMode,
-) -> Result<bool, AppError> {
-    let target_present = observe_target_infobase(config)?;
-    match (mode, target_present) {
-        (RestoreTargetMode::Create, true) => Err(AppError::Validation(
-            "--create was requested but the target infobase already exists; pass --replace to discard its data"
-                .to_owned(),
-        )),
-        (RestoreTargetMode::Replace, false) => Err(AppError::Validation(
-            "--replace was requested but the target infobase does not exist; pass --create to create it"
-                .to_owned(),
-        )),
-        _ => Ok(target_present),
-    }
+    result: RestoreInfobaseSnapshotResult,
+    phase: InfobaseTransferPhase,
+) -> UseCaseResult<RestoreInfobaseSnapshotResult> {
+    let mode = result.target_mode;
+    let connection = config.v8_connection();
+    let Some(directory) = connection.file_path() else {
+        if mode == RestoreTargetMode::Replace {
+            return Ok(result);
+        }
+        let message = if config.target_kind() == TargetKind::Standalone {
+            "infobase restore on a standalone server supports only --replace"
+        } else {
+            "infobase restore on a cluster supports only --replace"
+        };
+        return Err(restore_failure(
+            context,
+            AppError::Validation(message.into()),
+            result,
+            phase,
+        ));
+    };
+
+    let marker = Path::new(directory).join("1Cv8.1CD");
+    let observed = match std::fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_file() || (meta.is_symlink() && marker.is_file()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        _ => {
+            return Err(restore_failure(
+                context,
+                AppError::Validation(format!(
+                    "cannot determine whether '{directory}' is a file infobase"
+                )),
+                result,
+                phase,
+            ))
+        }
+    };
+    let message = match (mode, observed) {
+        (RestoreTargetMode::Create, true) =>
+            "--create was requested but the target infobase already exists; pass --replace to discard its data",
+        (RestoreTargetMode::Replace, false) =>
+            "--replace was requested but the target infobase does not exist; pass --create to create it",
+        _ => return Ok(result),
+    };
+    let mut failure = restore_failure(context, AppError::Validation(message.into()), result, phase);
+    failure.error = failure.error.with_restore_target_present(observed);
+    Err(failure)
 }
 
 pub fn prepare_infobase_restore(
@@ -551,15 +584,12 @@ pub fn prepare_infobase_restore(
         ));
     }
 
-    if let Err(error) = validate_restore_target(config, request.target_mode) {
-        let result = RestoreInfobaseSnapshotResult::new(request.clone(), None);
-        return Err(restore_failure(
-            context,
-            error,
-            result,
-            InfobaseTransferPhase::Validation,
-        ));
-    }
+    validate_restore_target(
+        context,
+        config,
+        RestoreInfobaseSnapshotResult::new(request.clone(), None),
+        InfobaseTransferPhase::Validation,
+    )?;
 
     let intent = InfobaseTransferIntent::SnapshotRestore {
         expects_absent_target: request.target_mode == RestoreTargetMode::Create,
@@ -617,7 +647,7 @@ fn run_infobase_restore(
     request: &RestoreInfobaseSnapshotRequest,
     prepared: &PreparedTransferProvider,
 ) -> UseCaseResult<RestoreInfobaseSnapshotResult> {
-    let mut result =
+    let result =
         RestoreInfobaseSnapshotResult::new(request.clone(), Some(prepared.receipt.clone()));
     if let Err(error) = validate_restore_request(request) {
         return Err(restore_failure(
@@ -627,17 +657,12 @@ fn run_infobase_restore(
             InfobaseTransferPhase::Validation,
         ));
     }
-    let target_present = match validate_restore_target(config, request.target_mode) {
-        Ok(present) => present,
-        Err(error) => {
-            return Err(restore_failure(
-                context,
-                error,
-                result,
-                InfobaseTransferPhase::ResolveTarget,
-            ))
-        }
-    };
+    let mut result = validate_restore_target(
+        context,
+        config,
+        result,
+        InfobaseTransferPhase::ResolveTarget,
+    )?;
     if let Some(error) = interruption_before_publish(context, "infobase DT restore") {
         return Err(restore_failure(
             context,
@@ -725,25 +750,12 @@ fn run_infobase_restore(
         &mut result.warnings,
     );
     result.restored = true;
-    result.target_state = if target_present {
-        InfobaseTargetState::Replaced
-    } else {
-        InfobaseTargetState::Created
+    result.target_state = match request.target_mode {
+        RestoreTargetMode::Replace => InfobaseTargetState::Replaced,
+        RestoreTargetMode::Create => InfobaseTargetState::Created,
     };
     result.mark_succeeded();
     Ok(result)
-}
-
-/// Reports whether the configured target infobase already holds data.
-///
-/// Only a file infobase can be observed without a process; for a server infobase the
-/// restore mode is taken on the caller's word and the platform has the final say.
-fn observe_target_infobase(config: &AppConfig) -> Result<bool, AppError> {
-    let connection = config.v8_connection();
-    let Some(file_path) = connection.file_path() else {
-        return Ok(true);
-    };
-    Ok(Path::new(file_path).join("1Cv8.1CD").is_file())
 }
 
 pub(crate) fn run_restore_provider(
@@ -1062,7 +1074,7 @@ fn select_provider(
     let plan = config.provider_plan(operation);
     let maintenance = super::sessions::maintenance_code(context).is_some();
     if maintenance
-        && (config.target_kind() != crate::domain::capability::TargetKind::Cluster
+        && (config.target_kind() != TargetKind::Cluster
             || matches!(
                 intent,
                 InfobaseTransferIntent::SnapshotRestore {
@@ -1241,21 +1253,7 @@ fn readiness(
     provider: Provider,
     utility: Option<UtilityType>,
 ) -> Result<Option<PathBuf>, String> {
-    // Автономный сервер обслуживает существующую базу: файловых проверок нет, а
-    // `--create` ему не адресовать.
-    if config.infobase.standalone.is_some() {
-        if matches!(
-            intent,
-            InfobaseTransferIntent::SnapshotRestore {
-                expects_absent_target: true
-            }
-        ) {
-            return Err(
-                "a standalone server serves an existing infobase: restore it with --replace, not --create"
-                    .to_owned(),
-            );
-        }
-    } else {
+    if config.infobase.standalone.is_none() {
         match intent {
             // Сессия агента открывается к базе проекта, а `--create` ждёт, что базы ещё
             // нет: агент такую цель не обслуживает, и цепочка идёт к следующему.
@@ -1886,6 +1884,66 @@ mod tests {
             source_sets: Vec::new(),
             tools: ToolsConfig::default(),
             tests: TestsConfig::default(),
+        }
+    }
+
+    #[test]
+    fn restore_rechecks_file_presence_after_preparation() {
+        use crate::domain::capability::{ProviderOrigin, ProviderReceipt};
+        use crate::domain::infobase_export::{
+            RestoreInfobaseSnapshotRequest, RestoreInfobaseSnapshotResult, RestoreTargetMode,
+        };
+        use crate::use_cases::context::CommandName;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut config = config(root, &root.join("work"));
+        config.infobase = InfobaseConfig::file(format!("File={}", root.display()));
+        let marker = root.join("1Cv8.1CD");
+        let input = root.join("snapshot.dt");
+        std::fs::write(&input, "snapshot").unwrap();
+        let context = ExecutionContext::cli(CommandName::InfobaseRestore);
+        let prepared = super::PreparedTransferProvider {
+            receipt: ProviderReceipt::new(Provider::Designer, ProviderOrigin::Default),
+            provider: Provider::Designer,
+            executable: Some(root.join("must-not-run")),
+            configuration_state: None,
+        };
+
+        for (target_mode, present) in [
+            (RestoreTargetMode::Create, true),
+            (RestoreTargetMode::Replace, false),
+        ] {
+            let request = RestoreInfobaseSnapshotRequest {
+                input: input.clone(),
+                target_mode,
+            };
+            super::validate_restore_target(
+                &context,
+                &config,
+                RestoreInfobaseSnapshotResult::new(request.clone(), None),
+                InfobaseTransferPhase::Validation,
+            )
+            .expect("target agrees before the lock");
+            if present {
+                std::fs::write(&marker, b"other process").unwrap();
+            } else {
+                std::fs::remove_file(&marker).unwrap();
+            }
+            let failure = super::execute_infobase_restore(&context, &config, &request, &prepared)
+                .expect_err("the target changed before restore");
+            let initial = super::prepare_infobase_restore(&context, &config, &request)
+                .expect_err("the same conflict at preflight");
+            assert_eq!(failure.error.kind(), UseCaseErrorKind::Validation);
+            assert_eq!(failure.error.restore_target_present(), Some(present));
+            assert_eq!(failure.error, initial.error);
+            let message = format!("validation error: {}", failure.error.message());
+            for result in [initial.payload.unwrap(), failure.payload.unwrap()] {
+                assert!(!result.restored);
+                assert_eq!(result.steps[0].message.as_deref(), Some(message.as_str()));
+                assert_eq!(result.execution.errors[0].message, message);
+            }
+            assert_eq!(marker.exists(), present);
         }
     }
 

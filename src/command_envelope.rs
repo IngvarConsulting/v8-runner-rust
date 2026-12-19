@@ -219,6 +219,9 @@ pub struct EnvelopeError {
     /// Confirmed reason for a pinned tool download failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_reason: Option<DownloadReason>,
+    /// File infobase presence confirmed by an infobase restore mode conflict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_present: Option<bool>,
 }
 
 impl EnvelopeError {
@@ -234,6 +237,7 @@ impl EnvelopeError {
             sessions: None,
             layer: None,
             download_reason: None,
+            target_present: None,
         }
     }
 
