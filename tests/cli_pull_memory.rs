@@ -187,6 +187,36 @@ fn first_full_pull_establishes_the_baseline_for_all_exporters() {
 }
 
 #[test]
+fn a_repeated_full_pull_keeps_the_files_and_reports_no_losses() {
+    use std::os::unix::fs::MetadataExt;
+    for provider in ["designer", "ibcmd", "agent"] {
+        let project = project(provider, false);
+        pull(&project);
+        let file = project.sources.join("Configuration.xml");
+        let before = fs::metadata(&file).unwrap();
+        let root = fs::metadata(&project.sources).unwrap();
+        let response = succeeded(run(&project, &["pull", "main", "--force"]));
+        assert!(
+            response["data"]["losses"].is_null(),
+            "{provider}: {response}"
+        );
+        assert_eq!(
+            fs::metadata(&project.sources).unwrap().ino(),
+            root.ino(),
+            "{provider}"
+        );
+        let after = fs::metadata(&file).unwrap();
+        assert_eq!(after.ino(), before.ino(), "{provider}");
+        assert_eq!(
+            after.modified().unwrap(),
+            before.modified().unwrap(),
+            "{provider}"
+        );
+        assert_push_skips(&project);
+    }
+}
+
+#[test]
 fn full_pull_replaces_a_previous_push_baseline() {
     for provider in ["designer", "ibcmd", "agent"] {
         let project = project(provider, false);

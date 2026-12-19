@@ -325,6 +325,7 @@ pub fn commit_empty_snapshot(
         &FullSnapshot {
             snapshot: HashMap::new(),
             has_untracked_links: false,
+            complete_dump: false,
             hash_kind: HashKind::RawBlob,
             scan_started_at: 0,
         },
@@ -424,6 +425,7 @@ fn prepare_snapshot(
             })
             .collect(),
         has_untracked_links: scan.has_untracked_links,
+        complete_dump: scan.complete_dump,
         hash_kind: HashKind::RawBlob,
         scan_started_at: scan.scan_started_at,
     })
@@ -1053,11 +1055,59 @@ pub struct FullSnapshot {
     /// Build inputs may be read by EDT through links absent from the regular-file map.
     #[serde(skip)]
     pub(crate) has_untracked_links: bool,
+    #[serde(skip)]
+    pub(super) complete_dump: bool,
     pub(crate) hash_kind: HashKind,
     pub(crate) scan_started_at: u64,
 }
 
 impl FullSnapshot {
+    /// The stage owns the bytes. Only adopt timestamps from a target whose
+    /// entire payload matches it. A failed comparison leaves the stage intact.
+    pub(crate) fn retain_matching_dump(
+        &mut self,
+        root: &Path,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, ScanError> {
+        if !self.complete_dump || self.hash_kind != HashKind::RawBlob || self.snapshot.is_empty() {
+            return Ok(false);
+        }
+        let listed = scanner::list_in_scope(root, &[], interrupted, ScanScope::Push)?;
+        if !listed.complete_dump
+            || listed.files.len() != self.snapshot.len()
+            || listed
+                .files
+                .iter()
+                .any(|f| !self.snapshot.contains_key(&f.rel_path))
+        {
+            return Ok(false);
+        }
+        let hashes = scanner::hash_candidates(
+            &listed.files,
+            scanner::hash_workers(),
+            interrupted,
+            &scanner::HashInput::hash_for_retention,
+        )?;
+        if !listed.files.iter().zip(hashes).all(|(file, observed)| {
+            observed.is_some_and(|(hash, mtime_ns)| {
+                mtime_ns == file.mtime_ns
+                    && self
+                        .snapshot
+                        .get(&file.rel_path)
+                        .is_some_and(|state| state.hash == hash)
+            })
+        }) {
+            return Ok(false);
+        }
+        for file in listed.files {
+            if let Some(state) = self.snapshot.get_mut(&file.rel_path) {
+                state.mtime_ns = file.mtime_ns;
+            }
+        }
+        self.scan_started_at = listed.scan_started_at;
+        Ok(true)
+    }
+
     pub(crate) fn hashes(&self) -> std::collections::BTreeMap<String, String> {
         self.snapshot
             .iter()
