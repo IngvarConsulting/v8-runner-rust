@@ -1488,6 +1488,68 @@ tools:
 }
 
 #[test]
+fn extensions_delete_asks_before_locks_and_takes_them_only_after_yes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let platform = compile_fake_designer(&root.join("platform"));
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("ibcmd{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let config = write_config(root, &platform);
+    with_main_set(&config);
+    fs::write(
+        root.join("v8project.local.yaml"),
+        "infobases:\n  dev:\n    connection: 'File=./ib'\n",
+    )
+    .unwrap();
+    let answer = root.join("answer");
+    let delete = |input: &str| {
+        fs::write(&answer, input).unwrap();
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args(["--infobase", "dev", "--json-message"])
+            .args(["extensions", "delete", "--name", "Sample"])
+            .stdin(fs::File::open(&answer).unwrap())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Sample") && stderr.contains("[y/N]"),
+            "{stderr} {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{result}");
+        result["error"].clone()
+    };
+
+    let work = support::hold_workspace_lock(&root.join("work"));
+    for input in ["n\n", ""] {
+        let error = delete(input);
+        assert!(
+            error["message"].as_str().unwrap().contains("not confirmed"),
+            "{error}"
+        );
+    }
+    assert_eq!(delete("y\n")["code"], "workspace_busy");
+    drop(work);
+
+    let memory = root.join(".local/infobases/dev");
+    fs::create_dir_all(&memory).unwrap();
+    let lock = fs::File::create(memory.join(".lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(delete("y\n")["code"], "workspace_busy");
+    drop(lock);
+
+    let base = fs::File::create(root.join(".ib.v8-runner.infobase.lock")).unwrap();
+    base.try_lock().unwrap();
+    assert_eq!(delete("y\n")["code"], "infobase_busy");
+}
+
+#[test]
 fn designer_check_skips_memory_but_keeps_workspace_and_file_base_locks() {
     let dir = tempdir().unwrap();
     let root = dir.path();

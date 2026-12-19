@@ -1101,6 +1101,27 @@ fn execute_extension_command(
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
+    if let ExtensionsCommand::Delete(args) = command {
+        let name = &args.name;
+        extension_inventory::validate_delete(config, name).map_err(|error| {
+            render_pre_dispatch_error(presenter, CommandName::Extensions, error)
+        })?;
+        if !dry_run {
+            eprintln!("Delete extension '{name}'? All its data will be permanently lost. [y/N]");
+            let mut answer = String::new();
+            if std::io::stdin().read_line(&mut answer).is_err()
+                || !answer.trim().eq_ignore_ascii_case("y")
+            {
+                return Err(render_pre_dispatch_error(
+                    presenter,
+                    CommandName::Extensions,
+                    AppError::Validation(
+                        "extension deletion was not confirmed; no changes made".to_owned(),
+                    ),
+                ));
+            }
+        }
+    }
     let context = cli_context(config, CommandName::Extensions, cancellation);
     with_cli_workspace_lock(
         config,
@@ -1238,12 +1259,7 @@ fn run_extension_change(
     request: ExtensionChangeRequest,
     dry_run: bool,
 ) -> Result<(), UseCaseError> {
-    let confirm_delete = |name: &str| {
-        eprintln!("Delete extension '{name}'? All its data will be permanently lost. [y/N]");
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer).is_ok() && answer.trim().eq_ignore_ascii_case("y")
-    };
-    match extension_inventory::change(context, config, &request, dry_run, confirm_delete) {
+    match extension_inventory::change(context, config, &request, dry_run) {
         Ok(result) => {
             if presenter.is_json() {
                 presenter.print_envelope(&Envelope::ok(

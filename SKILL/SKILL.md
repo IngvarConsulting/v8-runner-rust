@@ -165,7 +165,8 @@ v8-runner infobase create
   Inspect with `extensions list` or `extensions info --name <NAME>`. Use `extensions set --name <NAME>`
   with one or more of `--active`, `--safe-mode`, `--unsafe-action-protection` (yes/no).
   Only `extensions delete --name <NAME>` removes an extension. Requires ibcmd and explicit confirmation
-  before deactivation and irreversible data loss. Never confirm on a user's behalf without authorization.
+  before deactivation and irreversible data loss. The runner takes locks after confirmation, so a busy
+  workspace or infobase can still stop the command. Never confirm on a user's behalf without authorization.
 - Extension security properties: use `extensions --name <SOURCE_SET>` or
   `extensions --installed-name <PLATFORM_NAME>` for a separately loaded CFE such as YAXUNIT.
   Repeat/combine selectors for explicit targets; neither selector means all configured extensions.
