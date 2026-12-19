@@ -140,6 +140,7 @@ pub struct ScanSnapshot {
     pub scan_started_at: u64,
     pub files: Vec<HashedFile>,
     pub has_untracked_links: bool,
+    pub(super) complete_dump: bool,
 }
 
 /// A single-set make may publish inside its source set. Keep its lock, staged
@@ -245,6 +246,7 @@ fn scan_with_workers(
         scan_started_at: listed.scan_started_at,
         files,
         has_untracked_links: listed.has_untracked_links,
+        complete_dump: listed.complete_dump,
     })
 }
 
@@ -253,6 +255,7 @@ pub(super) struct Listing {
     pub(super) scan_started_at: u64,
     pub(super) files: Vec<Candidate>,
     pub(super) has_untracked_links: bool,
+    pub(super) complete_dump: bool,
 }
 
 /// Walk the tree and select its source files without reading them.
@@ -295,6 +298,7 @@ pub(super) fn list_in_scope(
         scan_started_at,
         files: candidates,
         has_untracked_links,
+        complete_dump: !walk.omitted.load(Ordering::Relaxed),
     })
 }
 
@@ -316,6 +320,9 @@ struct TreeWalk<'w> {
     excluded: &'w [PathBuf],
     scope: ScanScope,
     service_aliases: RootServiceAliases,
+    // A filtered listing still serves change detection, but cannot prove that
+    // replacing the whole dump would leave exactly the same files and directories.
+    omitted: AtomicBool,
 }
 
 /// What one or more directory reads found.
@@ -375,6 +382,7 @@ impl<'w> TreeWalk<'w> {
             excluded,
             scope,
             service_aliases: RootServiceAliases::for_scope(root, scope),
+            omitted: AtomicBool::new(false),
         }
     }
 
@@ -416,17 +424,25 @@ impl<'w> TreeWalk<'w> {
         } else {
             RootServiceAliases::default()
         };
+        let mut empty = true;
         for entry in std::fs::read_dir(dir).map_err(walk_error)? {
+            empty = false;
             let entry = entry.map_err(walk_error)?;
             let path = entry.path();
             let file_type = entry.file_type().map_err(walk_error)?;
             let name = entry.file_name();
+            // rel_path uses lossy UTF-8 and slash separators. Ambiguous names
+            // must not authorize keeping a tree in place.
+            if name.to_str().is_none_or(|name| name.contains('\\')) {
+                self.omitted.store(true, Ordering::Relaxed);
+            }
             if file_type.is_dir()
                 && (name
                     .to_str()
                     .is_some_and(|name| is_ignored_dir_name(name, self.scope, service_aliases))
                     || self.excluded.contains(&path))
             {
+                self.omitted.store(true, Ordering::Relaxed);
                 continue;
             }
             check_interruption(interrupted)?;
@@ -440,6 +456,11 @@ impl<'w> TreeWalk<'w> {
                 *has_links = true;
             }
             if !file_type.is_file() || !selects_file_name(&path, &name, self.root, self.scope) {
+                // The runner takes the root version file out of the stage and
+                // preserves the user's original separately. Nested copies count.
+                if !(file_type.is_file() && dir == self.root && name == "ConfigDumpInfo.xml") {
+                    self.omitted.store(true, Ordering::Relaxed);
+                }
                 continue;
             }
             // A selected entry is a regular file, never a link, so the listing's own metadata
@@ -455,6 +476,9 @@ impl<'w> TreeWalk<'w> {
             if visit(file).is_break() {
                 return Ok(ControlFlow::Break(()));
             }
+        }
+        if empty && dir != self.root {
+            self.omitted.store(true, Ordering::Relaxed);
         }
         Ok(ControlFlow::Continue(()))
     }
@@ -883,6 +907,25 @@ impl<'a> HashInput<'a> {
             file,
             metadata,
         })
+    }
+
+    /// A full replacement would break a hard link. Only retain independent,
+    /// stable files, reading their bytes even when the timestamps match.
+    pub(super) fn hash_for_retention(
+        path: &Path,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<(String, u64)>, ScanError> {
+        let input = HashInput::open(path)?;
+        if !crate::support::path::single_link(&input.file).unwrap_or(false) {
+            return Ok(None);
+        }
+        let Some(before) = input.attributes() else {
+            return Ok(None);
+        };
+        let hash = input.hash_once(interrupted)?;
+        Ok(hash
+            .filter(|_| input.attributes().as_ref() == Some(&before))
+            .map(|hash| (hash, before.2)))
     }
 
     pub(super) fn modified(&self) -> std::io::Result<std::time::SystemTime> {
@@ -1653,12 +1696,7 @@ mod tests {
             let expected = sequential_selection(dir.path(), &excluded, scope);
             assert!(expected.len() > 120, "{}", expected.len());
             for workers in [1, 2, 8] {
-                let walk = super::TreeWalk {
-                    root: dir.path(),
-                    excluded: &excluded,
-                    scope,
-                    service_aliases: super::RootServiceAliases::for_scope(dir.path(), scope),
-                };
+                let walk = super::TreeWalk::new(dir.path(), &excluded, scope);
                 let mut top = super::DirListing::default();
                 walk.read_dir(dir.path(), &mut top, &mut || false)
                     .expect("root");
@@ -1692,12 +1730,7 @@ mod tests {
     fn listing_stays_complete_when_worker_start_fails() {
         let dir = tempdir().expect("tempdir");
         let excluded = vec![walked_tree(dir.path())];
-        let walk = super::TreeWalk {
-            root: dir.path(),
-            excluded: &excluded,
-            scope: ScanScope::Push,
-            service_aliases: super::RootServiceAliases::for_scope(dir.path(), ScanScope::Push),
-        };
+        let walk = super::TreeWalk::new(dir.path(), &excluded, ScanScope::Push);
         let expected = sequential_selection(dir.path(), &excluded, ScanScope::Push);
         for successful_starts in [0, 1] {
             let mut top = super::DirListing::default();
@@ -1728,12 +1761,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var("V8R_LIST_ROOT").expect("V8R_LIST_ROOT"));
         for workers in [1, 4, 8, 8] {
             let clock = std::time::Instant::now();
-            let walk = super::TreeWalk {
-                root: &root,
-                excluded: &[],
-                scope: ScanScope::Push,
-                service_aliases: super::RootServiceAliases::default(),
-            };
+            let walk = super::TreeWalk::new(&root, &[], ScanScope::Push);
             let mut top = super::DirListing::default();
             walk.read_dir(&root, &mut top, &mut || false).expect("root");
             let below = walk
