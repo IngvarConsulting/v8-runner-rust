@@ -967,24 +967,34 @@ fn execute_source_set_step(
             })?;
         }
 
-        let apply = if apply == ApplyPolicy::Apply {
-            settle_apply(crate::use_cases::apply::act::apply(
-                context,
-                config,
-                crate::use_cases::apply::act::Applier::Designer {
-                    binary,
-                    runner,
-                    log_file: designer_log_file(config, &source_set.name, step_index, "update")?,
-                },
-                &apply_subject(
-                    source_set,
-                    extension_name(context, config, source_set)?.as_deref(),
-                ),
-                deferrals,
-            ))
-        } else {
-            AfterLoad::Deferred
-        };
+        let apply = settle_apply(
+            context,
+            config,
+            apply,
+            commit_context,
+            || read_designer_generation(context, config, binary, runner, source_set, step_index),
+            || {
+                crate::use_cases::apply::act::apply(
+                    context,
+                    config,
+                    crate::use_cases::apply::act::Applier::Designer {
+                        binary,
+                        runner,
+                        log_file: designer_log_file(
+                            config,
+                            &source_set.name,
+                            step_index,
+                            "update",
+                        )?,
+                    },
+                    &apply_subject(
+                        source_set,
+                        extension_name(context, config, source_set)?.as_deref(),
+                    ),
+                    deferrals,
+                )
+            },
+        );
 
         // Без применения память исходников фиксирует координатор — только вместе с записью
         // поколения `applied: false` (`remember_unapplied`).
@@ -999,10 +1009,46 @@ fn execute_source_set_step(
     })
 }
 
-/// Исход применения после удачной загрузки: отказ — не отказ шага, а непринятое, которое
-/// шаг запомнит (`INV.USE-CASES.A-PUSH-WHOSE-APPLY-FAILED-KEEPS-THE-LOAD`).
-fn settle_apply(applied: Result<(), AppError>) -> AfterLoad {
-    match applied {
+/// Оба наблюдения делает один и тот же исполнитель для одного набора. Поколение до
+/// загрузки здесь бесполезно: сама загрузка могла его изменить.
+fn settle_apply(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    policy: ApplyPolicy,
+    set: &SourceSetContext,
+    mut read: impl FnMut() -> Result<Option<String>, AppError>,
+    apply: impl FnOnce() -> Result<(), AppError>,
+) -> AfterLoad {
+    use crate::use_cases::exchange_guard::{changed_before_apply, GenerationGate};
+    if policy != ApplyPolicy::Apply {
+        return AfterLoad::Deferred;
+    }
+    if GenerationGate::generation_after_load_decides(set) {
+        let mut observe = || match read() {
+            Err(error) if error.cancellation().is_some() => Err(error),
+            Err(error) => {
+                debug!(%error, "the generation before apply is not known");
+                Ok(None)
+            }
+            answer => answer,
+        };
+        match observe().and_then(|loaded| observe().map(|current| loaded.zip(current))) {
+            Ok(Some((loaded, current))) if loaded != current => {
+                return AfterLoad::Stopped {
+                    error: changed_before_apply(context, config, set.name(), &loaded, current),
+                    loaded: Some(loaded),
+                };
+            }
+            Err(error) => {
+                return AfterLoad::Stopped {
+                    loaded: None,
+                    error,
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    match apply() {
         Ok(()) => AfterLoad::Applied,
         Err(error) => AfterLoad::Failed(error),
     }
@@ -1137,20 +1183,25 @@ fn execute_source_set_step_ibcmd(
             crate::use_cases::apply::sessions::designer_busy_at_load(context, config, error)
         })?;
 
-        let apply = if apply == ApplyPolicy::Apply {
-            settle_apply(crate::use_cases::apply::act::apply(
-                context,
-                config,
-                crate::use_cases::apply::act::Applier::Ibcmd { binary, runner },
-                &apply_subject(
-                    source_set,
-                    extension_name(context, config, source_set)?.as_deref(),
-                ),
-                deferrals,
-            ))
-        } else {
-            AfterLoad::Deferred
-        };
+        let apply = settle_apply(
+            context,
+            config,
+            apply,
+            commit_context,
+            || read_ibcmd_generation(context, config, binary, runner, source_set),
+            || {
+                crate::use_cases::apply::act::apply(
+                    context,
+                    config,
+                    crate::use_cases::apply::act::Applier::Ibcmd { binary, runner },
+                    &apply_subject(
+                        source_set,
+                        extension_name(context, config, source_set)?.as_deref(),
+                    ),
+                    deferrals,
+                )
+            },
+        );
 
         // Без применения память исходников фиксирует координатор — только вместе с записью
         // поколения `applied: false` (`remember_unapplied`).
@@ -1223,15 +1274,73 @@ mod tests {
             PushMode::Changes,
         );
 
+        // Отмена в каждом из новых чтений также останавливает уже удачную загрузку.
+        for cancel_at in [1, 2] {
+            let mut calls = 0;
+            let loaded = super::coordinator::guarded_load(
+                &gate,
+                &set,
+                Provider::Ibcmd,
+                || Ok(Some("1".repeat(40))),
+                |attempted| {
+                    *attempted = true;
+                    let apply = super::settle_apply(
+                        &context,
+                        &config,
+                        super::ApplyPolicy::Apply,
+                        &set,
+                        || {
+                            calls += 1;
+                            if calls == cancel_at {
+                                Err(crate::support::error::AppError::Cancelled {
+                                    message: "stopped".to_owned(),
+                                    at: crate::support::error::CancelledAt::Work,
+                                })
+                            } else {
+                                Ok(Some("2".repeat(40)))
+                            }
+                        },
+                        || panic!("apply after cancellation"),
+                    );
+                    Ok(super::Loaded {
+                        warnings: Vec::new(),
+                        apply,
+                    })
+                },
+                || panic!("commit after cancellation"),
+            )
+            .expect("load succeeded");
+            let error = super::coordinator::settle_loaded(
+                &context,
+                set.name(),
+                loaded.warnings,
+                loaded.apply,
+            )
+            .expect_err("the cancellation stops apply");
+            assert!(error.cancellation().is_some(), "{error}");
+            assert!(
+                error.to_string().contains("previous record is erased"),
+                "{error}"
+            );
+            assert_eq!(calls, cancel_at);
+            assert_eq!(ledger.read(), Recorded::Nothing);
+            ledger
+                .record(Provider::Ibcmd, &"1".repeat(40), GenerationAfter::Build)
+                .expect("record");
+        }
+
         let error = super::coordinator::generation_after_load(
             &gate,
             &set,
             Provider::Ibcmd,
             vec!["loaded".to_owned()],
-            Err(crate::support::error::AppError::Cancelled {
-                message: "stopped".to_owned(),
-                at: crate::support::error::CancelledAt::Work,
-            }),
+            &super::AfterLoad::Applied,
+            || {
+                Err(crate::support::error::AppError::Cancelled {
+                    message: "stopped".to_owned(),
+                    at: crate::support::error::CancelledAt::Work,
+                })
+            },
         )
         .expect_err("a cancellation stops the step");
 
@@ -1241,6 +1350,61 @@ mod tests {
             "{error}"
         );
         assert_eq!(ledger.read(), Recorded::Nothing);
+    }
+
+    #[test]
+    fn a_generation_conflict_survives_a_failure_to_remember_the_loaded_sources() {
+        use crate::domain::capability::Provider;
+        use crate::support::error::AppError;
+        use crate::use_cases::exchange_guard::GenerationGate;
+        use crate::use_cases::result::UseCaseError;
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path().join("base");
+        create_source_tree(&base);
+        let config = build_config(
+            &base,
+            &dir.path().join("work"),
+            &dir.path().join("1cv8"),
+            SourceFormat::Designer,
+            Default::default(),
+        );
+        let sets = SourceSetsService::new(&config).designer_contexts();
+        let set = &sets[0];
+        let context = ExecutionContext::cli(CommandName::Build);
+        let gate = GenerationGate::new(&context, &config, PushMode::Force);
+        let mut tokens = ["1".repeat(40), "2".repeat(40)].into_iter();
+        let loaded = super::coordinator::guarded_load(
+            &gate,
+            set,
+            Provider::Designer,
+            || panic!("no other reads on forced conflict"),
+            |attempted| {
+                *attempted = true;
+                let apply = super::settle_apply(
+                    &context,
+                    &config,
+                    super::ApplyPolicy::Apply,
+                    set,
+                    || Ok(tokens.next()),
+                    || panic!("apply after conflict"),
+                );
+                Ok(super::Loaded {
+                    warnings: Vec::new(),
+                    apply,
+                })
+            },
+            || Err(AppError::Runtime("test commit failed".to_owned())),
+        )
+        .expect("load succeeded");
+        let error = UseCaseError::from(
+            super::coordinator::settle_loaded(&context, set.name(), loaded.warnings, loaded.apply)
+                .expect_err("the conflict stops apply"),
+        );
+        assert_eq!(error.kind(), UseCaseErrorKind::NonFastForward);
+        assert!(error.message().contains("test commit failed"), "{error:?}");
+        let generations = error.generations().expect("both tokens");
+        assert_eq!(generations.local, "1".repeat(40));
+        assert_eq!(generations.base, "2".repeat(40));
     }
 
     #[test]
@@ -1329,6 +1493,15 @@ mod tests {
             .expect("main");
         let unremembered = remembered.clone().without_memory();
         let context = ExecutionContext::cli(CommandName::Build);
+        let applied = super::settle_apply(
+            &context,
+            &config,
+            super::ApplyPolicy::Apply,
+            &unremembered,
+            || panic!("no generation reads without a ledger"),
+            || Ok(()),
+        );
+        assert!(applied.applied());
         let gate = crate::use_cases::exchange_guard::GenerationGate::new(
             &context,
             &config,
