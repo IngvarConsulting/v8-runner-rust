@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.THE-MEMORY-LOCK-FOLLOWS-THE-WORKPATH-LOCK
 check:
+  - tests/cli_sessions.rs::session_changes_skip_the_workspace_but_keep_the_memory_lock
   - tests/cli_infobase_cross_platform.rs::test_without_push_skips_memory_but_keeps_workspace_and_file_base_locks
   - tests/cli_infobase_cross_platform.rs::designer_check_skips_memory_but_keeps_workspace_and_file_base_locks
   - tests/cli_project_exchange.rs::launch_skips_memory_but_keeps_workspace_and_file_base_locks
@@ -12,11 +13,14 @@ check:
 
 Память о базе лежит под `localPath` и общая для запусков с разными `workPath` (`--workdir`,
 проекция с абсолютными путями). Команда, которая пишет базу, берёт замок
-`<localPath>/infobases/<база>/.lock` после замка `workPath` и замка стенда, если берёт
-его, и до замка файловой базы. Занятый замок — отказ `workspace_busy`. Занятый `workPath`
-отказывает раньше, и память тогда не заводится. Команды чтения базы (`status --deep`,
+`<localPath>/infobases/<база>/.lock` после замков `workPath` и стенда, если они нужны,
+и до замка файловой базы. Занятый замок — отказ `workspace_busy`. Если команда берёт замок
+`workPath`, занятый каталог останавливает её до создания памяти. Команды чтения базы (`status --deep`,
 `diff --against`) и команды, базы не открывающие, этого замка не берут. У базы, адрес которой
 не распознан, памяти нет, и замка тоже.
+
+`sessions terminate`, `sessions deny` и `sessions allow` берут замок памяти и проверяют
+занятость агента независимо от очистки журналов. `sessions list` пропускает обе проверки.
 
 Проверка конфигурации Конфигуратором (`check`), все варианты `launch` и `test --no-push`
 (`--no-build`) обходятся без замка памяти файловой и серверной ИБ. Для `launch` это относится

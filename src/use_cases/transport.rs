@@ -260,6 +260,9 @@ fn acquire(
                 | CommandName::DbmsStop
                 | CommandName::DbmsRestart
                 | CommandName::SessionsList
+                | CommandName::SessionsTerminate
+                | CommandName::SessionsDeny
+                | CommandName::SessionsAllow
         ) {
         None
     } else {

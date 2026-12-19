@@ -145,13 +145,17 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
         ),
         (
             "sessions terminate",
-            vec!["sessions", "terminate", "--all"],
+            vec!["--clean-before-execution", "sessions", "terminate", "--all"],
             "sessions terminate",
         ),
-        ("sessions deny", vec!["sessions", "deny"], "sessions deny"),
+        (
+            "sessions deny",
+            vec!["--clean-before-execution", "sessions", "deny"],
+            "sessions deny",
+        ),
         (
             "sessions allow",
-            vec!["sessions", "allow"],
+            vec!["--clean-before-execution", "sessions", "allow"],
             "sessions allow",
         ),
         (
