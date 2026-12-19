@@ -314,7 +314,7 @@ cp "$source/src/Configuration/Module.bsl" "$target/CommonModules/Demo/Ext/Module
         "{original_edt}"
     );
 
-    let second = run(&["--clean-before-execution"]);
+    let second = run(&[]);
     assert_eq!(
         second["data"]["execution"]["payload"]["build"]["mode"], "unchanged",
         "{second}"

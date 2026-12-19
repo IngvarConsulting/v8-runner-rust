@@ -322,39 +322,6 @@ fn dry_run_neither_takes_nor_waits_for_the_workspace_lock() {
     assert!(message.contains("workspace"), "{message}");
 }
 
-/// `--clean-before-execution` меняет `workPath`, поэтому с превью он отклоняется,
-/// а не пропускается молча.
-#[test]
-fn dry_run_refuses_clean_before_execution_instead_of_skipping_it() {
-    let (_dir, config_path, _binary_path, _work_path, _base_path, _calls_log) = setup_project();
-
-    let output = v8_runner_command()
-        .args([
-            "--config",
-            &config_path.display().to_string(),
-            "--no-color",
-            "--clean-before-execution",
-            "dump",
-            "--force",
-            "--source-set",
-            "main",
-            "--dry-run",
-        ])
-        .output()
-        .expect("run command");
-
-    assert!(!output.status.success());
-    let reported = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        reported.contains("preview must not modify workPath"),
-        "{reported}"
-    );
-}
-
 #[test]
 fn dump_dry_run_plans_the_target_without_writing_it() {
     let (_dir, config_path, _binary_path, _work_path, base_path, calls_log) = setup_project();

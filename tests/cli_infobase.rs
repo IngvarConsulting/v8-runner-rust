@@ -1708,39 +1708,6 @@ fn invalid_suffix_is_rejected_before_workspace_lock_and_provider_dispatch() {
 }
 
 #[test]
-fn clean_before_failure_is_reported_as_workspace_preparation() {
-    let (dir, config, base, calls) = setup("DESIGNER");
-    fs::write(dir.path().join("work/logs"), "blocks log directory").expect("log blocker");
-    let output = base.join("dist/main.cf");
-
-    let command = v8_runner_command()
-        .args([
-            "--config",
-            &config.display().to_string(),
-            "--json-message",
-            "--clean-before-execution",
-            "infobase",
-            "configuration",
-            "export",
-            "main",
-            "--state",
-            "working",
-            "--output",
-            &output.display().to_string(),
-        ])
-        .output()
-        .expect("run export");
-
-    assert_eq!(command.status.code(), Some(3));
-    let envelope: Value = serde_json::from_slice(&command.stdout).expect("json envelope");
-    assert_eq!(envelope["error"]["code"], "runtime_failure");
-    assert_eq!(envelope["steps"][0]["name"], "workspace preparation");
-    assert_eq!(envelope["steps"][0]["kind"], "prepare_workspace");
-    assert!(!calls.exists());
-    assert!(!output.exists());
-}
-
-#[test]
 fn workspace_lock_io_failure_is_reported_as_lock_acquisition() {
     let (dir, config, base, calls) = setup("DESIGNER");
     fs::remove_dir_all(dir.path().join("work")).expect("remove work directory");

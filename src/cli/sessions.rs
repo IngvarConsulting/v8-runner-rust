@@ -27,7 +27,6 @@ pub(super) fn execute(
     config: &AppConfig,
     command: &SessionCommand,
     presenter: &Presenter,
-    clean_before_execution: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     let name = command_name(command);
@@ -54,48 +53,36 @@ pub(super) fn execute(
     } else {
         BaseAccess::Writes
     };
-    with_cli_workspace_lock(
-        config,
-        presenter,
-        name,
-        access,
-        clean_before_execution,
-        false,
-        || {
-            let started = Instant::now();
-            let duration_ms = || started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-            match sessions::execute(&context, config, request) {
-                Ok(result) => {
-                    if let SessionsResult::Lock(lock) = &result {
-                        presenter.note_leading_warnings(name.as_str(), &lock.warnings);
-                    }
-                    if presenter.is_json() {
-                        presenter.print_envelope(&Envelope::ok(
-                            name.as_str(),
-                            duration_ms(),
-                            result,
-                        ));
-                    } else {
-                        render(presenter, &result);
-                    }
-                    Ok(())
+    with_cli_workspace_lock(config, presenter, name, access, false, || {
+        let started = Instant::now();
+        let duration_ms = || started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+        match sessions::execute(&context, config, request) {
+            Ok(result) => {
+                if let SessionsResult::Lock(lock) = &result {
+                    presenter.note_leading_warnings(name.as_str(), &lock.warnings);
                 }
-                Err(failure) => {
-                    match failure.payload {
-                        Some(result) if presenter.is_json() => presenter.print_envelope(
-                            &failure_envelope(name.as_str(), duration_ms(), result, &failure.error),
-                        ),
-                        Some(result) => {
-                            render(presenter, &result);
-                            presenter.print_error(&failure.error.to_string());
-                        }
-                        None => print_command_use_case_error(presenter, name, &failure.error),
-                    }
-                    Err(failure.error)
+                if presenter.is_json() {
+                    presenter.print_envelope(&Envelope::ok(name.as_str(), duration_ms(), result));
+                } else {
+                    render(presenter, &result);
                 }
+                Ok(())
             }
-        },
-    )
+            Err(failure) => {
+                match failure.payload {
+                    Some(result) if presenter.is_json() => presenter.print_envelope(
+                        &failure_envelope(name.as_str(), duration_ms(), result, &failure.error),
+                    ),
+                    Some(result) => {
+                        render(presenter, &result);
+                        presenter.print_error(&failure.error.to_string());
+                    }
+                    None => print_command_use_case_error(presenter, name, &failure.error),
+                }
+                Err(failure.error)
+            }
+        }
+    })
 }
 
 fn render(presenter: &Presenter, result: &SessionsResult) {

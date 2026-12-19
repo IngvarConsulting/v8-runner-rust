@@ -49,59 +49,39 @@ fn status_answers_while_another_command_holds_the_work_path() {
 }
 
 #[test]
-fn dbms_only_needs_the_workspace_lock_for_cleaning() {
+fn dbms_stop_skips_the_workspace_lock_and_preserves_logs() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
     let work = dir.path().join("work");
-    let workspace = hold_workspace_lock(&work);
+    let _workspace = hold_workspace_lock(&work);
     let log = work.join("logs/platform/keep.log");
     fs::create_dir_all(log.parent().unwrap()).unwrap();
     fs::write(&log, "keep").unwrap();
 
     let (code, answer) = run(dir.path(), &["dbms", "stop"]);
     assert_eq!(code, 0, "{answer}");
-    assert!(log.exists());
-    for action in ["start", "stop", "restart"] {
-        let (code, answer) = run(dir.path(), &["--clean-before-execution", "dbms", action]);
-        assert_ne!(code, 0, "{answer}");
-        assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
-        assert!(log.exists());
-    }
-    drop(workspace);
-    let (code, answer) = run(dir.path(), &["--clean-before-execution", "dbms", "stop"]);
-    assert_eq!(code, 0, "{answer}");
-    assert!(!log.exists());
+    assert_eq!(fs::read_to_string(log).unwrap(), "keep");
 }
 
 #[test]
-fn dbms_refuses_a_busy_stand_before_cleaning_or_running() {
+fn dbms_refuses_a_busy_stand() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
     let stand = dir.path().join(".local/infobases/origin");
     fs::create_dir_all(&stand).unwrap();
     let lock = fs::File::create(stand.join(".stand.lock")).unwrap();
     lock.try_lock().unwrap();
-    let log = dir.path().join("work/logs/platform/keep.log");
-    fs::create_dir_all(log.parent().unwrap()).unwrap();
-    fs::write(&log, "keep").unwrap();
-
     for action in ["start", "stop", "restart"] {
-        for args in [
-            &["dbms", action][..],
-            &["--clean-before-execution", "dbms", action],
-        ] {
-            let (code, answer) = run(dir.path(), args);
-            assert_ne!(code, 0, "{answer}");
-            assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
-            assert!(
-                answer["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("localPath"),
-                "{answer}"
-            );
-            assert!(log.exists());
-        }
+        let (code, answer) = run(dir.path(), &["dbms", action]);
+        assert_ne!(code, 0, "{answer}");
+        assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("localPath"),
+            "{answer}"
+        );
     }
 }
 

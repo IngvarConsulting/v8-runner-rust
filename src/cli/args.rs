@@ -41,10 +41,6 @@ pub struct Cli {
           help_heading = "Global options")]
     pub log_level: Option<String>,
 
-    /// Clear log files before execution
-    #[arg(long, global = true, help_heading = "Global options")]
-    pub clean_before_execution: bool,
-
     /// Disable ANSI colors
     #[arg(long, global = true, help_heading = "Global options")]
     pub no_color: bool,

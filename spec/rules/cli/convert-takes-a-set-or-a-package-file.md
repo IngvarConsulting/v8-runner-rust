@@ -1,7 +1,7 @@
 ---
 id: INV.CLI.CONVERT-TAKES-A-SET-OR-A-PACKAGE-FILE
 check:
-  - tests/cli_convert.rs::cleaning_before_external_export_preserves_an_input_in_the_platform_logs
+  - tests/cli_convert.rs::external_export_preserves_inputs_in_the_platform_logs
   - tests/cli_convert.rs::convert_external_bare_name_prefers_the_configured_set_and_a_path_selects_the_file
   - src/use_cases/request.rs::convert_distinguishes_package_files_external_files_and_explicit_set_names
   - src/cli/args.rs::parses_convert_with_source_set

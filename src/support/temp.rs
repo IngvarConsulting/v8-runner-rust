@@ -260,14 +260,9 @@ pub fn temp_root_path(work_path: &Path) -> PathBuf {
     work_path.join("temp")
 }
 
-/// Path that log cleanup empties, without creating it during validation.
-pub fn platform_logs_path(work_path: &Path) -> PathBuf {
-    work_path.join("logs").join("platform")
-}
-
 /// Return the platform log directory inside `work_path`.
 pub fn platform_logs_dir(work_path: &Path) -> std::io::Result<PathBuf> {
-    let dir = platform_logs_path(work_path);
+    let dir = work_path.join("logs").join("platform");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

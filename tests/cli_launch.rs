@@ -1037,7 +1037,7 @@ fn launch_interactive_thin_client_uses_bundle_from_selected_installation() {
 }
 
 #[test]
-fn launch_text_includes_binary_pid_and_cleans_platform_logs() {
+fn launch_text_includes_binary_pid_and_preserves_platform_logs() {
     let (_dir, config_path, install_dir, work_path) = setup_project();
     let logs_dir = work_path.join("logs").join("platform");
     fs::create_dir_all(&logs_dir).expect("logs dir");
@@ -1049,7 +1049,6 @@ fn launch_text_includes_binary_pid_and_cleans_platform_logs() {
             "--config",
             &config_path.display().to_string(),
             "--no-color",
-            "--clean-before-execution",
             "launch",
             "designer",
         ])
@@ -1069,7 +1068,7 @@ fn launch_text_includes_binary_pid_and_cleans_platform_logs() {
             .as_ref()
     ));
     assert!(stdout.contains("pid"));
-    assert!(!stale_log.exists());
+    assert_eq!(fs::read_to_string(stale_log).unwrap(), "old log");
 }
 
 #[test]

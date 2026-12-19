@@ -96,20 +96,10 @@ pub fn execute(
     )
 }
 
-pub fn preflight_validate(
-    config: &AppConfig,
-    request: &ConvertRequest,
-    clean_before_execution: bool,
-) -> Result<(), AppError> {
+pub fn preflight_validate(config: &AppConfig, request: &ConvertRequest) -> Result<(), AppError> {
     let direction = resolve_direction(config, request)?;
     if let ConvertScopeRequest::External { path } = &request.scope {
-        let paths = external::resolve(config, request, path)?;
-        if clean_before_execution {
-            paths.protect_from_cleanup(&crate::support::temp::platform_logs_path(
-                &config.work_path,
-            ))?;
-        }
-        return Ok(());
+        return external::resolve(config, request, path).map(|_| ());
     }
     if direction.involves_a_package() {
         package::resolve(config, request, direction).map(|_| ())

@@ -46,11 +46,7 @@ pub(crate) struct FileCreation {
 }
 
 impl FileCreation {
-    pub(crate) fn prepare(
-        config: &AppConfig,
-        input: Option<&Path>,
-        clean_before_execution: bool,
-    ) -> Result<Self, AppError> {
+    pub(crate) fn prepare(config: &AppConfig, input: Option<&Path>) -> Result<Self, AppError> {
         let target = config
             .v8_connection()
             .file_infobase_dir(&config.base_path)
@@ -102,10 +98,7 @@ impl FileCreation {
                         path.display()
                     ))
                 })?;
-                for directory in std::iter::once(target_root.as_path())
-                    .chain(memory.as_deref())
-                    .chain(clean_before_execution.then_some(logs.as_path()))
-                {
+                for directory in std::iter::once(target_root.as_path()).chain(memory.as_deref()) {
                     if is_within(&path, directory) {
                         return Err(AppError::Validation(format!(
                             "--input '{}' is inside '{}' which this command may change",
