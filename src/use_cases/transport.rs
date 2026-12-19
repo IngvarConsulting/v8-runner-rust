@@ -235,6 +235,7 @@ fn acquire(
             | CommandName::SessionsTerminate
             | CommandName::SessionsDeny
             | CommandName::SessionsAllow
+            | CommandName::AgentRelease
     ) {
         None
     } else {

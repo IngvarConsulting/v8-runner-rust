@@ -93,7 +93,7 @@
 <p>Результаты: <a href="#agent-release-done">отметка снята</a>, <a href="#agent-release-nothing">снимать нечего</a>.</p>
 <h2 class="command-variant" id="agent-release-disconnect">agent release</h2>
 <pre data-output-command><code>v8-runner agent release</code></pre>
-<p>Без ключей только отключает живого агента от базы; держателей не трогает. Вызывайте перед тем, как открыть базу своим Конфигуратором или отдать её чужой монопольной операции: подключённый агент держит базу как сеанс Конфигуратора. Следующая команда раннера подключит агента снова.</p>
+<p>Без ключей команда сохраняет отметки держателей и отключает свободного агента от базы. Если агент занят, подключение сохраняется (<code>disconnected: false</code>). Повторите <code>agent release</code> после завершения операции. Вызывайте перед тем, как открыть базу своим Конфигуратором или отдать её чужой монопольной операции: подключённый агент держит базу как сеанс Конфигуратора. Следующая команда раннера подключит агента снова.</p>
 <p>Результаты: <a href="#agent-release-disconnected">агент отключён от базы</a>, <a href="#agent-release-nothing">снимать нечего</a>.</p>
 <h2 class="command-variant" id="op-agent-stop">agent stop</h2>
 <pre data-output-command><code>v8-runner agent stop</code></pre>
@@ -137,7 +137,7 @@
 git worktree remove ../feature-x</code></pre>
 <p>Ненулевой выход <code>agent stop</code> не глушите: либо агент был и не снят (<a href="#agent-stop-failed">агент не снят</a>), либо раннер не смог найти агента проекта. В обоих случаях каталог может остаться занятым.</p>
 <h2 id="agent-execution">Исполнение</h2>
-<p><code>agent hold</code> и <code>agent release</code> работают под замком <code>workPath</code>. <code>agent stop</code> и <code>agent status</code> замок <code>workPath</code> не берут; с <code>--all</code> они не читают проект. Ни один отказ <code>hold</code> платформу не запускает.</p>
+<p>Только <code>agent hold</code> берёт замок <code>workPath</code>. При занятом рабочем каталоге доступны <code>agent release</code>, <code>agent stop</code> и <code>agent status</code>. С ключом <code>--all</code> команды <code>stop</code> и <code>status</code> работают без проекта. Ни один отказ <code>hold</code> платформу не запускает.</p>
 <p>На пределе <code>live-max</code> <code>hold</code> ждёт агентов, которые освободятся сами: выполняют команду без держателей, свежих или закрывающихся. Ожидание называет их команду и рабочую копию, верхнего срока у него нет, Ctrl-C его прерывает. Отказ <code>agent_limit</code> приходит, только когда все агенты на пределе удерживаются или не отвечают.</p>
 <p><code>agent stop</code> бросает некритическую команду агента, а критическую доводит до исхода. Если не дождался её, агент назван в <code>stopped</code> с <code>closing: true</code> и уйдёт после команды.</p>
 <p><code>agent status</code> и <code>agent release</code> без живого агента ничего не создают и не поднимают.</p>
