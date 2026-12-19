@@ -534,6 +534,10 @@ const UNLOCKED_SCENARIOS: &[(&str, &str)] = &[
         "проверка запроса до замка",
     ),
     (
+        "crate::use_cases::extension_inventory::validate_delete",
+        "перед подтверждением проверяются только имя и настройки, оба шага удаления идут под замками",
+    ),
+    (
         "crate::use_cases::convert_sources::preflight_validate",
         "проверка запроса до замка",
     ),

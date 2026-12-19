@@ -14,7 +14,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use support::previews::{with_preview, write_project};
-use support::{hold_workspace_lock, temp_workspace, v8_runner_command};
+use support::{hold_workspace_lock, temp_workspace};
 
 // Состав таблицы листьев, общий с `src/cli/global_flags.rs`.
 include!(concat!(
@@ -278,7 +278,7 @@ fn declare_scoped_yaxunit(config_path: &Path) {
 /// Код выхода и все конверты, напечатанные в stdout, по порядку. Настройки берутся из
 /// текущего каталога, как у таблицы превью: `clone` глобальный ключ отвергает.
 fn run(dir: &Path, arguments: &[String]) -> (i32, Vec<Value>) {
-    let output = v8_runner_command()
+    let output = support::confirmed_command(dir, arguments)
         .current_dir(dir)
         .env_remove("V8TR_CONFIG")
         .arg("--json-message")
