@@ -55,6 +55,10 @@ const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
         "читает запись Apache без замка, чтобы отвечать и пока идёт другая команда",
     ),
     (
+        "agent hold",
+        "ставит или продлевает отметку через сторожа агента",
+    ),
+    (
         "agent release",
         "снимает отметку через сторожа, который сохраняет занятую сессию",
     ),
@@ -149,11 +153,6 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
         ("test va", vec!["test", "va"], "test"),
         ("status", vec!["status"], "status"),
         ("diff", vec!["diff"], "diff"),
-        (
-            "agent hold",
-            vec!["agent", "hold", "--ttl", "60"],
-            "agent hold",
-        ),
     ]
 }
 

@@ -11,7 +11,7 @@ check:
 
 Публичная команда, работающая с состоянием проекта под `workPath`, захватывает блокировку на границе адаптера; вложенные шаги идут под ней.
 
-`dbms start|stop|restart`, `agent release` и все команды `sessions` обходятся без замка `workPath`.
+`dbms start|stop|restart`, `agent hold|release` и все команды `sessions` обходятся без замка `workPath`.
 Команды управления СУБД берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
 
 `infobase check` использует только приватный каталог пробы.

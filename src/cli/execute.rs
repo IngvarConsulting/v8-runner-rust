@@ -2097,8 +2097,7 @@ fn agent_command_name(command: &crate::cli::args::AgentCommand) -> CommandName {
     }
 }
 
-/// Из команд агента только `hold` требует свободного рабочего каталога.
-/// `release` обращается к сторожу агента проекта. Для `stop` и `status` с `--all`
+/// Команды агента работают без замка рабочего каталога. Для `stop` и `status` с `--all`
 /// проект не нужен ([`execute_agent_account`]).
 fn execute_agent(
     config: &AppConfig,

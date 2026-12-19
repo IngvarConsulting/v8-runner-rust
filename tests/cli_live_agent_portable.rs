@@ -907,6 +907,7 @@ fn holders(payload: &Value) -> &Vec<Value> {
 #[test]
 fn agent_hold_is_idempotent_and_release_removes_the_mark() {
     let bench = Bench::new("");
+    let workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let own = std::process::id().to_string();
 
     let (code, payload) = bench.run(&["agent", "hold", "--ttl", "600"]);
@@ -932,6 +933,7 @@ fn agent_hold_is_idempotent_and_release_removes_the_mark() {
     }
     assert_eq!(bench.launches(), 1, "hold starts the agent once");
 
+    drop(workspace);
     let (code, payload) = bench.download();
     assert_eq!(code, 0, "{payload}");
     assert_eq!(live(&payload)["reused"], true, "{payload}");
@@ -1439,13 +1441,25 @@ fn only_a_designer_launch_disconnects_the_idle_agent() {
 }
 
 #[test]
-fn a_busy_workspace_blocks_agent_hold_but_not_release() {
+fn agent_hold_skips_the_workspace_lock() {
+    let bench = Bench::new("    live: false\n");
+    let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
+    let pid = std::process::id().to_string();
+    for args in [
+        ["agent", "hold", "--ttl", "60"],
+        ["agent", "hold", "--holder-pid", &pid],
+    ] {
+        let (code, payload) = bench.run(&args);
+        assert_eq!(code, 2, "{args:?}: {payload}");
+        assert_eq!(payload["error"]["code"], "live_agent_off", "{payload}");
+    }
+    assert_eq!(bench.launches(), 0);
+}
+
+#[test]
+fn agent_release_skips_the_workspace_lock() {
     let bench = Bench::new("");
     let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
-    let (code, payload) = bench.run(&["agent", "hold", "--ttl", "60"]);
-    assert_eq!(code, 3, "{payload}");
-    assert_eq!(payload["error"]["code"], "workspace_busy", "{payload}");
-
     let pid = std::process::id().to_string();
     for args in [
         &["agent", "release"][..],
@@ -1517,6 +1531,7 @@ fn agent_release_removes_the_mark_without_disconnecting_a_busy_agent() {
         .spawn()
         .expect("start download");
     let started = wait_until(Duration::from_secs(30), || bench.held_started().exists());
+    let (renew_code, renewed) = bench.run(&["agent", "hold", "--ttl", "1200"]);
     // Сторож снимает отметку сразу, но обрабатывает отключение в очереди за выгрузкой.
     let release = bench
         .command(&["agent", "release", "--ttl"])
@@ -1534,6 +1549,12 @@ fn agent_release_removes_the_mark_without_disconnecting_a_busy_agent() {
     let output = release.wait_with_output().expect("finish release");
 
     assert!(started, "the dump reached the agent");
+    assert_eq!(renew_code, 0, "{renewed}");
+    assert_eq!(renewed["data"]["reused"], true, "{renewed}");
+    assert_eq!(holders(&renewed).len(), 1, "{renewed}");
+    let before = holders(&payload)[0]["until"].as_str().expect("initial TTL");
+    let after = holders(&renewed)[0]["until"].as_str().expect("renewed TTL");
+    assert!(after > before, "{renewed}");
     assert!(unheld, "the holder left while the session was active");
     assert!(status.success(), "{status}");
     assert!(output.status.success(), "{output:?}");
