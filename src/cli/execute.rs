@@ -87,8 +87,8 @@ use crate::use_cases::request::{
     DesignerConfigCheck, DesignerConfigChecks, DesignerConfigSyntaxRequest, DownloadAllRequest,
     DumpModeRequest, DumpRequest, ExtensionInventoryRequest, ExtensionInventoryScope, ForceWayOut,
     LaunchRequest, LaunchTargetRequest, LoadRequest, MakeAllRequest, PullAllRequest, PushMode,
-    SyntaxExtensionScope, SyntaxRequest, SyntaxTargetRequest, TestRequest, TestScopeRequest,
-    ToolsDownloadRequest,
+    SyntaxExtensionScope, SyntaxRequest, SyntaxTargetRequest, TestBuildPolicy, TestRequest,
+    TestScopeRequest, ToolsDownloadRequest,
 };
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 use crate::use_cases::run_tests;
@@ -2871,7 +2871,7 @@ fn execute_test(
     }
     let effective_config = effective_test_config(config, args)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Test, error))?;
-    // Прогон собирает проект: совет отказа сборки несёт глобальные ключи этого вызова.
+    // При подготовке базы совет об отказе сборки несёт глобальные ключи этого вызова.
     let context = cli_context(&effective_config, CommandName::Test, cancellation)
         .with_command_line(command_line.clone());
     let context = super::source_history::attach(context, presenter);
@@ -2879,7 +2879,10 @@ fn execute_test(
         &effective_config,
         presenter,
         CommandName::Test,
-        BaseAccess::Writes,
+        match request.build_policy {
+            TestBuildPolicy::BuildFirst => BaseAccess::Writes,
+            TestBuildPolicy::Skip => BaseAccess::FileLockOnly,
+        },
         clean_before_execution,
         // превью у прогона тестов нет.
         false,
@@ -4839,9 +4842,9 @@ fn map_tools_download_release(args: &ToolsDownloadArgs) -> ToolReleaseChannel {
 fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, UseCaseError> {
     let client_mode = map_test_client_mode(args.client_mode.as_deref())?;
     let build_policy = if args.no_build {
-        crate::use_cases::request::TestBuildPolicy::Skip
+        TestBuildPolicy::Skip
     } else {
-        crate::use_cases::request::TestBuildPolicy::BuildFirst
+        TestBuildPolicy::BuildFirst
     };
     match &args.runner {
         TestRunner::Yaxunit(yaxunit) => {
