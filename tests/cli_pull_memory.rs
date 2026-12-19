@@ -32,12 +32,15 @@ fn dumping_platform(calls: &Path) -> String {
     format!(
         r#"printf '%s\n' "$*" >> '{}'
 target=''
+exports=''
 previous=''
 for arg in "$@"; do
   if [ "$previous" = '/DumpConfigToFiles' ]; then target="$arg"; fi
+  if [ "$previous" = 'config' ] && [ "$arg" = 'export' ]; then exports=1; fi
+  case "$previous $arg" in 'export status'|'export info') exit 0;; esac
   previous="$arg"
 done
-if [ "$1" = 'config' ] && [ "$2" = 'export' ]; then target="$previous"; fi
+if [ -n "$exports" ]; then target="$previous"; fi
 if [ -n "$target" ]; then
   mkdir -p "$target"
   printf '<Configuration/>\n' > "$target/Configuration.xml"
