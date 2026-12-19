@@ -226,6 +226,24 @@ fn main() {
                 token = after;
             }
         }
+        if let Ok(sequence) = std::env::var("V8_RUNNER_FAKE_PLATFORM_GENERATIONS_AFTER_LOAD") {
+            let path = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_CALLS").expect("call log");
+            let calls = fs::read_to_string(path).expect("platform calls");
+            let (load, read) = if ibcmd_generation {
+                (r#""config", "import""#, r#""generation-id""#)
+            } else {
+                ("/LoadConfigFromFiles", "/GetConfigGenerationID")
+            };
+            if let Some((_, since_load)) = calls.rsplit_once(load) {
+                // The current request is already in the log. An empty item is no answer.
+                let index = since_load.matches(read).count() - 1;
+                token = sequence
+                    .split(',')
+                    .nth(index)
+                    .expect("scripted generation")
+                    .to_owned();
+            }
+        }
         let token = format!("{token}\n");
         let token = token.as_bytes();
         if ibcmd_generation {
