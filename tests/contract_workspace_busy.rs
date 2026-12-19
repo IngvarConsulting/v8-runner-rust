@@ -151,7 +151,7 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             "test",
         ),
         ("test va", vec!["test", "va"], "test"),
-        ("status", vec!["status"], "status"),
+        ("status", vec!["status", "--deep"], "status"),
         ("diff", vec!["diff"], "diff"),
     ]
 }

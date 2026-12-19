@@ -225,7 +225,7 @@ impl Project {
         if !success {
             match terminal["result"]["error"]["code"].as_str().unwrap() {
                 "invalid_argument" => assert_eq!(code, 2),
-                "runtime_failure" => assert_eq!(code, 3),
+                "runtime_failure" | "workspace_busy" => assert_eq!(code, 3),
                 "timed_out" | "cancelled" => assert_eq!(code, 4),
                 _ => {}
             }
@@ -675,6 +675,19 @@ fn project_and_disk_include_sources_hidden_by_git() {
 
 const PROJECT: &str = "--source-history-stdio";
 const EVENTS: [&str; 3] = ["--json-message", "--events", "-"];
+
+#[test]
+fn status_with_source_history_refuses_a_busy_workspace_before_requesting_sources() {
+    let project = Project::new(&["main"]);
+    let _workspace = support::hold_workspace_lock(&project.root.path().join("work"));
+    for args in [&["status"][..], &["status", "--all"]] {
+        let terminal = project.exchange(args, 0, false, |_| unreachable!());
+        assert_eq!(
+            terminal["result"]["error"]["code"], "workspace_busy",
+            "{terminal}"
+        );
+    }
+}
 
 #[test]
 fn project_history_shares_a_cursor_across_bases_with_independent_memory() {

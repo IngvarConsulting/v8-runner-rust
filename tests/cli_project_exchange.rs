@@ -183,6 +183,23 @@ fn launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
 }
 
 #[test]
+fn only_local_status_without_source_history_skips_the_workspace_lock() {
+    let project = Project::new();
+    let _workspace = support::hold_workspace_lock(&project.0.path().join("work"));
+
+    let selected = project.run("dev", &["status"]);
+    assert_eq!(selected["ok"], true, "{selected}");
+    assert_eq!(selected["data"]["infobases"][0]["name"], "dev");
+    let all = project.run("dev", &["status", "--all"]);
+    assert_eq!(all["ok"], true, "{all}");
+    assert_eq!(all["data"]["infobases"].as_array().unwrap().len(), 2);
+
+    let deep = project.run("dev", &["status", "--deep"]);
+    assert_eq!(deep["error"]["code"], "workspace_busy", "{deep}");
+    assert!(project.calls().is_empty());
+}
+
+#[test]
 fn launch_including_thin_with_wait_skips_server_memory() {
     let project = Project::new();
     let root = project.0.path();
