@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.LOCK-BOUNDARY-IS-THE-ADAPTER
 check:
+  - tests/cli_sessions.rs::session_changes_skip_the_workspace_but_keep_the_memory_lock
   - tests/cli_sessions.rs::sessions_list_requires_a_free_workspace_only_for_cleanup
   - tests/architecture_guardrails.rs::every_scenario_is_dispatched_under_the_workspace_lock
   - tests/cli_bootstrap.rs::clone_refuses_a_busy_workspace_before_writing_the_project
@@ -13,7 +14,7 @@ check:
 `dbms start|stop|restart` берут замок `workPath` только с `--clean-before-execution`.
 Замок стенда нужен в обоих случаях (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
 
-`sessions list` берёт замок `workPath` только для очистки журналов по `--clean-before-execution`.
+Все команды `sessions` берут замок `workPath` только для очистки журналов по `--clean-before-execution`.
 
 `infobase check` использует только приватный каталог пробы.
 Команда не работает с общим состоянием под `workPath` и не берёт замок.
