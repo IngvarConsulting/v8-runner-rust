@@ -77,6 +77,7 @@
 <main class="page">
 <h1>status</h1>
 <p class="lede"><code>status</code> показывает, с какой базой работает проект и какие исходники изменились после последнего обмена.</p>
+<p>При занятом <code>workPath</code> доступны <code>status</code> и <code>status --all</code> без канала истории. Если идёт загрузка или выгрузка, результат может отражать промежуточное состояние. С ключом <code>--deep</code> или <code>--source-history-stdio</code> команда требует свободного рабочего каталога.</p>
 <p id="source-history">Редактор может запустить <code>status --source-history-stdio</code>. Раннер запросит историю исходников через JSONL и сможет сохранить индекс в <code>workPath</code>. При первом просмотре он сам проверяет дерево DESIGNER. Если история полна, при повторном просмотре достаточно проверить изменившиеся пути. При пропуске событий раннер повторяет самостоятельную проверку. В проекте с пригодным Git остаются проверки Git. Индекс не подтверждает загрузку в базу. <a href="https://github.com/IngvarConsulting/v8-runner-rust/blob/master/docs/source-history.md">Формат сообщений и обязанности клиента</a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-status">status</h2>

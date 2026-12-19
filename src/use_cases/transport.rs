@@ -49,10 +49,10 @@ pub(crate) fn dispatch_with_workspace_boundary<TResult>(
     config: &AppConfig,
     command: CommandName,
     base: BaseAccess,
-    preview: bool,
+    without_locks: bool,
     run: impl FnOnce(&[BoundaryNote]) -> TResult,
 ) -> Result<TResult, BoundaryRefusal> {
-    if preview {
+    if without_locks {
         check_projection(config, base)?;
         Ok(run(&[]))
     } else {

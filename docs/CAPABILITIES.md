@@ -2398,6 +2398,10 @@ v8-runner publish [--delete] [--dry-run]
 v8-runner status [--deep | --all] [--source-history-stdio]
 ```
 
+- `status` и `status --all` без канала истории доступны и при занятом `workPath`.
+  Во время `push` или `pull` результат может отражать промежуточное состояние.
+  С `--deep` или `--source-history-stdio` команда по-прежнему требует свободного `workPath`.
+
 - Для `status`, `push`, включая `push --dry-run`, и подготовки `test` доступен
   [канал истории исходников](#история-исходников).
   При совместном выводе прогресса требуются `--json-message --events -`.

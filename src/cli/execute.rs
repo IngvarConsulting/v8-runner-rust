@@ -321,7 +321,7 @@ fn execute_status(
         } else {
             BaseAccess::Untouched
         },
-        false,
+        scope != StatusScope::Deep && context.source_history().is_none(),
         || match status::execute(&context, config, scope) {
             Ok(result) => {
                 if presenter.is_json() {
@@ -4381,25 +4381,17 @@ fn execute_launch(
     )
 }
 
-/// Граница владения `workPath` у CLI-адаптера.
-///
-/// `preview` говорит, что запуск ничего в `workPath` не изменит. Тогда блокировка не
-/// берётся: держать её не за что, а вред настоящий — «покажи план» упиралось бы в
-/// занятое пространство и отказывало `workspace_busy`, а два одновременных превью
-/// выстраивались бы в очередь. Прецедент — `infobase ... --dry-run` по DEC.2026-09-11.PREVIEW-STOPS-BEFORE-THE-PROVIDER-IS-DISPATCHED,
-/// который возвращается до блокировок вообще.
-///
-/// Решение о замке задаёт общая граница `dispatch_with_workspace_boundary`; здесь
-/// адаптер печатает её сообщения.
+/// Превью и локальный `status` без канала истории выполняются без замков.
+/// Адаптер передаёт выбор общей границе и печатает её сообщения.
 pub(crate) fn with_cli_workspace_lock<T>(
     config: &AppConfig,
     presenter: &Presenter,
     command: CommandName,
     base: BaseAccess,
-    preview: bool,
+    without_locks: bool,
     run: impl FnOnce() -> Result<T, UseCaseError>,
 ) -> Result<T, UseCaseError> {
-    match dispatch_with_workspace_boundary(config, command, base, preview, |notes| {
+    match dispatch_with_workspace_boundary(config, command, base, without_locks, |notes| {
         for note in notes {
             presenter.note_leading_warning(note.phase.as_str(), &note.warning);
         }
