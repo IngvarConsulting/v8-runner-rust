@@ -242,6 +242,24 @@ impl IbcmdConnection {
         args
     }
 
+    fn mask_diagnostic(&self, text: &str) -> String {
+        let (password, db_password) = match self {
+            Self::File { password, .. } => (password, None),
+            Self::Server {
+                password,
+                database_password,
+                ..
+            } => (password, database_password.as_deref()),
+        };
+        crate::platform::secrets::mask_text(
+            text,
+            &[
+                password.as_deref().unwrap_or_default(),
+                db_password.unwrap_or_default(),
+            ],
+        )
+    }
+
     fn dbms_auth_args(&self) -> Vec<String> {
         let mut args = Vec::new();
         if let Self::Server {
@@ -784,7 +802,7 @@ impl<'a> IbcmdDsl<'a> {
 
     /// `config export --base=<файл версий> <каталог>`: только изменённое относительно описи
     /// `version_file` и новая полная опись — в каталог, которого ещё нет (замер #646). Когда
-    /// нужна полная выгрузка, `ibcmd` отказывает ([`asks_for_a_full_export`]) вместо неё.
+    /// нужна полная выгрузка, `ibcmd` отказывает ([`needs_export_status`]) вместо неё.
     pub fn config_export_for_changes(
         &self,
         target_dir: &Path,
@@ -881,13 +899,18 @@ impl<'a> IbcmdDsl<'a> {
             self.runner
                 .run_with_policy(&request, &policy.stopping_a_repeated_question())
         };
-        let process = execution.map_err(|error| match error {
+        let mut process = execution.map_err(|error| match error {
             ProcessError::RepeatedQuestion { question, .. } => IbcmdError::UnansweredQuestion {
                 target: self.connection.describe_target(),
-                question: question.trim().to_owned(),
+                question: self.connection.mask_diagnostic(question.trim()),
             },
             error => IbcmdError::Spawn(error),
         })?;
+        // Успешный stdout может содержать машинный ответ, например опись изменений.
+        if process.outcome().is_err() {
+            process.stdout = self.connection.mask_diagnostic(&process.stdout);
+            process.stderr = self.connection.mask_diagnostic(&process.stderr);
+        }
 
         Ok(PlatformCommandResult {
             process,
@@ -958,12 +981,9 @@ fn invocation_too_long(error: &std::io::Error) -> bool {
     }
 }
 
-/// Отказ `config export --base`, которым `ibcmd` просит полную выгрузку: код `-1` (на Unix —
-/// `255`) с «Требуется экспортировать конфигурацию полностью» (замер #646, удаление объекта).
-/// Решает код, а не текст: полная выгрузка верна всегда и лишь дороже, поэтому и другой отказ с
-/// тем же кодом уходит в неё, а если она невозможна — откажет сама.
-pub fn asks_for_a_full_export(process: &crate::platform::process::ProcessResult) -> bool {
-    // На Unix −1 в ProcessResult означает отсутствие кода выхода (например, сигнал).
+/// Неоднозначный отказ `config export --base`. Только `export status` может подтвердить,
+/// что нужна полная выгрузка. В Unix -1 означает завершение без кода (например, сигнал).
+pub(crate) fn needs_export_status(process: &crate::platform::process::ProcessResult) -> bool {
     process.exit_code == if cfg!(unix) { 255 } else { -1 }
 }
 
@@ -1005,19 +1025,19 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn only_the_native_full_export_code_requests_a_retry() {
-        let requests_full = |exit_code| {
-            super::asks_for_a_full_export(&crate::platform::process::ProcessResult {
+    fn only_the_native_ambiguous_export_code_needs_status() {
+        let needs_status = |exit_code| {
+            super::needs_export_status(&crate::platform::process::ProcessResult {
                 exit_code,
                 stdout: String::new(),
                 stderr: String::new(),
                 interruption: None,
             })
         };
-        assert_eq!(requests_full(255), cfg!(unix));
-        assert_eq!(requests_full(-1), !cfg!(unix));
-        assert!(!requests_full(17));
-        assert!(!requests_full(0));
+        assert_eq!(needs_status(255), cfg!(unix));
+        assert_eq!(needs_status(-1), !cfg!(unix));
+        assert!(!needs_status(17));
+        assert!(!needs_status(0));
     }
 
     #[cfg(unix)]
@@ -1078,6 +1098,23 @@ mod tests {
                 "--database-password",
                 "secret"
             ]
+        );
+    }
+
+    #[test]
+    fn a_server_refusal_masks_both_passwords() {
+        let connection = IbcmdConnection::from_infobase(
+            &InfobaseConfig::server(
+                "Srvr=demo;Ref=test",
+                InfobaseDbmsConfig::new("PostgreSQL", "localhost", "demo")
+                    .with_credentials(None, Some("db-secret".to_owned())),
+            )
+            .with_credentials(Some("test".to_owned()), Some("ib-secret".to_owned())),
+        )
+        .expect("connection");
+        assert_eq!(
+            connection.mask_diagnostic("Отказ: ib-secret, db-secret"),
+            "Отказ: ***, ***"
         );
     }
 

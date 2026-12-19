@@ -1,6 +1,9 @@
 ---
 id: INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER
 check:
+  - src/platform/agent.rs::a_closed_ssh_connection_does_not_hide_a_real_authentication_failure
+  - tests/cli_external_full_pull.rs::agent_requires_administrative_rights_on_the_first_progress_command
+  - tests/cli_external_full_pull.rs::agent_reports_the_ssh_disconnect_description_without_guessing_permissions
   - src/cli/output.rs::every_environment_refusal_of_the_agent_names_its_layer_in_the_cli_envelope
   - src/cli/output.rs::a_missing_utility_names_the_platform_layer_and_a_missing_release_names_none
   - src/cli/output.rs::the_layer_survives_a_context
@@ -31,7 +34,7 @@ check:
 
 | `layer` | Что отказало | Отказы |
 | --- | --- | --- |
-| `infobase_user` | агент отверг вход с учётными данными пользователя базы; `ibcmd` без конца спрашивал на закрытом вводе | `AgentError::AuthenticationRejected`, `IbcmdError::UnansweredQuestion` |
+| `infobase_user` | агент отверг вход или потребовал административные права пользователя базы, `ibcmd` без конца спрашивал на закрытом вводе | `AgentError::AuthenticationRejected`, `AdministrationAccessRightRequired`, `IbcmdError::UnansweredQuestion` |
 | `agent_endpoint` | точка входа агента: не ответила, рукопожатие SSH не прошло, ключ хоста не тот | `Unreachable`, `Handshake`, `HostKeyRejected`, `ForeignAgentOnPort`, `Channel` |
 | `agent_start` | агент не поднялся | `Launch`, `PortTaken`, `NoFreePort`, `StartupTimedOut`, `ExitedBeforeSession`, `LiveAgentGone`, `Keeper`, `KeeperUnreachable`, `HostKeyPathNotReadable`; соль ключа в `localPath` не заводится, хранитель не назвал порт, хранитель не поднялся, `host-key` не в ASCII |
 | `platform` | утилиты платформы нет, она не той версии или не выбрана | `AppError::PlatformLocator*`; управляемому агенту не выбран `1cv8`; не готов ни один исполнитель, и хоть одному не нашлось утилиты |

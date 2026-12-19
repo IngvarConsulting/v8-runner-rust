@@ -1249,13 +1249,12 @@ pub(super) fn spawn_child(
 #[cfg(windows)]
 fn append_args(cmd: &mut Command, args: &[Cow<'_, str>], raw: &[usize]) {
     use std::os::windows::process::CommandExt;
-    let connection = windows_1c_connection_value(args);
+    let native = windows_1c_values(args);
     for (index, arg) in args.iter().enumerate() {
         if raw.contains(&index) {
             cmd.raw_arg(arg.as_ref());
-        } else if connection == Some(index) && arg.contains('"') {
-            // 1C reads the native command line. MSVC's \" would split the inner
-            // File value even though the connection itself was parsed correctly.
+        } else if arg.contains('"') && native.contains(&index) {
+            // 1C reads the command line itself and expects a doubled inner quote.
             cmd.raw_arg(super::connection::quote_1c_argument(arg));
         } else {
             cmd.arg(arg.as_ref());
@@ -1264,14 +1263,17 @@ fn append_args(cmd: &mut Command, args: &[Cow<'_, str>], raw: &[usize]) {
 }
 
 #[cfg(windows)]
-fn windows_1c_connection_value(args: &[Cow<'_, str>]) -> Option<usize> {
-    let (mode, parameters) = args.split_first()?;
+fn windows_1c_values(args: &[Cow<'_, str>]) -> Vec<usize> {
+    let Some((mode, parameters)) = args.split_first() else {
+        return Vec::new();
+    };
     if !matches!(mode.as_ref(), "DESIGNER" | "ENTERPRISE") {
-        return None;
+        return Vec::new();
     }
-    // The Designer, client and managed agent builders put the address first.
-    // Look there, before credentials and arbitrary startup arguments.
-    let startup_flags = parameters
+    // Only the connection prefix belongs to the builder. Consume values in pairs:
+    // even a user name can itself look like a switch.
+    let mut values = Vec::new();
+    let start = 1 + parameters
         .iter()
         .take_while(|arg| {
             matches!(
@@ -1280,10 +1282,31 @@ fn windows_1c_connection_value(args: &[Cow<'_, str>]) -> Option<usize> {
             )
         })
         .count();
-    let switch = parameters.get(startup_flags)?.strip_prefix(['/', '-'])?;
-    switch
-        .eq_ignore_ascii_case("IBConnectionString")
-        .then_some(startup_flags + 2)
+    let mut prefix = args.iter().enumerate().skip(start);
+    while let Some((_, flag)) = prefix.next() {
+        let Some(key) = flag.strip_prefix(['/', '-']) else {
+            break;
+        };
+        let key = key.to_ascii_lowercase();
+        if mode == "DESIGNER" && !matches!(key.as_str(), "s" | "ibconnectionstring") {
+            match super::connection::raw_option_takes_value(&key) {
+                Some(false) => continue,
+                Some(true) => {}
+                None => break,
+            }
+        }
+        let Some((index, _)) = prefix.next() else {
+            break;
+        };
+        if key == "ibconnectionstring" || (mode == "DESIGNER" && matches!(key.as_str(), "n" | "p"))
+        {
+            values.push(index);
+        }
+        if mode != "DESIGNER" {
+            break;
+        }
+    }
+    values
 }
 
 #[cfg(not(windows))]
@@ -2220,6 +2243,17 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn an_oem_refusal_and_a_utf8_refusal_keep_the_same_diagnostic() {
+        let oem = [
+            142, 226, 170, 160, 167, 32, 162, 174, 32, 162, 229, 174, 164, 165,
+        ];
+        let expected = "Отказ во входе";
+        assert_eq!(super::decode_in_code_page(&oem, 866), expected);
+        assert_eq!(super::decode_output(expected.as_bytes().to_vec()), expected);
+    }
+
     /// The bytes `ibcmd` wrote on Windows for `modified: Catalog.Справочник1`.
     #[cfg(windows)]
     #[test]
@@ -2613,6 +2647,48 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn designer_quotes_only_credentials_in_the_connection_prefix() {
+        let mut echo = std::process::Command::new("cmd.exe");
+        echo.args(["/d", "/c", "echo"]);
+        let args = [
+            "DESIGNER",
+            "/S",
+            "server",
+            "/UC",
+            "code",
+            "/N",
+            r#"user "name""#,
+            "/P",
+            r#"pass "word""#,
+            "/Out",
+            "log",
+        ]
+        .map(std::borrow::Cow::Borrowed);
+        super::append_args(&mut echo, &args, &[]);
+        let output = echo.output().expect("cmd runs");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            r#"DESIGNER /S server /UC code /N "user ""name""" /P "pass ""word""" /Out log"#
+        );
+        let later = ["DESIGNER", "/F", "base", "/N", "/P", "/Out", "/P", "later"]
+            .map(std::borrow::Cow::Borrowed);
+        assert_eq!(super::windows_1c_values(&later), [4]);
+        let localized = [
+            "DESIGNER", "/F", "ib", "/L", "ru", "/WA+", "/N", "name", "/P", "password",
+        ]
+        .map(std::borrow::Cow::Borrowed);
+        assert_eq!(super::windows_1c_values(&localized), [7, 9]);
+        for flag in ["/s", "-f"] {
+            let raw = [
+                "DESIGNER", flag, "base", "/WA-", "/N", "name", "/P", "password",
+            ]
+            .map(std::borrow::Cow::Borrowed);
+            assert_eq!(super::windows_1c_values(&raw), [5, 7]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_quoted_ibconnectionstring_reaches_the_windows_platform_with_doubled_quotes() {
         let mut echo = std::process::Command::new("cmd.exe");
         echo.args(["/d", "/c", "echo"]);
@@ -2637,7 +2713,7 @@ mod tests {
         );
         let later_value = ["ENTERPRISE", "/F", r"E:\db", "/P", "/IBConnectionString"]
             .map(std::borrow::Cow::Borrowed);
-        assert_eq!(super::windows_1c_connection_value(&later_value), None);
+        assert!(super::windows_1c_values(&later_value).is_empty());
     }
 
     /// Запущенный процесс — работа команды, чем бы он ни кончился. Отказ до запуска — отмена,

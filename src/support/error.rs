@@ -616,6 +616,13 @@ impl From<AgentError> for AppError {
                 at: CancelledAt::Boundary,
             },
             AgentError::Abandoned { .. } => Self::AgentAbandoned(error.to_string()),
+            AgentError::Command {
+                error_type: crate::platform::agent::AgentErrorType::AdministrationAccessRightRequired,
+                ..
+            } => Self::environment_at(
+                EnvironmentLayer::InfobaseUser,
+                format!("the infobase user needs administrative rights: {error}"),
+            ),
             AgentError::Command { .. }
             | AgentError::Canceled { .. }
             | AgentError::Question { .. }

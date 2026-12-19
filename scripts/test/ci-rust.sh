@@ -41,7 +41,7 @@ case "$CI_SCOPE" in
           "platform::designer::tests::dt_export_preserves_regular_windows_target"
           "platform::git::tests::a_bounded_status_can_stop_its_live_child_without_waiting_for_its_answer"
           "platform::ibcmd::tests::config_save_passes_windows_paths_without_verbatim_prefix"
-          "platform::ibcmd::tests::only_the_native_full_export_code_requests_a_retry"
+          "platform::ibcmd::tests::only_the_native_ambiguous_export_code_needs_status"
           "platform::process::tests::detached_child_does_not_hold_redirected_stdout_open"
           "platform::process::tests::managed_detached_child_does_not_hold_redirected_stdout_open"
           "platform::process::tests::spawn_managed_cleans_windows_job_when_startup_probe_detects_early_exit"
