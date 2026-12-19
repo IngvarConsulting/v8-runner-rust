@@ -530,11 +530,9 @@ fn run_dump_selected(
             .is_none_or(|external| external.tracks_generation());
         let reads_generation =
             tracks_generation && location.is_some() && !matches!(plan, DumpPlan::Partial);
-        let generation_before = reads_generation
-            .then(|| {
-                read_dump_generation(context, config, provider, &binary, tool_runner, &resolved)
-            })
-            .flatten();
+        let read_generation =
+            || read_dump_generation(context, config, provider, &binary, tool_runner, &resolved);
+        let generation_before = reads_generation.then(read_generation).flatten();
         if let Some(external) = context.external_full_pull() {
             external.generation_before(provider, generation_before.clone());
         }
@@ -573,6 +571,14 @@ fn run_dump_selected(
                         marked_start(mark.as_ref()),
                     )
                 });
+            let set = context
+                .external_full_pull()
+                .is_none()
+                .then(|| inventory.designer_context(&resolved.source_set_name))
+                .flatten();
+            // Some(None) — уже спросили, но ответа нет. Повторное чтение подменило бы
+            // результат проверки после экспорта более поздним поколением.
+            let mut early_generation = None;
             let result = match (config.format, &plan, provider, partial_objects, edt_binary) {
                 (_, _, other, _, _) if location.is_none() && other != Provider::Agent => Err(
                     crate::use_cases::unimplemented_provider(Operation::Dump, other),
@@ -616,12 +622,20 @@ fn run_dump_selected(
                     )
                 }
                 (SourceFormat::Designer, DumpPlan::Full, Provider::Ibcmd, _, _) => {
+                    let mut check = || early_generation = Some(read_generation());
+                    let needs_check = generation_before.is_some()
+                        && set.is_some_and(|set| {
+                            crate::use_cases::exchange_guard::generation_after_dump_decides(
+                                set, false,
+                            )
+                        });
                     run_full_dump_ibcmd(
                         context,
                         config,
                         &resolved,
                         binary.as_path(),
-                        utilities.runner_for(UtilityType::Ibcmd),
+                        tool_runner,
+                        needs_check.then_some(&mut check),
                     )
                 }
                 (
@@ -756,11 +770,6 @@ fn run_dump_selected(
                 )),
             };
             let result = result.map(|(platform_result, mut notes)| {
-                let set = context
-                    .external_full_pull()
-                    .is_none()
-                    .then(|| inventory.designer_context(&resolved.source_set_name))
-                    .flatten();
                 // Перечень каталога не ждёт платформу: он идёт, пока она отвечает про
                 // поколение. `watch` есть, только когда поколение до выгрузки прочитано.
                 // Ответ, который ничего не решает, не спрашивается (#637).
@@ -777,21 +786,13 @@ fn run_dump_selected(
                     watch.as_ref(),
                     &|| crate::use_cases::interruption::interruption_pending(context),
                     || {
-                        // У внешнего полного `pull` набора здесь нет, и `asks_after` ложно.
-                        if !asks_after {
-                            None
-                        } else {
-                            generation_before.as_ref().and_then(|_| {
-                                read_dump_generation(
-                                    context,
-                                    config,
-                                    provider,
-                                    &binary,
-                                    tool_runner,
-                                    &resolved,
-                                )
-                            })
-                        }
+                        early_generation.unwrap_or_else(|| {
+                            if asks_after && generation_before.is_some() {
+                                read_generation()
+                            } else {
+                                None
+                            }
+                        })
                     },
                 );
                 let note = set.and_then(|set| {

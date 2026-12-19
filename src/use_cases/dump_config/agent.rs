@@ -544,7 +544,7 @@ fn publish_full(
 ) -> Result<DumpNotes, AppError> {
     if context.external_full_pull().is_some() {
         let publication = super::prepare_full_dump(context, resolved)?;
-        return publish_full_dump(context, config, resolved, &publication);
+        return publish_full_dump(context, config, resolved, &publication, None);
     }
     let publication = StagedPublication::prepare_dir_in(
         &resolved.stage_root,
@@ -560,5 +560,5 @@ fn publish_full(
     {
         return Err(publication.cleanup_failure(error));
     }
-    publish_full_dump(context, config, resolved, &publication)
+    publish_full_dump(context, config, resolved, &publication, None)
 }
