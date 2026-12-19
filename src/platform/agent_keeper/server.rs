@@ -36,7 +36,7 @@ use super::protocol::{
 use super::{idle_limit, KeeperHome};
 use crate::platform::agent::{
     AgentError, AgentErrorType, AgentLaunch, AgentMessage, AgentMessageType, AtOpen,
-    HostKeyExpectation, ManagedAgent, WaitPolicy,
+    HostKeyExpectation, ManagedAgent, WaitPolicy, CONNECT_COMMAND, DISCONNECT_COMMAND,
 };
 use crate::platform::live_registry::Registry;
 use crate::platform::process::ProcessExecutor;
@@ -590,7 +590,7 @@ fn attach(shared: &Shared, agent: &mut ManagedAgent) -> Result<Vec<AgentMessage>
         if state.attached || state.session.is_some() {
             return Ok(Vec::new());
         }
-        state.busy = Some(CONNECT.to_owned());
+        state.busy = Some(CONNECT_COMMAND.to_owned());
     }
     let outcome = connect(shared, agent);
     let mut state = shared.lock();
@@ -646,9 +646,6 @@ fn drop_connection(shared: &Shared, agent: &mut ManagedAgent) {
     }
     state.reconnect = false;
 }
-
-/// Команда подключения: ею занят агент, пока `attach` его подключает.
-const CONNECT: &str = "common connect-ib";
 
 /// Конец сессии команды. Агент остаётся подключённым к базе (#644); команда, ушедшая без `end`
 /// ([`SessionEnd::Abandoned`]), могла оставить агента в любом состоянии, и сторож отключает его. Агента,
@@ -799,6 +796,15 @@ fn run_command(
     }
     if let Some(held) = held {
         forward(&held);
+    }
+    // Внутри сессии команда может сменить подключение перед применением.
+    if matches!(command.as_str(), DISCONNECT_COMMAND | CONNECT_COMMAND) {
+        let mut state = shared.lock();
+        if result.as_ref().is_ok_and(|reply| reply.outcome().is_ok()) {
+            state.attached = command == CONNECT_COMMAND;
+        } else {
+            state.reconnect = true;
+        }
     }
     let frame = match result {
         Ok(_) => Frame::Done,

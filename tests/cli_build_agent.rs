@@ -519,13 +519,13 @@ fn a_managed_build_loads_and_updates_in_one_session_and_records_the_generation()
         "{lines:?}"
     );
     assert_eq!(
-        lines.get(4).map(String::as_str),
-        Some("config update-db-cfg --dynamic-disable"),
-        "{lines:?}"
-    );
-    assert_eq!(
-        lines.get(5).map(String::as_str),
-        Some("config generation-id"),
+        &lines[4..8],
+        &[
+            "common disconnect-ib",
+            "common connect-ib",
+            "config update-db-cfg --dynamic-disable",
+            "config generation-id",
+        ],
         "{lines:?}"
     );
     assert_eq!(
@@ -577,6 +577,10 @@ fn an_agent_push_without_apply_leaves_the_update_to_apply() {
         !lines
             .iter()
             .any(|line| line.starts_with("config update-db-cfg")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line == "common disconnect-ib"),
         "{lines:?}"
     );
     let before = lines.len();
@@ -650,14 +654,14 @@ fn a_push_with_nothing_to_load_leaves_the_early_agent_connected_without_work() {
     );
 }
 
-/// Вторая отправка берёт подключение живого агента к базе, оставшееся от первой: `common
-/// connect-ib` у живого агента идёт один раз (#644,
+/// После полной загрузки вторая, частичная, отправка берёт оставшееся подключение (#644,
 /// `INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`).
 #[test]
 fn a_second_push_does_not_connect_the_live_agent_again() {
     let harness = harness();
     let (first, payload) = run(&harness, &["build"]);
     assert_eq!(first, 0, "{payload}");
+    let before = commands(&harness).len();
     fs::write(
         harness.sources.join("Catalogs").join("Items.xml"),
         "<Catalog changed='1'/>",
@@ -670,8 +674,14 @@ fn a_second_push_does_not_connect_the_live_agent_again() {
     let lines = commands(&harness);
     let count = |prefix: &str| lines.iter().filter(|line| line.starts_with(prefix)).count();
     assert_eq!(count("config load-config-from-files"), 2, "{lines:?}");
-    assert_eq!(count("common connect-ib"), 1, "{lines:?}");
-    assert_eq!(count("common disconnect-ib"), 0, "{lines:?}");
+    assert_eq!(count("common connect-ib"), 2, "{lines:?}");
+    assert_eq!(count("common disconnect-ib"), 1, "{lines:?}");
+    assert!(
+        !lines[before..]
+            .iter()
+            .any(|line| line == "common connect-ib" || line == "common disconnect-ib"),
+        "{lines:?}"
+    );
 }
 
 /// Изменённый файл грузится частично, со списком путей относительно каталога загрузки.
@@ -1094,4 +1104,8 @@ fn a_forced_extension_push_connects_and_loads_through_the_agent() {
         })
         .unwrap_or_else(|| panic!("the extension is loaded: {agent_commands:?}"));
     assert!(connect < load, "{agent_commands:?}");
+    assert!(
+        agent_commands[load + 1].starts_with("config update-db-cfg"),
+        "{agent_commands:?}"
+    );
 }
