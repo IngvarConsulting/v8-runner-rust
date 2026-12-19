@@ -90,18 +90,6 @@ pub(super) fn resolve(
 }
 
 impl ExternalPaths {
-    pub(super) fn protect_from_cleanup(&self, logs: &Path) -> Result<(), AppError> {
-        if crate::support::path::cleanup_touches_input(logs, &self.source)
-            .map_err(|error| io_failure(&self.source, error))?
-        {
-            return Err(AppError::Validation(format!(
-                "--clean-before-execution would remove the external input or its path: {}",
-                self.source.display()
-            )));
-        }
-        Ok(())
-    }
-
     fn output(&self, input: &Path) -> Result<ConvertOutput, AppError> {
         Ok(ConvertOutput {
             source_set: None,

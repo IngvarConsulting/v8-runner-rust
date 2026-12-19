@@ -142,7 +142,7 @@ esac"#,
     }
 
     #[test]
-    fn sessions_list_requires_a_free_workspace_only_for_cleanup() {
+    fn sessions_list_skips_the_workspace_lock() {
         let project = project("'session list') exit 0;;", "");
         let work = project.config.with_file_name("work");
         let _lock = support::hold_workspace_lock(&work);
@@ -150,18 +150,6 @@ esac"#,
         let (output, listed) = run(&project.config, &["--workdir", path, "sessions", "list"]);
         assert!(output.status.success(), "{listed}");
         assert_eq!(listed["data"]["sessions"], serde_json::json!([]));
-        let (output, refused) = run(
-            &project.config,
-            &[
-                "--workdir",
-                path,
-                "--clean-before-execution",
-                "sessions",
-                "list",
-            ],
-        );
-        assert_eq!(output.status.code(), Some(3), "{refused}");
-        assert_eq!(refused["error"]["code"], "workspace_busy", "{refused}");
     }
 
     #[test]

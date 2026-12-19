@@ -431,8 +431,8 @@ Pure provider selection для infobase export не создаёт `workPath` и
 - Команды стенда берут `<localPath>/infobases/<ключ>/.stand.lock`.
   Это `start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`, создание ИБ
   управляемого стенда и публикация на управляемом веб-сервере.
-  Перед этим они блокируют `workPath`. Для `dbms` этот шаг нужен только
-  с `--clean-before-execution`. С разными `--workdir`
+  Все перечисленные команды, кроме `dbms`, сначала блокируют `workPath`.
+  С разными `--workdir`
   можно одновременно менять стенды разных ИБ. Для одного стенда вторая команда
   получит `workspace_busy`.
   Для внешней СУБД раннер вычисляет ключ по `dbms.server` и `dbms.name`. Регистр

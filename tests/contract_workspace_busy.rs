@@ -24,6 +24,13 @@ include!(concat!(
 
 /// Листья, которые замка `workPath` не берут, и почему.
 const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
+    ("dbms start", "берёт только замок стенда"),
+    ("dbms stop", "берёт только замок стенда"),
+    ("dbms restart", "берёт только замок стенда"),
+    ("sessions list", "читает список через административный интерфейс"),
+    ("sessions terminate", "изменяет сеансы под замком памяти ИБ"),
+    ("sessions deny", "меняет окно обслуживания под замком памяти ИБ"),
+    ("sessions allow", "меняет окно обслуживания под замком памяти ИБ"),
     ("version", "печатает версию и ничего не запускает"),
     ("init", "пишет файл проекта, рабочего каталога не трогает"),
     ("config init", "синоним `init`"),
@@ -139,26 +146,6 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
         ("status", vec!["status"], "status"),
         ("diff", vec!["diff"], "diff"),
         (
-            "sessions list",
-            vec!["--clean-before-execution", "sessions", "list"],
-            "sessions list",
-        ),
-        (
-            "sessions terminate",
-            vec!["--clean-before-execution", "sessions", "terminate", "--all"],
-            "sessions terminate",
-        ),
-        (
-            "sessions deny",
-            vec!["--clean-before-execution", "sessions", "deny"],
-            "sessions deny",
-        ),
-        (
-            "sessions allow",
-            vec!["--clean-before-execution", "sessions", "allow"],
-            "sessions allow",
-        ),
-        (
             "agent hold",
             vec!["agent", "hold", "--ttl", "60"],
             "agent hold",
@@ -184,12 +171,7 @@ fn locking_leaves(
                 .iter()
                 .any(|(unlocked, _)| *unlocked == row.leaf)
         })
-        .map(|mut row| {
-            // У `dbms` рабочий каталог блокируется только при очистке журналов.
-            if matches!(row.leaf, "dbms start" | "dbms stop" | "dbms restart") {
-                row.arguments
-                    .insert(0, "--clean-before-execution".to_owned());
-            }
+        .map(|row| {
             // У `clone` рабочий каталог — `.build/v8-runner` проекта, которого ещё нет.
             let work_path = if row.leaf == "clone" {
                 row.trace.join(".build").join("v8-runner")

@@ -496,12 +496,6 @@ fn execute(
             "external publication requires DESIGNER format and one explicit source set",
         ));
     }
-    if cli.clean_before_execution {
-        return Err(UseCaseError::new(
-            UseCaseErrorKind::Validation,
-            "external publication does not accept --clean-before-execution",
-        ));
-    }
     let stage = args.publication_stdio.as_ref().ok_or_else(|| {
         UseCaseError::new(
             UseCaseErrorKind::Validation,
@@ -589,7 +583,7 @@ fn execute(
     let context = context
         .with_command_line(command_line)
         .with_external_full_pull(publication);
-    let warnings: Vec<Warning> = loaded.warnings.into_iter().map(Warning::Plain).collect();
+    let mut warnings: Vec<Warning> = loaded.warnings.into_iter().map(Warning::Plain).collect();
     let base_access = if file_snapshot {
         BaseAccess::ReadsWithLock
     } else if args.snapshot_only {
@@ -598,21 +592,13 @@ fn execute(
     } else {
         BaseAccess::Writes
     };
-    // Both callbacks run synchronously. Keep the boundary notes for the terminal frame.
-    let warnings = std::cell::RefCell::new(warnings);
     dispatch_with_workspace_boundary(
         &config,
         CommandName::Dump,
         base_access,
         cli.dry_run,
-        false,
         |notes| {
-            warnings
-                .borrow_mut()
-                .extend(notes.iter().map(|note| note.warning.clone()));
-            Ok(())
-        },
-        || {
+            warnings.extend(notes.iter().map(|note| note.warning.clone()));
             let result = crate::use_cases::dump_config::execute(&context, &config, &request);
             let (mut envelope, exit_code) = match result {
                 Ok(result) => (
@@ -630,7 +616,7 @@ fn execute(
                     (failure_envelope("pull", 0, data, &error), error.exit_code())
                 }
             };
-            envelope.follow_with(warnings.borrow().iter());
+            envelope.follow_with(warnings.iter());
             if args.snapshot_only {
                 // The mandatory file infobase lock covers the dump and the terminal frame.
                 let code = match control.terminal(&envelope) {
@@ -657,10 +643,10 @@ pub(crate) fn run_merge_baseline(
 ) -> i32 {
     let started = std::time::Instant::now();
     let outcome = (|| {
-        if cli.dry_run || cli.clean_before_execution {
+        if cli.dry_run {
             return Err(UseCaseError::new(
                 UseCaseErrorKind::Validation,
-                "working merge baseline checks and acceptance require a live generation read and cannot clean workPath",
+                "working merge baseline checks and acceptance require a live generation read",
             ));
         }
         let cancellation = CancellationToken::new();
@@ -681,14 +667,10 @@ pub(crate) fn run_merge_baseline(
             CommandName::Dump,
             BaseAccess::ReadsWithMemory,
             false,
-            false,
             |notes| {
                 for note in notes {
                     presenter.note_leading_warning("pull", &note.warning);
                 }
-                Ok(())
-            },
-            || {
                 crate::use_cases::dump_config::snapshot_source_path(&config, &request)
                     .map_err(UseCaseError::from)?;
                 let inventory =

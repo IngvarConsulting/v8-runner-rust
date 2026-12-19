@@ -54,24 +54,6 @@ pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Remove all files and directories directly under `dir`.
-pub fn clean_dir(dir: &Path) -> std::io::Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
-
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            std::fs::remove_dir_all(path)?;
-        } else {
-            std::fs::remove_file(path)?;
-        }
-    }
-
-    Ok(())
-}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TempDirKind {

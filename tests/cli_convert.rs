@@ -2371,7 +2371,7 @@ fn convert_external_preview_and_live_receipts_describe_dispatched_bytes() {
 }
 
 #[test]
-fn cleaning_before_external_export_preserves_an_input_in_the_platform_logs() {
+fn external_export_preserves_inputs_in_the_platform_logs() {
     let project = external_project();
     let logs = project.root.join("work/logs/platform");
     fs::create_dir_all(&logs).unwrap();
@@ -2379,7 +2379,6 @@ fn cleaning_before_external_export_preserves_an_input_in_the_platform_logs() {
     fs::write(&input, b"preserve").unwrap();
     let alias = project.root.join("alias.epf");
     std::os::unix::fs::symlink(&input, &alias).unwrap();
-    let target = project.base.join("xml");
     let inside_link = logs.join("linked-outside.epf");
     std::os::unix::fs::symlink(project.root.join("renamed.epf"), &inside_link).unwrap();
     let chained = project.root.join("chained.epf");
@@ -2390,18 +2389,19 @@ fn cleaning_before_external_export_preserves_an_input_in_the_platform_logs() {
         (&alias, b"preserve".as_slice()),
         (&inside_link, b"abc".as_slice()),
     ] {
-        let (status, refused) = project.run(&[
-            "--clean-before-execution",
+        let target = project.base.join(file.file_stem().unwrap());
+        let (status, result) = project.run(&[
             "convert",
             file.to_str().unwrap(),
             "--output",
             target.to_str().unwrap(),
         ]);
-        assert_eq!(status.status.code(), Some(2), "{refused}");
-        assert_eq!(refused["error"]["code"], "invalid_argument");
+        assert!(status.status.success(), "{result}");
         assert_eq!(fs::read(file).unwrap(), expected);
-        assert!(!target.exists());
-        assert!(!project.root.join("designer-calls").exists());
+        assert_eq!(
+            fs::read(project.root.join("dispatched-input")).unwrap(),
+            expected
+        );
     }
 }
 

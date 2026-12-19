@@ -1291,7 +1291,7 @@ fn mixed_extension_selectors_preserve_exact_names_and_deduplicate_in_dispatch_or
 }
 
 #[test]
-fn invalid_configured_selector_in_a_mixed_request_fails_before_clean_or_platform() {
+fn invalid_configured_selector_in_a_mixed_request_fails_before_platform() {
     let (dir, config_path, calls_log, ibcmd_path) = setup_extensions_project();
     let work_path = dir.path().join("work");
     fs::create_dir_all(work_path.join("logs")).expect("logs");
@@ -1303,7 +1303,6 @@ fn invalid_configured_selector_in_a_mixed_request_fails_before_clean_or_platform
         .arg(&config_path)
         .args([
             "--json-message",
-            "--clean-before-execution",
             "extensions",
             "--installed-name",
             "YaXUnit",
@@ -1332,7 +1331,7 @@ fn invalid_configured_selector_in_a_mixed_request_fails_before_clean_or_platform
 }
 
 #[test]
-fn invalid_installed_names_never_dispatch_or_clean() {
+fn invalid_installed_names_never_dispatch() {
     for invalid in ["", "   ", "bad\nname", "bad\tname", "-unsafe"] {
         let (dir, config_path, calls_log, _ibcmd_path) = setup_extensions_project();
         let sentinel = dir.path().join("work/logs/existing.log");
@@ -1343,7 +1342,6 @@ fn invalid_installed_names_never_dispatch_or_clean() {
             .arg(&config_path)
             .args([
                 "--json-message",
-                "--clean-before-execution",
                 "extensions",
                 "--installed-name",
                 "YaXUnit",
@@ -1484,8 +1482,8 @@ fn extensions_parent_preview_bypasses_a_live_workspace_lock_but_apply_does_not()
 }
 
 #[test]
-fn extensions_parent_preview_rejects_clean_and_requires_the_platform_utility() {
-    for (clean, workspace_exists) in [(true, true), (true, false), (false, true)] {
+fn extensions_parent_preview_requires_the_platform_utility() {
+    for workspace_exists in [true, false] {
         let (dir, config_path, calls_log, ibcmd_path) = setup_extensions_project();
         let sentinel = dir.path().join("work/logs/existing.log");
         if workspace_exists {
@@ -1494,18 +1492,11 @@ fn extensions_parent_preview_rejects_clean_and_requires_the_platform_utility() {
         } else {
             fs::remove_dir_all(dir.path().join("work")).expect("remove fixture workspace");
         }
-        if !clean {
-            fs::remove_file(ibcmd_path).expect("missing utility");
-        }
-        let mut command = v8_runner_command();
-        command
+        fs::remove_file(ibcmd_path).expect("missing utility");
+        let output = v8_runner_command()
             .arg("--config")
             .arg(&config_path)
-            .arg("--json-message");
-        if clean {
-            command.arg("--clean-before-execution");
-        }
-        let output = command
+            .arg("--json-message")
             .args(["extensions", "--installed-name", "YaXUnit", "--dry-run"])
             .output()
             .expect("invalid preview");
@@ -1515,18 +1506,8 @@ fn extensions_parent_preview_rejects_clean_and_requires_the_platform_utility() {
         assert_eq!(payload["ok"], false, "{payload}");
         let message = payload["error"]["message"]
             .as_str()
-            .unwrap_or_else(|| panic!("missing error message (clean={clean}): {payload}"));
-        if clean {
-            assert_eq!(output.status.code(), Some(2), "{output:?}");
-            assert_eq!(payload["error"]["code"], "invalid_argument", "{payload}");
-            assert_eq!(payload["error"]["kind"], "validation", "{payload}");
-            assert!(
-                message.contains("preview must not modify workPath"),
-                "{message}"
-            );
-        } else {
-            assert!(message.contains("ibcmd"), "{message}");
-        }
+            .unwrap_or_else(|| panic!("missing error message: {payload}"));
+        assert!(message.contains("ibcmd"), "{message}");
         assert!(!calls_log.exists());
         if workspace_exists {
             assert_eq!(fs::read_to_string(sentinel).expect("preserved log"), "keep");
@@ -1537,30 +1518,6 @@ fn extensions_parent_preview_rejects_clean_and_requires_the_platform_utility() {
             );
         }
     }
-}
-
-#[test]
-fn init_preview_clean_rejection_uses_the_shared_canonical_error_envelope() {
-    let (_dir, config_path, calls_log, _ibcmd_path) = setup_extensions_project();
-    let output = v8_runner_command()
-        .arg("--config")
-        .arg(&config_path)
-        .args([
-            "--json-message",
-            "--clean-before-execution",
-            "infobase",
-            "create",
-            "--dry-run",
-        ])
-        .output()
-        .expect("reject init preview with clean");
-    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
-    assert_eq!(output.status.code(), Some(2), "{payload}");
-    assert_eq!(payload["command"], "infobase create", "{payload}");
-    assert_eq!(payload["ok"], false, "{payload}");
-    assert_eq!(payload["error"]["code"], "invalid_argument", "{payload}");
-    assert_eq!(payload["error"]["kind"], "validation", "{payload}");
-    assert!(!calls_log.exists(), "rejection must not dispatch ibcmd");
 }
 
 #[test]
@@ -1748,7 +1705,7 @@ fn extensions_parent_preview_rejects_missing_work_path_inside_edt_source_via_sym
 }
 
 #[test]
-fn extensions_parent_options_with_subcommands_fail_before_clean_or_dispatch() {
+fn extensions_parent_options_with_subcommands_fail_before_dispatch() {
     for parent_options in [
         vec!["--name", "tests"],
         vec!["--installed-name", "YaXUnit"],
@@ -1761,7 +1718,7 @@ fn extensions_parent_options_with_subcommands_fail_before_clean_or_dispatch() {
         let output = v8_runner_command()
             .arg("--config")
             .arg(&config_path)
-            .args(["--json-message", "--clean-before-execution", "extensions"])
+            .args(["--json-message", "extensions"])
             .args(&parent_options)
             .args(["delete", "--name", "Other"])
             .output()
