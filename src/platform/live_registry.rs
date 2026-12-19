@@ -14,14 +14,12 @@
 //! - **Lock.** [`Registry::lock`] is the account-wide lock under which a command counts keepers
 //!   and starts one: on Windows a named pipe created as the first and only instance (it exists
 //!   while held and goes with its holder's process), on Unix a file lock next to the sockets.
-//! - **Former layout.** Keepers of 0.17.0–0.17.3 kept their records under `<state>/agents/<key>`
-//!   and served `\\.\pipe\v8-runner-agent-<key>` or `<state>/agents/<key32>.sock`: they are still
-//!   found there ([`legacy_agents_path`]) until they idle out.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::support::fs::{acquire_advisory_lock, AdvisoryLockGuard};
+#[cfg(not(windows))]
+use crate::support::fs::AdvisoryLockGuard;
 use crate::support::machine::account::ensure_private_dir;
 
 /// Name prefix of a keeper's Windows pipe; the scope and the key follow.
@@ -62,11 +60,6 @@ impl Registry {
     pub fn at(state: PathBuf) -> Self {
         let scope = scope_of(&state);
         Self { state, scope }
-    }
-
-    /// Where the account's state directory lies; it may not exist.
-    pub fn state(&self) -> &Path {
-        &self.state
     }
 
     /// The channel of the keeper of `key`.
@@ -401,33 +394,6 @@ mod pipe_lock {
 pub(crate) fn own_pipe_sddl() -> std::io::Result<String> {
     let user = crate::support::machine::account::account_id()?;
     Ok(format!("D:P(A;;GA;;;{user})(A;;GA;;;SY)"))
-}
-
-/// Where the keepers of 0.17.0–0.17.3 kept their records: `<state>/agents`. Read only: nothing
-/// is created there any more.
-pub fn legacy_agents_path(state: &Path) -> PathBuf {
-    state.join("agents")
-}
-
-/// The channel of a keeper of 0.17.0–0.17.3 with key `key`.
-pub fn legacy_channel(state: &Path, key: &str) -> String {
-    if cfg!(windows) {
-        format!(r"\\.\pipe\v8-runner-agent-{key}")
-    } else {
-        let short = &key[..key.len().min(32)];
-        legacy_agents_path(state)
-            .join(format!("{short}.sock"))
-            .display()
-            .to_string()
-    }
-}
-
-/// Takes the lock of 0.17.0–0.17.3, `<state>/agents/registry.lock`, if that directory is still
-/// there: the sweep of their leftovers works under it, as their commands did.
-pub fn lock_legacy_registry(state: &Path) -> Option<std::io::Result<AdvisoryLockGuard>> {
-    let dir = legacy_agents_path(state);
-    dir.is_dir()
-        .then(|| acquire_advisory_lock(&dir.join("registry.lock")))
 }
 
 #[cfg(all(test, any(unix, windows)))]

@@ -1081,6 +1081,37 @@ fn agent_hold_over_the_limit_waits_for_an_agent_busy_with_a_command() {
     );
 }
 
+#[test]
+fn starting_a_live_agent_leaves_the_former_registry_untouched() {
+    let bench = Bench::new("");
+    let state = bench.state.path();
+    let agents = state.join("agents");
+    let record = agents.join("0a".repeat(16)).join("agent/record.json");
+    let salt = state.join("account-salt");
+    let bin = state.join("bin/0.17.3/abcdef/v8-runner");
+    for path in [&record, &salt, &bin] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"old").unwrap();
+    }
+    fs::File::options()
+        .write(true)
+        .open(&bin)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86400))
+        .unwrap();
+
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
+    if in_a_closed_job(&payload) {
+        return;
+    }
+    assert_eq!(bench.homes().len(), 1, "{payload}");
+    for path in [record, salt, bin] {
+        assert_eq!(fs::read(path).unwrap(), b"old");
+    }
+    assert!(!agents.join("registry.lock").exists());
+}
+
 /// Живой агент живёт в рабочей копии: его `AgentBaseDir`, текущий каталог и запись — в
 /// `workPath/agent/live/<key16>`, соль ключа — в `localPath`, а в каталоге состояния учётной
 /// записи раннер ничего не держит. Дом, убранный при живом стороже, следующая команда поднимает
