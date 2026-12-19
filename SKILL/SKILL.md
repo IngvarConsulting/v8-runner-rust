@@ -217,10 +217,10 @@ v8-runner infobase create
 - A busy `workPath` (another run holds its lock) answers at once with `error.kind: workspace`,
   `error.code: workspace_busy`, step `workspace lock` and exit 3 for every CLI command.
   Wait for the other run and retry. The same answer comes from a busy
-  base memory: a command that writes the base (`push`, `pull`, `apply`, `reset`, `test`,
+  base memory: a command that writes the base (`push`, `pull`, `apply`, `reset`, `test` with a build,
   `infobase create`, …) also locks `<localPath>/infobases/<base>/.lock`, so two runs with
   different `workPath` (`--workdir`, an integration projection) cannot write one memory at once;
-  `status --deep` and `diff --against` do not take it.
+  `status --deep`, `diff --against` and `test --no-push` (`--no-build`) do not take it.
 - Use a filesystem that enforces OS file locks. Never remove an active `.lock` file.
   The next command reuses it after a crash. Finish older runners before upgrading,
   including those that lock a separate `.lock.system` file.

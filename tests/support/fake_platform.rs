@@ -52,6 +52,16 @@ fn main() {
     }
 
     if let Some(fixture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_JUNIT") {
+        if let Some(params) = arguments.iter().find_map(|argument| {
+            argument
+                .to_str()?
+                .trim_matches('"')
+                .strip_prefix("StartFeaturePlayer;VAParams=")
+        }) {
+            let run_dir = Path::new(params).parent().expect("Vanessa run directory");
+            fs::copy(fixture, run_dir.join("junit/report.xml")).expect("write Vanessa fixture");
+            return;
+        }
         if let Some(config) = arguments.iter().find_map(|argument| {
             argument
                 .to_str()?

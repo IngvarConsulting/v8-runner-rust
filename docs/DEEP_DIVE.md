@@ -251,7 +251,7 @@ runtime snapshot commit только указанным source-set.
 эксплуатационная подсистема.
 
 - `test` сначала делает `push`, затем запускает YaXUnit или Vanessa Automation; с `--no-push`
-  сборки нет, и тесты идут в уже подготовленной базе.
+  тесты идут в уже подготовленной базе без блокировки памяти обмена.
 - `check designer-*` работает только для `DESIGNER` source format.
 - `check edt` использует EDT `validate` и привязан к `format=EDT`.
 - Таймауты и interruption metadata должны проходить через общий command-level contract, а не
