@@ -216,7 +216,8 @@ v8-runner infobase create
   message type, a cut-off array, or prose after the first JSON reply, when the session ended) answers `error.code: invalid_output`, exit 4, and nothing the agent wrote reaches the target; the agent's own `error`
   message stays `platform_failure`.
 - A busy `workPath` (another run holds its lock) answers at once with `error.kind: workspace`,
-  `error.code: workspace_busy`, step `workspace lock` and exit 3 for every CLI command.
+  `error.code: workspace_busy`, step `workspace lock` and exit 3 for commands requiring the lock.
+  `sessions list` ignores a busy agent and needs the lock only with `--clean-before-execution`.
   Wait for the other run and retry. The same answer comes from a busy
   base memory: a command that writes the base (`push`, `pull`, `apply`, `reset`, `test` with a build,
   `infobase create`, …) also locks `<localPath>/infobases/<base>/.lock`, so two runs with

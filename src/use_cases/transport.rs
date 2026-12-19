@@ -256,7 +256,10 @@ fn acquire(
     let workspace_lock = if !clean_before_execution
         && matches!(
             command,
-            CommandName::DbmsStart | CommandName::DbmsStop | CommandName::DbmsRestart
+            CommandName::DbmsStart
+                | CommandName::DbmsStop
+                | CommandName::DbmsRestart
+                | CommandName::SessionsList
         ) {
         None
     } else {
@@ -307,7 +310,9 @@ fn acquire(
         phase: InfobaseTransferPhase::InfobaseLock,
         error: error.into(),
     })?;
-    if !matches!(base, BaseAccess::Untouched | BaseAccess::CreatesNewFile) {
+    if command != CommandName::SessionsList
+        && !matches!(base, BaseAccess::Untouched | BaseAccess::CreatesNewFile)
+    {
         // `infobase create` снимает простаивающих агентов сам, после своих проверок и перед
         // тем, как тронуть базу (`INV.USE-CASES.RECREATE-REFUSES-A-BUSY-BASE-BEFORE-REMOVING`);
         // здесь только отказ занятой базы.
