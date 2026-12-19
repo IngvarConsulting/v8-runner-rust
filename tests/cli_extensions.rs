@@ -1705,12 +1705,8 @@ fn extensions_parent_preview_rejects_missing_work_path_inside_edt_source_via_sym
 }
 
 #[test]
-fn extensions_parent_options_with_subcommands_fail_before_dispatch() {
-    for parent_options in [
-        vec!["--name", "tests"],
-        vec!["--installed-name", "YaXUnit"],
-        vec!["--dry-run"],
-    ] {
+fn extensions_parent_selectors_with_subcommands_fail_before_dispatch() {
+    for parent_options in [["--name", "tests"], ["--installed-name", "YaXUnit"]] {
         let (dir, config_path, calls_log, _ibcmd_path) = setup_extensions_project();
         let sentinel = dir.path().join("work/logs/existing.log");
         fs::create_dir_all(sentinel.parent().expect("logs parent")).expect("logs");
@@ -1719,7 +1715,7 @@ fn extensions_parent_options_with_subcommands_fail_before_dispatch() {
             .arg("--config")
             .arg(&config_path)
             .args(["--json-message", "extensions"])
-            .args(&parent_options)
+            .args(parent_options)
             .args(["delete", "--name", "Other"])
             .output()
             .expect("reject parent options with subcommand");
@@ -1735,6 +1731,31 @@ fn extensions_parent_options_with_subcommands_fail_before_dispatch() {
         );
         assert_eq!(fs::read_to_string(sentinel).expect("preserved log"), "keep");
     }
+}
+
+#[test]
+fn extensions_accepts_preview_before_delete_without_invoking_the_provider() {
+    let (_dir, config_path, calls_log, _ibcmd_path) = setup_extensions_project();
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(config_path)
+        .args([
+            "--json-message",
+            "extensions",
+            "--dry-run",
+            "delete",
+            "--name",
+            "Other",
+        ])
+        .output()
+        .expect("preview extension deletion");
+    assert!(output.status.success(), "{output:?}");
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(payload["data"]["provider_dispatched"], false, "{payload}");
+    let step = &payload["data"]["steps"][0];
+    assert_eq!(step["action"], "delete", "{payload}");
+    assert_eq!(step["target"], "Other", "{payload}");
+    assert!(!calls_log.exists());
 }
 
 #[test]
