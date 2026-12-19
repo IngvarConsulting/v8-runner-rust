@@ -1225,11 +1225,11 @@ pub struct InfobaseRestoreArgs {
     #[arg(long)]
     pub input: String,
 
-    /// Create the target infobase; refuses when it already exists
+    /// Create a file infobase only if absent. Cluster and standalone targets require --replace
     #[arg(long, conflicts_with = "replace")]
     pub create: bool,
 
-    /// Discard the data of the existing target infobase; refuses when it is absent
+    /// Replace the target data. A file infobase must exist. Required for cluster and standalone targets
     #[arg(long, conflicts_with = "create")]
     pub replace: bool,
 }

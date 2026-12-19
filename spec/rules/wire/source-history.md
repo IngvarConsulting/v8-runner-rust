@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.SOURCE-HISTORY
-version: 4
+version: 5
 artifact: docs/schemas/source-history.schema.json
 check:
   - src/cli/source_history.rs::generated_source_history_schema_is_current
@@ -19,6 +19,10 @@ check:
 ---
 
 # Передача состава проекта через stdin и stdout
+
+**Что изменила версия 5.** Схема терминального ответа включает общий конверт
+версии 15. Поле `error.target_present` относится только к `infobase restore`
+и в этом протоколе не передаётся.
 
 **Что изменила версия 4.** Терминальный ответ использует общий конверт версии 14 без кода `unsupported_value`.
 

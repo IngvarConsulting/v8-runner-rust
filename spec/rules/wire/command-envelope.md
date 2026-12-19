@@ -1,8 +1,12 @@
 ---
 id: CTR.WIRE.COMMAND-ENVELOPE
-version: 14
+version: 15
 artifact: docs/schemas/command-envelope.schema.json
 check:
+  - tests/cli_infobase_cross_platform.rs::only_file_restore_mode_conflicts_report_target_presence
+  - tests/cli_infobase_cross_platform.rs::restore_refuses_server_creation_before_dispatch
+  - tests/cli_infobase_cross_platform.rs::restore_does_not_report_an_unobservable_file_target_as_present_or_absent
+  - tests/cli_infobase.rs::restore_without_a_target_mode_is_refused_before_provider_selection
   - tests/contract_envelope.rs::a_successful_command_answers_in_the_pinned_envelope_form
   - src/cli/external_pull.rs::generated_publication_schema_is_current
   - src/command_envelope.rs::every_error_kind_and_code_is_named_by_the_schema_and_by_a_table
@@ -15,6 +19,11 @@ check:
 ---
 
 # Конверт ответа команды
+
+**Что изменила версия 15.** Только при [конфликте режима восстановления файловой ИБ](../cli/restore-target-is-observed-twice.md)
+отказ `invalid_argument` содержит логическое поле `error.target_present`.
+При `--create` существующей цели значение равно `true`, при `--replace` отсутствующей
+цели — `false`. При неизвестном состоянии, для серверной ИБ и для других ошибок поле отсутствует.
 
 **Что изменила версия 14.** Из списка кодов ошибок удалён `unsupported_value`. Его возвращал только встроенный сервер.
 
