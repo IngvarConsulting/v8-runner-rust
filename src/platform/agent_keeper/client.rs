@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::channel::{connect, connect_own, Stream};
 use super::protocol::{read_line, write_line, Frame, Holder, KeeperError, KeeperStatus, Request};
-use super::{credentials_digest, KeeperHome, LEGACY_SERVICE};
+use super::{credentials_digest, KeeperHome};
 use crate::platform::agent::{AgentError, AgentMessage, AgentReply, AtOpen, WaitPolicy};
-use crate::platform::live_registry::{legacy_agents_path, Registry, RegistryLock};
+use crate::platform::live_registry::{Registry, RegistryLock};
 use crate::platform::process::ProcessInterruptionReason;
 use crate::platform::service::{process_facts, ServiceRequest, ServiceSpawnError};
 use crate::platform::service_record::{
@@ -189,7 +189,7 @@ enum Found {
     Orphan,
 }
 
-/// Живой сторож учётной записи, найденный по записи.
+/// Живой сторож учётной записи, найденный по каналу.
 pub struct LiveKeeper {
     pub key: String,
     pub client: KeeperClient,
@@ -479,9 +479,6 @@ impl KeeperClient {
         credentials: &Credentials,
     ) -> Result<Self, KeeperStartError> {
         let registry = Registry::of_account().map_err(registry_unavailable)?;
-        // Остатки 0.17.0–0.17.3 убираются до замка учётной записи: медленное удаление его не
-        // держит.
-        sweep_former_layout(&registry);
         let home = KeeperHome::of(&registry, &launch.work_path, key)?;
         let mut client = Self::detached(home, 0)?;
         client.digest = credentials.digest.clone();
@@ -733,9 +730,10 @@ impl KeeperClient {
                 if registry.has_channel(self.home.key()) {
                     return Ok(Found::Orphan);
                 }
-                let others = account_keepers(registry)
+                let others = registry
+                    .channels()
                     .into_iter()
-                    .filter(|key| key != self.home.key())
+                    .filter(|listed| listed.key != self.home.key())
                     .count();
                 if others >= usize::from(limit) {
                     return Ok(Found::OverLimit);
@@ -1508,58 +1506,14 @@ async fn whereabouts(channel: &str) -> Result<Whereabouts, AgentError> {
     }
 }
 
-/// Ключи живых сторожей учётной записи для предела: каналы, которые есть сейчас (уходящий сторож
-/// держит свой, пока его агент не ушёл), и сторожа 0.17.0–0.17.3 по их записям. Занятый сторож
-/// тоже занимает место.
-fn account_keepers(registry: &Registry) -> Vec<String> {
-    let mut keys: Vec<String> = registry
-        .channels()
-        .into_iter()
-        .map(|listed| listed.key)
-        .collect();
-    keys.extend(
-        legacy_keys(registry)
-            .into_iter()
-            .map(|(home, _)| home.key().to_owned()),
-    );
-    keys
-}
-
-/// Сторожа 0.17.0–0.17.3 с живой записью в каталоге состояния: свой процесс по записи или
-/// запуск, который ведёт живой раннер. Только читает.
-fn legacy_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
-    let machine = machine_fingerprint();
-    let Ok(dirs) = std::fs::read_dir(legacy_agents_path(registry.state())) else {
-        return Vec::new();
-    };
-    dirs.flatten()
-        .filter(|dir| dir.path().is_dir())
-        .filter_map(|dir| {
-            let key = dir.file_name().to_str()?.to_owned();
-            let home = KeeperHome::legacy(registry, &key)?;
-            match observe_service(
-                home.paths(),
-                machine.as_deref(),
-                &process_facts,
-                &|record| adopt_recorded_pid(record, &process_facts, machine.as_deref()),
-            ) {
-                Observed::Own(record) | Observed::Starting(record) => Some((home, record)),
-                Observed::Nothing | Observed::Stale => None,
-            }
-        })
-        .collect()
-}
-
-/// Живые сторожа учётной записи и их записи: по каналам — каждый называет свой дом
-/// (`whereabouts`), запись читается там, и её процесс — тот, что ответил; сторожа
-/// 0.17.0–0.17.3 — по записям в каталоге состояния. Сторож без записи (ещё пишет её или его дом
-/// убрали) и не ответивший не идут.
+/// Сторож называет свой дом (`whereabouts`). Берём запись, если её процесс совпадает
+/// с ответившим. В предел входят все каналы, в том числе пока сторож не отвечает.
 fn live_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
     let machine = machine_fingerprint();
     let Ok(runtime) = runtime() else {
-        return legacy_keys(registry);
+        return Vec::new();
     };
-    let mut found: Vec<(KeeperHome, ServiceRecord)> = registry
+    registry
         .channels()
         .into_iter()
         .filter_map(|listed| {
@@ -1580,9 +1534,7 @@ fn live_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
                 _ => None,
             }
         })
-        .collect();
-    found.extend(legacy_keys(registry));
-    found
+        .collect()
 }
 
 /// Живые сторожа учётной записи с каналом, которому можно задать вопрос, и их записи.
@@ -1625,13 +1577,12 @@ pub fn keepers_of(
         .collect()
 }
 
-/// [`keepers_of`] для подсказок и превью: без каналов сторожей и без каталога сторожей прежней
-/// раскладки — сразу пусто, без замка учётной записи и без каталогов.
+/// [`keepers_of`] для подсказок и превью: без каналов сразу пусто, без замка учётной записи.
 pub fn keepers_of_seen(
     registry: &Registry,
     infobase: &str,
 ) -> Vec<(LiveKeeper, Result<KeeperStatus, AgentError>)> {
-    if registry.channels().is_empty() && !legacy_agents_path(registry.state()).is_dir() {
+    if registry.channels().is_empty() {
         return Vec::new();
     }
     keepers_of(registry, infobase)
@@ -1669,7 +1620,8 @@ fn make_room(
     let found = live_keys(registry);
     // Канал есть, а записи с ответом нет: сторож поднимается, уходит или не отвечает — место он
     // занимает, и снять его некому. Молчащего дольше [`SILENCE_LIMIT`] ожидание не продлевает.
-    for key in account_keepers(registry) {
+    for listed in registry.channels() {
+        let key = listed.key;
         let named = found
             .iter()
             .any(|(home, _)| home.key().starts_with(&key) || key.starts_with(home.key()));
@@ -1700,7 +1652,6 @@ fn make_room(
             .agent
             .as_ref()
             .and_then(|agent| agent.work_path.clone());
-        // Запись «запускается» предел уже занимает, а канала у неё ещё нет.
         let Some(client) = record
             .pid
             .and_then(|pid| KeeperClient::detached(home, pid).ok())
@@ -1900,8 +1851,8 @@ pub fn build_stamp() -> String {
         .unwrap_or_default()
 }
 
-/// Убирает копии раннера под `<live>/bin` (или `<state>/bin` прежней раскладки), кроме
-/// `current` и тех, из которых работает живой сторож, и недописанные копии старше
+/// Убирает копии раннера под `<live>/bin`, кроме `current` и тех, из которых работает
+/// живой сторож, и недописанные копии старше
 /// [`STALE_COPY`]. Отказы не мешают: копию, которую держит процесс, Windows удалить не даст, и её
 /// уберёт следующий раз.
 fn sweep_copies(root: &Path, current: &Path) {
@@ -1946,37 +1897,21 @@ fn sweep_copies(root: &Path, current: &Path) {
     }
 }
 
-/// Исполняемые файлы, из которых работают живые сторожа под `root`: в каталоге живых агентов
-/// рабочей копии — дома `<key16>/`, в каталоге состояния прежней раскладки — `agents/<key>/agent/`.
+/// Исполняемые файлы живых сторожей рабочей копии по записям в `<live>/<key16>/`.
 fn live_keeper_bins(root: &Path) -> Vec<PathBuf> {
     let machine = machine_fingerprint();
-    let mut homes: Vec<crate::platform::service_record::ServicePaths> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
             let name = entry.file_name();
-            if name
+            let key = name
                 .to_str()
-                .is_some_and(crate::platform::live_registry::is_key)
-            {
-                homes.push(crate::platform::service_record::ServicePaths::under(
-                    root,
-                    &name.to_string_lossy(),
-                ));
-            }
-        }
-    }
-    if let Ok(entries) = std::fs::read_dir(legacy_agents_path(root)) {
-        for entry in entries.flatten() {
-            homes.push(crate::platform::service_record::ServicePaths::under(
-                &entry.path(),
-                LEGACY_SERVICE,
-            ));
-        }
-    }
-    homes
-        .iter()
-        .filter_map(|paths| {
-            match observe_service(paths, machine.as_deref(), &process_facts, &|record| {
+                .filter(|key| crate::platform::live_registry::is_key(key))?;
+            let paths = crate::platform::service_record::ServicePaths::under(root, key);
+            match observe_service(&paths, machine.as_deref(), &process_facts, &|record| {
                 adopt_recorded_pid(record, &process_facts, machine.as_deref())
             }) {
                 Observed::Own(record) => Some(record.bin),
@@ -1984,50 +1919,6 @@ fn live_keeper_bins(root: &Path) -> Vec<PathBuf> {
             }
         })
         .collect()
-}
-
-/// Убирает то, что 0.17.0–0.17.3 оставили в каталоге состояния учётной записи (#735): каталоги
-/// ключей без живого сторожа, копии раннера, из которых не работает ни один сторож, а когда живых
-/// сторожей прежней раскладки не осталось — соль и замок реестра; пустой каталог состояния на
-/// своём месте по умолчанию уходит тоже. Сторожа прежней раскладки, которые ещё живы, остаются:
-/// их уберёт следующий подъём после их простоя. Всё — по возможности: отказ команду не
-/// останавливает.
-fn sweep_former_layout(registry: &Registry) {
-    let state = registry.state();
-    let agents = legacy_agents_path(state);
-    if !agents.is_dir() && !state.join("bin").is_dir() && !state.join("account-salt").is_file() {
-        return;
-    }
-    // Живые сторожа прежней раскладки и уборка — под её замком: команда прежней версии пишет
-    // запись «запускается» под ним же. Замок, уходя, убирает свои файлы сам.
-    let alive = match crate::platform::live_registry::lock_legacy_registry(state) {
-        Some(Ok(_former)) => {
-            let alive = legacy_keys(registry);
-            for entry in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
-                let path = entry.path();
-                let key = entry.file_name().to_string_lossy().into_owned();
-                if path.is_dir() && !alive.iter().any(|(home, _)| home.key() == key) {
-                    let _ = std::fs::remove_dir_all(&path);
-                }
-            }
-            alive.len()
-        }
-        Some(Err(error)) => {
-            tracing::debug!(%error, "the former live agent registry is not swept");
-            return;
-        }
-        None => 0,
-    };
-    let _ = std::fs::remove_dir(&agents);
-    sweep_copies(state, &PathBuf::new());
-    let _ = std::fs::remove_dir(state.join("bin"));
-    if alive == 0 {
-        let _ = std::fs::remove_file(state.join("account-salt"));
-        // На Windows в каталоге состояния больше ничего нет; на Unix в нём сокеты сторожей.
-        if cfg!(windows) && crate::support::machine::account::state_location_is_default() {
-            let _ = std::fs::remove_dir(state);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2441,52 +2332,27 @@ mod tests {
         assert_eq!(start.at_open, AtOpen::Connect);
     }
 
-    /// Запись «запускается» без процесса сторожа предел уже занимает: на пределе её ждут, а не
-    /// отказывают с пустым перечнем удерживаемых.
+    /// Запись «запускается» из старого реестра не участвует в поиске и подсчёте агентов.
     #[test]
-    fn a_starting_record_at_the_limit_is_waited_for() {
+    fn a_former_registry_record_does_not_count_at_the_limit() {
         let state = if cfg!(unix) {
             tempfile::tempdir_in("/tmp").unwrap()
         } else {
             tempfile::tempdir().unwrap()
         };
-        // Сторож прежней раскладки (0.17.0–0.17.3) с записью «запускается» в каталоге состояния.
-        let registry = Registry::at(state.path().join("state"));
-        let legacy = state
-            .path()
-            .join("state")
-            .join("agents")
-            .join("0a".repeat(16))
-            .join("agent");
-        std::fs::create_dir_all(&legacy).unwrap();
-        let home = KeeperHome::legacy(&registry, &"0a".repeat(16)).expect("legacy home");
-        let own = std::process::id();
-        let record = ServiceRecord {
-            state: RecordState::Starting,
-            pid: None,
-            started: None,
-            image: None,
-            machine: machine_fingerprint(),
-            starter: process_facts(own).map(|facts| (own, facts.started)),
-            port: 0,
-            explicit: false,
-            bin: PathBuf::new(),
-            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            agent: None,
-            location: None,
-        };
-        write_json(&home.paths().record(), &record).unwrap();
-        let mut silent = std::collections::HashMap::new();
-        let room = make_room(
-            &registry,
-            &"0b".repeat(16),
-            &CancellationToken::new(),
-            &mut silent,
-        );
-        assert!(
-            matches!(&room, Room::Wait(what) if what == "a live agent to start"),
-            "the starting agent is waited for"
-        );
+        let key = "0a".repeat(16);
+        let home = test_home(state.path(), &key);
+        let record = home.paths().record();
+        let starter = KeeperClient::detached(home, 0).unwrap();
+        assert!(matches!(starter.find(1), Ok(Found::Absent(_))));
+        let old = state.path().join("state/agents").join(key).join("agent");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::rename(record, old.join("record.json")).unwrap();
+
+        let other = test_home(state.path(), &"0b".repeat(16));
+        assert!(live_keys(other.registry()).is_empty());
+        let client = KeeperClient::detached(other, 0).unwrap();
+        assert!(matches!(client.find(1), Ok(Found::Absent(_))));
     }
 
     /// Канал сторожа без ответа и без записи предел занимает (сторож поднимается, уходит или
@@ -2505,9 +2371,10 @@ mod tests {
         let runtime = runtime().unwrap();
         let _listener =
             runtime.block_on(async { super::super::channel::Listener::bind(&channel).unwrap() });
-        assert!(account_keepers(&registry)
+        assert!(registry
+            .channels()
             .iter()
-            .any(|key| silent_key.starts_with(key.as_str())));
+            .any(|listed| silent_key.starts_with(&listed.key)));
         let mut silent = std::collections::HashMap::new();
         let room = make_room(
             &registry,

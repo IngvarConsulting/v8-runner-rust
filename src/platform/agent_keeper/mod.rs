@@ -33,9 +33,7 @@ use std::time::Duration;
 
 pub use server::run_keeper;
 
-use crate::platform::live_registry::{
-    is_key, legacy_agents_path, legacy_channel, lock_legacy_registry, Registry,
-};
+use crate::platform::live_registry::{is_key, Registry};
 use crate::platform::service_record::ServicePaths;
 use crate::support::fs::{acquire_advisory_lock, AdvisoryLockGuard};
 
@@ -54,9 +52,6 @@ fn idle_limit() -> Duration {
         .map_or(IDLE_LIMIT, |ms| Duration::from_millis(ms).min(IDLE_LIMIT))
 }
 
-/// Имя службы сторожа 0.17.0–0.17.3 под каталогом ключа.
-const LEGACY_SERVICE: &str = "agent";
-
 /// Сколько знаков ключа называет дом агента в рабочей копии: ключи агентов одной рабочей копии
 /// различаются уже на них.
 const SHORT_KEY: usize = 16;
@@ -66,20 +61,9 @@ const SHORT_KEY: usize = 16;
 pub struct KeeperHome {
     registry: Registry,
     key: String,
-    /// `workPath/agent/live`; у сторожа 0.17.0–0.17.3 — `<state>/agents/<key>`.
+    /// `workPath/agent/live`.
     live: PathBuf,
     paths: ServicePaths,
-    layout: Layout,
-}
-
-/// Чья раскладка у дома.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    /// Дом в рабочей копии, `workPath/agent/live/<key16>`.
-    WorkingCopy,
-    /// Дом сторожа 0.17.0–0.17.3 в каталоге состояния: его находят и снимают, но запись его не
-    /// пишут и дом не убирают.
-    Former,
 }
 
 impl KeeperHome {
@@ -130,22 +114,7 @@ impl KeeperHome {
             key,
             live,
             paths,
-            layout: Layout::WorkingCopy,
         }
-    }
-
-    /// Дом сторожа 0.17.0–0.17.3 ключа `key` в каталоге состояния, если он там есть.
-    pub fn legacy(registry: &Registry, key: &str) -> Option<Self> {
-        let key = checked_key(key).ok()?;
-        let live = legacy_agents_path(registry.state()).join(&key);
-        let paths = ServicePaths::under(&live, LEGACY_SERVICE);
-        paths.root().is_dir().then(|| Self {
-            registry: registry.clone(),
-            key,
-            live,
-            paths,
-            layout: Layout::Former,
-        })
     }
 
     /// Заводит каталоги дома только для учётной записи. Зовут его под замком ключа: сторож,
@@ -157,16 +126,7 @@ impl KeeperHome {
 
     /// Замок записи этого ключа: `workPath/agent/live/<key16>.lock`, вне дома, чтобы дом можно
     /// было убрать под ним. Берут его после замка учётной записи ([`Registry::lock`]), не до.
-    /// Сторож 0.17.0–0.17.3 писал запись под общим замком каталога состояния.
     pub fn lock(&self) -> std::io::Result<AdvisoryLockGuard> {
-        if self.layout == Layout::Former {
-            return lock_legacy_registry(self.registry.state()).unwrap_or_else(|| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "the former live agent registry is gone",
-                ))
-            });
-        }
         acquire_advisory_lock(&self.live.join(format!("{}.lock", short(&self.key))))
     }
 
@@ -190,9 +150,6 @@ impl KeeperHome {
     /// Вывод сторожа: `workPath/agent/live/<key16>.log`, вне дома — он переживает уборку дома и
     /// остаётся уликой, когда агент не поднялся.
     pub fn log(&self) -> PathBuf {
-        if self.layout == Layout::Former {
-            return self.paths.log();
-        }
         self.live.join(format!("{}.log", short(&self.key)))
     }
 
@@ -214,9 +171,6 @@ impl KeeperHome {
 
     /// Канал сторожа: имя именованного канала Windows или путь сокета Unix.
     pub fn channel(&self) -> String {
-        if self.layout == Layout::Former {
-            return legacy_channel(self.registry.state(), &self.key);
-        }
         self.registry.channel(&self.key)
     }
 
@@ -225,9 +179,6 @@ impl KeeperHome {
     /// агента, Windows отдаёт не сразу: удаление повторяется недолго, а остаток уберёт следующий
     /// сторож этого ключа.
     pub fn remove(&self) {
-        if self.layout == Layout::Former {
-            return;
-        }
         let root = self.paths.root();
         for attempt in 0..20 {
             match std::fs::remove_dir_all(root) {

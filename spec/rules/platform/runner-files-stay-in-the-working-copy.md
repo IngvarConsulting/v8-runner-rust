@@ -5,6 +5,8 @@ check:
   - tests/architecture_guardrails.rs::the_runner_creates_nothing_outside_the_working_copy
   - tests/architecture_guardrails.rs::the_working_copy_guard_sees_every_spelling
   - tests/cli_live_agent_portable.rs::the_live_agent_lives_in_the_working_copy_and_comes_back_when_its_home_is_gone
+  - tests/cli_live_agent_portable.rs::starting_a_live_agent_leaves_the_former_registry_untouched
+  - src/platform/agent_keeper/client.rs::a_former_registry_record_does_not_count_at_the_limit
   - tests/agent_keeper.rs::stop_releases_and_removes_the_agent_and_its_record
   - tests/agent_keeper.rs::a_keeper_whose_home_is_gone_closes_itself
   - tests/agent_keeper.rs::the_keeper_names_its_home_in_the_working_copy
@@ -68,6 +70,5 @@ check:
   раннера, который этот процесс и так держит: `workPath` и проект оно не держит;
 
 Собственные кэши платформы 1С (`%APPDATA%\1C`, `%LOCALAPPDATA%\1C`) — не файлы раннера, и
-правило их не касается. То, что 0.17.0–0.17.3 оставили в `%LOCALAPPDATA%\v8-runner`
-(`$XDG_STATE_HOME/v8-runner`), раннер убирает при подъёме живого агента. Каталоги агентов,
-сторожа которых ещё живы, он не трогает.
+правило их не касается. Раннер игнорирует реестр агентов версий 0.17.0–0.17.3
+и оставляет его файлы на месте.
