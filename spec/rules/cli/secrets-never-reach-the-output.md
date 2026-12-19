@@ -1,6 +1,12 @@
 ---
 id: INV.CLI.SECRETS-NEVER-REACH-THE-OUTPUT
 check:
+  - src/platform/designer.rs::an_interrupted_utf16_log_cannot_leave_the_password_on_disk
+  - src/platform/process.rs::designer_quotes_only_credentials_in_the_connection_prefix
+  - src/platform/process.rs::an_oem_refusal_and_a_utf8_refusal_keep_the_same_diagnostic
+  - tests/cli_external_full_pull.rs::designer_receives_quoted_credentials_and_keeps_failure_logs_safe
+  - tests/cli_external_full_pull.rs::agent_reports_the_ssh_disconnect_description_without_guessing_permissions
+  - src/use_cases/dump_config.rs::an_ibcmd_login_refusal_keeps_the_export_error_without_a_full_retry
   - src/platform/process.rs::render_command_masks_the_password_inside_a_connection_string
   - src/platform/secrets.rs::masks_a_password_quoted_around_a_semicolon
   - src/platform/secrets.rs::masks_a_connection_string_password_that_holds_a_space
@@ -36,3 +42,8 @@ check:
 который конфигурации не видит, и закрыть эту форму там нечем.
 
 Маскируется показ, а не передача: argv дочернего процесса несёт пароль как прежде.
+
+При запуске Конфигуратора под Windows внутреннюю кавычку в значении `/N` или `/P`
+раннер удваивает по синтаксису 1С. Агент получает оба значения как строки SSH.
+При отказе выгрузки диагностические сообщения передаются с маской секретов, в том числе
+вывод `ibcmd`, журнал `/Out` Конфигуратора и полученное описание разрыва SSH.

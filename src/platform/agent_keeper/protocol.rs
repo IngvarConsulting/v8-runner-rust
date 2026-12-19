@@ -936,6 +936,15 @@ mod tests {
                 .unwrap()
                 .into_agent()
         };
+        let admin = UseCaseError::from(AppError::from(through_channel(AgentError::Command {
+            error_type: AgentErrorType::AdministrationAccessRightRequired,
+            message: "access denied".to_owned(),
+        })));
+        assert_eq!(
+            admin.environment_layer(),
+            Some(crate::support::error::EnvironmentLayer::InfobaseUser)
+        );
+        assert!(admin.message().contains("administrative rights"));
         let mut named: Vec<usize> = every_agent_error().iter().map(variant_index).collect();
         named.sort_unstable();
         named.dedup();

@@ -68,9 +68,11 @@ fn main() {
     }
 
     let checking = arguments.iter().any(|arg| arg == "/CheckConfig");
+    let refusing_generation = std::env::var_os("V8_RUNNER_FAKE_EXPECT_DESIGNER_PASSWORD").is_some()
+        && arguments.iter().any(|arg| arg == "/GetConfigGenerationID");
     let restoring = arguments.iter().any(|arg| arg == "/RestoreIB");
     if std::env::var_os("V8_RUNNER_FAKE_PLATFORM_FAIL_WITH_PASSWORD").is_some()
-        && (directory_output.is_some() || checking || restoring)
+        && (directory_output.is_some() || checking || restoring || refusing_generation)
     {
         let password = arguments
             .windows(2)
@@ -78,6 +80,15 @@ fn main() {
             .expect("password from Designer argv")[1]
             .to_str()
             .expect("UTF-8 test password");
+        if let Ok(expected) = std::env::var("V8_RUNNER_FAKE_EXPECT_DESIGNER_PASSWORD") {
+            assert!(
+                password == expected
+                    && arguments.windows(2).any(|pair| {
+                        pair[0] == "/N" && pair[1] == r#"Оператор "Тест""#
+                    }),
+                "Designer credentials changed in transit"
+            );
+        }
         let log = platform_log.expect("Designer /Out");
         if checking {
             let first_line = password.lines().next().expect("first password line").trim();
@@ -376,6 +387,10 @@ fn run_dump_fixture(
         .and_then(|args| args.first())
         .is_some_and(|arg| arg == "status")
     {
+        if let Some(message) = fixture_option(scenario, "status-error") {
+            eprintln!("{message}");
+            std::process::exit(-1);
+        }
         if let Some(forecast) = fixture_option(scenario, "forecast") {
             print!("{forecast}");
         }
@@ -402,6 +417,9 @@ fn run_dump_fixture(
             if flag == "--base=" && scenario.join("staged").is_file() {
                 // The retry must clear even a partially written export.
                 write_artifact(&target.join("unfinished.xml"), b"partial");
+            }
+            if let Some(message) = fixture_option(scenario, "export-error") {
+                eprintln!("{message}");
             }
             std::process::exit(code.parse().expect("fake platform exit code"));
         }

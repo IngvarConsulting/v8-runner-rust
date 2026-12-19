@@ -308,11 +308,45 @@ fn designer_failure_hides_the_infobase_password_for_a_direct_gateway() {
     );
 }
 
+#[test]
+fn designer_receives_quoted_credentials_and_keeps_failure_logs_safe() {
+    let project = Project::new("designer", false);
+    let password = r#"Проба "март" с пробелом"#;
+    let local = project.config.with_file_name("v8project.local.yaml");
+    let mut yaml: Value = serde_yaml::from_slice(&fs::read(&local).unwrap()).unwrap();
+    let origin = &mut yaml["infobases"]["origin"];
+    origin["user"] = json!(r#"Оператор "Тест""#);
+    origin["password"] = json!(password);
+    fs::write(local, serde_yaml::to_string(&yaml).unwrap()).unwrap();
+
+    let output = project
+        .command()
+        .env("V8_RUNNER_FAKE_PLATFORM_FAIL_WITH_PASSWORD", "1")
+        .env("V8_RUNNER_FAKE_EXPECT_DESIGNER_PASSWORD", password)
+        .args(["--json-message", "pull", "main", "--force"])
+        .output()
+        .expect("forced pull");
+    assert!(!output.status.success());
+    let calls = String::from_utf8(project.calls()).unwrap();
+    assert!(calls.contains("/GetConfigGenerationID"));
+    assert!(calls.contains("/DumpConfigToFiles"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Designer /Out authentication rejected")
+    );
+    let logs = snapshot(&project.work.join("logs"));
+    for bytes in logs.values().chain([&output.stdout, &output.stderr]) {
+        assert!(
+            !String::from_utf8_lossy(bytes).contains("Проба"),
+            "unmasked credential"
+        );
+    }
+}
+
 fn assert_designer_failure_hides_the_infobase_password(standalone: Option<Value>, password: &str) {
     let project = Project::new("designer", false);
     let mut origin = json!({
         "connection": "Srvr=srv:1541;Ref=demo",
-        "user": "Admin",
+        "user": r#"Оператор "Тест""#,
         "password": password,
     });
     if let Some(standalone) = standalone {
@@ -453,12 +487,28 @@ struct AttachedAgent {
 
 impl AttachedAgent {
     fn configure(project: &Project, teardown: HoldReply, accept_password: bool) -> Self {
+        Self::with_reply(
+            project,
+            accept_password,
+            ("", AGENT_PASSWORD),
+            "common disconnect-ib",
+            teardown,
+        )
+    }
+
+    fn with_reply(
+        project: &Project,
+        accept_password: bool,
+        credentials: (&'static str, &'static str),
+        command: &str,
+        reply: HoldReply,
+    ) -> Self {
         let root = project.config.parent().unwrap();
         let base = root.join("agent-base");
         fs::create_dir_all(base.join("0")).expect("attached agent user directory");
         fs::write(
             base.join("agentbasedir.json"),
-            r#"{"usersInfo":[{"name":"","dir":"0"}]}"#,
+            json!({"usersInfo": [{"name": credentials.0, "dir": "0"}]}).to_string(),
         )
         .expect("attached agent user map");
         let calls = root.join("agent-commands.log");
@@ -471,11 +521,12 @@ impl AttachedAgent {
             root.join("agent-base-dir.txt"),
             root.join("designer.pid"),
         );
+        agent.expected_credentials = credentials;
         agent.hold = Some(Hold {
-            command: "common disconnect-ib".into(),
+            command: command.into(),
             started: disconnect_started.clone(),
             release: disconnect_release.clone(),
-            reply: teardown,
+            reply,
         });
         let port = start_fake_agent(agent);
         let endpoint = format!("127.0.0.1:{port}");
@@ -489,7 +540,10 @@ impl AttachedAgent {
         fs::write(&project.config, serde_yaml::to_string(&config).unwrap()).unwrap();
         let local = root.join("v8project.local.yaml");
         let mut config: Value = serde_yaml::from_slice(&fs::read(&local).unwrap()).unwrap();
-        config["infobases"]["origin"]["password"] = json!(AGENT_PASSWORD);
+        if !credentials.0.is_empty() {
+            config["infobases"]["origin"]["user"] = json!(credentials.0);
+        }
+        config["infobases"]["origin"]["password"] = json!(credentials.1);
         fs::write(local, serde_yaml::to_string(&config).unwrap()).unwrap();
         Self {
             calls,
@@ -961,6 +1015,62 @@ fn the_terminal_frame_ignores_an_obsolete_marker() {
         "{terminal}"
     );
     assert_eq!(fs::read_to_string(&marker).expect("marker"), foreign);
+}
+
+/// The first progress request proves that both SSH credentials arrived unchanged.
+fn agent_refusal_at_progress(reply: HoldReply) -> Value {
+    const PROGRESS: &str = "options set --notify-progress=yes";
+    let project = Project::new("designer", false);
+    let agent = AttachedAgent::with_reply(
+        &project,
+        true,
+        ("Оператор \"Тест\"", "fixture914 \"Проверка\""),
+        PROGRESS,
+        reply,
+    );
+    fs::write(&agent.disconnect_release, []).unwrap();
+    let output = project
+        .command()
+        .args(["--json-message", "pull", "main", "--force"])
+        .output()
+        .expect("pull");
+    assert!(!output.status.success());
+    let logs = snapshot(&project.work);
+    for bytes in [&output.stdout, &output.stderr]
+        .into_iter()
+        .chain(logs.values())
+    {
+        assert!(!String::from_utf8_lossy(bytes).contains("fixture914"));
+    }
+    let calls = fs::read_to_string(&agent.calls).expect("authenticated agent");
+    assert!(calls.lines().any(|line| line == PROGRESS));
+    assert!(!calls.contains("common connect-ib"));
+    assert!(project.calls().is_empty());
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON envelope");
+    payload["error"].clone()
+}
+
+#[test]
+fn agent_requires_administrative_rights_on_the_first_progress_command() {
+    let error = agent_refusal_at_progress(HoldReply::JsonMessages(
+        r#"[{"type":"error","error-type":"AdministrationAccessRightRequired","message":"Отказ: fixture914 \"Проверка\""}]"#,
+    ));
+    assert_eq!(error["code"], "environment_unavailable");
+    assert_eq!(error["layer"], "infobase_user");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("administrative rights"));
+    assert!(message.contains("Отказ"));
+}
+
+#[test]
+fn agent_reports_the_ssh_disconnect_description_without_guessing_permissions() {
+    let error = agent_refusal_at_progress(HoldReply::Disconnect(
+        "Разрыв сессии: fixture914 \"Проверка\"",
+    ));
+    assert_ne!(error["layer"], "infobase_user");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("Разрыв сессии"));
+    assert!(!message.contains("administrative rights"));
 }
 
 #[test]

@@ -51,6 +51,8 @@ pub enum HoldReply {
     JsonMessages(&'static str),
     /// Канал закрыт без итогового сообщения.
     Close,
+    /// SSH_MSG_DISCONNECT с описанием причины от сервера.
+    Disconnect(&'static str),
     /// Неразобранный stderr перед закрытием канала без ответа.
     StderrThenClose(&'static str),
     /// Команда исполнена как обычно, но ответ о ней — проза вместо массива сообщений; с
@@ -88,6 +90,7 @@ async fn wait_for_release(release: &Path) {
 #[derive(Clone)]
 pub struct FakeAgent {
     pub accept_password: bool,
+    pub expected_credentials: (&'static str, &'static str),
     pub commands_log: PathBuf,
     /// Каталог `AgentBaseDir`: у чужого агента известен заранее, у управляемого его
     /// сообщает поддельный `1cv8` через файл.
@@ -191,6 +194,7 @@ impl FakeAgent {
     ) -> Self {
         Self {
             accept_password,
+            expected_credentials: ("", AGENT_PASSWORD),
             commands_log,
             base_dir,
             base_dir_file,
@@ -848,7 +852,7 @@ impl server::Handler for FakeAgent {
         // Правило агента: база без пользователей принимает пустой логин и пустую или
         // настроенную пару; любое другое имя отвергается.
         if self.any_credentials
-            || (self.accept_password && user.is_empty() && password == AGENT_PASSWORD)
+            || (self.accept_password && (user, password) == self.expected_credentials)
         {
             Ok(Auth::Accept)
         } else {
@@ -1000,6 +1004,11 @@ impl server::Handler for FakeAgent {
                         session.extended_data(channel, 1, text.as_bytes().to_vec())?;
                         session.eof(channel)?;
                         session.close(channel)?;
+                        break;
+                    }
+                    HoldReply::Disconnect(description) => {
+                        self.log(&line);
+                        session.disconnect(russh::Disconnect::ByApplication, description, "ru")?;
                         break;
                     }
                     HoldReply::Close => {

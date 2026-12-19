@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -743,6 +743,21 @@ impl HostKeyExpectation {
     }
 }
 
+pub(super) enum SshEnd {
+    Remote(String),
+    NoAuthMethod,
+}
+
+/// russh возвращает пустой Failure и при потере канала ответов. Настоящий
+/// USERAUTH_FAILURE без оставшихся методов завершает сессию с NoAuthMethod.
+fn lost_auth_reply(auth: &client::AuthResult, closed: bool, end: Option<&SshEnd>) -> bool {
+    closed
+        && !matches!(end, Some(SshEnd::NoAuthMethod))
+        && matches!(auth, client::AuthResult::Failure {
+            remaining_methods, partial_success: false
+        } if remaining_methods.is_empty())
+}
+
 /// Обработчик событий SSH-клиента.
 ///
 /// Ключ хоста сверяется здесь и больше нигде: это единственное место, где библиотека
@@ -753,6 +768,8 @@ pub(super) struct ClientEvents {
     /// Куда лечь увиденному ключу. Обработчик уезжает в `connect` по значению, а
     /// разбираться с отказом приходится снаружи — иначе причина осталась бы внутри.
     presented: Arc<Mutex<Option<String>>>,
+    /// Сообщение SSH_MSG_DISCONNECT доступно только в обработчике SSH.
+    disconnect: Arc<OnceLock<SshEnd>>,
 }
 
 /// Открывает SSH-транспорт. Пароль и выбор подсистемы принадлежат вызывающему.
@@ -760,6 +777,7 @@ pub(super) async fn connect_ssh(
     endpoint: &AgentEndpoint,
     expectation: &HostKeyExpectation,
     handshake: Option<Duration>,
+    disconnect: Arc<OnceLock<SshEnd>>,
 ) -> Result<client::Handle<ClientEvents>, AgentError> {
     let named = endpoint.to_string();
     let host = endpoint.host.to_string();
@@ -770,6 +788,7 @@ pub(super) async fn connect_ssh(
         ClientEvents {
             expectation: expectation.clone(),
             presented: presented.clone(),
+            disconnect,
         },
     );
     let connected = match handshake {
@@ -813,6 +832,26 @@ pub(super) async fn connect_ssh(
 
 impl client::Handler for ClientEvents {
     type Error = russh::Error;
+
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(info) => {
+                if !info.message.trim().is_empty() {
+                    let _ = self.disconnect.set(SshEnd::Remote(info.message));
+                }
+                Ok(())
+            }
+            client::DisconnectReason::Error(error) => {
+                if matches!(error, russh::Error::NoAuthMethod) {
+                    let _ = self.disconnect.set(SshEnd::NoAuthMethod);
+                }
+                Err(error)
+            }
+        }
+    }
 
     async fn check_server_key(
         &mut self,
@@ -874,6 +913,7 @@ pub enum AtOpen {
 pub struct AgentSession {
     runtime: tokio::runtime::Runtime,
     connection: client::Handle<ClientEvents>,
+    disconnect: Arc<OnceLock<SshEnd>>,
     channel: russh::Channel<client::Msg>,
     /// Подсистема SFTP той же точки входа, открывается при первой надобности.
     sftp: Option<SftpClient<russh::ChannelStream<client::Msg>>>,
@@ -939,38 +979,58 @@ impl AgentSession {
         // действий читают те, кому учётных данных базы не давали.
         debug!(endpoint = %named, "opening agent session");
 
-        let (connection, channel) =
-            runtime.block_on(async {
-                let mut connection = connect_ssh(&endpoint, &request.host_key, handshake).await?;
-                let auth = connection
-                    .authenticate_password(request.user.clone(), request.password.clone())
-                    .await
-                    .map_err(|source| AgentError::Handshake {
+        let disconnect = Arc::<OnceLock<SshEnd>>::default();
+        let reason = |source| {
+            let Some(SshEnd::Remote(text)) = disconnect.get() else {
+                return source;
+            };
+            let masked =
+                crate::platform::secrets::mask_text(text, &[&request.user, &request.password]);
+            russh::Error::IO(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                masked,
+            ))
+        };
+        let (connection, channel) = runtime.block_on(async {
+            let mut connection =
+                connect_ssh(&endpoint, &request.host_key, handshake, disconnect.clone()).await?;
+            let auth = connection
+                .authenticate_password(request.user.clone(), request.password.clone())
+                .await
+                .map_err(|source| AgentError::Handshake {
+                    endpoint: named.clone(),
+                    source: reason(source),
+                })?;
+            if !auth.success() {
+                if lost_auth_reply(&auth, connection.is_closed(), disconnect.get()) {
+                    return Err(AgentError::Handshake {
                         endpoint: named.clone(),
-                        source,
-                    })?;
-                if !auth.success() {
-                    return Err(AgentError::AuthenticationRejected {
-                        endpoint: named.clone(),
-                        user: request.user.clone(),
+                        source: reason(russh::Error::Disconnect),
                     });
                 }
-                let channel = connection.channel_open_session().await.map_err(|source| {
-                    AgentError::Channel {
-                        endpoint: named.clone(),
-                        source,
-                    }
-                })?;
-                // Без псевдотерминала: с ним агент рвёт сессию (замер 13.09.2026).
-                channel
-                    .request_shell(true)
+                return Err(AgentError::AuthenticationRejected {
+                    endpoint: named.clone(),
+                    user: request.user.clone(),
+                });
+            }
+            let channel =
+                connection
+                    .channel_open_session()
                     .await
                     .map_err(|source| AgentError::Channel {
                         endpoint: named.clone(),
-                        source,
+                        source: reason(source),
                     })?;
-                Ok((connection, channel))
-            })?;
+            // Без псевдотерминала: с ним агент рвёт сессию (замер 13.09.2026).
+            channel
+                .request_shell(true)
+                .await
+                .map_err(|source| AgentError::Channel {
+                    endpoint: named.clone(),
+                    source: reason(source),
+                })?;
+            Ok((connection, channel))
+        })?;
 
         let transcript = match request.transcript_log.as_ref() {
             Some(path) => Some(
@@ -989,6 +1049,7 @@ impl AgentSession {
         let mut session = Self {
             runtime,
             connection,
+            disconnect,
             channel,
             sftp: None,
             pending: Vec::new(),
@@ -1037,6 +1098,12 @@ impl AgentSession {
         let service = policy.without_work();
         if !self.progress_option_checked {
             match self.run(ENABLE_PROGRESS_COMMAND, &service)?.outcome() {
+                Err(
+                    error @ AgentError::Command {
+                        error_type: AgentErrorType::AdministrationAccessRightRequired,
+                        ..
+                    },
+                ) => return Err(error),
                 Ok(_) | Err(AgentError::Command { .. }) => self.progress_option_checked = true,
                 Err(error) => return Err(error),
             }
@@ -1478,9 +1545,16 @@ impl AgentSession {
         let channel = &self.channel;
         self.runtime
             .block_on(async { channel.data_bytes(payload.into_bytes()).await })
-            .map_err(|source| AgentError::Transport {
-                endpoint: self.endpoint.to_string(),
-                source,
+            .map_err(|source| {
+                let endpoint = self.endpoint.to_string();
+                if self.disconnect.get().is_some() {
+                    AgentError::SessionClosed {
+                        endpoint,
+                        stderr: self.stderr_text(),
+                    }
+                } else {
+                    AgentError::Transport { endpoint, source }
+                }
             })
     }
 
@@ -1629,6 +1703,9 @@ impl AgentSession {
     }
 
     fn stderr_text(&self) -> String {
+        if let Some(SshEnd::Remote(text)) = self.disconnect.get() {
+            return self.display_command(text);
+        }
         if self.stderr.is_empty() {
             String::new()
         } else {
@@ -2493,6 +2570,31 @@ pub fn user_dir(base_dir: &Path, user: &str) -> Result<PathBuf, AgentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_ssh_connection_does_not_hide_a_real_authentication_failure() {
+        use super::{lost_auth_reply, SshEnd};
+        let failure = |remaining_methods, partial_success| russh::client::AuthResult::Failure {
+            remaining_methods,
+            partial_success,
+        };
+        let empty = failure(russh::MethodSet::empty(), false);
+        let remote = SshEnd::Remote("session closed".to_owned());
+        assert!(lost_auth_reply(&empty, true, Some(&remote)));
+        assert!(lost_auth_reply(&empty, true, None));
+        assert!(!lost_auth_reply(&empty, false, None));
+        assert!(!lost_auth_reply(&empty, true, Some(&SshEnd::NoAuthMethod)));
+        assert!(!lost_auth_reply(
+            &failure(russh::MethodSet::server_supported(), false),
+            true,
+            Some(&remote)
+        ));
+        assert!(!lost_auth_reply(
+            &failure(russh::MethodSet::empty(), true),
+            true,
+            None
+        ));
+    }
 
     /// Критический класс объявляет только фазу: срок и отмена остаются теми же, иначе
     /// меняющая команда получила бы собственный бюджет вместо остатка общего.
