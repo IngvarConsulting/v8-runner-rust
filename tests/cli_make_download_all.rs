@@ -34,9 +34,10 @@ want=''
 descriptor=''
 previous=''
 for argument in "$@"; do
+  if [ -n "$descriptor" ] && [ "$previous" = "$descriptor" ]; then package="$argument"; fi
   if [ "$previous" = /DumpExternalDataProcessorOrReportToFiles ]; then descriptor="$argument"; fi
   if [ "$want" = binary ]; then external="$argument"; want=''; fi
-  if [ "$want" = xml ]; then want=binary; fi
+  if [ "$want" = xml ]; then xml="$argument"; want=binary; fi
   if [ "$argument" = /LoadExternalDataProcessorOrReportFromFiles ]; then want=xml; fi
   case "$previous" in
     /Out) out="$argument" ;;
@@ -56,10 +57,10 @@ if [ -n "$list" ]; then
   exit 0
 fi
 if [ -n "$target" ]; then printf 'package' > "$target"; fi
-if [ -n "$external" ]; then printf 'epf' > "$external"; fi
+if [ -n "$external" ]; then cp "$xml" "$external"; fi
 if [ -n "$descriptor" ]; then
   mkdir -p "$(dirname "$descriptor")"
-  printf '<ExternalDataProcessor><Properties><Name>Tool</Name></Properties></ExternalDataProcessor>' > "$descriptor"
+  cp "$package" "$descriptor"
 fi
 exit 0"#;
 
@@ -877,4 +878,93 @@ fn download_refuses_a_set_whose_sources_name_another_installed_extension() {
     assert!(message.contains("#218"), "{envelope}");
     assert!(!project.out().exists());
     assert!(!project.calls().contains("/DumpCfg"), "{}", project.calls());
+}
+
+#[test]
+fn nested_edt_sets_export_only_their_direct_projects() {
+    let project = Project::new(&[]);
+    fs::write(
+        project.root.join("v8project.yaml"),
+        r#"workPath: work
+format: EDT
+source-set:
+  - name: processors
+    type: EXTERNAL_DATA_PROCESSORS
+    path: processors
+  - name: nested
+    type: EXTERNAL_REPORTS
+    path: processors/nested
+tools:
+  platform:
+    path: platform
+  edt_cli:
+    path: platform/bin/1cedtcli
+"#,
+    )
+    .unwrap();
+    for (path, kind) in [
+        ("alpha", "ExternalDataProcessor"),
+        ("beta", "ExternalDataProcessor"),
+        ("nested/gamma", "ExternalReport"),
+    ] {
+        let dir = project.root.join("processors").join(path);
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        fs::create_dir_all(dir.join("DT-INF")).unwrap();
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(dir.join(".project"), format!("<projectDescription><name>{name}</name><natures><nature>com._1c.g5.v8.dt.core.V8ExternalObjectsNature</nature></natures></projectDescription>")).unwrap();
+        fs::write(
+            dir.join("DT-INF/PROJECT.PMF"),
+            "Base-Project: Main\nManifest-Version: 1.0\nRuntime-Version: 8.3.27\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/root.xml"),
+            format!("<{kind}><Properties><Name>{name}</Name></Properties></{kind}>"),
+        )
+        .unwrap();
+    }
+    write_shell_script(
+        &project.root.join("platform/bin/1cedtcli"),
+        r#"previous=''
+for argument in "$@"; do
+  case "$previous" in
+    --configuration-files) target="$argument" ;;
+    --project) source="$argument" ;;
+  esac
+  previous="$argument"
+done
+name=$(basename "$source")
+printf '%s\n' "$name" >> "$(dirname "$0")/../edt-calls"
+mkdir -p "$target"
+cp "$source/src/root.xml" "$target/$name.xml"
+"#,
+    );
+    let log = project.root.join("platform/edt-calls");
+    let run = |args: &[&str], expected: &[&str]| {
+        fs::write(&log, "").unwrap();
+        let output = project.run(args);
+        assert!(output.status.success(), "{args:?}: {}", envelope(&output));
+        let calls = fs::read_to_string(&log).unwrap();
+        let mut actual: Vec<_> = calls.lines().collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    };
+    run(
+        &["make", "processors", "--output", "parent"],
+        &["alpha", "beta"],
+    );
+    run(&["make", "nested", "--output", "child"], &["gamma"]);
+    run(&["make", "--output", "out"], &["alpha", "beta", "gamma"]);
+    let gamma = project.root.join("processors/nested/gamma/src/root.xml");
+    let original = fs::read(&gamma).unwrap();
+    run(&["push", "processors", "--full"], &["alpha", "beta"]);
+    assert_eq!(fs::read(&gamma).unwrap(), original);
+    let output = project.run(&["pull", "processors"]);
+    assert!(!output.status.success());
+    assert!(
+        envelope(&output).to_string().contains("external files"),
+        "{}",
+        envelope(&output)
+    );
+    assert_eq!(fs::read(gamma).unwrap(), original);
 }

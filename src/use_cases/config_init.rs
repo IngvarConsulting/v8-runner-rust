@@ -3405,13 +3405,24 @@ mod tests {
         );
 
         assert_eq!(result.format, "EDT");
-        assert!(result.source_sets.iter().any(|source| {
-            source.path == "workspace/cfg" && source.source_type == "CONFIGURATION"
-        }));
-        assert!(result.source_sets.iter().any(|source| {
-            source.path == "workspace/processors"
-                && source.source_type == "EXTERNAL_DATA_PROCESSORS"
-        }));
+        let mut sets: Vec<_> = result
+            .source_sets
+            .iter()
+            .map(|s| (s.path.as_str(), s.source_type.as_str()))
+            .collect();
+        sets.sort_unstable();
+        assert_eq!(
+            sets,
+            [
+                ("workspace/cfg", "CONFIGURATION"),
+                ("workspace/processors", "EXTERNAL_DATA_PROCESSORS"),
+                ("workspace/processors/nested", "EXTERNAL_REPORTS"),
+            ]
+        );
+        let config = load_config(Some(&result.path), None, &InfobaseSelector::Default)
+            .expect("load generated config")
+            .config;
+        crate::config::validate::validate(&config).expect("valid nested sets");
     }
 
     #[test]
