@@ -1429,7 +1429,7 @@ fn tools_download_offline_checks_the_exact_pin_without_any_network_requests() {
             assert_eq!(connections(), before, "{tool} contacted the network");
             output
         };
-        assert!(!offline(tag, &digest).status.success());
+        assert_pinned_download_failure(&offline(tag, &digest), None);
         let fetch = |sha: &str| {
             pinned_download_command(dir.path(), &cache, port, tool, tag, sha)
                 .output()
@@ -1457,9 +1457,9 @@ fn tools_download_offline_checks_the_exact_pin_without_any_network_requests() {
                 contents.as_bytes()
             );
         }
-        assert!(!offline("another-version", &digest).status.success());
+        assert_pinned_download_failure(&offline("another-version", &digest), None);
         let wrong = pinned_sha256(b"wrong");
-        assert!(!offline(tag, &wrong).status.success());
+        assert_pinned_download_failure(&offline(tag, &wrong), None);
         assert_pinned_download_failure(&fetch(&wrong), Some("checksum_mismatch"));
         let entries = fs::read_dir(cache.join("tools/pinned-v1"))
             .expect("cache entries")
@@ -1481,11 +1481,15 @@ fn tools_download_offline_checks_the_exact_pin_without_any_network_requests() {
                 .expect("pin path")],
             "a failed pin must leave only the successful entry"
         );
-        assert!(!offline(tag, &wrong).status.success());
-        fs::write(&artifact, b"tampered").expect("corrupt artifact");
+        assert_pinned_download_failure(&offline(tag, &wrong), None);
+        let private_bytes = "private-artifact-marker-27";
+        fs::write(&artifact, private_bytes).expect("corrupt artifact");
         let failure = offline(tag, &digest);
-        assert!(!failure.status.success());
+        for stream in [&failure.stdout, &failure.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains(private_bytes));
+        }
         if tool == "vanessa" {
+            assert_pinned_download_failure(&failure, None);
             fs::write(&artifact, contents).expect("restore EPF");
             fs::write(artifact.with_file_name("published.zip"), b"tampered").expect("corrupt ZIP");
             assert_pinned_download_failure(&offline(tag, &digest), Some("checksum_mismatch"));
