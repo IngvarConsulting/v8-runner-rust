@@ -1565,8 +1565,7 @@ fn execute_reset(
     )
 }
 
-/// `dbms`: запись под замком `workPath`, `status` без него, чтобы отвечать и пока идёт другая
-/// команда (`INV.USE-CASES.A-SERVICE-STATUS-TAKES-NO-LOCK`).
+/// `dbms` управляет службой под замком стенда, `status` работает без замка.
 fn execute_dbms(
     config: &AppConfig,
     action: crate::cli::args::ServiceCommandArgs,
@@ -1749,7 +1748,6 @@ fn render_web_text(
     }
 }
 
-/// `standalone` берёт замок `workPath` только при остановке и перезапуске.
 fn execute_standalone(
     config: &AppConfig,
     action: crate::cli::args::StandaloneCommandArgs,

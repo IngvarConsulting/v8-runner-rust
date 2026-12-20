@@ -50,7 +50,7 @@ fn status_answers_while_another_command_holds_the_work_path() {
 }
 
 #[test]
-fn start_skips_a_busy_workspace_but_refuses_a_busy_stand() {
+fn cluster_commands_skip_a_busy_workspace_but_refuse_a_busy_stand() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
     let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
@@ -59,16 +59,18 @@ fn start_skips_a_busy_workspace_but_refuses_a_busy_stand() {
     let lock = fs::File::create(stand.join(".stand.lock")).unwrap();
     lock.try_lock().unwrap();
 
-    let (code, answer) = run(dir.path(), &["cluster", "start"]);
-    assert_eq!(code, 3, "{answer}");
-    assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
-    assert!(
-        answer["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("localPath"),
-        "{answer}"
-    );
+    for action in ["start", "stop", "restart"] {
+        let (code, answer) = run(dir.path(), &["cluster", action]);
+        assert_eq!(code, 3, "{answer}");
+        assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("localPath"),
+            "{answer}"
+        );
+    }
 }
 
 #[test]

@@ -66,6 +66,7 @@ pub enum CommandName {
 /// Меняет ли команда стенд под `localPath` и берёт ли поэтому его замок.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StandChange {
+    /// Управление службой берёт замок стенда без замка `workPath`.
     Always,
     /// Только у базы управляемого стенда: `infobase create`.
     WhenManaged,

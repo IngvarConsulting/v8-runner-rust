@@ -11,6 +11,7 @@ check:
 # Замок базы берётся после замка `workPath`
 
 Если нужны оба замка, команда сначала берёт замок `workPath`, затем замок файловой базы.
-На macOS `standalone start` для файловой ИБ берёт замок базы после замка стенда, без `workPath`.
+На macOS `standalone start` и `standalone restart` для файловой ИБ берут замок базы
+после замка стенда, без `workPath`.
 
 Источник: [`sources.html#copies`](../../../docs/site/sources.html#copies).
