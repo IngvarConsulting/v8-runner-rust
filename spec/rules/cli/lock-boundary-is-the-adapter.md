@@ -12,8 +12,8 @@ check:
 Публичная команда, работающая с состоянием проекта под `workPath`, захватывает блокировку на границе адаптера; вложенные шаги идут под ней.
 
 `dbms start|stop|restart`, `agent hold|release` и все команды `sessions` обходятся без замка `workPath`.
-Без `--source-history-stdio` команды `status` и `status --all` тоже работают без замка
-(`INV.CLI.STATUS-WITHOUT-DEEP-STARTS-NO-PLATFORM`). Для `status --deep` замок нужен всегда.
+У `status` отдельный захват для истории исходников и для опроса каждой ИБ
+(`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`).
 Команды управления СУБД берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
 
 `infobase check` использует только приватный каталог пробы.

@@ -1,14 +1,14 @@
 ---
-id: INV.CLI.STATUS-DEEP-NAMES-AN-EXTENSION-WITHOUT-A-PROJECT
+id: INV.CLI.STATUS-NAMES-AN-EXTENSION-WITHOUT-A-PROJECT
 check:
-  - tests/cli_status.rs::status_deep_names_an_extension_without_a_project
-  - tests/cli_status.rs::status_deep_matches_extension_names_without_case
-  - tests/cli_status.rs::status_deep_marks_the_client_mcp_tool_extension
+  - tests/cli_status.rs::status_names_an_extension_without_a_project
+  - tests/cli_status.rs::status_matches_extension_names_without_case
+  - tests/cli_status.rs::status_marks_the_client_mcp_tool_extension
 ---
 
-# `status --deep` называет расширение базы без набора в проекте
+# `status` называет расширение базы без набора в проекте
 
-`status --deep` читает состав расширений базы и сопоставляет его с наборами расширений
+`status` читает состав расширений базы и сопоставляет его с наборами расширений
 проекта по имени, которым набор называет расширение платформе, без учёта регистра — и у
 латиницы, и у кириллицы. Расширение базы без набора отвечает `source_set: null`, набор
 проекта без расширения в базе стоит в `missing_in_base`. Расширение-инструмент клиентского

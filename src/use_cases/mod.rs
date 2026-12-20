@@ -96,7 +96,7 @@ pub(crate) mod source_changes;
 pub(crate) mod source_inventory;
 /// Shared staged publication mechanics for full-replacement use-case outputs.
 mod staged_publication;
-/// `status`: состояние пары «каталог ↔ база» по памяти и, с `--deep`, по ответу платформы.
+/// `status`: состояние пары «каталог ↔ база» по памяти и по ответу платформы.
 pub mod status;
 /// Временная база раннера, в которой `make` собирает пакет из исходников.
 pub(crate) mod throwaway_infobase;

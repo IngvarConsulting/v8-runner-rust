@@ -290,7 +290,7 @@ fn rollbacks(calls: &str) -> Vec<&str> {
 
 /// Главный ход: `push --no-apply`, затем `reset` — непринятое отброшено, память исходников
 /// пуста, запись поколения переписана ответом после отката и снят признак «не применено»;
-/// `status --deep` непринятого не видит, а следующая отправка грузит отброшенное заново.
+/// `status` подтверждает поколение и запись о применении, а следующая отправка грузит отброшенное заново.
 #[test]
 fn reset_discards_a_push_without_apply_and_the_next_push_loads_it_again() {
     let project = Project::new();
@@ -339,9 +339,13 @@ fn reset_discards_a_push_without_apply_and_the_next_push_loads_it_again() {
     );
     assert_eq!(project.record()["tool"], "designer");
 
-    let status = succeeded(&project.run(&["status", "--deep"]));
+    let status = succeeded(&project.run(&["status"]));
     let main = &status["data"]["infobases"][0]["source_sets"][0];
-    assert_eq!(main["base"]["unapplied"], false, "{status}");
+    assert_eq!(main["recorded"]["applied"], true, "{status}");
+    assert_eq!(
+        fs::read(project.state("main")).unwrap(),
+        fs::read(project.state("db")).unwrap()
+    );
     assert_eq!(main["base"]["comparison"], "unchanged", "{status}");
 
     project.forget_calls();

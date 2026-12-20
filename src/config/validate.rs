@@ -796,6 +796,16 @@ fn validate_planned_work_path(config: &AppConfig) -> Result<(), ConfigValidation
     Ok(())
 }
 
+/// Общие проверки до обхода ИБ. Исполнитель и подключение зависят от конкретной базы.
+pub(crate) fn validate_status(config: &AppConfig) -> Result<(), ConfigValidationError> {
+    validate_base_path(&config.base_path)?;
+    validate_work_path(&config.work_path)?;
+    validate_source_sets(config, Pending::NONE)?;
+    let selected = config.has_selected_infobase().then_some(&config.infobase);
+    validate_connection_forms(config, selected)?;
+    validate_project_settings(config)
+}
+
 fn validate_project_checks(config: &AppConfig) -> Result<(), ConfigValidationError> {
     validate_project_checks_with(config, Pending::NONE)
 }
@@ -808,6 +818,10 @@ fn validate_project_checks_with(
     validate_source_sets(config, pending)?;
     validate_connection_contract(config)?;
     validate_web_publication(config)?;
+    validate_project_settings(config)
+}
+
+fn validate_project_settings(config: &AppConfig) -> Result<(), ConfigValidationError> {
     validate_platform_version(config)?;
     validate_test_config(config)?;
     validate_client_mcp_launch_config(config)?;

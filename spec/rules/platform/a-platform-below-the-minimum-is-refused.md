@@ -7,7 +7,7 @@ check:
   - src/use_cases/result.rs::an_unsuitable_utility_version_is_an_environment_failure
   - tests/cli_minimum_platform.rs::a_platform_below_the_minimum_is_refused_before_it_starts
   - tests/cli_minimum_platform.rs::platforms_name_an_installation_below_the_minimum_and_do_not_select_it
-  - tests/cli_minimum_platform.rs::status_deep_and_a_push_without_memory_name_the_minimum_as_a_reason
+  - tests/cli_minimum_platform.rs::status_and_a_push_without_memory_name_the_minimum_as_a_reason
 ---
 
 # Платформу ниже минимума раннер не запускает
@@ -23,7 +23,7 @@ check:
 исполнителей это причина пропуска в квитанции, отказом команды она становится, когда не готов
 никто. Превью отказывает так же: оно тоже ищет платформу. `platforms` — диагностика: установку
 перечисляет в `installations`, в `selected` отвечает `null`, а причину называет в `warnings`.
-`status --deep` тоже диагностика: отвечает успехом, а причину называет в ответе о базе.
+`status` тоже диагностика: отвечает успехом, а причину называет в ответе о базе.
 `push` без памяти о базе отказывает кодом `untracked_base`, потому что доказать происхождение исходников
 нечем: причина стоит в `skipped`, а `push --force` отказывает родом `environment`.
 

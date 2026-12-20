@@ -112,7 +112,7 @@ source-set:
     path: src/epf</code></pre>
 <p>Состав и виды исходников подробнее описаны на странице <a href="sources.html">Исходники</a>.</p>
 <h2 id="infobases">Информационные базы</h2>
-<p>Объявите базы в <code>infobases</code> локального файла. По умолчанию раннер выбирает <code>origin</code>.</p>
+<p>Объявите базы в <code>infobases</code> локального файла. По умолчанию раннер выбирает <code>origin</code>. Команда <code>status</code> показывает все объявленные базы.</p>
 <pre data-config-example="local"><code># v8project.local.yaml
 infobases:                        # базы этой машины
   origin:                         # база по умолчанию
@@ -143,13 +143,13 @@ infobases:                             # базы проекта, как remote 
     standalone:                        # объявляет вид цели
       gate: "ibsrv:1543"               # SSH-шлюз: агентский набор без платформы у раннера
       exchange: sftp</code></pre>
-<p>Чтобы выбрать базу, передайте <code>--infobase</code> с именем или строкой подключения без пароля и других реквизитов. Храните реквизиты в локальном файле и передавайте имя. Если <code>origin</code> нет, выбор обязателен.</p>
+<p>Чтобы выбрать базу, передайте <code>--infobase</code> с именем или строкой подключения без пароля и других реквизитов. Храните реквизиты в локальном файле и передавайте имя. Если <code>origin</code> нет, для работы с одной базой выбор обязателен.</p>
 <p>Для внешнего кластера без адреса RAS отдельная команда CLI на Windows или Linux может запустить временный RAS. Нужны совместимые серверные утилиты.</p>
 <pre><code>v8-runner push                                   # в origin
 v8-runner push --infobase test                   # в именованную базу
 v8-runner apply --infobase prod --sessions force
 v8-runner pull --infobase "Srvr=ci;Ref=job-417"  # адрес без правки файла
-v8-runner status --all                           # все объявленные базы</code></pre>
+v8-runner status                                 # все объявленные базы</code></pre>
 <h3 id="debug-endpoint">Адрес сервера отладки</h3>
 <p>Для файловой ИБ или внешнего кластера задайте HTTP-адрес сервера отладки в <code>debug.url</code> выбранной базы в локальном файле. Алиас необязателен. Для файловой базы это <code>DefAlias</code>, для кластерной — имя из <code>Ref</code>.</p>
 <p>Для внешнего кластера <a href="cli-debug-server.html#op-debug-server-start"><code>debug-server start</code></a> проверяет связку адреса и ИБ через управляемый профиль этой рабочей копии на Windows. Ответа RDBG для проверки недостаточно.</p>
@@ -204,7 +204,7 @@ tools:
 <p><code>version: sources</code> в проекте <code>DESIGNER</code> с основным набором требует выпуск по формату исходников независимо от <code>strict</code>. До первой выгрузки без <code>Configuration.xml</code> это требование не действует. Без <code>path</code> и <code>version</code> раннер ищет выпуск по формату исходников. Если не находит, берёт новейшую установку.</p>
 <h3 id="platform-versions">Поддерживаемые версии платформы</h3>
 <p>Минимальная версия — <strong>8.3.24</strong>. Если из пути видна более старая версия, раннер отказывает до запуска, в том числе в превью. <code>environment_unavailable</code> сообщает путь, найденную версию и минимум.</p>
-<p><a href="cli-init.html"><code>init</code></a> и обычный <a href="cli-status.html"><code>status</code></a> не зависят от версии. Если платформа ниже минимума, <code>status --deep</code> завершится успешно и укажет причину в ответе о базе. В этом случае <a href="cli-push.html"><code>push</code></a> без памяти о базе возвращает <code>untracked_base</code>, а причину указывает в <code>skipped</code>. <code>push --force</code> возвращает <code>environment_unavailable</code>.</p>
+<p><a href="cli-init.html"><code>init</code></a> не зависит от версии. Если платформа ниже минимума, <code>status</code> завершится успешно и укажет причину в ответе о базе. В этом случае <a href="cli-push.html"><code>push</code></a> без памяти о базе возвращает <code>untracked_base</code>, а причину указывает в <code>skipped</code>. <code>push --force</code> возвращает <code>environment_unavailable</code>.</p>
 <p>Указывайте путь с номером версии. Если раннер не видит версию в пути, он пропускает проверку и старая платформа может зависнуть. К подключённому агенту и SSH-шлюзу автономного сервера этот минимум не применяется.</p>
 <p>Ограничения зависят от версии:</p>
 <div class="tablewrap"><table><thead><tr><th>Версия</th><th>Что меняется</th><th>Что делает раннер</th></tr></thead><tbody>

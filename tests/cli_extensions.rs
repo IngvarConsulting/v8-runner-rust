@@ -279,9 +279,9 @@ fn cluster_designer_names_are_used_by_status_and_extension_upload() {
     let status = v8_runner_command()
         .arg("--config")
         .arg(&config_path)
-        .args(["--json-message", "status", "--deep"])
+        .args(["--json-message", "status"])
         .output()
-        .expect("deep status");
+        .expect("status");
     assert!(status.status.success(), "{status:?}");
     let payload: serde_json::Value = serde_json::from_slice(&status.stdout).expect("status JSON");
     let installed = &payload["data"]["infobases"][0]["extensions"]["installed"];
@@ -289,7 +289,7 @@ fn cluster_designer_names_are_used_by_status_and_extension_upload() {
         installed,
         &serde_json::json!([{"name": "Проба", "active": null, "source_set": null, "tool": false}])
     );
-    assert_data_matches_one_of(&payload["data"], "Designer deep status", &["status"]);
+    assert_data_matches_one_of(&payload["data"], "Designer status", &["status"]);
 
     let config = fs::read_to_string(&config_path).expect("config");
     fs::write(

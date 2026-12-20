@@ -5,7 +5,7 @@ check:
   - src/use_cases/apply/act.rs::an_ibcmd_apply_holds_the_data_directory_of_the_project_as_a_critical_phase
   - src/use_cases/reset/act.rs::an_ibcmd_rollback_holds_the_data_directory_of_the_project_as_a_critical_phase
   - tests/cli_init.rs::an_ibcmd_create_of_a_file_base_holds_the_data_directory_of_the_project
-  - tests/cli_status.rs::an_ibcmd_status_deep_holds_the_data_directory_of_the_project
+  - tests/cli_status.rs::an_ibcmd_status_holds_the_data_directory_of_the_project
 ---
 
 # `ibcmd` к базе проекта держит каталог данных проекта

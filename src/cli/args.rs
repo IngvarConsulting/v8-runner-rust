@@ -49,7 +49,7 @@ pub struct Cli {
     #[arg(long, global = true, help_heading = "Global options")]
     pub workdir: Option<String>,
 
-    /// Infobase to work with: a name declared in v8project.local.yaml or a connection string; defaults to `origin`
+    /// Infobase to work with: a name declared in v8project.local.yaml or a connection string. Defaults to `origin` except for status, which checks every declared infobase
     #[arg(
         long,
         global = true,
@@ -143,8 +143,8 @@ pub enum Command {
         #[arg(long, value_name = "PATH")]
         platform_path: Option<std::path::PathBuf>,
     },
-    /// Show how the sources and the infobase relate: from the runner's memory, or with
-    /// --deep by asking the platform
+    /// Show local changes, configuration generations and extensions for all infobases
+    /// or just the one selected by --infobase
     Status(StatusArgs),
     /// Hold, release, stop or list the live Designer agent that outlives commands
     Agent(AgentArgs),
@@ -292,15 +292,6 @@ pub struct StatusArgs {
     /// Request project versions over stdin/stdout and emit a JSONL v2 result
     #[arg(long)]
     pub source_history_stdio: bool,
-
-    /// Ask the platform: the configuration generation of every source-set, the extensions
-    /// installed in the infobase, and the working copies that hold a file infobase
-    #[arg(long, conflicts_with = "all")]
-    pub deep: bool,
-
-    /// Every infobase declared in v8project.local.yaml, each with its state, from memory
-    #[arg(long)]
-    pub all: bool,
 }
 
 #[derive(Args, Debug)]

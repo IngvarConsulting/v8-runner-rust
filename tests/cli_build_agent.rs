@@ -789,7 +789,7 @@ fn lives(payload: &Value) -> Vec<Value> {
 }
 
 /// Команды одной рабочей копии идут через одного живого агента: `push` его поднимает, а
-/// `status --deep`, полный и инкрементальный `pull` берут его, не поднимая `1cv8` снова
+/// `status`, полный и инкрементальный `pull` берут его, не поднимая `1cv8` снова
 /// (`INV.PLATFORM.A-MANAGED-AGENT-OUTLIVES-THE-COMMAND`); квитанция каждой команды говорит, что
 /// агент взят и остался жить (`INV.WIRE.A-RECEIPT-SAYS-WHETHER-THE-AGENT-WAS-LIVE`).
 #[test]
@@ -807,7 +807,7 @@ fn push_status_and_pull_share_one_live_agent() {
     support::commit_sources(project);
 
     for (arguments, opens) in [
-        (&["status", "--deep"][..], true),
+        (&["status"][..], true),
         (&["pull", "--force"][..], true),
         (&["pull"][..], false),
     ] {

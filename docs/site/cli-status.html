@@ -76,28 +76,26 @@
 
 <main class="page">
 <h1>status</h1>
-<p class="lede"><code>status</code> показывает, с какой базой работает проект и какие исходники изменились после последнего обмена.</p>
-<p>При занятом <code>workPath</code> доступны <code>status</code> и <code>status --all</code> без канала истории. Если идёт загрузка или выгрузка, результат может отражать промежуточное состояние. С ключом <code>--deep</code> или <code>--source-history-stdio</code> команда требует свободного рабочего каталога.</p>
+<p class="lede"><code>status</code> показывает изменения исходников, поколения конфигураций и состав расширений всех объявленных баз. Для одной базы выполните <code>v8-runner status --infobase dev</code>.</p>
+<p>Если база или <code>workPath</code> заняты, в ответе остаются местные сведения и причина пропуска опроса. Во время обмена файлы и память могут ещё меняться. Для запроса истории нужен свободный <code>workPath</code>.</p>
 <p id="source-history">Редактор может запустить <code>status --source-history-stdio</code>. Раннер запросит историю исходников через JSONL и сможет сохранить индекс в <code>workPath</code>. При первом просмотре он сам проверяет дерево DESIGNER. Если история полна, при повторном просмотре достаточно проверить изменившиеся пути. При пропуске событий раннер повторяет самостоятельную проверку. В проекте с пригодным Git остаются проверки Git. Индекс не подтверждает загрузку в базу. <a href="https://github.com/IngvarConsulting/v8-runner-rust/blob/master/docs/source-history.md">Формат сообщений и обязанности клиента</a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-status">status</h2>
 <pre data-output-command><code>v8-runner status</code></pre>
-<p>Сравнивает исходники с локальной памятью об обмене. Платформу не запускает.</p>
+<p>Раннер сверяет исходники с памятью об обмене и по очереди опрашивает базы. При каждом подключении он запрашивает поколение и список расширений. Сведения о последней загрузке берёт из журнала <code>recorded.applied</code>. Полные конфигурации для сравнения не выгружает.</p>
 <h3 id="response-classes">Классы ответов</h3>
-<p>Используйте <code>--deep</code>, чтобы прочитать текущее состояние базы, или <code>--all</code>, чтобы посмотреть локальное состояние всех объявленных баз.</p>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
 <tbody><tr data-response-class="success"><td>Нет сохранённой памяти</td><td>У набора ещё нет памяти об этой базе. Исходники пока не с чем сравнить. <a href="#status-no-memory">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>Исходники совпадают с памятью</td><td>Изменений относительно последнего обмена нет. <a href="#status-linked">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>Исходники изменились</td><td>Изменилось три файла. Обычный <code>status</code> сравнивает исходники с локальной памятью. <a href="#status-changed">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Исходники изменились</td><td>Изменилось три файла. <code>status</code> сравнивает исходники с локальной памятью. <a href="#status-changed">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>Проверка перед заменой исходников</td><td>Чтобы узнать, что потеряется при замене исходников, используйте <a href="cli-pull.html#op-pull"><code>pull main --force --dry-run</code></a>. <a href="#status-replacement">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>Поколение базы совпадает с записью</td><td>Платформа вернула то же поколение, что записано в памяти. <a href="#deep-matches">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>В базе есть неприменённые изменения</td><td>В JSON <code>base.unapplied: true</code> означает, что основная конфигурация отличается от конфигурации базы данных. Для расширения проверяется само расширение. <a href="#deep-pending">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>База изменилась после обмена</td><td>Тот же исполнитель вернул другое поколение. Если <code>push</code> загружает этот набор без <code>--force</code>, он откажет с <code>non_fast_forward</code>. <a href="#deep-ahead">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>Расширение есть только в базе</td><td>У установленного расширения нет набора исходников. В JSON у него <code>source_set: null</code>. <a href="#deep-untracked">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>Платформа не вернула часть сведений</td><td>Команда показывает локальное состояние. Недоступные сведения в JSON отмечаются <code>null</code> с пояснением. <a href="#deep-dynamic">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>Объявлена одна база</td><td>Ответ содержит одну базу с её локальным состоянием. <a href="#all-one">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>Объявлено несколько баз</td><td>Для каждой базы показано её локальное состояние. <a href="#all-many">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Поколение базы совпадает с записью</td><td>Платформа вернула то же поколение, что записано в памяти. <a href="#generation-matches">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>База изменилась после обмена</td><td>Тот же исполнитель вернул другое поколение. Если <code>push</code> загружает этот набор без <code>--force</code>, он откажет с <code>non_fast_forward</code>. <a href="#generation-ahead">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Расширение есть только в базе</td><td>У установленного расширения нет набора исходников. В JSON у него <code>source_set: null</code>. <a href="#extra-extension">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Платформа не вернула часть сведений</td><td>Команда показывает локальное состояние. Недоступные сведения в JSON отмечаются <code>null</code> с пояснением. <a href="#platform-unavailable">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Объявлена одна база</td><td>Показаны исходники и состояние одной базы. <a href="#all-one">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Объявлено несколько баз</td><td>Видно, что изменилось относительно каждой базы. <a href="#all-many">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>Для одной из баз нет памяти</td><td>Состояние второй базы показано отдельно, даже если про неё нет сохранённых сведений. <a href="#all-no-memory">Пример ответа</a>.</td></tr>
 </tbody>
 </table></div>
@@ -107,80 +105,67 @@
 <p>У набора ещё нет памяти об этой базе. Исходники пока не с чем сравнить.</p>
 <pre data-output-example="status-no-memory" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
-│   main → no memory of the infobase: push is refused, pull first</code></pre>
+│   main → no memory of the infobase: push is refused, pull first · the infobase answers 1111111111111111111111111111111111111111</code></pre>
 <h4 id="status-linked">Исходники совпадают с памятью</h4>
 <p>Изменений относительно последнего обмена нет.</p>
 <pre data-output-example="status-linked" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
-│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)</code></pre>
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
 <h4 id="status-changed">Исходники изменились</h4>
-<p>Изменилось три файла. Обычный <code>status</code> сравнивает исходники с локальной памятью.</p>
+<p>Изменилось три файла. <code>status</code> сравнивает исходники с локальной памятью.</p>
 <pre data-output-example="status-changed" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
-│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)</code></pre>
+│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
 <h4 id="status-replacement">Проверка перед заменой исходников</h4>
 <p>Чтобы узнать, что потеряется при замене исходников, используйте <a href="cli-pull.html#op-pull"><code>pull main --force --dry-run</code></a>.</p>
 <pre data-output-example="status-replacement" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
-│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)</code></pre>
-<h2 class="command-variant" id="status-deep">status --deep</h2>
-<pre data-output-command><code>v8-runner status --deep</code></pre>
-<p>Читает поколение конфигурации и расширений и сравнивает его с записью последнего обмена. Также запрашивает состав расширений и наличие неприменённых изменений. Базу не меняет.</p>
-<h3>Варианты ответа</h3>
-<h4 id="deep-matches">Поколение базы совпадает с записью</h4>
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
+<h4 id="generation-matches">Поколение базы совпадает с записью</h4>
 <p>Платформа вернула то же поколение, что записано в памяти.</p>
-<pre data-output-example="deep-matches" data-output-schema="status"><code>● origin
+<pre data-output-example="generation-matches" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
 │   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
-<h4 id="deep-pending">В базе есть неприменённые изменения</h4>
-<p>В JSON <code>base.unapplied: true</code> означает, что основная конфигурация отличается от конфигурации базы данных. Для расширения проверяется само расширение.</p>
-<pre data-output-example="deep-pending" data-output-schema="status"><code>● origin
-│   file:/srv/ib/demo
-│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after build by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
-<h4 id="deep-ahead">База изменилась после обмена</h4>
+<h4 id="generation-ahead">База изменилась после обмена</h4>
 <p>Тот же исполнитель вернул другое поколение. Если <code>push</code> загружает этот набор без <code>--force</code>, он откажет с <code>non_fast_forward</code>.</p>
-<pre data-output-example="deep-ahead" data-output-schema="status"><code>● origin
+<pre data-output-example="generation-ahead" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
 │   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase moved ahead to 2222222222222222222222222222222222222222 — pull first</code></pre>
-<h4 id="deep-untracked">Расширение есть только в базе</h4>
+<h4 id="extra-extension">Расширение есть только в базе</h4>
 <p>У установленного расширения нет набора исходников. В JSON у него <code>source_set: null</code>.</p>
-<pre data-output-example="deep-untracked" data-output-schema="status"><code>● origin
+<pre data-output-example="extra-extension" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
 │   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged
 │   — → Patch_007: installed in the infobase, not in the project (activity unavailable)</code></pre>
-<h4 id="deep-dynamic">Платформа не вернула часть сведений</h4>
+<h4 id="platform-unavailable">Платформа не вернула часть сведений</h4>
 <p>Команда показывает локальное состояние. Недоступные сведения в JSON отмечаются <code>null</code> с пояснением.</p>
-<pre data-output-example="deep-dynamic" data-output-schema="status"><code>● origin
+<pre data-output-example="platform-unavailable" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
 │   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase gave no generation: platform executable not found
 │   extensions not read: platform executable not found</code></pre>
-<h2 class="command-variant" id="status-all">status --all</h2>
-<pre data-output-command><code>v8-runner status --all</code></pre>
-<p>Показывает локальное состояние каждой базы из <code>v8project.local.yaml</code>. Выбранная база отмечена как <code>selected: true</code> в JSON. Ключ <code>--all</code> используется отдельно от <code>--deep</code>.</p>
-<h3>Варианты ответа</h3>
 <h4 id="all-one">Объявлена одна база</h4>
-<p>Ответ содержит одну базу с её локальным состоянием.</p>
+<p>Показаны исходники и состояние одной базы.</p>
 <pre data-output-example="all-one" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
-│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)</code></pre>
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
 <h4 id="all-many">Объявлено несколько баз</h4>
-<p>Для каждой базы показано её локальное состояние.</p>
+<p>Видно, что изменилось относительно каждой базы.</p>
 <pre data-output-example="all-many" data-output-schema="status"><code>● origin (selected)
 │   file:/srv/ib/demo
-│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged
 │
 ● test
 │   server:srv\demo_test
-│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)</code></pre>
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
 <h4 id="all-no-memory">Для одной из баз нет памяти</h4>
 <p>Состояние второй базы показано отдельно, даже если про неё нет сохранённых сведений.</p>
 <pre data-output-example="all-no-memory" data-output-schema="status"><code>● origin (selected)
 │   file:/srv/ib/demo
-│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00)
+│   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged
 │
 ● test
 │   server:srv\demo_test
-│   main → no memory of the infobase: push is refused, pull first</code></pre>
+│   main → no memory of the infobase: push is refused, pull first · the infobase answers 1111111111111111111111111111111111111111</code></pre>
 </main>
 <script type="application/json" id="output-examples">{
   "status-no-memory": {
@@ -188,7 +173,6 @@
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": false,
       "infobases": [
         {
           "name": "origin",
@@ -202,9 +186,30 @@
               "memory": "none",
               "recorded": null,
               "changed_files": null,
-              "detection": null
+              "detection": null,
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "no_record"
+              }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         }
       ],
       "duration_ms": 0
@@ -217,7 +222,6 @@
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": false,
       "infobases": [
         {
           "name": "origin",
@@ -239,9 +243,30 @@
               "changed_files": 0,
               "detection": {
                 "path": "scan"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged"
               }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         }
       ],
       "duration_ms": 0
@@ -254,7 +279,6 @@
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": false,
       "infobases": [
         {
           "name": "origin",
@@ -276,9 +300,30 @@
               "changed_files": 3,
               "detection": {
                 "path": "scan"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged"
               }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         }
       ],
       "duration_ms": 0
@@ -291,7 +336,6 @@
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": false,
       "infobases": [
         {
           "name": "origin",
@@ -313,9 +357,30 @@
               "changed_files": 0,
               "detection": {
                 "path": "scan"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged"
               }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         }
       ],
       "duration_ms": 0
@@ -323,12 +388,11 @@
     "warnings": [],
     "steps": []
   },
-  "deep-matches": {
+  "generation-matches": {
     "ok": true,
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": true,
       "infobases": [
         {
           "name": "origin",
@@ -354,8 +418,7 @@
               "base": {
                 "tool": "designer",
                 "token": "1111111111111111111111111111111111111111",
-                "comparison": "unchanged",
-                "unapplied": false
+                "comparison": "unchanged"
               }
             }
           ],
@@ -368,85 +431,25 @@
             },
             "installed": [],
             "missing_in_base": []
-          }
-        }
-      ],
-      "duration_ms": 0,
-      "provider": {
-        "selected": "designer",
-        "origin": {
-          "kind": "default"
-        }
-      }
-    },
-    "warnings": [],
-    "steps": []
-  },
-  "deep-pending": {
-    "ok": true,
-    "command": "status",
-    "duration_ms": 0,
-    "data": {
-      "deep": true,
-      "infobases": [
-        {
-          "name": "origin",
-          "selected": true,
-          "kind": "file",
-          "address": "file:/srv/ib/demo",
-          "source_sets": [
-            {
-              "name": "main",
-              "purpose": "CONFIGURATION",
-              "memory": "remembered",
-              "recorded": {
-                "token": "1111111111111111111111111111111111111111",
-                "tool": "designer",
-                "after": "build",
-                "applied": false,
-                "recorded_at": "2026-10-06T10:00:00+00:00"
-              },
-              "changed_files": 3,
-              "detection": {
-                "path": "scan"
-              },
-              "base": {
-                "tool": "designer",
-                "token": "1111111111111111111111111111111111111111",
-                "comparison": "unchanged",
-                "unapplied": true
-              }
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
             }
-          ],
-          "extensions": {
-            "provider": {
-              "selected": "designer",
-              "origin": {
-                "kind": "default"
-              }
-            },
-            "installed": [],
-            "missing_in_base": []
           }
         }
       ],
-      "duration_ms": 0,
-      "provider": {
-        "selected": "designer",
-        "origin": {
-          "kind": "default"
-        }
-      }
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
   },
-  "deep-ahead": {
+  "generation-ahead": {
     "ok": true,
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": true,
       "infobases": [
         {
           "name": "origin",
@@ -472,8 +475,7 @@
               "base": {
                 "tool": "designer",
                 "token": "2222222222222222222222222222222222222222",
-                "comparison": "moved_ahead",
-                "unapplied": false
+                "comparison": "moved_ahead"
               }
             }
           ],
@@ -486,26 +488,25 @@
             },
             "installed": [],
             "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
           }
         }
       ],
-      "duration_ms": 0,
-      "provider": {
-        "selected": "designer",
-        "origin": {
-          "kind": "default"
-        }
-      }
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
   },
-  "deep-untracked": {
+  "extra-extension": {
     "ok": true,
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": true,
       "infobases": [
         {
           "name": "origin",
@@ -531,8 +532,7 @@
               "base": {
                 "tool": "designer",
                 "token": "1111111111111111111111111111111111111111",
-                "comparison": "unchanged",
-                "unapplied": false
+                "comparison": "unchanged"
               }
             }
           ],
@@ -552,26 +552,25 @@
               }
             ],
             "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
           }
         }
       ],
-      "duration_ms": 0,
-      "provider": {
-        "selected": "designer",
-        "origin": {
-          "kind": "default"
-        }
-      }
+      "duration_ms": 0
     },
     "warnings": [],
     "steps": []
   },
-  "deep-dynamic": {
+  "platform-unavailable": {
     "ok": true,
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": true,
       "infobases": [
         {
           "name": "origin",
@@ -598,9 +597,7 @@
                 "tool": null,
                 "token": null,
                 "comparison": "no_answer",
-                "reason": "platform executable not found",
-                "unapplied": null,
-                "unapplied_reason": "platform executable not found"
+                "reason": "platform executable not found"
               }
             }
           ],
@@ -622,7 +619,6 @@
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": false,
       "infobases": [
         {
           "name": "origin",
@@ -644,9 +640,30 @@
               "changed_files": 0,
               "detection": {
                 "path": "scan"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged"
               }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         }
       ],
       "duration_ms": 0
@@ -659,7 +676,6 @@
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": false,
       "infobases": [
         {
           "name": "origin",
@@ -681,9 +697,30 @@
               "changed_files": 3,
               "detection": {
                 "path": "scan"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged"
               }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         },
         {
           "name": "test",
@@ -705,9 +742,30 @@
               "changed_files": 0,
               "detection": {
                 "path": "scan"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged"
               }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         }
       ],
       "duration_ms": 0
@@ -720,7 +778,6 @@
     "command": "status",
     "duration_ms": 0,
     "data": {
-      "deep": false,
       "infobases": [
         {
           "name": "origin",
@@ -742,9 +799,30 @@
               "changed_files": 0,
               "detection": {
                 "path": "scan"
+              },
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "unchanged"
               }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         },
         {
           "name": "test",
@@ -758,9 +836,30 @@
               "memory": "none",
               "recorded": null,
               "changed_files": null,
-              "detection": null
+              "detection": null,
+              "base": {
+                "tool": "designer",
+                "token": "1111111111111111111111111111111111111111",
+                "comparison": "no_record"
+              }
             }
-          ]
+          ],
+          "extensions": {
+            "provider": {
+              "selected": "designer",
+              "origin": {
+                "kind": "default"
+              }
+            },
+            "installed": [],
+            "missing_in_base": []
+          },
+          "provider": {
+            "selected": "designer",
+            "origin": {
+              "kind": "default"
+            }
+          }
         }
       ],
       "duration_ms": 0

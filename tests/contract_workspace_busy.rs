@@ -24,6 +24,7 @@ include!(concat!(
 
 /// Листья, которые замка `workPath` не берут, и почему.
 const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
+    ("status", "при занятом каталоге возвращает память ИБ, проверка канала истории в cli_source_history"),
     ("dbms start", "берёт только замок стенда"),
     ("dbms stop", "берёт только замок стенда"),
     ("dbms restart", "берёт только замок стенда"),
@@ -151,7 +152,6 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             "test",
         ),
         ("test va", vec!["test", "va"], "test"),
-        ("status", vec!["status", "--deep"], "status"),
         ("diff", vec!["diff"], "diff"),
     ]
 }

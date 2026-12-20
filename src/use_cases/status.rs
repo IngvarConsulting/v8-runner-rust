@@ -1,12 +1,5 @@
-//! `status`: состояние пары «каталог ↔ база».
-//!
-//! Без --deep команда сверяет файлы с памятью ИБ без запуска платформы. --all отвечает так же о
-//! каждой базе, объявленной в местном слое.
-//!
-//! `--deep` спрашивает платформу: поколение каждого набора тем исполнителем, которым его
-//! сверит `push`, и та же сверка с записью (`exchange_guard::predict`,
-//! `INV.CLI.STATUS-DEEP-PREDICTS-THE-PUSH-GENERATION-CHECK`); состав расширений базы рядом с
-//! наборами проекта. Глубокая проверка не изменяет память ИБ.
+//! `status`: изменения исходников по памяти, поколение и состав расширений каждой базы.
+//! Сверяет поколение тем же способом, что `push`. Память ИБ не изменяет.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,8 +12,8 @@ use crate::domain::extensions::ExtensionInventoryEntry;
 use crate::domain::git_worktree::ChangeDetection;
 use crate::domain::source_set::SourceSetContext;
 use crate::domain::status::{
-    BaseGeneration, ExtensionsStatus, GenerationVerdict, InfobaseStatus, InstalledExtensionStatus,
-    MemoryState, RecordedGeneration, SourceSetStatus, StatusResult, StatusScope,
+    BaseGeneration, ExtensionsStatus, InfobaseStatus, InstalledExtensionStatus, MemoryState,
+    RecordedGeneration, SourceSetStatus,
 };
 use crate::platform::agent::WaitPolicy;
 use crate::platform::locator::UtilityType;
@@ -36,61 +29,42 @@ use crate::use_cases::exchange_guard::{
 use crate::use_cases::extension_inventory::{
     read_in_agent_session, read_installed, InventoryInSession,
 };
-use crate::use_cases::generation_reader::{
-    designer_log_file, read_generation, read_unapplied, GenerationProcess,
-};
+use crate::use_cases::generation_reader::{designer_log_file, read_generation, GenerationProcess};
 use crate::use_cases::infobase_lock::file_infobase_dir;
-use crate::use_cases::result::{UseCaseFailure, UseCaseResult};
 use crate::use_cases::source_inventory::SourceSetInventory;
 
-/// Состояние выбранной базы или, у `--all`, каждой объявленной.
-pub fn execute(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    scope: StatusScope,
-) -> UseCaseResult<StatusResult> {
-    let started = Instant::now();
-    let mut provider = None;
-    let infobases = match scope {
-        StatusScope::All => declared(config)
-            .iter()
-            .map(|base| from_memory(context, base, base.infobase_name == config.infobase_name))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(UseCaseFailure::without_payload)?,
-        StatusScope::Selected => {
-            vec![from_memory(context, config, true).map_err(UseCaseFailure::without_payload)?]
+impl From<GenerationRecord> for RecordedGeneration {
+    fn from(record: GenerationRecord) -> Self {
+        Self {
+            token: record.token,
+            tool: record.tool,
+            after: record.after,
+            applied: record.applied,
+            recorded_at: record.recorded_at,
         }
-        StatusScope::Deep => {
-            let mut status =
-                from_memory(context, config, true).map_err(UseCaseFailure::without_payload)?;
-            tracing::debug!(
-                duration_ms = started.elapsed().as_millis(),
-                "status source analysis"
-            );
-            provider =
-                deepen(context, config, &mut status).map_err(UseCaseFailure::without_payload)?;
-            vec![status]
-        }
-    };
-    Ok(StatusResult {
-        deep: scope == StatusScope::Deep,
-        provider,
-        infobases,
-        duration_ms: started.elapsed().as_millis() as u64,
-    })
+    }
 }
 
-/// Каждая база местного слоя как выбранная: та же конфигурация с другой секцией базы. База,
-/// пришедшая строкой соединения в `--infobase`, в местном слое не объявлена и в перечень не
-/// входит.
-fn declared(config: &AppConfig) -> Vec<AppConfig> {
+/// Один контекст хранит полученный состав исходников для всех баз проекта.
+pub(crate) fn local_status(
+    context: &ExecutionContext,
+    config: &AppConfig,
+) -> Result<Vec<InfobaseStatus>, AppError> {
+    if config.has_selected_infobase() {
+        return Ok(vec![from_memory(context, config, true)?]);
+    }
+    let mut target = config.clone();
     config
         .infobases
         .iter()
-        .map(|(name, infobase)| AppConfig {
-            infobase: infobase.clone(),
-            infobase_name: Some(name.clone()),
-            ..config.clone()
+        .map(|(name, base)| {
+            target.infobase_name = Some(name.clone());
+            target.infobase = base.clone();
+            from_memory(
+                context,
+                &target,
+                name == crate::config::model::DEFAULT_INFOBASE_NAME,
+            )
         })
         .collect()
 }
@@ -137,13 +111,7 @@ fn from_memory(
                 name: set.name.clone(),
                 purpose: set.purpose,
                 memory,
-                recorded: recorded_generation(context).map(|record| RecordedGeneration {
-                    token: record.token,
-                    tool: record.tool,
-                    after: record.after,
-                    applied: record.applied,
-                    recorded_at: record.recorded_at,
-                }),
+                recorded: recorded_generation(context).map(Into::into),
                 changed_files,
                 detection,
                 base: None,
@@ -161,6 +129,7 @@ fn from_memory(
             None => config.infobase_memory_address(&base_path),
         },
         source_sets,
+        provider: None,
         extensions: None,
     })
 }
@@ -215,21 +184,18 @@ fn interrupted(context: &ExecutionContext, place: &str) -> Result<(), AppError> 
 }
 
 /// То, что знает только платформа: поколение и состав расширений.
-fn deepen(
+pub(crate) fn read_platform(
     context: &ExecutionContext,
     config: &AppConfig,
     status: &mut InfobaseStatus,
-) -> Result<Option<ProviderReceipt>, AppError> {
+) -> Result<(), AppError> {
+    interrupted(context, "before reading the infobase")?;
     let inventory = SourceSetInventory::new(config);
     let packages = inventory.configuration_packages();
     let phase = Instant::now();
     let asker = Asker::open(context, config);
     let (tool, mut asker) = match asker {
         Ok(asker) => (Some(asker.tool), Ok(asker)),
-        // Нет выпуска формата исходников — отказ команды, а не причина «нет ответа» у каждого
-        // набора: глубокий статус спросил бы платформу, которой нет
-        // (`INV.PLATFORM.A-MISSING-RELEASE-OF-THE-SOURCES-FORMAT-IS-REFUSED`).
-        Err((_, error)) if error.platform_release().is_some() => return Err(error),
         Err((tool, error)) => (tool, Err(error)),
     };
     tracing::debug!(
@@ -257,7 +223,7 @@ fn deepen(
             .and_then(|tool| extension_generation_blocker(tool, record.as_ref()));
         let phase = Instant::now();
         let generation = if let Some(reason) = extension_refusal {
-            unanswered_generation(tool, reason)
+            BaseGeneration::unanswered(tool, reason)
         } else {
             match asker.as_mut() {
                 Ok(asker) => base_generation(
@@ -270,21 +236,15 @@ fn deepen(
                     scope,
                 ),
                 Err(error) if extension.is_some() => {
-                    unanswered_generation(tool, &error.to_string())
+                    BaseGeneration::unanswered(tool, &error.to_string())
                 }
                 Err(error) => base_generation(tool, Err(&*error), record.as_ref(), scope),
             }
         };
         tracing::debug!(?tool, source_set = %set.name, duration_ms = phase.elapsed().as_millis(), "status generation");
-        let phase = Instant::now();
-        let unapplied = match asker.as_mut() {
-            Ok(asker) => asker
-                .unapplied(context, config, *extension)
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
-        };
-        tracing::debug!(?tool, source_set = %set.name, duration_ms = phase.elapsed().as_millis(), "status unapplied");
-        set.base = Some(with_unapplied(generation, unapplied));
+        // В ответ идёт именно та запись, по которой посчитан прогноз.
+        set.recorded = record.map(Into::into);
+        set.base = Some(generation);
     }
     // Агент поколения отдаёт и состав расширений в той же сессии, без второго процесса
     // платформы (#631).
@@ -329,27 +289,8 @@ fn deepen(
         .and_then(|provider| provider.selected);
     tracing::debug!(tool = ?extension_tool, duration_ms = inventory_ms, "status extension inventory");
     status.extensions = Some(extensions);
-    Ok(provider)
-}
-
-/// Признак непринятого рядом с поколением; чего исполнитель не ответил — `null` с причиной.
-fn with_unapplied(mut base: BaseGeneration, answer: Result<bool, String>) -> BaseGeneration {
-    (base.unapplied, base.unapplied_reason) = match answer {
-        Ok(unapplied) => (Some(unapplied), None),
-        Err(reason) => (None, Some(reason)),
-    };
-    base
-}
-
-fn unanswered_generation(tool: Option<Provider>, reason: &str) -> BaseGeneration {
-    BaseGeneration {
-        tool,
-        token: None,
-        comparison: GenerationVerdict::NoAnswer,
-        reason: Some(reason.to_owned()),
-        unapplied: None,
-        unapplied_reason: None,
-    }
+    status.provider = provider;
+    interrupted(context, "after reading the infobase")
 }
 
 /// Ответ о поколении набора и та же сверка с записью, что сделает `push`.
@@ -373,8 +314,6 @@ fn base_generation(
         token,
         comparison,
         reason,
-        unapplied: None,
-        unapplied_reason: None,
     }
 }
 
@@ -448,7 +387,7 @@ fn extensions_status(
 }
 
 /// Кто спрашивает поколение: исполнитель `push` для этой базы, одна сессия агента на
-/// команду. Процесс платформы зовёт общий читатель (`generation_reader`).
+/// базу. Процесс платформы зовёт общий читатель (`generation_reader`).
 struct Asker {
     tool: Provider,
     how: How,
@@ -561,45 +500,6 @@ impl Asker {
                 extension,
             ),
             How::Agent { handle, wait } => generation_id(handle, extension, wait).map(Some),
-        }
-    }
-
-    /// Есть ли непринятое в основной конфигурации или расширении `extension`. Сохранение
-    /// конфигурации у агента не замерено (#412): ответа нет.
-    fn unapplied(
-        &mut self,
-        context: &ExecutionContext,
-        config: &AppConfig,
-        extension: Option<&str>,
-    ) -> Result<bool, AppError> {
-        match &mut self.how {
-            How::Designer { binary, utilities } => read_unapplied(
-                context,
-                config,
-                || {
-                    Ok(GenerationProcess::Designer {
-                        binary,
-                        runner: utilities.runner_for(UtilityType::V8),
-                        log_file: designer_log_file(config, "status-unapplied")?,
-                    })
-                },
-                extension,
-            ),
-            How::Ibcmd { binary, utilities } => read_unapplied(
-                context,
-                config,
-                || {
-                    Ok(GenerationProcess::Ibcmd {
-                        binary,
-                        runner: utilities.runner_for(UtilityType::Ibcmd),
-                    })
-                },
-                extension,
-            ),
-            How::Agent { .. } => Err(AppError::capability(
-                "the agent's configuration save is not measured: the unapplied state is unknown"
-                    .to_owned(),
-            )),
         }
     }
 

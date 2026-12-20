@@ -225,14 +225,14 @@ fn an_assigned_agent_below_8_3_27_refuses_the_restore_with_the_reason() {
 }
 
 /// Команда, которая только спрашивает базу, отказом родом `environment` не отвечает, но причину
-/// называет: `status --deep` — в ответе о базе, `push` без памяти — в `skipped`. Платформа не
+/// называет: `status` — в ответе о базе, `push` без памяти — в `skipped`. Платформа не
 /// запускается ни там, ни там.
 #[test]
-fn status_deep_and_a_push_without_memory_name_the_minimum_as_a_reason() {
+fn status_and_a_push_without_memory_name_the_minimum_as_a_reason() {
     let dir = temp_workspace();
     let config = project(dir.path(), "8.3.23.9999", "");
 
-    let output = run(&config, &["status", "--deep"]);
+    let output = run(&config, &["status"]);
     assert!(output.status.success(), "{output:?}");
     let answer = envelope(&output);
     let reason = answer["data"]["infobases"][0]["source_sets"][0]["base"]["reason"]

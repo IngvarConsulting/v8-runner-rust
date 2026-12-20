@@ -273,7 +273,37 @@ pub fn load_config_for_infobase_create(
     )
 }
 
-/// Загрузка для `status` и `platforms`: работают и без поднятого сервера.
+/// Проверяет проект перед опросом. Допуск каждой цели выполняется отдельно.
+pub(crate) fn load_config_for_status(
+    config_path: Option<&str>,
+    workdir_override: Option<&str>,
+    selector: &InfobaseSelector,
+) -> Result<LoadedConfig, ConfigLoadError> {
+    load_config_with_mode(
+        config_path,
+        workdir_override,
+        selector,
+        ConfigValidationMode::Status,
+    )
+}
+
+/// Восстанавливаем исходную секцию до рабочей проекции. Опрос требует
+/// действующего адреса службы.
+pub(crate) fn prepare_status_target(
+    config: &mut AppConfig,
+    name: Option<&str>,
+) -> Result<(), ConfigLoadError> {
+    if let Some(name) = name {
+        config.infobase_name = Some(name.to_owned());
+        config.infobase = config.infobases[name].clone();
+        project_managed_standalone(config, &ConfigValidationMode::Full)?;
+        project_managed_cluster(config, &ConfigValidationMode::Full)?;
+    }
+    validate_read_only(config)?;
+    Ok(())
+}
+
+/// Загрузка для команд осмотра: работают и без поднятого сервера.
 pub fn load_config_for_inspection(
     config_path: Option<&str>,
     workdir_override: Option<&str>,
@@ -358,6 +388,7 @@ pub fn load_planned_config(
 }
 
 enum ConfigValidationMode {
+    Status,
     ManagedDbms,
     ManagedStandalone,
     ManagedCluster,
@@ -487,8 +518,10 @@ fn build_config(
         select_no_infobase(&mut root)?;
         false
     } else {
-        match select_infobase(&mut root, selector) {
-            Ok(()) => true,
+        let all = matches!(validation_mode, ConfigValidationMode::Status)
+            && matches!(selector, InfobaseSelector::Default);
+        match select_infobase(&mut root, selector, all) {
+            Ok(()) => !all,
             Err(ConfigValidationError::OriginNotDeclared { .. })
                 if matches!(validation_mode, ConfigValidationMode::VanessaDownload) =>
             {
@@ -547,12 +580,27 @@ fn build_config(
         )?;
     }
     crate::config::validate::validate_local_path(&config, config_dir)?;
-    if !matches!(validation_mode, ConfigValidationMode::VanessaDownload) {
+    // Память управляемой базы привязана к её имени.
+    for (name, infobase) in &mut config.infobases {
+        if infobase.declares_a_managed_server() {
+            infobase.managed_memory = Some(format!("managed:{name}"));
+        }
+    }
+    if !matches!(
+        validation_mode,
+        ConfigValidationMode::VanessaDownload | ConfigValidationMode::Status
+    ) {
         project_managed_standalone(&mut config, &validation_mode)?;
         project_managed_cluster(&mut config, &validation_mode)?;
     }
 
     match validation_mode {
+        ConfigValidationMode::Status => {
+            if let Some(name) = config.infobase_name.as_deref() {
+                config.infobase.managed_memory = config.infobases[name].managed_memory.clone();
+            }
+            crate::config::validate::validate_status(&config)?;
+        }
         ConfigValidationMode::Full => validate(&config)?,
         ConfigValidationMode::Preview | ConfigValidationMode::SnapshotPull { .. } => {
             validate_read_only(&config)?
@@ -812,6 +860,7 @@ fn fold_push_synonym(
 fn select_infobase(
     root: &mut serde_yaml::Value,
     selector: &InfobaseSelector,
+    all: bool,
 ) -> Result<(), ConfigValidationError> {
     let mapping = root_mapping_mut(root)?;
     // Карта читается на месте: копируется только выбранная секция, не все секции с
@@ -834,6 +883,9 @@ fn select_infobase(
                 });
             }
             names.push(name.to_owned());
+        }
+        if all && !names.is_empty() {
+            return select_no_infobase(root);
         }
         let declared_list = if names.is_empty() {
             "none".to_owned()
@@ -1694,12 +1746,6 @@ fn project_managed_standalone(
     validation_mode: &ConfigValidationMode,
 ) -> Result<(), ConfigLoadError> {
     use crate::config::model::{StandaloneExchangeChannel, StandaloneExchangeConfig};
-    // Память всякой базы со службой раннера, и соседей тоже: `status --all` читает их все.
-    for (name, infobase) in &mut config.infobases {
-        if infobase.declares_a_managed_server() {
-            infobase.managed_memory = Some(format!("managed:{name}"));
-        }
-    }
     if matches!(
         validation_mode,
         ConfigValidationMode::ManagedStandalone
@@ -1743,7 +1789,7 @@ fn project_managed_standalone(
         return Ok(());
     }
     if let ConfigValidationMode::Inspecting { .. } = validation_mode {
-        // `status` и `platforms` сервера не требуют: показывают память и установки.
+        // Команды осмотра сервера не требуют: показывают память и установки.
         if running.is_none() {
             let name = managed.reference(&infobase_name);
             config.infobase.connection = format!("Srvr=127.0.0.1;Ref={name}");
@@ -1814,7 +1860,7 @@ fn project_managed_cluster(
         config.infobase.connection_projected = true;
     };
     match (validation_mode, running) {
-        // `status` и `platforms` кластера не требуют: показывают память и установки.
+        // Команды осмотра кластера не требуют: показывают память и установки.
         (ConfigValidationMode::Inspecting { .. }, None) => {
             project(config, format!("Srvr=127.0.0.1;Ref={name}"));
         }
@@ -1856,7 +1902,7 @@ fn project_managed_cluster(
 
 /// Стенд базы в общем `localPath` принадлежит другому проекту: рабочая команда и `infobase create`
 /// называют тот проект, а не считают стенд незапущенным
-/// (`INV.PLATFORM.A-SERVICE-IS-TOLD-APART-BY-ITS-IDENTITY`). `status` и `platforms` показывают
+/// (`INV.PLATFORM.A-SERVICE-IS-TOLD-APART-BY-ITS-IDENTITY`). Команды осмотра показывают
 /// память и установки и стенда не трогают.
 fn refuse_a_stand_of_another_project(
     config: &AppConfig,

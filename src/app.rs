@@ -538,13 +538,8 @@ pub(crate) fn load_cli_config(
     } else if matches!(&cli.command, Command::Platforms { .. }) {
         // `platforms` только читает: рабочего каталога он не готовит.
         crate::config::loader::load_config_for_inspection(config_path, workdir, &selector, true)
-    } else if matches!(&cli.command, Command::Status(args) if !args.deep) {
-        crate::config::loader::load_config_for_inspection(
-            config_path,
-            workdir,
-            &selector,
-            cli.dry_run,
-        )
+    } else if matches!(&cli.command, Command::Status(_)) {
+        crate::config::loader::load_config_for_status(config_path, workdir, &selector)
     } else if matches!(
         &cli.command,
         Command::DebugServer(crate::cli::args::DebugServerArgs {
