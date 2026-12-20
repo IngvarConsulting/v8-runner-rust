@@ -78,7 +78,7 @@
 <h1>status</h1>
 <p class="lede"><code>status</code> показывает изменения исходников, поколения конфигураций и состав расширений всех объявленных баз. Для одной базы выполните <code>v8-runner status --infobase dev</code>.</p>
 <p>Если база или <code>workPath</code> заняты, в ответе остаются местные сведения и причина пропуска опроса. Во время обмена файлы и память могут ещё меняться. Для запроса истории нужен свободный <code>workPath</code>.</p>
-<p id="source-history">Редактор может запустить <code>status --source-history-stdio</code>. Раннер запросит историю исходников через JSONL и сможет сохранить индекс в <code>workPath</code>. При первом просмотре он сам проверяет дерево DESIGNER. Если история полна, при повторном просмотре достаточно проверить изменившиеся пути. При пропуске событий раннер повторяет самостоятельную проверку. В проекте с пригодным Git остаются проверки Git. Индекс не подтверждает загрузку в базу. <a href="https://github.com/IngvarConsulting/v8-runner-rust/blob/master/docs/source-history.md">Формат сообщений и обязанности клиента</a>.</p>
+<p id="source-history">Редактор может запустить <code>status --source-history-stdio</code>. Раннер запросит историю исходников через JSONL и сможет сохранить индекс в <code>workPath</code>. При первом просмотре он сам проверяет дерево DESIGNER. Если история полна, при повторном просмотре достаточно проверить изменившиеся пути. При пропуске событий раннер повторяет самостоятельную проверку. Индекс не подтверждает загрузку в базу. <a href="https://github.com/IngvarConsulting/v8-runner-rust/blob/master/docs/source-history.md">Формат сообщений и обязанности клиента</a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-status">status</h2>
 <pre data-output-command><code>v8-runner status</code></pre>
@@ -89,7 +89,7 @@
 <tbody><tr data-response-class="success"><td>Нет сохранённой памяти</td><td>У набора ещё нет памяти об этой базе. Исходники пока не с чем сравнить. <a href="#status-no-memory">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>Исходники совпадают с памятью</td><td>Изменений относительно последнего обмена нет. <a href="#status-linked">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>Исходники изменились</td><td>Изменилось три файла. <code>status</code> сравнивает исходники с локальной памятью. <a href="#status-changed">Пример ответа</a>.</td></tr>
-<tr data-response-class="success"><td>Проверка перед заменой исходников</td><td>Чтобы узнать, что потеряется при замене исходников, используйте <a href="cli-pull.html#op-pull"><code>pull main --force --dry-run</code></a>. <a href="#status-replacement">Пример ответа</a>.</td></tr>
+<tr data-response-class="success"><td>Проверка перед заменой исходников</td><td><code>status</code> показывает изменения относительно памяти обмена. <a href="#status-replacement">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>Поколение базы совпадает с записью</td><td>Платформа вернула то же поколение, что записано в памяти. <a href="#generation-matches">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>База изменилась после обмена</td><td>Тот же исполнитель вернул другое поколение. Если <code>push</code> загружает этот набор без <code>--force</code>, он откажет с <code>non_fast_forward</code>. <a href="#generation-ahead">Пример ответа</a>.</td></tr>
 <tr data-response-class="success"><td>Расширение есть только в базе</td><td>У установленного расширения нет набора исходников. В JSON у него <code>source_set: null</code>. <a href="#extra-extension">Пример ответа</a>.</td></tr>
@@ -117,7 +117,7 @@
 │   file:/srv/ib/demo
 │   main → remembered · 3 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>
 <h4 id="status-replacement">Проверка перед заменой исходников</h4>
-<p>Чтобы узнать, что потеряется при замене исходников, используйте <a href="cli-pull.html#op-pull"><code>pull main --force --dry-run</code></a>.</p>
+<p>Даже если <code>status</code> показывает ноль изменений, в каталоге могут быть посторонние файлы. Сохраните их перед <a href="cli-pull.html#op-pull"><code>pull main --force</code></a>.</p>
 <pre data-output-example="status-replacement" data-output-schema="status"><code>● origin
 │   file:/srv/ib/demo
 │   main → remembered · 0 file(s) changed · generation 1111111111111111111111111111111111111111 after dump by designer (2026-10-06T10:00:00+00:00) · the infobase is unchanged</code></pre>

@@ -111,7 +111,7 @@ pub fn execute(request: &ConfigInitRequest) -> Result<ConfigInitResult, AppError
     };
 
     let local_path = output_dir.join(LOCAL_CONFIG_FILE_NAME);
-    let gitignore = ProjectGitignore::locate(&project_dir, output_dir);
+    let gitignore = ProjectGitignore::locate(&project_dir);
     // Проектный файл называет `localPath`, только пока остаётся: `--force` пишет его заново.
     let kept_project_file = (project_declared && !request.force).then_some(output_path.as_path());
     let default_connection = default_origin_connection(output_dir, &local_path, kept_project_file)?;

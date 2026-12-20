@@ -2859,7 +2859,7 @@ fn execute_dump(
             },
         );
     }
-    // Совет отказа сторожа называет `pull <SET> --force` с глобальными ключами этого вызова.
+    // Совет о полной замене называет `pull <SET> --force` с глобальными ключами этого вызова.
     let context = cli_context(config, CommandName::Dump, cancellation)
         .with_command_line(command_line.clone());
     if args.all {

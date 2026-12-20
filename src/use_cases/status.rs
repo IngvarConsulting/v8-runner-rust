@@ -8,8 +8,8 @@ use std::time::Instant;
 use crate::change_detection::analyzer::{self, AnalysisOutcome};
 use crate::config::model::{AppConfig, SourceFormat};
 use crate::domain::capability::{Operation, Provider, ProviderReceipt};
+use crate::domain::change_detection::ChangeDetection;
 use crate::domain::extensions::ExtensionInventoryEntry;
-use crate::domain::git_worktree::ChangeDetection;
 use crate::domain::source_set::SourceSetContext;
 use crate::domain::status::{
     BaseGeneration, ExtensionsStatus, InfobaseStatus, InstalledExtensionStatus, MemoryState,

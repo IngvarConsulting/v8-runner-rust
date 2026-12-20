@@ -166,19 +166,16 @@ fn dump_through(
     let set = inventory.designer_context(&resolved.source_set_name);
     let ledger = set.and_then(GenerationLedger::of);
 
-    // Поколение спрашивается до выгрузки: сравнение на равенство с записью после
-    // последней удачной операции и говорит, есть ли что выгружать; выгрузку, которая будет
-    // писать, сторож спрашивает следом (#683). Пока агент отвечает, перечисляется дерево, в
-    // которое ляжет выгрузка (#574): отказы до платформы уже позади.
+    // Пока агент читает поколение, собираем перечень файлов, если для наблюдения
+    // за выгрузкой понадобится сравнение с прежним деревом.
     let (asked, before) = list_before_dump_while(
         set,
         &config.work_path,
-        watches_the_dump(context, config, plan, objects)
-            && !records_transfer(config, resolved, plan),
+        watches_the_dump(context, config, plan, objects) && !records_transfer(config, plan),
         &|| crate::use_cases::interruption::interruption_pending(context),
         || {
             let generation = generation_id(handle, extension, wait)?;
-            let decision = super::coordinator::generation_then_guard(
+            let decision = super::coordinator::decide_by_generation(
                 context,
                 config,
                 resolved,

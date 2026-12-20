@@ -16,9 +16,6 @@ use crate::support::path::{
 };
 use crate::use_cases::build_infobase::{self, BuildEnvironment, BuildSession};
 use crate::use_cases::context::{CommandName, ExecutionContext};
-use crate::use_cases::destruction_guard::{
-    discard_note, losses_in, preview_note, Destruction, DestructionConsent, GuardStop, WaysOut,
-};
 use crate::use_cases::provider_selection::{self, SelectedProvider};
 use crate::use_cases::request::{ConvertRequest, ConvertScopeRequest};
 use crate::use_cases::result::UseCaseResult;
@@ -32,7 +29,7 @@ use super::{
     deferred_interruption_warning, ensure_platform_success, ensure_success_of,
     explicit_output_root, merge_messages, require_source_sets, result_snapshot, scope_from_request,
     source_set_from_request, validate_convert_target, validate_designer_layout,
-    validate_selected_source, ConvertExecutionFailure, CONVERT_BACKUP_PREFIX,
+    validate_selected_source, ConvertExecutionFailure, OutputDirectory, CONVERT_BACKUP_PREFIX,
 };
 
 /// Префикс промежуточного файла и каталога рядом с целью.
@@ -82,8 +79,7 @@ impl Item {
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedPackageRequest {
     items: Vec<Item>,
-    /// Согласие на замену каталога XML; у пакета-файла сторожа нет.
-    consent: DestructionConsent,
+    output: OutputDirectory,
 }
 
 /// Разрешает входы и цели направления с пакетом без обращения к платформе.
@@ -114,15 +110,7 @@ pub(super) fn resolve(
     };
     Ok(ResolvedPackageRequest {
         items,
-        // Вывод по умолчанию лежит под `workPath` — месте раннера; каталог, названный
-        // `--output`, принадлежит человеку.
-        consent: if explicit_output_root.is_none() {
-            DestructionConsent::RunnerOwned
-        } else if request.discard_uncommitted {
-            DestructionConsent::Granted
-        } else {
-            DestructionConsent::AskFirst(WaysOut::SameCallWithForce)
-        },
+        output: OutputDirectory::new(explicit_output_root.is_some(), request.discard_uncommitted),
     })
 }
 
@@ -419,7 +407,7 @@ impl Run<'_> {
         }
 
         if self.request.dry_run {
-            return Ok(self.preview(resolved, selected.provider, &binary));
+            return self.preview(resolved, selected.provider, &binary);
         }
 
         let runner = utilities.runner_for(UtilityType::Ibcmd);
@@ -464,32 +452,21 @@ impl Run<'_> {
         resolved: &ResolvedPackageRequest,
         provider: Provider,
         binary: &Path,
-    ) -> ConvertResult {
+    ) -> UseCaseResult<ConvertResult> {
         let mut message = format!(
             "previewed conversion via {provider} {}; {provider} not dispatched",
             binary.display()
         );
-        if !matches!(resolved.consent, DestructionConsent::RunnerOwned) {
-            for item in &resolved.items {
-                if !matches!(item.input, Input::PackageFile) {
-                    continue;
-                }
-                let losses = losses_in(&item.target_path, &[]);
-                if let Some(note) = preview_note(
-                    self.context,
-                    &item.target_path,
-                    &resolved.consent,
-                    &losses,
-                    Destruction::Replace,
-                    GuardStop::BeforeThePlatform,
-                ) {
-                    message.push_str("; ");
-                    message.push_str(&note);
-                }
+        for item in &resolved.items {
+            if matches!(item.input, Input::PackageFile) {
+                resolved
+                    .output
+                    .preview(self.context, &item.target_path, &mut message)
+                    .map_err(|error| self.refusal(error, Vec::new()))?;
             }
         }
         let outputs = resolved.items.iter().map(Item::output).collect();
-        self.answer(Outcome::Done, outputs, Some(message))
+        Ok(self.answer(Outcome::Done, outputs, Some(message)))
     }
 
     fn build_source_packages(
@@ -644,16 +621,21 @@ fn export_package(
     if let Err(error) = exported.and_then(|()| revalidate_before_publish(item)) {
         return Err(publication.cleanup_failure(error));
     }
+    let mut discarded = None;
     let published = publication.publish_dir(
         context,
         CONVERT_BACKUP_PREFIX,
         "failed to publish convert output",
-        &resolved.consent,
-        &[],
+        |deadline| {
+            discarded = resolved
+                .output
+                .check(context, &item.target_path, deadline)?;
+            Ok(())
+        },
         crate::use_cases::staged_publication::BackupRemoval::Inline,
     )?;
     let mut notes = Vec::new();
-    notes.extend(discard_note(&item.target_path, &published.discarded));
+    notes.extend(discarded);
     notes.extend(published.cleanup_warning);
     notes.extend(deferred_interruption_warning(
         published.deferred_interruption,

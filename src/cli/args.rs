@@ -1022,7 +1022,7 @@ pub enum TestScope {
 #[derive(Args, Debug)]
 #[command(
     next_help_heading = "Command options",
-    after_help = "Without keys: incremental dump - changed objects are written over the source tree; in a Designer-format project nothing else in it is touched.\nWith --object: partial dump of the named objects only.\nWith --force: full dump that replaces the source tree with the infobase state; uncommitted changes and untracked files there are discarded, and the answer names them.\nEDT-format project: every dump replaces the whole project directory, with or without keys.\nWithout --force, a full or partial dump checks the directory first. In an EDT-format project uncommitted work there makes the dump refuse. In a Designer-format Git working tree, an incremental pull by the version file stages changes first and refuses before transfer if a destination conflicts. Outside git, a nonempty directory is refused. If refused, commit or stash it and repeat, or run the full replacement the refusal names: `pull <SET> --force` for the same set with the same global options and without --object (it discards that work). An unchanged generation answers up_to_date unless removals remain unresolved. --dry-run names potential losses across the directory.\nWith --all: every configuration and extension set in turn, each as `pull <SET>` (with --force, each one replaced); the infobase is asked which extensions it has, and each one without a set is declared in v8project.yaml as src/ext/<Name> once it has been pulled there (relative to basePath); the project with the new sets is validated before the first dump. --dry-run reads nothing from the infobase: it previews the configuration set, names the extension sets that would be pulled if installed and the src/ext/<Name> template."
+    after_help = "Without keys: incremental dump - changed objects are written over the source tree; in a Designer-format project nothing else in it is touched.\nWith --object: partial dump of the named objects only.\nWith --force: full dump that replaces the source tree with the infobase state.\nEDT-format project: every dump replaces the whole project directory, with or without keys.\nSave local changes before pulling. Files written by the dump may overwrite local edits. A directory replacement also removes extra files. The runner does not check version control.\nAn unchanged generation answers up_to_date unless removals remain unresolved.\nWith --all: every configuration and extension set in turn, each as `pull <SET>` (with --force, each one replaced); the infobase is asked which extensions it has, and each one without a set is declared in v8project.yaml as src/ext/<Name> once it has been pulled there (relative to basePath); the project with the new sets is validated before the first dump. A new set requires an empty or absent directory unless --force is given. --dry-run reads nothing from the infobase: it previews the configuration set, names the extension sets that would be pulled if installed and the src/ext/<Name> template."
 )]
 pub struct DumpArgs {
     /// Let a caller authorize the executor and publish a full dump through versioned JSONL stdin/stdout.
@@ -1070,10 +1070,7 @@ pub struct DumpArgs {
     #[arg(long = "object")]
     pub objects: Vec<String>,
 
-    /// Full dump that replaces the source tree with the infobase state: uncommitted changes and
-    /// untracked files there are discarded and named in the answer. Without it the dump is
-    /// incremental and refuses over uncommitted work; in an EDT-format project it still
-    /// replaces the project directory
+    /// Replace the whole source tree with the infobase state, removing local edits and extra files
     #[arg(long = "force", alias = "discard-uncommitted")]
     pub discard_uncommitted: bool,
 }
@@ -1262,7 +1259,7 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub output: Option<String>,
 
-    /// Replace the target directory even when it holds work version control cannot give back
+    /// Allow replacing files in an explicit output directory
     #[arg(long = "force", alias = "discard-uncommitted")]
     pub discard_uncommitted: bool,
 }

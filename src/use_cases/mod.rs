@@ -30,8 +30,6 @@ pub mod configure_extensions;
 pub mod context;
 /// Source-format conversion use case.
 pub mod convert_sources;
-/// Refuses a directory replacement that would destroy unrecoverable work.
-mod destruction_guard;
 /// Список изменений и отчёт сравнения конфигураций.
 pub mod diff;
 /// Dump orchestration use case.
@@ -52,7 +50,7 @@ pub(crate) mod generation_reader;
 pub(crate) mod generation_record;
 /// Shared formatting helpers for IBCMD diagnostics.
 pub mod ibcmd_diagnostics;
-/// What stays out of the project git: `.gitignore` patterns and the tracked version-file refusal.
+/// Project-local `.gitignore` patterns for machine settings and dump locks.
 pub(crate) mod ignored_files;
 pub(crate) mod infobase_check;
 pub mod infobase_export;
@@ -80,6 +78,7 @@ pub mod platforms;
 mod progress;
 pub mod provider_selection;
 pub mod publish_infobase;
+mod replacement_files;
 /// Transport-neutral request DTOs consumed by use cases.
 pub mod request;
 /// `reset` и владелец акта отката.
@@ -90,7 +89,7 @@ pub mod result;
 pub mod run_tests;
 pub(crate) mod sessions;
 pub(crate) mod set_walk;
-/// Где искать изменения набора: у git или чтением файлов.
+/// Изменения набора по версии проекта или текущим файлам.
 pub(crate) mod source_changes;
 /// Read-only source-set runtime indexes shared by orchestrating use cases.
 pub(crate) mod source_inventory;

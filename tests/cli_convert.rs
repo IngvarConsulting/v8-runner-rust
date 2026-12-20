@@ -1366,23 +1366,6 @@ fn a_convert_refusal_does_not_offer_a_truncated_command() {
     // Один набор с `--output` кладётся в каталог с именем набора внутри него.
     let target = output_dir.join("main");
     fs::create_dir_all(&target).expect("target dir");
-    let vcs = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repository)
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("run git");
-        assert!(status.success(), "git {args:?} failed");
-    };
-    vcs(&["init", "-q", "-b", "main", "."]);
-    vcs(&["config", "user.email", "test@example.com"]);
-    vcs(&["config", "user.name", "Test"]);
-    fs::write(repository.join("README.md"), "readme\n").expect("readme");
-    vcs(&["add", "-A"]);
-    vcs(&["commit", "-qm", "readme"]);
     fs::write(target.join("hand-written.xml"), "mine\n").expect("hand-written");
 
     let output = v8_runner_command()

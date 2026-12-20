@@ -1,18 +1,6 @@
-//! Записи индекса Git для защиты файлов при выгрузке и сведения о пути поиска изменений.
+//! Сведения о пути поиска изменений набора.
 
 use serde::{Deserialize, Serialize};
-
-/// Запись индекса git под корнями наборов: файл нулевой ступени или ступень конфликта.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitIndexEntry {
-    pub path: String,
-    /// Вид из индекса: `100644`, `100755`, `120000` — ссылка, `160000` — подмодуль.
-    pub mode: u32,
-    /// Хеш blob в индексе.
-    pub oid: String,
-    /// `0` — обычная запись, `1..=3` — ступени незавершённого слияния.
-    pub stage: u8,
-}
 
 /// Каким путём найдены изменения набора (`INV.USE-CASES.CHANGES-ARE-DETECTED-ON-DEMAND`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
