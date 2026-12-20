@@ -525,7 +525,7 @@ pub struct ToolsDownloadArgs {
 #[derive(Subcommand, Debug)]
 pub enum ToolsDownloadCommand {
     /// Download YAxUnit extension assets or sources
-    Yaxunit(ToolsDownloadYaxunitArgs),
+    Yaxunit(ToolsDownloadExtensionArgs),
     /// Download Vanessa Automation Single external processor
     #[command(visible_alias = "vanessa-automation-single")]
     Vanessa(ToolsDownloadToolArgs),
@@ -544,13 +544,6 @@ pub struct ToolsDownloadExtensionArgs {
     /// Re-download managed targets created by tools download
     #[arg(long)]
     pub force: bool,
-}
-
-#[derive(Args, Debug)]
-#[command(next_help_heading = "Command options")]
-pub struct ToolsDownloadYaxunitArgs {
-    #[command(flatten)]
-    pub install: ToolsDownloadExtensionArgs,
 
     #[command(flatten)]
     pub pin: ToolsDownloadPinArgs,
@@ -561,6 +554,10 @@ pub struct ToolsDownloadPinArgs {
     /// Download an exact release into the managed cache under --workdir
     #[arg(long)]
     pub cache_only: bool,
+
+    /// Verify a pinned --cache-only entry without any network requests
+    #[arg(long)]
+    pub offline: bool,
 
     /// Exact published release tag for --cache-only
     #[arg(long)]
@@ -573,7 +570,7 @@ pub struct ToolsDownloadPinArgs {
 
 impl ToolsDownloadPinArgs {
     pub fn requested(&self) -> bool {
-        self.cache_only || self.tag.is_some() || self.sha256.is_some()
+        self.offline || self.cache_only || self.tag.is_some() || self.sha256.is_some()
     }
 }
 

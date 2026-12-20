@@ -1035,13 +1035,30 @@ v8-runner tools download client-mcp [--sources] [--force]
 Внешний менеджер зависимостей может скачать точный выпуск в управляемый кэш:
 
 ```text
-v8-runner --workdir <абсолютный-каталог-кэша> --json-message tools download <vanessa|yaxunit> --cache-only --tag <тег> --sha256 <SHA-256>
+v8-runner --workdir <абсолютный-каталог-кэша> --json-message tools download <vanessa|yaxunit|client-mcp> --cache-only --tag <тег> --sha256 <SHA-256>
 ```
 
 Этот режим проверяет SHA-256 ZIP Vanessa до извлечения EPF или SHA-256 готового CFE
-YAxUnit. Путь и хеш готового файла возвращаются в `data.artifact`, а сведения об исходном
+YAxUnit или client-mcp. Путь и хеш готового файла возвращаются в `data.artifact`, а сведения об исходном
 ассете в `data.asset`. При повторе раннер заново проверяет кэш и возвращает `data.reused: true`.
 Для этой команды достаточно каталога кэша, она работает без проектного YAML и ИБ.
+
+В первом задании CI задайте абсолютный путь в CACHE, точный тег в TAG и ожидаемый хеш
+в SHA256. Сохраните каталог кэша как артефакт CI.
+
+```sh
+v8-runner --workdir "$CACHE" --json-message tools download client-mcp --cache-only --tag "$TAG" --sha256 "$SHA256"
+```
+
+Во втором задании восстановите кэш и проверьте его без сети с тем же тегом и хешем.
+
+```sh
+v8-runner --workdir "$CACHE" --json-message tools download client-mcp --cache-only --tag "$TAG" --sha256 "$SHA256" --offline
+```
+
+С `--offline` отсутствие или повреждение записи завершает команду с ошибкой.
+Без этого флага отсутствующая запись скачивается.
+
 При отказе `runtime_failure` поле `error.download_reason` различает отсутствие
 релиза или ассета, недоступность скачивания и несовпадение SHA-256. Поле
 появляется при подтверждённой причине. [Контракт скачивания по пину](../spec/rules/wire/tools-download-cache-only-data.md)
