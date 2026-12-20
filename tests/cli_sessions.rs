@@ -142,6 +142,17 @@ esac"#,
     }
 
     #[test]
+    fn sessions_list_skips_the_workspace_lock() {
+        let project = project("'session list') exit 0;;", "");
+        let work = project.config.with_file_name("work");
+        let _lock = support::hold_workspace_lock(&work);
+        let path = work.to_str().unwrap();
+        let (output, listed) = run(&project.config, &["--workdir", path, "sessions", "list"]);
+        assert!(output.status.success(), "{listed}");
+        assert_eq!(listed["data"]["sessions"], serde_json::json!([]));
+    }
+
+    #[test]
     fn terminate_all_includes_application_jobs_and_leaves_protected_sessions() {
         let listing = [
             session(CLIENT, 8, "1CV8C"),
@@ -260,7 +271,8 @@ esac"#,
     }
 
     fn maintenance_with_credentials(credentials: &str) -> Project {
-        let script = r#"'infobase info')
+        let script = r#"'session list') exit 0;;
+  'infobase info')
     if [ -f "$0.versioned" ]; then
       case " $* " in *" --get-data-version "*) ;; *) exit 89;; esac
       if [ -f "$0.revision" ]; then read revision < "$0.revision"; else revision=12; fi
@@ -343,6 +355,43 @@ case "$operation" in
 esac"#,
         );
         project
+    }
+
+    #[test]
+    fn session_changes_skip_the_workspace_but_keep_the_memory_lock() {
+        let project = maintenance_project();
+        let root = project.config.parent().unwrap();
+        for (name, value) in [
+            ("denied", "off"),
+            ("jobs", "off"),
+            ("marker", ""),
+            ("code", ""),
+        ] {
+            std::fs::write(root.join(format!("bin/rac.{name}")), format!("{value}\n")).unwrap();
+        }
+        let work = root.join("work");
+        let path = work.to_str().unwrap();
+        let changes = [
+            &["--workdir", path, "sessions", "terminate", "--all"][..],
+            &["--workdir", path, "sessions", "deny", "--jobs"],
+            &["--workdir", path, "sessions", "allow"],
+        ];
+        let workspace = support::hold_workspace_lock(&work);
+        for args in changes {
+            let (output, result) = run_with_code(&project.config, args, Some("private-code"));
+            assert!(output.status.success(), "{args:?}: {result}");
+        }
+        drop(workspace);
+
+        let memory = std::fs::File::create(root.join(".local/infobases/origin/.lock")).unwrap();
+        memory.try_lock().unwrap();
+        let calls = std::fs::read(&project.calls).unwrap();
+        for args in changes {
+            let (output, result) = run_with_code(&project.config, args, Some("private-code"));
+            assert_eq!(output.status.code(), Some(3), "{args:?}: {result}");
+            assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
+        }
+        assert_eq!(std::fs::read(&project.calls).unwrap(), calls);
     }
 
     #[test]

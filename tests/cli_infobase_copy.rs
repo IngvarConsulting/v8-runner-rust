@@ -733,17 +733,18 @@ fn a_failed_load_into_the_cluster_names_the_image_and_hides_the_passwords() {
     );
 }
 
-/// Пока идёт копия, замок источника держит она — и во время снимка, и во время загрузки образа
-/// в новую базу: команда другой копии получает `infobase_busy`.
+/// Пока Конфигуратор снимает DT, источник занят. При загрузке образа в цель
+/// другая рабочая копия уже может менять источник.
 #[test]
-fn the_source_stays_locked_while_the_copy_runs() {
+fn the_source_is_locked_during_dump_and_free_during_restore() {
     for phase in ["dump", "restore"] {
         let stand = Stand::new();
         let (neighbour, neighbour_base) = stand.neighbour();
         let worktree = stand.worktree(&neighbour_base);
         init_own_base(&worktree);
         fs::write(stand.root().join(format!("hold-{phase}")), "").expect("hold");
-        let _copy = support::RunnerGuard(
+        let original = fs::read(neighbour_base.join("1Cv8.1CD")).unwrap();
+        let mut copy = support::RunnerGuard(
             v8_runner_command()
                 .arg("--config")
                 .arg(&worktree)
@@ -762,13 +763,18 @@ fn the_source_stays_locked_while_the_copy_runs() {
         );
 
         let output = run(&neighbour, &["push", "--force"]);
+        assert!(copy.0.try_wait().unwrap().is_none(), "copy left {phase}");
+        if phase == "dump" {
+            let payload = envelope(&output);
+            assert_eq!(payload["error"]["code"], "infobase_busy", "{payload}");
+        } else {
+            succeeded(&output);
+            fs::write(neighbour_base.join("1Cv8.1CD"), "changed after dump").unwrap();
+        }
         fs::write(stand.root().join(format!("{phase}-release")), "").expect("release");
-
-        let payload = envelope(&output);
-        assert_eq!(
-            payload["error"]["code"], "infobase_busy",
-            "{phase}: {payload}"
-        );
+        assert!(copy.0.wait().unwrap().success());
+        let wt = worktree.parent().unwrap();
+        assert_eq!(fs::read(wt.join("build/ib/1Cv8.1CD")).unwrap(), original);
     }
 }
 

@@ -94,10 +94,10 @@ fn platform_inventory_refusal(presenter: &Presenter, message: &str) -> i32 {
 }
 
 fn run_platform_inventory(cli: &Cli, path: Option<&std::path::Path>, presenter: &Presenter) -> i32 {
-    if cli.infobase.is_some() || cli.workdir.is_some() || cli.clean_before_execution {
+    if cli.infobase.is_some() || cli.workdir.is_some() {
         return platform_inventory_refusal(
             presenter,
-            "platforms without a project cannot use --infobase, --workdir or --clean-before-execution",
+            "platforms without a project cannot use --infobase or --workdir",
         );
     }
     let path = match path
@@ -132,16 +132,7 @@ pub fn run() -> i32 {
         .then(|| crate::support::timing::start(command_name(&cli.command)));
     let source_history = source_history_requested(&cli.command);
     let output_format = cli_output_format(cli.json_message || source_history);
-    let startup_refusal = global_flags::refusal(&leaf, cli.dry_run, cli.infobase.as_deref()).or_else(|| {
-            // Очистка рабочего каталога и превью об одном каталоге спорят одинаково у всякой
-            // команды, поэтому спрашивается это один раз и до того, как каталог тронут.
-            (cli.dry_run && cli.clean_before_execution).then(|| {
-                UseCaseError::new(
-                    UseCaseErrorKind::Validation,
-                    "--clean-before-execution cannot be combined with --dry-run because preview must not modify workPath",
-                )
-            })
-        });
+    let startup_refusal = global_flags::refusal(&leaf, cli.dry_run, cli.infobase.as_deref());
     if cli.events.is_some() {
         let publication_stdio =
             matches!(&cli.command, Command::Dump(args) if args.publication_stdio.is_some());
@@ -276,19 +267,6 @@ pub fn run() -> i32 {
             command: InfobaseCommand::Check
         })
     );
-    if checking_infobase && cli.clean_before_execution {
-        let error = UseCaseError::new(
-            UseCaseErrorKind::Validation,
-            "--clean-before-execution is unavailable for infobase check",
-        );
-        print_command_error(
-            &presenter,
-            command_name(&cli.command),
-            &error,
-            error.message(),
-        );
-        return error.exit_code();
-    }
     let config = match load_cli_config(&cli) {
         Ok(loaded) => {
             presenter.note_leading_warnings(
@@ -449,24 +427,18 @@ pub fn run() -> i32 {
             &cli.command,
             &command_line_target(&cli, Some(primary_config_path), &config),
             &presenter,
-            cli.clean_before_execution,
             cli.dry_run,
         ),
         Command::Infobase(_) => match download_all {
-            Some(export) => execute::execute_download_all_command(
-                &config,
-                export,
-                &presenter,
-                cli.clean_before_execution,
-                cli.dry_run,
-            ),
+            Some(export) => {
+                execute::execute_download_all_command(&config, export, &presenter, cli.dry_run)
+            }
             None => execute::execute_prepared_infobase_command(
                 &config,
                 prepared_infobase
                     .take()
                     .expect("infobase command was prepared before action logging"),
                 &presenter,
-                cli.clean_before_execution,
             ),
         },
         Command::RemoveBackup(_) => {
@@ -731,8 +703,6 @@ fn run_bootstrap(args: &BootstrapArgs, cli: &Cli, presenter: &Presenter) -> i32 
     // Замок берётся по настройкам плана до первого файла проекта: занятый каталог
     // отказывает, пока проекта ещё нет. Отказ замка граница печатает сама, с шагом
     // `workspace lock`, как у всякой команды; итог клона — внутри.
-    // `--clean-before-execution` клон не чистит: журналов платформы у нового проекта нет.
-    let clean_before_execution = false;
     let preview = plan.is_preview();
     let outcome = match execute::with_cli_workspace_lock(
         plan.config(),
@@ -740,7 +710,6 @@ fn run_bootstrap(args: &BootstrapArgs, cli: &Cli, presenter: &Presenter) -> i32 
         CommandName::Bootstrap,
         // `clone --from` выгружает базу в новый проект — команда записи на ней.
         crate::use_cases::infobase_lock::BaseAccess::Writes,
-        clean_before_execution,
         preview,
         || {
             Ok(crate::use_cases::bootstrap_project::execute(

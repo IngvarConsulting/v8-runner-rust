@@ -9,10 +9,3 @@
 # Список пуст — задача #225 закрыта.
 #
 # <операция> <цель> | сайт: <исполнители> | матрица: <исполнители> | #<задача>
-
-
-# Целевые цепочки справки; реализация отслеживается общим планом #233.
-extensions standalone | сайт: agent designer | матрица: agent | #233
-diff standalone | сайт: designer agent | матрица: designer | #233
-upload file | сайт: agent designer | матрица: designer | #233
-upload cluster | сайт: agent designer | матрица: designer | #233

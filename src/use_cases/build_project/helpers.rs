@@ -36,6 +36,11 @@ pub(super) enum AfterLoad {
     /// Загрузка удалась, применение нет: загруженное запоминается как непринятое
     /// (`INV.USE-CASES.A-PUSH-WHOSE-APPLY-FAILED-KEEPS-THE-LOAD`).
     Failed(AppError),
+    /// Сверка перед применением остановила шаг. Повторное чтение приписало бы нам чужую запись.
+    Stopped {
+        loaded: Option<String>,
+        error: AppError,
+    },
 }
 
 impl AfterLoad {

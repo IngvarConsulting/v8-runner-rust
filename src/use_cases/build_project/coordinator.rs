@@ -586,14 +586,15 @@ fn run_build_with(
                         .map(|loaded| (before, loaded))
                     })
                     .and_then(|(before, Loaded { warnings, apply })| {
-                        // Ответ, который ничего не решает, не спрашивается (#637).
-                        let read = if gate.generation_after_load_decides(&source_context) {
-                            loader.read_generation(context, config, source_set, index)
-                        } else {
-                            Ok(None)
-                        };
-                        generation_after_load(&gate, &source_context, tool, warnings, read)
-                            .map(|(warnings, token)| (before, warnings, token, apply))
+                        generation_after_load(
+                            &gate,
+                            &source_context,
+                            tool,
+                            warnings,
+                            &apply,
+                            || loader.read_generation(context, config, source_set, index),
+                        )
+                        .map(|(warnings, token)| (before, warnings, token, apply))
                     });
                 match loaded {
                     Ok((before, mut warnings, token, apply)) => {
@@ -603,24 +604,26 @@ fn run_build_with(
                             token.as_deref(),
                             apply.mark(),
                         );
-                        warnings.extend(version_file_after_load(
-                            context,
-                            config,
-                            &gate,
-                            &source_context,
-                            VersionFileLoad {
-                                main_configuration: source_set.purpose
-                                    == crate::config::model::SourceSetPurpose::Configuration,
-                                partial_paths: partial_paths.as_deref(),
-                                before: &before,
-                                token: token.as_deref(),
-                            },
-                            |into| {
-                                loader
-                                    .dump_version_file(context, config, source_set, index, into)?;
-                                loader.read_generation(context, config, source_set, index)
-                            },
-                        ));
+                        if !matches!(apply, AfterLoad::Stopped { .. }) {
+                            warnings.extend(version_file_after_load(
+                                context,
+                                config,
+                                &source_context,
+                                VersionFileLoad {
+                                    main_configuration: source_set.purpose
+                                        == crate::config::model::SourceSetPurpose::Configuration,
+                                    partial_paths: partial_paths.as_deref(),
+                                    before: &before,
+                                    token: token.as_deref(),
+                                },
+                                |into| {
+                                    loader.dump_version_file(
+                                        context, config, source_set, index, into,
+                                    )?;
+                                    loader.read_generation(context, config, source_set, index)
+                                },
+                            ));
+                        }
                         let remembered = remember_unapplied(&apply, recorded, || {
                             commit_step_state(context, &source_context, &config.work_path, &commit)
                         });
@@ -964,30 +967,23 @@ pub(super) fn run_build_ibcmd(
                             before,
                             token,
                         };
-                        version_file_after_load(
-                            context,
-                            config,
-                            &gate,
-                            &source_context,
-                            load,
-                            |into| {
-                                let exported = build_ibcmd_dsl(
-                                    context,
-                                    config,
-                                    &binary,
-                                    runner,
-                                    InterruptionSafetyClass::GracefulThenKill,
-                                )?
-                                .config_export_info(into)
-                                .map_err(map_ibcmd_error)?;
-                                exported.process.outcome().map_err(|error| {
-                                    AppError::Runtime(format!(
-                                        "`ibcmd config export info` failed: {error}"
-                                    ))
-                                })?;
-                                read()
-                            },
-                        )
+                        version_file_after_load(context, config, &source_context, load, |into| {
+                            let exported = build_ibcmd_dsl(
+                                context,
+                                config,
+                                &binary,
+                                runner,
+                                InterruptionSafetyClass::GracefulThenKill,
+                            )?
+                            .config_export_info(into)
+                            .map_err(map_ibcmd_error)?;
+                            exported.process.outcome().map_err(|error| {
+                                AppError::Runtime(format!(
+                                    "`ibcmd config export info` failed: {error}"
+                                ))
+                            })?;
+                            read()
+                        })
                     },
                     |attempted| {
                         execute_source_set_step_ibcmd(
@@ -2001,15 +1997,11 @@ fn guarded_load_then(
 ) -> Result<Loaded, AppError> {
     let before = gate.before_load(set, tool, &read)?;
     let Loaded { warnings, apply } = attempt_load(gate, set, load)?;
-    // Ответ, который ничего не решает, не спрашивается (#637).
-    let read_after = if gate.generation_after_load_decides(set) {
-        read()
-    } else {
-        Ok(None)
-    };
-    let (mut warnings, token) = generation_after_load(gate, set, tool, warnings, read_after)?;
+    let (mut warnings, token) = generation_after_load(gate, set, tool, warnings, &apply, read)?;
     let recorded = gate.after_load(set, tool, token.as_deref(), apply.mark());
-    warnings.extend(after(&before, token.as_deref()));
+    if !matches!(apply, AfterLoad::Stopped { .. }) {
+        warnings.extend(after(&before, token.as_deref()));
+    }
     warnings.extend(remember_unapplied(&apply, recorded, commit)?);
     Ok(Loaded { warnings, apply })
 }
@@ -2061,7 +2053,6 @@ struct VersionFileLoad<'a> {
 fn version_file_after_load(
     context: &ExecutionContext,
     config: &AppConfig,
-    gate: &GenerationGate<'_>,
     set: &SourceSetContext,
     load: VersionFileLoad<'_>,
     dump_and_reread: impl FnOnce(&Path) -> Result<Option<String>, AppError>,
@@ -2075,7 +2066,7 @@ fn version_file_after_load(
     // Без журнала поколение после загрузки не спрашивается, и сказать нечего.
     let token = match load.token {
         Some(token) => token,
-        None if gate.generation_after_load_decides(set) => {
+        None if GenerationGate::generation_after_load_decides(set) => {
             return Some(not_refreshed(
                 set,
                 "the configuration generation after the load is unknown",
@@ -2160,14 +2151,17 @@ fn remember_unapplied(
     commit: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<Vec<String>, AppError> {
     use crate::use_cases::exchange_guard::LoadRecord;
-    if apply.applied() {
+    if apply.applied() || matches!(apply, AfterLoad::Stopped { loaded: None, .. }) {
         return Ok(recorded.into_note().into_iter().collect());
     }
     match recorded {
-        LoadRecord::Recorded => {
-            commit()?;
-            Ok(Vec::new())
-        }
+        LoadRecord::Recorded => match commit() {
+            Ok(()) => Ok(Vec::new()),
+            Err(error) if matches!(apply, AfterLoad::Stopped { .. }) => Ok(vec![format!(
+                "could not remember the loaded sources: {error}"
+            )]),
+            Err(error) => Err(error),
+        },
         LoadRecord::Erased(_) | LoadRecord::NotErased(_) | LoadRecord::NoLedger => {
             let mut notes: Vec<String> = recorded.into_note().into_iter().collect();
             notes.push(
@@ -2197,6 +2191,11 @@ pub(super) fn settle_loaded(
             ));
             Ok((warnings, false))
         }
+        AfterLoad::Stopped { error, .. } => Err(if warnings.is_empty() {
+            error
+        } else {
+            error.with_context(warnings.join("; "))
+        }),
         AfterLoad::Failed(error) => {
             let error = if warnings.is_empty() {
                 error
@@ -2652,13 +2651,17 @@ pub(super) fn generation_after_load(
     set: &SourceSetContext,
     tool: Provider,
     mut warnings: Vec<String>,
-    read: Result<Option<String>, AppError>,
+    apply: &AfterLoad,
+    read: impl FnOnce() -> Result<Option<String>, AppError>,
 ) -> Result<(Vec<String>, Option<String>), AppError> {
-    match read {
-        Ok(None)
-            if set.purpose == Some(SourceSetPurpose::Extension)
-                && gate.generation_after_load_decides(set) =>
-        {
+    if let AfterLoad::Stopped { loaded, .. } = apply {
+        return Ok((warnings, loaded.clone()));
+    }
+    if !GenerationGate::generation_after_load_decides(set) {
+        return Ok((warnings, None));
+    }
+    match read() {
+        Ok(None) if set.purpose == Some(SourceSetPurpose::Extension) => {
             warnings.push(format!("extension of source-set '{}' was loaded, but its generation was not confirmed; no generation confirmation is kept", set.name()));
             Ok((warnings, None))
         }

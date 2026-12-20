@@ -5,6 +5,7 @@ check:
   - src/platform/process.rs::designer_quotes_only_credentials_in_the_connection_prefix
   - src/platform/process.rs::an_oem_refusal_and_a_utf8_refusal_keep_the_same_diagnostic
   - tests/cli_external_full_pull.rs::designer_receives_quoted_credentials_and_keeps_failure_logs_safe
+  - src/platform/agent.rs::an_early_ssh_disconnect_keeps_the_reason_and_masks_credentials
   - tests/cli_external_full_pull.rs::agent_reports_the_ssh_disconnect_description_without_guessing_permissions
   - src/use_cases/dump_config.rs::an_ibcmd_login_refusal_keeps_the_export_error_without_a_full_retry
   - src/platform/process.rs::render_command_masks_the_password_inside_a_connection_string

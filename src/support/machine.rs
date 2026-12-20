@@ -268,8 +268,8 @@ fn system_machine_id() -> Option<String> {
 /// The OS account the runner runs as, where its state directory lies and the keyed salt.
 /// The runner keeps nothing of its own in the state directory any more (#735,
 /// `INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY`): its location names the account's
-/// live-agent registry, Unix keepers keep their sockets there, and what 0.17.0–0.17.3 left
-/// there is swept. The salt lives where its caller says — `localPath/agent` for live agents.
+/// live-agent registry, and Unix keepers keep their sockets there. The salt lives where its
+/// caller says — `localPath/agent` for live agents.
 pub mod account {
     use std::path::{Path, PathBuf};
 
@@ -535,12 +535,6 @@ pub mod account {
     /// live there; on Windows nothing does (#735).
     pub fn account_state_location() -> std::io::Result<PathBuf> {
         state_dir_location(&|name| std::env::var_os(name))
-    }
-
-    /// Whether the state location is the system's, not one `V8_RUNNER_STATE_DIR` names: only
-    /// the system's is removed once it is empty.
-    pub fn state_location_is_default() -> bool {
-        std::env::var_os(STATE_DIR_ENV).is_none()
     }
 
     /// Creates `dir` owner-only, with its parents as usual. An existing one is kept only when

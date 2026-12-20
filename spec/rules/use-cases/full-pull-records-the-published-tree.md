@@ -1,6 +1,12 @@
 ---
 id: INV.USE-CASES.FULL-PULL-RECORDS-THE-PUBLISHED-TREE
 check:
+  - tests/cli_pull_memory.rs::a_repeated_full_pull_keeps_the_files_and_reports_no_losses
+  - src/use_cases/dump_config.rs::an_identical_full_dump_keeps_the_tree_and_records_its_actual_files
+  - src/use_cases/dump_config.rs::a_full_dump_replaces_different_bytes_even_at_the_same_size_and_time
+  - src/use_cases/dump_config.rs::a_full_dump_never_keeps_a_tree_with_unrepresented_entries
+  - src/use_cases/dump_config.rs::a_full_dump_breaks_a_hard_link_even_when_the_bytes_match
+  - src/use_cases/dump_config.rs::a_full_dump_does_not_keep_a_directory_link_among_matching_files
   - tests/cli_pull_memory.rs::first_full_pull_establishes_the_baseline_for_all_exporters
   - tests/cli_pull_memory.rs::full_pull_replacing_a_source_symlink_records_the_published_directory_identity
   - tests/cli_pull_memory.rs::full_pull_replaces_a_previous_push_baseline
@@ -27,6 +33,16 @@ check:
 Хеши RawBlob готовятся по промежуточному дереву до публикации и сохраняются после успеха.
 Изменение после публикации останется изменением. Обновление индекса Git
 [оставлено Git](a-full-pull-can-defer-git-refresh.md).
+
+При встроенной полной выгрузке `pull --force` с памятью набора раннер может оставить
+обычный каталог на месте. Для этого оба обхода должны охватывать всё дерево, кроме
+отдельно обрабатываемой корневой описи, а пути и хеши исходных байтов всех файлов
+должны совпадать. Время и размер файла совпадения не доказывают. Ссылки,
+неоднозначные имена, пропущенные файлы и пустые подкаталоги мешают подтвердить совпадение.
+В этом случае и при отличиях остаётся прежняя замена с проверкой потерь.
+После сравнения раннер перепроверяет цель и отмену. При совпадении без замены нет
+потерь и запроса к Git. В память идут хеши стадии с временами оставленных файлов.
+Свежая опись и поколение базы записываются как при замене.
 
 Превью ничего не публикует и индекса не трогает. Привязка соответствует получившемуся
 каталогу, в том числе когда публикация заменяет символическую ссылку каталогом; сам раннер

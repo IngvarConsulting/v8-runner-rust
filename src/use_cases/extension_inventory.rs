@@ -64,11 +64,7 @@ fn run_read(
     // Имя проверяется до подключения и до запуска утилиты: иначе пустое имя доходило
     // до платформы и возвращалось жалобой на перечень, в котором его нет.
     if let ExtensionInventoryScope::Named { name } = &request.scope {
-        if !is_extension_identifier(name) {
-            return Err(UseCaseFailure::without_payload(AppError::Validation(
-                "--name must be a non-empty 1C identifier".to_owned(),
-            )));
-        }
+        validate_name(name).map_err(UseCaseFailure::without_payload)?;
     }
     let mut utilities = PlatformUtilities::from_config(config);
     let action = match request.scope {
@@ -719,6 +715,31 @@ pub(crate) fn create_from_set(
     })
 }
 
+fn validate_name(name: &str) -> Result<(), AppError> {
+    if !is_extension_identifier(name) {
+        return Err(AppError::Validation(
+            "--name must be a non-empty 1C identifier".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Не спрашиваем о потере данных, если настройки исключают удаление.
+pub(crate) fn validate_delete(config: &AppConfig, name: &str) -> Result<(), AppError> {
+    validate_name(name)?;
+    if !config
+        .provider_plan(Operation::Extensions)
+        .candidates()
+        .contains(&Provider::Ibcmd)
+    {
+        return Err(AppError::capability(
+            "extensions delete requires ibcmd; agent and designer cannot safely delete extensions"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Applies one change to the extension composition of the configured infobase.
 /// Единственный выход сценария: `provider_dispatched` ответа ставит отметка работы команды.
 pub fn change(
@@ -726,13 +747,9 @@ pub fn change(
     config: &AppConfig,
     request: &ExtensionChangeRequest,
     dry_run: bool,
-    confirm_delete: impl FnOnce(&str) -> bool,
 ) -> UseCaseResult<ExtensionsResult> {
     stamp_dispatch(
-        stamp_session(
-            run_change(context, config, request, dry_run, confirm_delete),
-            context,
-        ),
+        stamp_session(run_change(context, config, request, dry_run), context),
         context.work(),
     )
 }
@@ -742,7 +759,6 @@ fn run_change(
     config: &AppConfig,
     request: &ExtensionChangeRequest,
     dry_run: bool,
-    confirm_delete: impl FnOnce(&str) -> bool,
 ) -> UseCaseResult<ExtensionsResult> {
     debug!(
         command = context.command().as_str(),
@@ -751,23 +767,19 @@ fn run_change(
     );
     let started = Instant::now();
     let mut utilities = PlatformUtilities::from_config(config);
-    if !is_extension_identifier(request.target()) {
-        return Err(UseCaseFailure::without_payload(AppError::Validation(
-            "--name must be a non-empty 1C identifier".to_owned(),
-        )));
-    }
     let selected = if matches!(request, ExtensionChangeRequest::Delete { .. }) {
         let mut plan = config.provider_plan(Operation::Extensions);
-        if !plan.candidates().contains(&Provider::Ibcmd) {
-            return Err(UseCaseFailure::without_payload(AppError::capability(
-                "extensions delete requires ibcmd; agent and designer cannot safely delete extensions".to_owned())));
-        }
         if let ProviderPlan::Default { chain } = &mut plan {
             chain.retain(|provider| *provider == Provider::Ibcmd);
         }
         provider_selection::select_from(config, &mut utilities, Operation::Extensions, plan)
     } else {
-        select_executor(config, &mut utilities, ExtensionAction::RequiresAgentOrIbcmd(request.action()))
+        validate_name(request.target()).map_err(UseCaseFailure::without_payload)?;
+        select_executor(
+            config,
+            &mut utilities,
+            ExtensionAction::RequiresAgentOrIbcmd(request.action()),
+        )
     }
     .map_err(|(error, _receipt)| UseCaseFailure::without_payload(error))?;
     let receipt = selected.receipt;
@@ -793,14 +805,6 @@ fn run_change(
             }],
             duration_ms: started.elapsed().as_millis() as u64,
         });
-    }
-
-    if let ExtensionChangeRequest::Delete { name } = request {
-        if !confirm_delete(name) {
-            return Err(UseCaseFailure::without_payload(AppError::Validation(
-                "extension deletion was not confirmed; no changes made".to_owned(),
-            )));
-        }
     }
 
     // Подпись действия одна для обоих исполнителей: ею предупреждение называет отмену,
@@ -1012,7 +1016,6 @@ mod tests {
                     &config,
                     &request,
                     false,
-                    |_| false,
                 )
             });
 

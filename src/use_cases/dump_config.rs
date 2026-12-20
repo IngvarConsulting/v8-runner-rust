@@ -553,12 +553,18 @@ fn publish_full_dump(
     config: &AppConfig,
     resolved: &ResolvedDumpTarget,
     publication: &StagedPublication,
+    read_generation: Option<&mut dyn FnMut()>,
 ) -> Result<DumpNotes, AppError> {
     use crate::change_detection::analyzer::commit_full_snapshot;
 
     let snapshot_only = context
         .external_full_pull()
         .is_some_and(|external| external.snapshot_only());
+    let target = &resolved.platform_target_path;
+    let compare = config.format == SourceFormat::Designer
+        && context.external_full_pull().is_none()
+        && matches!(resolved.platform_consent(), DestructionConsent::Granted);
+    let original = compare.then(|| dump_directory_identity(target)).flatten();
     let validate_target = || {
         if snapshot_only {
             helpers::validate_snapshot_target(resolved, publication.staging_path())
@@ -566,7 +572,14 @@ fn publish_full_dump(
             validate_platform_target(resolved)
                 .and_then(|()| validate_full_dump_work_path(config, resolved))
         }
-        .map_err(|error| publication.cleanup_failure(error))
+        .map_err(|error| publication.cleanup_failure(error))?;
+        // После сравнения и переноса описи за тем же путём должен стоять тот же каталог.
+        if original.is_some() && original != dump_directory_identity(target) {
+            return Err(publication.cleanup_failure(AppError::Validation(
+                "dump target changed during comparison".into(),
+            )));
+        }
+        Ok(())
     };
     validate_target()?;
     // Hashing a large staging tree takes seconds; honour a cancellation that came first.
@@ -583,20 +596,39 @@ fn publish_full_dump(
         })
         .transpose()?;
 
-    let snapshot = if config.format == SourceFormat::Designer && !snapshot_only {
-        SourceSetInventory::new(config)
-            .designer_context(&resolved.source_set_name)
-            .filter(|source| source.persists_snapshot())
-            .map(|source| {
-                crate::change_detection::analyzer::prepare_full_snapshot(
-                    source,
-                    publication.staging_path(),
-                )
-            })
-    } else {
-        None
+    let prepare = || {
+        let mut snapshot = if config.format == SourceFormat::Designer && !snapshot_only {
+            SourceSetInventory::new(config)
+                .designer_context(&resolved.source_set_name)
+                .filter(|source| source.persists_snapshot())
+                .map(|source| {
+                    crate::change_detection::analyzer::prepare_full_snapshot(
+                        source,
+                        publication.staging_path(),
+                    )
+                })
+        } else {
+            None
+        };
+        let keep = match (original.as_ref(), &mut snapshot) {
+            (Some(_), Some(Ok(stage))) => stage
+                .retain_matching_dump(target, &mut || interruption::interruption_pending(context))
+                .unwrap_or_else(|error| {
+                    debug!(%error, "cannot prove full dump equality");
+                    false
+                }),
+            _ => false,
+        };
+        (snapshot, keep)
     };
-    // Hashing may take seconds: re-check right before replacing, not only before hashing.
+    // Пока ibcmd отвечает, читаем только файлы. Перенос описи и публикация ждут оба результата.
+    let (snapshot, keep) = match read_generation {
+        Some(read) => beside("dump-comparison", prepare, read).1,
+        None => prepare(),
+    };
+    if let Some(error) = interruption_before_publish(context, "full dump comparison") {
+        return Err(publication.cleanup_failure(error));
+    }
     validate_target()?;
 
     // Опись платформы в каталог набора не попадает (#646): она уходит из стадии до публикации
@@ -730,9 +762,13 @@ fn publish_full_dump(
         });
     }
 
+    validate_target()?;
     let mut previous_tree = None;
-    let published = publication
-        .publish_dir(
+    let published = if keep {
+        debug!("keeping identical full dump directory");
+        publication.keep_matching_dir(context, DUMP_BACKUP_PREFIX, &mut previous_tree)
+    } else {
+        publication.publish_dir(
             context,
             DUMP_BACKUP_PREFIX,
             "failed to publish staged dump",
@@ -742,7 +778,8 @@ fn publish_full_dump(
             // Удаление прежнего дерева не должно конкурировать с перечитыванием нового (#692).
             BackupRemoval::AfterMemory(&mut previous_tree),
         )
-        .map_err(|error| publication.cleanup_failure(error))?;
+    }
+    .map_err(|error| publication.cleanup_failure(error))?;
     debug!(target = %resolved.platform_target_path.display(), "published staged dump");
     let copy_warning = SourceSetInventory::new(config)
         .designer_context(&resolved.source_set_name)
@@ -789,6 +826,14 @@ fn publish_full_dump(
         discarded: published.discarded,
         evidence: None,
     })
+}
+
+fn dump_directory_identity(path: &Path) -> Option<crate::support::path::FilesystemObjectIdentity> {
+    if !std::fs::symlink_metadata(path).ok()?.is_dir() {
+        return None;
+    }
+    let id = crate::support::path::filesystem_object_identity(path).ok()?;
+    id.reliable().then_some(id)
 }
 
 /// `ConfigDumpInfo.xml` в корне каталога человека, оставшийся от прежних версий раннера,
@@ -1144,13 +1189,14 @@ fn run_full_dump_designer(
             resolved,
         ));
     }
-    let notes = publish_full_dump(context, config, resolved, &publication)?;
+    let notes = publish_full_dump(context, config, resolved, &publication, None)?;
     Ok((dump_result, notes))
 }
 
 /// Выгрузка `ibcmd` поверх каталога набора через стадию ([`landing::dump_over_directory`]).
-/// Обычная выгрузка с описью сразу пробует `config export --base`. Только выборка
-/// запрашивает прогноз. Если платформа требует полную выгрузку (#646), повторяем её
+/// Только выборка запрашивает прогноз заранее. Обычная выгрузка с описью сразу
+/// пробует `config export --base`. При неоднозначном отказе уточняем прогноз
+/// по той же описи. Если платформа требует полную выгрузку, повторяем её
 /// в чистой стадии, сохраняя исходную опись для проверки удалений в landing.
 /// Без годной копии описи сразу выгружаем полностью
 /// (`INV.USE-CASES.AN-IBCMD-FULL-DUMP-LANDS-OVER-THE-DIRECTORY-THROUGH-A-STAGE`).
@@ -1258,6 +1304,7 @@ fn run_full_dump_ibcmd(
     resolved: &ResolvedDumpTarget,
     binary: &Path,
     runner: &dyn ProcessRunner,
+    read_generation: Option<&mut dyn FnMut()>,
 ) -> DumpRun {
     debug!(
         source_set = resolved.source_set_name.as_str(),
@@ -1303,7 +1350,7 @@ fn run_full_dump_ibcmd(
             resolved,
         ));
     }
-    let notes = publish_full_dump(context, config, resolved, &publication)?;
+    let notes = publish_full_dump(context, config, resolved, &publication, read_generation)?;
     Ok((dump_result, notes))
 }
 
@@ -1407,14 +1454,9 @@ fn run_incremental_dump_edt_designer(
     edt_runner: &dyn ProcessRunner,
     version: Option<&super::version_file::RunnerVersionFile>,
 ) -> DumpRun {
-    let bootstrap_message = ensure_edt_platform_target_seeded(
-        context,
-        config,
-        resolved,
-        binary,
-        runner,
-        run_full_dump_designer,
-    )?;
+    let bootstrap_message = ensure_edt_platform_target_seeded(resolved, || {
+        run_full_dump_designer(context, config, resolved, binary, runner)
+    })?;
     ensure_interruption_clear(
         context,
         "before starting EDT follow-up dump after bootstrap publication",
@@ -1472,14 +1514,9 @@ fn run_partial_dump_edt_designer(
     edt_runner: &dyn ProcessRunner,
     objects: &[PartialDumpSelector],
 ) -> DumpRun {
-    let bootstrap_message = ensure_edt_platform_target_seeded(
-        context,
-        config,
-        resolved,
-        binary,
-        runner,
-        run_full_dump_designer,
-    )?;
+    let bootstrap_message = ensure_edt_platform_target_seeded(resolved, || {
+        run_full_dump_designer(context, config, resolved, binary, runner)
+    })?;
     ensure_interruption_clear(
         context,
         "before starting EDT follow-up dump after bootstrap publication",
@@ -1509,14 +1546,9 @@ fn run_incremental_dump_edt_ibcmd(
     edt_runner: &dyn ProcessRunner,
     version: Option<&super::version_file::RunnerVersionFile>,
 ) -> DumpRun {
-    let bootstrap_message = ensure_edt_platform_target_seeded(
-        context,
-        config,
-        resolved,
-        binary,
-        runner,
-        run_full_dump_ibcmd,
-    )?;
+    let bootstrap_message = ensure_edt_platform_target_seeded(resolved, || {
+        run_full_dump_ibcmd(context, config, resolved, binary, runner, None)
+    })?;
     ensure_interruption_clear(
         context,
         "before starting EDT follow-up dump after bootstrap publication",
@@ -1554,7 +1586,8 @@ fn run_full_dump_edt_ibcmd(
     runner: &dyn ProcessRunner,
     edt_runner: &dyn ProcessRunner,
 ) -> DumpRun {
-    let (dump_result, dump_notes) = run_full_dump_ibcmd(context, config, resolved, binary, runner)?;
+    let (dump_result, dump_notes) =
+        run_full_dump_ibcmd(context, config, resolved, binary, runner, None)?;
     finalize_edt_dump(
         context,
         config,
@@ -1577,14 +1610,9 @@ fn run_partial_dump_edt_ibcmd(
     edt_runner: &dyn ProcessRunner,
     version: Option<&super::version_file::RunnerVersionFile>,
 ) -> DumpRun {
-    let bootstrap_message = ensure_edt_platform_target_seeded(
-        context,
-        config,
-        resolved,
-        binary,
-        runner,
-        run_full_dump_ibcmd,
-    )?;
+    let bootstrap_message = ensure_edt_platform_target_seeded(resolved, || {
+        run_full_dump_ibcmd(context, config, resolved, binary, runner, None)
+    })?;
     ensure_interruption_clear(
         context,
         "before starting EDT follow-up dump after bootstrap publication",
@@ -1605,18 +1633,9 @@ fn run_partial_dump_edt_ibcmd(
     .map(|(result, notes)| (result, DumpNotes { evidence, ..notes }))
 }
 
-/// Полная выгрузка, переданная как значение: обратная синхронизация EDT сеет снимок
-/// Конфигуратора тем же кодом, которым идёт обычная выгрузка.
-type FullDumpRunner =
-    fn(&ExecutionContext, &AppConfig, &ResolvedDumpTarget, &Path, &dyn ProcessRunner) -> DumpRun;
-
 fn ensure_edt_platform_target_seeded(
-    context: &ExecutionContext,
-    config: &AppConfig,
     resolved: &ResolvedDumpTarget,
-    binary: &Path,
-    runner: &dyn ProcessRunner,
-    full_dump_runner: FullDumpRunner,
+    full_dump: impl FnOnce() -> DumpRun,
 ) -> Result<Option<String>, AppError> {
     if designer_snapshot_is_ready(&resolved.platform_target_path)? {
         return Ok(None);
@@ -1627,7 +1646,7 @@ fn ensure_edt_platform_target_seeded(
         target = %resolved.platform_target_path.display(),
         "bootstrapping missing designer dump snapshot for EDT reverse sync"
     );
-    let (_, notes) = full_dump_runner(context, config, resolved, binary, runner)?;
+    let (_, notes) = full_dump()?;
     Ok(notes.message)
 }
 
@@ -2262,7 +2281,7 @@ mod tests {
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump)
             .with_cancellation(cancel.clone())
             .with_external_full_pull(external);
-        let result = super::publish_full_dump(&context, &config, &resolved, &publication)
+        let result = super::publish_full_dump(&context, &config, &resolved, &publication, None)
             .expect("published finish");
         assert!(
             result
@@ -2348,7 +2367,7 @@ mod tests {
         external.generation_after(Some("0".repeat(40)));
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump)
             .with_external_full_pull(external);
-        super::publish_full_dump(&context, &config, &resolved, &publication).unwrap();
+        super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
         assert_eq!(*publisher.saved.lock().unwrap(), Some(MemoryCommit::Saved));
         assert!(!fs::symlink_metadata(&resolved.target_path)
             .unwrap()
@@ -2445,7 +2464,7 @@ mod tests {
         external.generation_after(Some("0".repeat(40)));
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump)
             .with_external_full_pull(external);
-        super::publish_full_dump(&context, &config, &resolved, &publication).unwrap();
+        super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
         assert_eq!(
             *publisher.publisher.saved.lock().unwrap(),
             Some(MemoryCommit::Saved)
@@ -2508,7 +2527,7 @@ mod tests {
         ));
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump)
             .with_external_full_pull(external);
-        let warning = super::publish_full_dump(&context, &config, &resolved, &publication)
+        let warning = super::publish_full_dump(&context, &config, &resolved, &publication, None)
             .expect("publication succeeds")
             .message
             .expect("memory warning");
@@ -2527,6 +2546,48 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_replaced_during_the_generation_check_is_not_published_over() {
+        let (dir, config, resolved, publication) = publication_fixture();
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        let root = &resolved.target_path;
+        // Не открывать каталог цели в потоке сравнения во время переименования на Windows.
+        fs::create_dir(publication.staging_path().join("empty")).unwrap();
+        let mut check = || {
+            fs::rename(root, dir.path().join("moved")).unwrap();
+            fs::create_dir(root).unwrap();
+            fs::write(root.join("Module.bsl"), "another directory").unwrap();
+        };
+        let error =
+            super::publish_full_dump(&context, &config, &resolved, &publication, Some(&mut check))
+                .expect_err("target identity changed");
+        assert!(error.to_string().contains("dump target changed"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("Module.bsl")).unwrap(),
+            "another directory"
+        );
+        assert!(!publication.staging_path().exists());
+    }
+
+    #[test]
+    fn cancellation_during_the_generation_check_stops_full_publication() {
+        let (_dir, config, resolved, publication) = publication_fixture();
+        let cancel = CancellationToken::new();
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump)
+            .with_cancellation(cancel.clone());
+        let source = resolved.target_path.join("Module.bsl");
+        let mut check = || {
+            assert_eq!(fs::read_to_string(&source).unwrap(), "old source");
+            assert!(publication.staging_path().join("Module.bsl").is_file());
+            cancel.cancel();
+        };
+        super::publish_full_dump(&context, &config, &resolved, &publication, Some(&mut check))
+            .expect_err("cancelled before publication");
+        assert!(cancel.is_cancelled());
+        assert_eq!(fs::read_to_string(source).unwrap(), "old source");
+        assert!(!publication.staging_path().exists());
+    }
+
+    #[test]
     fn cancelled_full_publication_leaves_source_and_memory_unchanged_and_can_retry() {
         use crate::change_detection::analyzer::{
             analyze_context, rescan_and_commit_full, AnalysisOutcome,
@@ -2541,7 +2602,8 @@ mod tests {
         cancel.cancel();
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump)
             .with_cancellation(cancel);
-        super::publish_full_dump(&context, &config, &resolved, &publication).expect_err("cancel");
+        super::publish_full_dump(&context, &config, &resolved, &publication, None)
+            .expect_err("cancel");
         assert_eq!(
             fs::read_to_string(source.path().join("Module.bsl")).expect("source"),
             "old source"
@@ -2564,7 +2626,7 @@ mod tests {
             .expect("retry source");
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
         assert!(
-            super::publish_full_dump(&context, &config, &resolved, &retry)
+            super::publish_full_dump(&context, &config, &resolved, &retry, None)
                 .expect("retry")
                 .message
                 .is_none()
@@ -2585,6 +2647,240 @@ mod tests {
     }
 
     #[test]
+    fn an_identical_full_dump_keeps_the_tree_and_records_its_actual_files() {
+        use crate::change_detection::hash_storage::HashStorage;
+        use crate::support::path::filesystem_object_identity;
+        let (_dir, config, resolved, publication) = publication_fixture();
+        let root = &resolved.target_path;
+        let file = root.join("Module.bsl");
+        fs::write(&file, "database source").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let modified = fs::metadata(&file).unwrap().modified().unwrap();
+        let before = filesystem_object_identity(root).unwrap();
+        let original = filesystem_object_identity(&file).unwrap();
+        fs::write(root.join(VERSION_FILE_NAME), "user copy").unwrap();
+        fs::write(
+            publication.staging_path().join(VERSION_FILE_NAME),
+            "fresh copy",
+        )
+        .unwrap();
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        let notes =
+            super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+        assert_eq!(filesystem_object_identity(root).unwrap(), before);
+        assert_eq!(filesystem_object_identity(&file).unwrap(), original);
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
+        assert!(notes.discarded.is_empty());
+        assert!(notes.message.is_none(), "{:?}", notes.message);
+        assert_eq!(
+            fs::read_to_string(root.join(VERSION_FILE_NAME)).unwrap(),
+            "user copy"
+        );
+        assert!(!publication.staging_path().exists());
+        assert!(!metadata_sidecar_path(publication.staging_path()).exists());
+        let inventory = SourceSetInventory::new(&config);
+        let source = inventory.designer_context("main").unwrap();
+        let memory = HashStorage::new(source.storage_path(&config.work_path).unwrap())
+            .load_snapshot()
+            .unwrap();
+        assert_eq!(
+            memory.entries["Module.bsl"].mtime_ns,
+            crate::change_detection::file_state::mtime_nanos(modified, &file).unwrap()
+        );
+        let version = crate::use_cases::version_file::RunnerVersionFile::of(source).unwrap();
+        assert_eq!(fs::read_to_string(version.path()).unwrap(), "fresh copy");
+    }
+
+    #[test]
+    fn a_full_dump_replaces_different_bytes_even_at_the_same_size_and_time() {
+        let (_dir, config, resolved, publication) = publication_fixture();
+        let target = resolved.target_path.join("Module.bsl");
+        let staged = publication.staging_path().join("Module.bsl");
+        fs::write(&target, "DATABASE SOURCE").unwrap();
+        let time = fs::metadata(&staged).unwrap().modified().unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&target).unwrap().len(),
+            fs::metadata(&staged).unwrap().len()
+        );
+        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), time);
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        let notes =
+            super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "database source");
+        assert_eq!(notes.discarded.report().unwrap().count, 1);
+    }
+
+    #[test]
+    fn a_full_dump_never_keeps_a_tree_with_unrepresented_entries() {
+        use crate::support::path::filesystem_object_identity;
+        for in_stage in [false, true] {
+            for extra in [
+                "empty",
+                "tmp/data",
+                ".gitignore",
+                "nested/ConfigDumpInfo.xml",
+                "more.bsl",
+            ] {
+                let (_dir, config, resolved, publication) = publication_fixture();
+                let root = &resolved.target_path;
+                fs::write(root.join("Module.bsl"), "database source").unwrap();
+                let before = filesystem_object_identity(root).unwrap();
+                let path = if in_stage {
+                    publication.staging_path()
+                } else {
+                    root
+                }
+                .join(extra);
+                if extra == "empty" {
+                    fs::create_dir(&path).unwrap();
+                } else {
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(&path, "extra").unwrap();
+                }
+                let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+                super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+                assert_ne!(
+                    filesystem_object_identity(root).unwrap(),
+                    before,
+                    "{in_stage} {extra}"
+                );
+                assert_eq!(root.join(extra).exists(), in_stage, "{extra}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_dump_breaks_a_hard_link_even_when_the_bytes_match() {
+        let (dir, config, resolved, publication) = publication_fixture();
+        let target = resolved.target_path.join("Module.bsl");
+        fs::write(&target, "database source").unwrap();
+        let outside = dir.path().join("outside");
+        fs::hard_link(&target, &outside).unwrap();
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+        fs::write(&outside, "outside change").unwrap();
+        assert_eq!(fs::read_to_string(target).unwrap(), "database source");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_full_dump_does_not_keep_a_directory_link_among_matching_files() {
+        let (dir, config, resolved, publication) = publication_fixture();
+        let root = &resolved.target_path;
+        fs::write(root.join("Module.bsl"), "database source").unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("untouched"), "outside").unwrap();
+        let link = root.join("alias");
+        #[cfg(unix)]
+        symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        junction::create(&outside, &link).unwrap();
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+        assert!(!link.exists());
+        assert_eq!(
+            fs::read_to_string(outside.join("untouched")).unwrap(),
+            "outside"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_stage_is_never_restored_after_an_interruption() {
+        let dir = tempdir().unwrap();
+        let resolved = resolved_dump_target(dir.path());
+        let root = &resolved.target_path;
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        let publication = super::prepare_full_dump(&context, &resolved).unwrap();
+        let stage = publication.staging_path();
+        for tree in [stage, root.as_path()] {
+            fs::write(tree.join("Module.bsl"), "database source").unwrap();
+        }
+        let backup = crate::support::fs::SupersededBackup::from_duplicate_stage(
+            stage,
+            DUMP_BACKUP_PREFIX,
+            read_temp_dir_metadata(stage).unwrap(),
+        )
+        .unwrap();
+        // Simulate a stop immediately after the rename, before sidecar removal.
+        assert!(metadata_sidecar_path(stage).exists());
+        let marker = read_temp_dir_metadata(backup.path()).unwrap();
+        assert!(marker.is_superseded_backup());
+        assert!(!metadata_sidecar_path(backup.path()).exists());
+        assert!(fs::read_to_string(backup.path().join(".gitignore"))
+            .unwrap()
+            .starts_with("*\n"));
+        fs::rename(root, root.with_file_name("moved")).unwrap();
+        cleanup_orphan_dirs(&resolved).unwrap();
+        assert!(!root.exists());
+        assert!(!backup.path().exists());
+        assert!(!metadata_sidecar_path(stage).exists());
+    }
+
+    #[test]
+    fn a_duplicate_stage_with_foreign_metadata_is_left_untouched() {
+        let (_dir, _config, resolved, publication) = publication_fixture();
+        let root = &resolved.target_path;
+        fs::write(root.join("Module.bsl"), "database source").unwrap();
+        let stage = publication.staging_path();
+        let marker = metadata_sidecar_path(stage);
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        fs::write(marker.join("user"), "not ours").unwrap();
+        let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        let mut pending = None;
+        let outcome = publication
+            .keep_matching_dir(&context, DUMP_BACKUP_PREFIX, &mut pending)
+            .unwrap();
+        assert!(pending.is_none());
+        assert!(outcome.cleanup_warning.unwrap().contains("ownership"));
+        assert_eq!(fs::read_to_string(marker.join("user")).unwrap(), "not ours");
+        assert!(stage.join("Module.bsl").is_file());
+    }
+
+    #[test]
+    fn duplicate_stage_cleanup_does_not_overwrite_a_colliding_backup_or_marker() {
+        for sidecar in [false, true] {
+            let (_dir, _config, resolved, publication) = publication_fixture();
+            let root = &resolved.target_path;
+            fs::write(root.join("Module.bsl"), "database source").unwrap();
+            let backup =
+                root.with_file_name(format!("{DUMP_BACKUP_PREFIX}-{}", publication.run_id()));
+            let collision = if sidecar {
+                metadata_sidecar_path(&backup)
+            } else {
+                backup
+            };
+            fs::write(&collision, "unrelated").unwrap();
+            let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+            let mut pending = None;
+            let outcome = publication
+                .keep_matching_dir(&context, DUMP_BACKUP_PREFIX, &mut pending)
+                .unwrap();
+            assert!(pending.is_none() && outcome.cleanup_warning.is_none());
+            assert_eq!(fs::read_to_string(collision).unwrap(), "unrelated");
+            assert!(!publication.staging_path().exists());
+            assert!(!metadata_sidecar_path(publication.staging_path()).exists());
+            assert_eq!(
+                fs::read_to_string(root.join("Module.bsl")).unwrap(),
+                "database source"
+            );
+        }
+    }
+
+    #[test]
     fn full_publication_reports_memory_write_failure_after_publishing() {
         let (_dir, config, resolved, publication) = publication_fixture();
         let inventory = super::SourceSetInventory::new(&config);
@@ -2593,7 +2889,7 @@ mod tests {
         fs::create_dir_all(storage.parent().expect("parent")).expect("parent dir");
         fs::create_dir(&storage).expect("block storage with a directory");
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
-        let warning = super::publish_full_dump(&context, &config, &resolved, &publication)
+        let warning = super::publish_full_dump(&context, &config, &resolved, &publication, None)
             .expect("publication succeeds")
             .message
             .expect("memory warning");
@@ -2627,7 +2923,7 @@ mod tests {
             return;
         }
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
-        let result = super::publish_full_dump(&context, &config, &resolved, &publication);
+        let result = super::publish_full_dump(&context, &config, &resolved, &publication, None);
         fs::set_permissions(
             source.path().join("Module.bsl"),
             fs::Permissions::from_mode(0o600),
@@ -2654,7 +2950,7 @@ mod tests {
         // workPath moved under the target after the target was resolved.
         config.work_path = resolved.platform_target_path.join("work");
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
-        let error = super::publish_full_dump(&context, &config, &resolved, &publication)
+        let error = super::publish_full_dump(&context, &config, &resolved, &publication, None)
             .expect_err("refused before publication");
         assert!(error.to_string().contains("contain workPath"), "{error}");
         assert_eq!(

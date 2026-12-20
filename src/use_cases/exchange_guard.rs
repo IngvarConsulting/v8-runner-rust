@@ -238,12 +238,20 @@ impl Standing {
         self.copied.is_none()
     }
 
+    fn way_out(&self) -> WayOut {
+        if self.offers_pull() {
+            WayOut::Pull
+        } else {
+            WayOut::PushForce
+        }
+    }
+
     /// Почему выгрузка не предложена и кто ещё мог менять базу.
     fn caveats(&self) -> String {
         let mut text = String::new();
         if let Some(source) = &self.copied {
             text.push_str(&format!(
-                " The infobase is a copy of {source} and nothing has been pushed into it since: its configuration belongs to the branch of the source, and taking it into this directory would bring that branch here, so only the overwrite is offered."
+                " The infobase is a copy of {source}. It may still contain changes from the source branch, so only an overwrite is offered."
             ));
         }
         if self.server {
@@ -329,11 +337,7 @@ pub(crate) fn require_memory(
             "; the memory kept under its name was written for another infobase or source directory, or cannot be read, and is not used",
         );
     }
-    let way_out = if standing.offers_pull() {
-        WayOut::Pull
-    } else {
-        WayOut::PushForce
-    };
+    let way_out = standing.way_out();
     match way_out {
         WayOut::Pull => {
             let pulls = forgotten
@@ -921,11 +925,7 @@ impl<'a> GenerationGate<'a> {
         let pull = self
             .context
             .advised_command(&format!("pull {}", shell_word(set)));
-        let way_out = if standing.offers_pull() {
-            WayOut::Pull
-        } else {
-            WayOut::PushForce
-        };
+        let way_out = standing.way_out();
         match (way_out, record.after) {
             // Расхождение после своей неудачной загрузки чаще всего её же след: естественный
             // выход — повторить загрузку перезаписью; выгрузка — если базу правил кто-то ещё.
@@ -1041,9 +1041,38 @@ impl<'a> GenerationGate<'a> {
     /// Решает ли что-нибудь поколение после удачной загрузки набора: его ответ нужен записи
     /// поколения, если у набора есть журнал. Иначе второй запрос не уходит (#637). Файла версий
     /// загрузка не касается (#646), и ради него поколение не спрашивается.
-    pub(crate) fn generation_after_load_decides(&self, set: &SourceSetContext) -> bool {
+    pub(crate) fn generation_after_load_decides(set: &SourceSetContext) -> bool {
         GenerationLedger::of(set).is_some()
     }
+}
+
+/// Отказ между загрузкой и применением. Следующий шаг выбирается так же, как до загрузки.
+pub(crate) fn changed_before_apply(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    set: &str,
+    loaded: &str,
+    current: String,
+) -> AppError {
+    let standing = Standing::of(config);
+    let mut message = format!(
+        "source-set '{set}' was loaded but not applied: the configuration generation changed from {loaded} to {current} before apply.{}",
+        standing.caveats()
+    );
+    if standing.way_out() == WayOut::PushForce {
+        message.push_str(&format!(
+            " To overwrite it, run {}",
+            context.advised_push_force(Some(set))
+        ));
+    }
+    AppError::Refused(Box::new(
+        UseCaseError::new(UseCaseErrorKind::NonFastForward, message)
+            .with_next(standing.way_out().step(set, Some(set)))
+            .with_generations(Generations {
+                local: loaded.to_owned(),
+                base: current,
+            }),
+    ))
 }
 
 /// Отказ `apply` набора, чья запись помечена как сделанная перед неудачной загрузкой, — при
@@ -1489,13 +1518,13 @@ mod tests {
     fn the_generation_after_a_load_is_asked_only_when_it_decides_something() {
         let root = tempfile::tempdir().expect("tempdir");
         let config = project(root.path());
-        let context = ExecutionContext::cli(CommandName::Build);
-        let gate = GenerationGate::new(&context, &config, PushMode::Changes);
         let remembered = &SourceSetsService::new(&config).designer_contexts()[0];
         let unremembered = remembered.clone().without_memory();
 
-        assert!(gate.generation_after_load_decides(remembered));
-        assert!(!gate.generation_after_load_decides(&unremembered));
+        assert!(GenerationGate::generation_after_load_decides(remembered));
+        assert!(!GenerationGate::generation_after_load_decides(
+            &unremembered
+        ));
     }
 
     #[test]
@@ -1746,7 +1775,23 @@ mod tests {
         assert_eq!(remember_copied_base(&config, &copied), None);
         require(&config).expect("the copy mark is memory");
         assert!(!Standing::of(&config).offers_pull());
-        assert!(Standing::of(&config).caveats().contains("'upstream'"));
+        let context = ExecutionContext::cli(CommandName::Build);
+        let refusal = UseCaseError::from(changed_before_apply(
+            &context,
+            &config,
+            "main",
+            "A",
+            "B".into(),
+        ));
+        assert!(refusal.message().contains("'upstream'"));
+        assert!(refusal
+            .message()
+            .contains(&context.advised_push_force(Some("main"))));
+        assert!(!refusal.message().contains("nothing has been pushed"));
+        assert_eq!(
+            refusal.next(),
+            Some(&WayOut::PushForce.step("main", Some("main")))
+        );
 
         std::fs::remove_file(&file).expect("mark");
         std::fs::create_dir_all(&file).expect("unreadable mark");

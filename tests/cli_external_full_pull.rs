@@ -202,6 +202,12 @@ impl Project {
         snapshot(&self.local().join("infobases/origin"))
     }
 
+    fn generation(&self) -> Value {
+        let path = self.local().join("infobases/origin/generation.json");
+        let ledger: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        ledger["main"].clone()
+    }
+
     fn calls(&self) -> Vec<u8> {
         fs::read(&self.calls).unwrap_or_default()
     }
@@ -2401,6 +2407,56 @@ fn the_workspace_lock_is_held_while_waiting_for_both_caller_decisions() {
 }
 
 #[test]
+fn native_full_ibcmd_pull_checks_generation_once_after_export_even_without_an_answer() {
+    let before = "2".repeat(40);
+    let changed = "3".repeat(40);
+    for after in [before.as_str(), changed.as_str(), ""] {
+        let project = Project::new("ibcmd", false);
+        project.seed_baseline();
+        let old = project.generation();
+        let pulled = project
+            .command()
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", &before)
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION_AFTER_DUMP", after)
+            .args(["--json-message", "pull", "main", "--force"])
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&pulled.stdout).unwrap();
+        assert!(pulled.status.success(), "{reply}");
+        let calls = fs::read_to_string(&project.calls).unwrap();
+        let (first, last) = calls
+            .split_once(r#""config", "export""#)
+            .expect("full export");
+        assert_eq!(first.matches(r#""generation-id""#).count(), 1, "{calls}");
+        assert_eq!(last.matches(r#""generation-id""#).count(), 1, "{calls}");
+        assert!(!last.contains(r#""config", "export""#), "{calls}");
+        if after.is_empty() {
+            assert_eq!(project.generation(), old);
+            continue;
+        }
+        assert_eq!(project.generation()["token"], before);
+        assert_eq!(
+            reply["data"]["message"]
+                .to_string()
+                .contains("was changed while"),
+            after == changed,
+            "{reply}"
+        );
+        if after == changed {
+            fs::write(project.sources.join("Module.bsl"), "local edit").unwrap();
+            let pushed = project
+                .command()
+                .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", after)
+                .args(["--json-message", "push", "main"])
+                .output()
+                .unwrap();
+            let error: Value = serde_json::from_slice(&pushed.stdout).unwrap();
+            assert_eq!(error["error"]["code"], "non_fast_forward", "{error}");
+        }
+    }
+}
+
+#[test]
 fn ordinary_external_publication_records_the_generation_before_a_concurrent_change() {
     for provider in ["designer", "ibcmd"] {
         let project = Project::new(provider, false);
@@ -2420,17 +2476,139 @@ fn ordinary_external_publication_records_the_generation_before_a_concurrent_chan
         assert!(status.success(), "{terminal}");
         assert_eq!(terminal["publication"], "published");
         assert_eq!(terminal["memory"], "not_saved");
-        let ledger: Value = serde_json::from_slice(
-            &fs::read(project.local().join("infobases/origin/generation.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(ledger["main"]["token"], "1".repeat(40), "{ledger}");
+        assert_eq!(project.generation()["token"], "1".repeat(40));
         assert!(
             terminal["result"]["data"]["message"]
                 .to_string()
                 .contains("was changed while"),
             "{terminal}"
         );
+    }
+}
+
+fn push_after_edit(project: &Project, generations: &[&str]) -> Command {
+    project.seed_baseline();
+    assert_eq!(project.generation()["token"], "1".repeat(40));
+    fs::write(
+        project.sources.join("Module.bsl"),
+        "Procedure Changed()\nEndProcedure\n",
+    )
+    .unwrap();
+    let mut command = project.command();
+    command.args(["--json-message", "push", "main"]).env(
+        "V8_RUNNER_FAKE_PLATFORM_GENERATIONS_AFTER_LOAD",
+        generations.join(","),
+    );
+    command
+}
+
+fn assert_push_calls(project: &Project, expected: &[&str]) {
+    let calls = fs::read_to_string(&project.calls).unwrap();
+    let operations: Vec<_> = calls
+        .lines()
+        .filter_map(|line| {
+            if line.contains("/GetConfigGenerationID") || line.contains(r#""generation-id""#) {
+                Some("read")
+            } else if line.contains("/LoadConfigFromFiles")
+                || line.contains(r#""config", "import""#)
+            {
+                Some("load")
+            } else if line.contains("/UpdateDBCfg") || line.contains(r#""config", "apply""#) {
+                Some("apply")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(operations, expected, "{}: {calls}", project.provider);
+}
+
+#[test]
+fn a_push_applies_once_when_the_loaded_generation_matches_or_a_read_is_missing() {
+    let loaded = "2".repeat(40);
+    let applied = "4".repeat(40);
+    for provider in ["designer", "ibcmd"] {
+        let loaded = loaded.as_str();
+        for pair in [[loaded, loaded], ["", loaded], [loaded, ""]] {
+            let project = Project::new(provider, false);
+            let output = push_after_edit(&project, &[pair[0], pair[1], &applied])
+                .output()
+                .unwrap();
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(output.status.success(), "{provider} {pair:?}: {result}");
+            assert_eq!(result["data"]["steps"][0]["applied"], true, "{result}");
+            assert_push_calls(&project, &["read", "load", "read", "read", "apply", "read"]);
+            let record = project.generation();
+            assert_eq!(record["token"], applied, "{record}");
+            assert!(record.get("applied").is_none(), "{record}");
+        }
+    }
+}
+
+#[test]
+fn a_push_keeps_its_load_unapplied_when_the_generation_changes_before_apply() {
+    let loaded = "2".repeat(40);
+    let foreign = "3".repeat(40);
+    for provider in ["designer", "ibcmd"] {
+        let project = Project::new(provider, false);
+        let output = push_after_edit(&project, &[&loaded, &foreign])
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(3), "{provider}: {result}");
+        assert_push_calls(&project, &["read", "load", "read", "read"]);
+        let step = &result["data"]["steps"][0];
+        assert_eq!(step["ok"], false, "{result}");
+        assert_eq!(step["applied"], false, "{result}");
+        let error = &result["error"];
+        assert_eq!(error["code"], "non_fast_forward", "{result}");
+        assert_eq!(error["local_generation"], loaded, "{result}");
+        assert_eq!(error["base_generation"], foreign, "{result}");
+        let message = error["message"].as_str().unwrap();
+        for part in ["loaded", "generation", "not applied", &loaded, &foreign] {
+            assert!(message.contains(part), "{result}");
+        }
+        assert_eq!(error["next"]["command"], "pull", "{result}");
+        assert_eq!(error["next"]["source_set"], "main", "{result}");
+        assert!(!result.to_string().contains("apply main"), "{result}");
+        let record = project.generation();
+        assert_eq!(record["token"], loaded, "{record}");
+        assert_eq!(record["after"], "build", "{record}");
+        assert_eq!(record["applied"], false, "{record}");
+
+        fs::write(&project.calls, "").unwrap();
+        let retry = project
+            .command()
+            .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", &foreign)
+            .args(["--json-message", "push", "main"])
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&retry.stdout).unwrap();
+        assert!(retry.status.success(), "{result}");
+        let step = &result["data"]["steps"][0];
+        assert_eq!(step["mode"], "skipped", "{result}");
+        assert_eq!(step["applied"], false, "{result}");
+        assert_push_calls(&project, &["read"]);
+        assert_eq!(project.generation(), record);
+    }
+}
+
+#[test]
+fn a_push_without_apply_reads_the_loaded_generation_once() {
+    let loaded = "2".repeat(40);
+    for provider in ["designer", "ibcmd"] {
+        let project = Project::new(provider, false);
+        let output = push_after_edit(&project, &[&loaded])
+            .arg("--no-apply")
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{provider}: {result}");
+        assert_eq!(result["data"]["steps"][0]["applied"], false, "{result}");
+        assert_push_calls(&project, &["read", "load", "read"]);
+        let record = project.generation();
+        assert_eq!(record["token"], loaded, "{record}");
+        assert_eq!(record["applied"], false, "{record}");
     }
 }
 

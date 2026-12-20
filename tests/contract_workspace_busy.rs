@@ -14,7 +14,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use support::previews::{with_preview, write_project};
-use support::{hold_workspace_lock, temp_workspace, v8_runner_command};
+use support::{hold_workspace_lock, temp_workspace};
 
 // Состав таблицы листьев, общий с `src/cli/global_flags.rs`.
 include!(concat!(
@@ -24,6 +24,13 @@ include!(concat!(
 
 /// Листья, которые замка `workPath` не берут, и почему.
 const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
+    ("dbms start", "берёт только замок стенда"),
+    ("dbms stop", "берёт только замок стенда"),
+    ("dbms restart", "берёт только замок стенда"),
+    ("sessions list", "читает список через административный интерфейс"),
+    ("sessions terminate", "изменяет сеансы под замком памяти ИБ"),
+    ("sessions deny", "меняет окно обслуживания под замком памяти ИБ"),
+    ("sessions allow", "меняет окно обслуживания под замком памяти ИБ"),
     ("version", "печатает версию и ничего не запускает"),
     ("init", "пишет файл проекта, рабочего каталога не трогает"),
     ("config init", "синоним `init`"),
@@ -46,6 +53,14 @@ const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
     (
         "web status",
         "читает запись Apache без замка, чтобы отвечать и пока идёт другая команда",
+    ),
+    (
+        "agent hold",
+        "ставит или продлевает отметку через сторожа агента",
+    ),
+    (
+        "agent release",
+        "снимает отметку через сторожа, который сохраняет занятую сессию",
     ),
     (
         "agent status",
@@ -136,30 +151,8 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             "test",
         ),
         ("test va", vec!["test", "va"], "test"),
-        ("status", vec!["status"], "status"),
+        ("status", vec!["status", "--deep"], "status"),
         ("diff", vec!["diff"], "diff"),
-        ("sessions list", vec!["sessions", "list"], "sessions list"),
-        (
-            "sessions terminate",
-            vec!["sessions", "terminate", "--all"],
-            "sessions terminate",
-        ),
-        ("sessions deny", vec!["sessions", "deny"], "sessions deny"),
-        (
-            "sessions allow",
-            vec!["sessions", "allow"],
-            "sessions allow",
-        ),
-        (
-            "agent hold",
-            vec!["agent", "hold", "--ttl", "60"],
-            "agent hold",
-        ),
-        (
-            "agent release",
-            vec!["agent", "release", "--ttl"],
-            "agent release",
-        ),
     ]
 }
 
@@ -176,12 +169,7 @@ fn locking_leaves(
                 .iter()
                 .any(|(unlocked, _)| *unlocked == row.leaf)
         })
-        .map(|mut row| {
-            // У `dbms` рабочий каталог блокируется только при очистке журналов.
-            if matches!(row.leaf, "dbms start" | "dbms stop" | "dbms restart") {
-                row.arguments
-                    .insert(0, "--clean-before-execution".to_owned());
-            }
+        .map(|row| {
             // У `clone` рабочий каталог — `.build/v8-runner` проекта, которого ещё нет.
             let work_path = if row.leaf == "clone" {
                 row.trace.join(".build").join("v8-runner")
@@ -278,7 +266,7 @@ fn declare_scoped_yaxunit(config_path: &Path) {
 /// Код выхода и все конверты, напечатанные в stdout, по порядку. Настройки берутся из
 /// текущего каталога, как у таблицы превью: `clone` глобальный ключ отвергает.
 fn run(dir: &Path, arguments: &[String]) -> (i32, Vec<Value>) {
-    let output = v8_runner_command()
+    let output = support::confirmed_command(dir, arguments)
         .current_dir(dir)
         .env_remove("V8TR_CONFIG")
         .arg("--json-message")

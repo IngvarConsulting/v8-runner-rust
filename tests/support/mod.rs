@@ -75,6 +75,17 @@ pub fn v8_runner_command() -> Command {
     command
 }
 
+/// Таблицы команд проверяют результат после согласия на удаление.
+pub fn confirmed_command(dir: &Path, arguments: &[String]) -> Command {
+    let mut command = v8_runner_command();
+    if matches!(arguments, [cmd, action, ..] if cmd == "extensions" && action == "delete") {
+        let answer = dir.join("confirm-delete");
+        fs::write(&answer, "y\n").expect("confirmation");
+        command.stdin(fs::File::open(answer).expect("open confirmation"));
+    }
+    command
+}
+
 /// Каталог состояния этого теста: свой у каждого потока теста, удаляется, когда тест кончился.
 /// На Unix — короткий путь в `/tmp`: путь сокета сторожа живого агента ограничен.
 pub fn test_state_dir() -> PathBuf {

@@ -209,7 +209,9 @@ fn start_fake_mcp_server_with_scenario(
             stream
                 .set_write_timeout(Some(Duration::from_secs(2)))
                 .expect("fake MCP write timeout");
-            let http_request = read_http_json_request(&mut stream);
+            let Some(http_request) = read_http_json_request(&mut stream) else {
+                continue;
+            };
             if http_request.method == "DELETE" {
                 assert!(session_id.is_some(), "DELETE needs an active session");
                 assert_eq!(http_request.session_id, session_id);
@@ -366,7 +368,7 @@ impl Drop for UnresponsiveEndpoint {
     }
 }
 
-fn read_http_json_request(stream: &mut TcpStream) -> FakeHttpRequest {
+fn read_http_json_request(stream: &mut TcpStream) -> Option<FakeHttpRequest> {
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut bytes = Vec::new();
     let mut buffer = [0; 1024];
@@ -377,7 +379,10 @@ fn read_http_json_request(stream: &mut TcpStream) -> FakeHttpRequest {
             .set_read_timeout(Some(remaining))
             .expect("read timeout");
         let read = stream.read(&mut buffer).expect("read request");
-        assert!(read > 0, "request closed before body");
+        if read == 0 {
+            assert!(bytes.is_empty(), "request closed before body");
+            return None;
+        }
         bytes.extend_from_slice(&buffer[..read]);
         if let Some((method, session_id, body_start, content_length)) = http_body_bounds(&bytes) {
             if bytes.len() >= body_start + content_length {
@@ -389,14 +394,27 @@ fn read_http_json_request(stream: &mut TcpStream) -> FakeHttpRequest {
                             .expect("request json"),
                     )
                 };
-                return FakeHttpRequest {
+                return Some(FakeHttpRequest {
                     method,
                     session_id,
                     body,
-                };
+                });
             }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "request closed before body")]
+fn fake_mcp_server_rejects_truncated_request_body() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind listener");
+    let mut client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+    let (mut stream, _) = listener.accept().expect("accept");
+    client
+        .write_all(b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n{")
+        .expect("write partial request");
+    drop(client);
+    let _ = read_http_json_request(&mut stream);
 }
 
 fn http_body_bounds(bytes: &[u8]) -> Option<(String, Option<String>, usize, usize)> {
@@ -1019,7 +1037,7 @@ fn launch_interactive_thin_client_uses_bundle_from_selected_installation() {
 }
 
 #[test]
-fn launch_text_includes_binary_pid_and_cleans_platform_logs() {
+fn launch_text_includes_binary_pid_and_preserves_platform_logs() {
     let (_dir, config_path, install_dir, work_path) = setup_project();
     let logs_dir = work_path.join("logs").join("platform");
     fs::create_dir_all(&logs_dir).expect("logs dir");
@@ -1031,7 +1049,6 @@ fn launch_text_includes_binary_pid_and_cleans_platform_logs() {
             "--config",
             &config_path.display().to_string(),
             "--no-color",
-            "--clean-before-execution",
             "launch",
             "designer",
         ])
@@ -1051,7 +1068,7 @@ fn launch_text_includes_binary_pid_and_cleans_platform_logs() {
             .as_ref()
     ));
     assert!(stdout.contains("pid"));
-    assert!(!stale_log.exists());
+    assert_eq!(fs::read_to_string(stale_log).unwrap(), "old log");
 }
 
 #[test]
@@ -1515,6 +1532,8 @@ fn launch_mcp_va_wait_ready_returns_registered_vanessa_tools() {
         ],
         FakeMcpScenario::Empty,
     );
+    // A poll can time out after connecting but before sending any HTTP bytes.
+    drop(TcpStream::connect(("127.0.0.1", port)).expect("connect without sending a request"));
     write_bounded_logging_script(&install_dir.join("bin").join("1cv8"), &args_log);
     write_bounded_logging_script(&install_dir.join("bin").join("1cv8c"), &args_log);
 

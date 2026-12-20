@@ -54,24 +54,6 @@ pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Remove all files and directories directly under `dir`.
-pub fn clean_dir(dir: &Path) -> std::io::Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
-
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            std::fs::remove_dir_all(path)?;
-        } else {
-            std::fs::remove_file(path)?;
-        }
-    }
-
-    Ok(())
-}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TempDirKind {
@@ -171,15 +153,43 @@ impl SupersededBackup {
                 "only a completed replacement can hide its backup",
             ));
         }
-        let mut ignore = tempfile::NamedTempFile::new_in(&self.dir)?;
+        Self::write_ignore(&self.dir, &metadata)?;
+        std::fs::remove_file(sidecar)
+    }
+
+    /// A duplicate stage must never be a recovery candidate, even if the
+    /// process stops at the rename. Install the final marker before moving it.
+    pub(crate) fn from_duplicate_stage(
+        stage: &Path,
+        prefix: &str,
+        mut marker: TempDirMetadata,
+    ) -> std::io::Result<Self> {
+        let parent = parent_dir(&marker.target_path)
+            .ok_or_else(|| std::io::Error::other("missing target parent"))?;
+        let dir = parent.join(format!("{prefix}-{}", marker.run_id));
+        for path in [&dir, &metadata_sidecar_path(&dir)] {
+            match std::fs::symlink_metadata(path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+            }
+        }
+        marker.kind = TempDirKind::Backup;
+        marker.superseded = true;
+        Self::write_ignore(stage, &marker)?;
+        publish_new_dir(stage, &dir)?;
+        Ok(Self { dir })
+    }
+
+    fn write_ignore(dir: &Path, metadata: &TempDirMetadata) -> std::io::Result<()> {
+        let mut ignore = tempfile::NamedTempFile::new_in(dir)?;
         ignore.write_all(BACKUP_IGNORE_HEADER)?;
-        serde_json::to_writer(&mut ignore, &metadata).map_err(std::io::Error::other)?;
+        serde_json::to_writer(&mut ignore, metadata).map_err(std::io::Error::other)?;
         ignore.write_all(b"\n")?;
         ignore.as_file().sync_all()?;
         // Replace the entry itself, which can be a link in the previous tree.
-        ignore.persist(self.dir.join(BACKUP_IGNORE))?;
-        best_effort_fsync_dir(&self.dir)?;
-        std::fs::remove_file(sidecar)
+        ignore.persist(dir.join(BACKUP_IGNORE))?;
+        best_effort_fsync_dir(dir)
     }
 
     /// Removes the tree, then its metadata. The text returned is a warning for the answer.

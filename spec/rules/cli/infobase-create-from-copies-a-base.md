@@ -6,7 +6,7 @@ check:
   - tests/cli_infobase_copy.rs::a_cluster_copy_preview_warns_that_an_existing_database_is_overwritten
   - tests/cli_infobase_copy.rs::a_preview_names_the_snapshot_and_a_wrong_source_is_refused
   - tests/cli_infobase_copy.rs::a_source_held_by_a_running_command_is_refused_before_the_snapshot
-  - tests/cli_infobase_copy.rs::the_source_stays_locked_while_the_copy_runs
+  - tests/cli_infobase_copy.rs::the_source_is_locked_during_dump_and_free_during_restore
   - tests/cli_infobase_copy.rs::a_copy_the_runner_cannot_open_names_the_users_of_the_source
   - tests/cli_infobase_copy.rs::a_copy_into_a_standalone_server_is_refused_with_the_recipe
   - tests/cli_infobase_copy.rs::a_failed_load_into_the_cluster_names_the_image_and_hides_the_passwords
@@ -28,9 +28,11 @@ DT Конфигуратором (`/DumpIB`) в `workPath/copies/<база>.dt` �
 Ключ `providers.infobase.create`, назначающий недоступного для этой цели исполнителя, —
 отказ `validation` до снимка с именем ключа; названный ключом исполнитель не подменяется.
 
-Источник читается как база целиком: его замок берёт граница команды вслед за замками своей
-базы и держит до конца команды; источник, который держит другая команда, — отказ
-`infobase_busy` до снимка. Пока идёт копирование, другие команды над источником получают тот же отказ.
+Команда берёт замок файлового источника после замков цели. Если источник занят,
+команда возвращает `infobase_busy` до снятия образа и до замены цели при `--recreate`.
+Во время выгрузки другие команды над источником получают `infobase_busy`.
+Сразу после выгрузки и проверки файла DT раннер освобождает источник. Другая рабочая
+копия уже может менять его, пока раннер создаёт цель из снятого образа.
 Ответ называет источник и путь снимка
 ([форма](../wire/infobase-create-data.md)).
 

@@ -748,6 +748,22 @@ pub(super) enum SshEnd {
     NoAuthMethod,
 }
 
+/// Описание может прийти уже при установке транспорта, до проверки пользователя.
+/// Сохраняем этап отказа и не подменяем подтверждённую причину (например, отказ по ключу).
+fn with_ssh_reason(mut error: AgentError, end: Option<&SshEnd>, secrets: &[&str]) -> AgentError {
+    if let (
+        Some(SshEnd::Remote(text)),
+        AgentError::Handshake { source, .. } | AgentError::Channel { source, .. },
+    ) = (end, &mut error)
+    {
+        *source = russh::Error::IO(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            crate::platform::secrets::mask_text(text, secrets),
+        ));
+    }
+    error
+}
+
 /// russh возвращает пустой Failure и при потере канала ответов. Настоящий
 /// USERAUTH_FAILURE без оставшихся методов завершает сессию с NoAuthMethod.
 fn lost_auth_reply(auth: &client::AuthResult, closed: bool, end: Option<&SshEnd>) -> bool {
@@ -980,18 +996,7 @@ impl AgentSession {
         debug!(endpoint = %named, "opening agent session");
 
         let disconnect = Arc::<OnceLock<SshEnd>>::default();
-        let reason = |source| {
-            let Some(SshEnd::Remote(text)) = disconnect.get() else {
-                return source;
-            };
-            let masked =
-                crate::platform::secrets::mask_text(text, &[&request.user, &request.password]);
-            russh::Error::IO(std::io::Error::new(
-                std::io::ErrorKind::ConnectionAborted,
-                masked,
-            ))
-        };
-        let (connection, channel) = runtime.block_on(async {
+        let session = runtime.block_on(async {
             let mut connection =
                 connect_ssh(&endpoint, &request.host_key, handshake, disconnect.clone()).await?;
             let auth = connection
@@ -999,13 +1004,13 @@ impl AgentSession {
                 .await
                 .map_err(|source| AgentError::Handshake {
                     endpoint: named.clone(),
-                    source: reason(source),
+                    source,
                 })?;
             if !auth.success() {
                 if lost_auth_reply(&auth, connection.is_closed(), disconnect.get()) {
                     return Err(AgentError::Handshake {
                         endpoint: named.clone(),
-                        source: reason(russh::Error::Disconnect),
+                        source: russh::Error::Disconnect,
                     });
                 }
                 return Err(AgentError::AuthenticationRejected {
@@ -1019,7 +1024,7 @@ impl AgentSession {
                     .await
                     .map_err(|source| AgentError::Channel {
                         endpoint: named.clone(),
-                        source: reason(source),
+                        source,
                     })?;
             // Без псевдотерминала: с ним агент рвёт сессию (замер 13.09.2026).
             channel
@@ -1027,9 +1032,12 @@ impl AgentSession {
                 .await
                 .map_err(|source| AgentError::Channel {
                     endpoint: named.clone(),
-                    source: reason(source),
+                    source,
                 })?;
             Ok((connection, channel))
+        });
+        let (connection, channel) = session.map_err(|error| {
+            with_ssh_reason(error, disconnect.get(), &[&request.user, &request.password])
         })?;
 
         let transcript = match request.transcript_log.as_ref() {
@@ -2570,6 +2578,31 @@ pub fn user_dir(base_dir: &Path, user: &str) -> Result<PathBuf, AgentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_early_ssh_disconnect_keeps_the_reason_and_masks_credentials() {
+        let handshake = || AgentError::Handshake {
+            endpoint: "test".to_owned(),
+            source: russh::Error::Disconnect,
+        };
+        let end = SshEnd::Remote("Остановлено для fixture-user с fixture-password".to_owned());
+        let error = with_ssh_reason(
+            handshake(),
+            Some(&end),
+            &["fixture-user", "fixture-password"],
+        );
+        assert!(matches!(error, AgentError::Handshake { .. }));
+        let message = error.to_string();
+        assert!(message.contains("Остановлено"));
+        assert!(!message.contains("fixture"));
+        assert!(matches!(
+            with_ssh_reason(handshake(), None, &[]),
+            AgentError::Handshake {
+                source: russh::Error::Disconnect,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn a_closed_ssh_connection_does_not_hide_a_real_authentication_failure() {

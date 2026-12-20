@@ -29,6 +29,7 @@ use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::dump_config::helpers::build_ibcmd_dsl;
 use crate::use_cases::exchange_guard::{remember_created_base, AssembledMemory, EdtSourceMemory};
 use crate::use_cases::ibcmd_diagnostics::format_failure_evidence;
+use crate::use_cases::infobase_lock::InfobaseLock;
 use crate::use_cases::interruption::{self, append_warnings, collecting_deferrals, Deferrals};
 use crate::use_cases::progress::{log_live_stage, log_live_stage_status, LiveStageStatus};
 use crate::use_cases::provider_selection::stamp_session;
@@ -65,13 +66,14 @@ pub fn execute(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &InitRequest,
+    source_lock: Option<InfobaseLock>,
 ) -> UseCaseResult<InitResult> {
     debug!(
         command = context.command().as_str(),
         "executing init use case"
     );
     stamp_dispatch(
-        stamp_session(run_init(context, config, args), context),
+        stamp_session(run_init(context, config, args, source_lock), context),
         context.work(),
     )
 }
@@ -85,6 +87,7 @@ fn run_init(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &InitRequest,
+    source_lock: Option<InfobaseLock>,
 ) -> UseCaseResult<InitResult> {
     let started = Instant::now();
     let answer = if let Some(source_set) = &args.source_set {
@@ -108,7 +111,7 @@ fn run_init(
     } else if let Some(creation) = &args.file_creation {
         creation.execute(context, config, args.dry_run)
     } else if args.recreate {
-        recreate_infobase(context, config, args, started)
+        recreate_infobase(context, config, args, source_lock, started)
     } else {
         // Простаивающие агенты базы снимаются до создания: их ключ ничему больше не отвечает.
         let settled = if args.dry_run {
@@ -121,7 +124,7 @@ fn run_init(
             )
         };
         match settled {
-            Ok(_) => create_infobase(context, config, args, started, false),
+            Ok(_) => create_infobase(context, config, args, source_lock, started, false),
             Err(error) => {
                 let error = UseCaseError::from(error);
                 let mut result = init_result(started, Vec::new(), false);
@@ -156,6 +159,7 @@ fn recreate_infobase(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &InitRequest,
+    source_lock: Option<InfobaseLock>,
     started: Instant,
 ) -> UseCaseResult<InitResult> {
     let recreate_step = |status: InitStepStatus, message: String| InitStep {
@@ -183,7 +187,7 @@ fn recreate_infobase(
     };
     if args.dry_run {
         let (message, removed) = recreation.plan();
-        let created = create_infobase(context, config, args, started, true);
+        let created = create_infobase(context, config, args, source_lock, started, true);
         return prepend(
             created,
             recreate_step(InitStepStatus::Planned, message),
@@ -199,6 +203,7 @@ fn recreate_infobase(
             dry_run: true,
             ..args.clone()
         },
+        None, // Замок источника остаётся у фактического создания после превью.
         started,
         true,
     );
@@ -209,7 +214,7 @@ fn recreate_infobase(
         Ok(set_aside) => set_aside,
         Err((error, removed)) => return refuse(error, removed),
     };
-    let created = create_infobase(context, config, args, started, true);
+    let created = create_infobase(context, config, args, source_lock, started, true);
     let infobase_created = match &created {
         Ok(result) => infobase_step_succeeded(result),
         Err(failure) => failure
@@ -281,6 +286,7 @@ fn create_infobase(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &InitRequest,
+    source_lock: Option<InfobaseLock>,
     started: Instant,
     replaced: bool,
 ) -> UseCaseResult<InitResult> {
@@ -293,7 +299,15 @@ fn create_infobase(
     // Снимок источника делает Конфигуратор; исполнителя загрузки образа в базу команды
     // выбирает сценарий копирования по готовности и называет в квитанции.
     if args.from.is_some() {
-        return copy_infobase(context, config, args, &mut utilities, started, replaced);
+        return copy_infobase(
+            context,
+            config,
+            args,
+            source_lock,
+            &mut utilities,
+            started,
+            replaced,
+        );
     }
     let (provider, receipt) =
         match crate::use_cases::provider_selection::select(config, &mut utilities, Operation::Init)
@@ -387,6 +401,7 @@ fn copy_infobase(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &InitRequest,
+    source_lock: Option<InfobaseLock>,
     utilities: &mut PlatformUtilities,
     started: Instant,
     replaced: bool,
@@ -430,12 +445,18 @@ fn copy_infobase(
             }
         }
     };
-    let from = args.from.as_deref().unwrap_or_default();
     let mut steps = Vec::new();
     let mut first_error: Option<UseCaseError> = None;
     let mut shared_edt: Option<EdtDsl<'static>> = None;
-    let (step, source) =
-        copy::ensure_copy(context, config, utilities, from, dry_run, replaced, select);
+    let (step, source) = copy::ensure_copy(
+        context,
+        config,
+        utilities,
+        args,
+        source_lock,
+        replaced,
+        select,
+    );
     record_step(&mut steps, &mut first_error, step);
     record_step(
         &mut steps,
@@ -1979,6 +2000,7 @@ mod tests {
             ),
             &config,
             &InitRequest::default(),
+            None,
         )
         .expect_err("a cluster base needs the dbms section");
 
@@ -2008,6 +2030,7 @@ mod tests {
             .with_cancellation(cancellation),
             &config,
             &InitRequest::default(),
+            None,
         )
         .expect_err("interrupted init");
         let payload = failure.payload.expect("payload");
@@ -2122,6 +2145,7 @@ mod tests {
                 &ExecutionContext::cli(CommandName::Init).with_cancellation(cancellation),
                 config,
                 &super::InitRequest::default(),
+                None,
             )
         })
     }
@@ -2362,6 +2386,7 @@ mod tests {
             ),
             &config,
             &InitRequest::default(),
+            None,
         ));
 
         let edt_calls_text = fs::read_to_string(&edt_calls).expect("edt calls");
@@ -2415,6 +2440,7 @@ mod tests {
             ),
             &config,
             &InitRequest::default(),
+            None,
         ));
 
         let edt_calls_text = fs::read_to_string(&edt_calls).expect("edt calls");
@@ -2469,6 +2495,7 @@ mod tests {
             ),
             &config,
             &InitRequest::default(),
+            None,
         ));
 
         let edt_calls_text = fs::read_to_string(&edt_calls).expect("edt calls");
@@ -2525,6 +2552,7 @@ mod tests {
             ),
             &config,
             &InitRequest::default(),
+            None,
         ));
 
         let edt_calls_text = fs::read_to_string(&edt_calls).expect("edt calls");
@@ -2563,6 +2591,7 @@ mod tests {
             ),
             &config,
             &InitRequest::default(),
+            None,
         ));
 
         assert_eq!(workspace_step(&result).status, InitStepStatus::Ok);
@@ -2621,6 +2650,7 @@ mod tests {
             &ExecutionContext::cli(CommandName::Init),
             &config,
             &InitRequest::default(),
+            None,
         );
 
         let edt_calls_text = fs::read_to_string(&edt_calls).expect("edt calls");
@@ -2669,6 +2699,7 @@ mod tests {
             ),
             &config,
             &InitRequest::default(),
+            None,
         ));
 
         let edt_calls_text = fs::read_to_string(&edt_calls).expect("edt calls");

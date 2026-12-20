@@ -3,7 +3,7 @@
 //!
 //! С источника снимается образ DT Конфигуратором `/DumpIB` — исполнителем `infobase dump`
 //! ([`run_snapshot_provider`]). Замок источника берёт граница команды
-//! ([crate::use_cases::transport::hold_source_base]) и держит до её конца. Новую базу из образа
+//! ([crate::use_cases::transport::hold_source_base]) до проверки DT. Новую базу из образа
 //! поднимает исполнитель `infobase restore` ([`run_restore_provider`]), выбранный по
 //! готовности из строки `infobase create`: файловую базу на POSIX создаёт `ibcmd`, без него,
 //! по явному ключу и на Windows — Конфигуратор (замер «Загрузка
@@ -32,6 +32,7 @@ use crate::use_cases::generation_reader::{designer_log_file, read_generation, Ge
 use crate::use_cases::infobase_export::{
     run_restore_provider, run_snapshot_provider, validate_platform_artifact,
 };
+use crate::use_cases::infobase_lock::InfobaseLock;
 use crate::use_cases::interruption::collecting_deferrals;
 use crate::use_cases::progress::log_live_stage;
 use crate::use_cases::provider_selection::SelectedProvider;
@@ -54,12 +55,13 @@ pub(super) fn ensure_copy(
     context: &ExecutionContext,
     config: &AppConfig,
     utilities: &mut PlatformUtilities,
-    from: &str,
-    dry_run: bool,
+    args: &super::InitRequest,
+    source_lock: Option<InfobaseLock>,
     replaced: bool,
     select: impl FnOnce(&mut PlatformUtilities) -> Result<SelectedProvider, AppError>,
 ) -> (StepOutcome, Option<InitSource>) {
     let started = Instant::now();
+    let from = args.from.as_deref().unwrap_or_default();
     let source = match source_config(config, from) {
         Ok(source) => source,
         Err(error) => {
@@ -83,7 +85,10 @@ pub(super) fn ensure_copy(
         started,
         replaced,
     };
-    (copy.run(utilities, dry_run, select), answer)
+    (
+        copy.run(utilities, args.dry_run, source_lock, select),
+        answer,
+    )
 }
 
 /// Конфигурация источника: та же, что у команды, с секцией базы `from` из местного слоя.
@@ -232,6 +237,7 @@ impl Copy<'_> {
         &self,
         utilities: &mut PlatformUtilities,
         dry_run: bool,
+        source_lock: Option<InfobaseLock>,
         select: impl FnOnce(&mut PlatformUtilities) -> Result<SelectedProvider, AppError>,
     ) -> StepOutcome {
         match self.source.target_kind() {
@@ -318,7 +324,7 @@ impl Copy<'_> {
                 return self.failed(error);
             }
         }
-        if let Err(error) = self.take_snapshot(&designer) {
+        if let Err(error) = self.take_snapshot(&designer, source_lock) {
             return self.failed(error);
         }
         if let Some(outcome) = interruption_step_outcome(
@@ -428,7 +434,11 @@ impl Copy<'_> {
 
     /// Снимок источника исполнителем `infobase dump`. Неудача — с рецептом, как освободить
     /// источник; брошенный образ убирается.
-    fn take_snapshot(&self, designer: &Path) -> Result<(), AppError> {
+    fn take_snapshot(
+        &self,
+        designer: &Path,
+        _source_lock: Option<InfobaseLock>,
+    ) -> Result<(), AppError> {
         let dir = self.snapshot.parent().unwrap_or(self.snapshot);
         std::fs::create_dir_all(dir).map_err(|error| {
             AppError::Runtime(format!(

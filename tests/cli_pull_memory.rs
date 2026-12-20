@@ -32,12 +32,15 @@ fn dumping_platform(calls: &Path) -> String {
     format!(
         r#"printf '%s\n' "$*" >> '{}'
 target=''
+exports=''
 previous=''
 for arg in "$@"; do
   if [ "$previous" = '/DumpConfigToFiles' ]; then target="$arg"; fi
+  if [ "$previous" = 'config' ] && [ "$arg" = 'export' ]; then exports=1; fi
+  case "$previous $arg" in 'export status'|'export info') exit 0;; esac
   previous="$arg"
 done
-if [ "$1" = 'config' ] && [ "$2" = 'export' ]; then target="$previous"; fi
+if [ -n "$exports" ]; then target="$previous"; fi
 if [ -n "$target" ]; then
   mkdir -p "$target"
   printf '<Configuration/>\n' > "$target/Configuration.xml"
@@ -183,6 +186,36 @@ fn first_full_pull_establishes_the_baseline_for_all_exporters() {
             assert!(!project.sources.join("old.txt").exists());
             assert_push_skips(&project);
         }
+    }
+}
+
+#[test]
+fn a_repeated_full_pull_keeps_the_files_and_reports_no_losses() {
+    use std::os::unix::fs::MetadataExt;
+    for provider in ["designer", "ibcmd", "agent"] {
+        let project = project(provider, false);
+        pull(&project);
+        let file = project.sources.join("Configuration.xml");
+        let before = fs::metadata(&file).unwrap();
+        let root = fs::metadata(&project.sources).unwrap();
+        let response = succeeded(run(&project, &["pull", "main", "--force"]));
+        assert!(
+            response["data"]["losses"].is_null(),
+            "{provider}: {response}"
+        );
+        assert_eq!(
+            fs::metadata(&project.sources).unwrap().ino(),
+            root.ino(),
+            "{provider}"
+        );
+        let after = fs::metadata(&file).unwrap();
+        assert_eq!(after.ino(), before.ino(), "{provider}");
+        assert_eq!(
+            after.modified().unwrap(),
+            before.modified().unwrap(),
+            "{provider}"
+        );
+        assert_push_skips(&project);
     }
 }
 

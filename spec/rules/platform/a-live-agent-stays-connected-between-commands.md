@@ -1,6 +1,7 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS
 check:
+  - tests/cli_live_agent_portable.rs::refused_analysis_does_not_wait_for_an_early_attach
   - tests/cli_live_agent_portable.rs::only_a_designer_launch_disconnects_the_idle_agent
   - tests/cli_live_agent_portable.rs::skipped_push_finishes_its_attach_before_launch
   - tests/cli_live_agent_portable.rs::skipped_push_keeps_an_already_finished_attach_until_launch
@@ -69,6 +70,8 @@ check:
 база, получает отказ `infobase_busy` (`INV.PLATFORM.ANOTHER-LAUNCH-MODE-WAITS-ONLY-FOR-A-BUSY-AGENT`).
 Пока агент подключается к базе без сессии (`push` во время разбора), он тоже занят, и чужая
 команда этой базы в эти секунды получает тот же отказ.
+`sessions list` получает список через административный интерфейс и не проверяет занятость
+агента.
 
 Подключение могло устареть между командами: сеанс завершили, сервер перезапустили. Первая
 некритическая команда сессии на взятом подключении, получив отказ платформы «Конфигуратор не

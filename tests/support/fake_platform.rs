@@ -52,6 +52,16 @@ fn main() {
     }
 
     if let Some(fixture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_JUNIT") {
+        if let Some(params) = arguments.iter().find_map(|argument| {
+            argument
+                .to_str()?
+                .trim_matches('"')
+                .strip_prefix("StartFeaturePlayer;VAParams=")
+        }) {
+            let run_dir = Path::new(params).parent().expect("Vanessa run directory");
+            fs::copy(fixture, run_dir.join("junit/report.xml")).expect("write Vanessa fixture");
+            return;
+        }
         if let Some(config) = arguments.iter().find_map(|argument| {
             argument
                 .to_str()?
@@ -235,6 +245,24 @@ fn main() {
                 calls.contains("/DumpConfigToFiles") || calls.contains("\"export\"")
             }) {
                 token = after;
+            }
+        }
+        if let Ok(sequence) = std::env::var("V8_RUNNER_FAKE_PLATFORM_GENERATIONS_AFTER_LOAD") {
+            let path = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_CALLS").expect("call log");
+            let calls = fs::read_to_string(path).expect("platform calls");
+            let (load, read) = if ibcmd_generation {
+                (r#""config", "import""#, r#""generation-id""#)
+            } else {
+                ("/LoadConfigFromFiles", "/GetConfigGenerationID")
+            };
+            if let Some((_, since_load)) = calls.rsplit_once(load) {
+                // The current request is already in the log. An empty item is no answer.
+                let index = since_load.matches(read).count() - 1;
+                token = sequence
+                    .split(',')
+                    .nth(index)
+                    .expect("scripted generation")
+                    .to_owned();
             }
         }
         let token = format!("{token}\n");

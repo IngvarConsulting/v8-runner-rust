@@ -405,7 +405,7 @@ fn remove_stale_temp_dirs(
             continue;
         };
         if !is_dir {
-            remove_metadata_of_a_removed_backup(&path, file_name, target_identity);
+            remove_orphan_metadata(&path, file_name, target_identity, place);
             continue;
         }
         if place == TempDirPlace::StageRoot
@@ -497,34 +497,48 @@ fn already_gone(error: std::io::Error) -> std::io::Result<()> {
     }
 }
 
-/// Метаданные прежнего дерева, которое удалили, а метаданные — нет: процесс фонового удаления
-/// оборвался между ними (#616).
-fn remove_metadata_of_a_removed_backup(path: &Path, file_name: &str, target_identity: &str) {
-    let Some(backup_name) = file_name
-        .strip_suffix(".meta.json")
-        .filter(|name| name.starts_with(".dump-backup-"))
+/// A process may stop after moving a duplicate stage or removing a backup,
+/// before removing its sidecar. Only the owner of that exact run may remove it.
+fn remove_orphan_metadata(
+    path: &Path,
+    file_name: &str,
+    target_identity: &str,
+    place: TempDirPlace,
+) {
+    let Some(name) = file_name.strip_suffix(".meta.json") else {
+        return;
+    };
+    let Some((kind, run)) = name
+        .strip_prefix(".dump-backup-")
+        .map(|id| (TempDirKind::Backup, id))
+        .or_else(|| {
+            name.strip_prefix(".dump-stage-")
+                .filter(|_| place == TempDirPlace::StageRoot)
+                .map(|id| (TempDirKind::Stage, id))
+        })
     else {
         return;
     };
-    let backup = path.with_file_name(backup_name);
-    if !matches!(std::fs::symlink_metadata(&backup), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    let dir = path.with_file_name(name);
+    if !matches!(std::fs::symlink_metadata(&dir), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
         return;
     }
-    let Ok(metadata) = read_temp_dir_metadata(&backup) else {
+    let Ok(metadata) = read_temp_dir_metadata(&dir) else {
         return;
     };
     if !is_known_tool_name(&metadata.tool)
         || metadata.target_identity != target_identity
-        || !matches!(metadata.kind, TempDirKind::Backup)
-        || backup_name.strip_prefix(".dump-backup-") != Some(metadata.run_id.as_str())
-        || metadata.target_path.parent() != backup.parent()
+        || metadata.kind != kind
+        || run.is_empty()
+        || run != metadata.run_id
+        || (kind == TempDirKind::Backup && metadata.target_path.parent() != dir.parent())
     {
         return;
     }
     if let Err(error) = std::fs::remove_file(path) {
         if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(%error, path = %path.display(), "failed to remove the backup metadata");
+            tracing::warn!(%error, path = %path.display(), "failed to remove orphan dump metadata");
         }
     }
 }

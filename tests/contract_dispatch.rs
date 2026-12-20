@@ -27,7 +27,7 @@ use std::time::Duration;
 use serde_json::Value;
 use support::command_data::{assert_data_matches_one_of, form_index, form_schema, slug_list};
 use support::fake_agent::{launch_request_file, managed_agent_double, ManagedAgentDouble};
-use support::{temp_workspace, v8_runner_command, wait_for_file, write_shell_script};
+use support::{temp_workspace, wait_for_file, write_shell_script};
 
 /// Утилиты, которые заглушает образец с исполнителями.
 const EXECUTORS: &[&str] = &["1cv8", "ibcmd", "1cedtcli", "webinst"];
@@ -294,13 +294,7 @@ fn forms_carrying_the_flag() -> BTreeMap<String, bool> {
 /// `V8TR_CONFIG` снимается вместе с ключом — чужое окружение увело бы образец в другой
 /// проект.
 fn run(dir: &Path, arguments: &[String], path: &str) -> Value {
-    let mut command = v8_runner_command();
-    if matches!(arguments, [cmd, action, ..] if cmd == "extensions" && action == "delete") {
-        let answer = dir.join("confirm-delete");
-        fs::write(&answer, "y\n").expect("confirmation");
-        command.stdin(fs::File::open(answer).expect("open confirmation"));
-    }
-    let output = command
+    let output = support::confirmed_command(dir, arguments)
         .current_dir(dir)
         .env_remove("V8TR_CONFIG")
         .env("PATH", path)

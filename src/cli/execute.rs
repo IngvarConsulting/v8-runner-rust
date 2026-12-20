@@ -61,9 +61,7 @@ use crate::domain::tools_download::{
 use crate::output::presenter::Presenter;
 use crate::output::text::{TimelineItem, TimelineStatus};
 use crate::support::error::AppError;
-use crate::support::fs::clean_dir;
 use crate::support::path::is_safe_path_segment;
-use crate::support::temp::platform_logs_dir;
 use crate::use_cases::apply::sessions::{self, SessionsGate, SessionsPolicy};
 use crate::use_cases::artifacts;
 use crate::use_cases::build_project;
@@ -75,7 +73,7 @@ use crate::use_cases::dump_config;
 use crate::use_cases::extension_inventory;
 use crate::use_cases::extension_inventory::ExtensionChangeRequest;
 use crate::use_cases::infobase_export;
-use crate::use_cases::infobase_lock::BaseAccess;
+use crate::use_cases::infobase_lock::{BaseAccess, InfobaseLock};
 use crate::use_cases::init_project::{self, InitRequest};
 use crate::use_cases::interruption::record_cancellation;
 use crate::use_cases::launch_app;
@@ -87,8 +85,8 @@ use crate::use_cases::request::{
     DesignerConfigCheck, DesignerConfigChecks, DesignerConfigSyntaxRequest, DownloadAllRequest,
     DumpModeRequest, DumpRequest, ExtensionInventoryRequest, ExtensionInventoryScope, ForceWayOut,
     LaunchRequest, LaunchTargetRequest, LoadRequest, MakeAllRequest, PullAllRequest, PushMode,
-    SyntaxExtensionScope, SyntaxRequest, SyntaxTargetRequest, TestRequest, TestScopeRequest,
-    ToolsDownloadRequest,
+    SyntaxExtensionScope, SyntaxRequest, SyntaxTargetRequest, TestBuildPolicy, TestRequest,
+    TestScopeRequest, ToolsDownloadRequest,
 };
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 use crate::use_cases::run_tests;
@@ -106,7 +104,6 @@ pub fn execute_command(
     command: &Command,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
 ) -> Result<(), UseCaseError> {
     let cancellation = CancellationToken::new();
@@ -123,132 +120,35 @@ pub fn execute_command(
             args,
             required_primary_config_path(command_line.config.clone())?,
             presenter,
-            clean_before_execution,
             cancellation,
         ),
-        Command::Extensions(args) => execute_extensions(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Build(args) => execute_build(
-            config,
-            args,
-            command_line,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Apply(args) => execute_apply(
-            config,
-            args,
-            command_line,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Reset(args) => execute_reset(
-            config,
-            args,
-            command_line,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Diff(args) => execute_diff(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            cancellation,
-        ),
-        Command::Load(args) => execute_load(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Test(args) => execute_test(
-            config,
-            args,
-            command_line,
-            presenter,
-            clean_before_execution,
-            cancellation,
-        ),
-        Command::Dump(args) => execute_dump(
-            config,
-            args,
-            command_line,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Init(args) => execute_init(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Infobase(args) => execute_infobase(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Convert(args) => execute_convert(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Artifacts(args) => execute_artifacts(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Syntax(args) => execute_syntax(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Launch(args) => execute_launch(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
-        Command::Publish(args) => execute_publish(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
+        Command::Extensions(args) => {
+            execute_extensions(config, args, presenter, dry_run, cancellation)
+        }
+        Command::Build(args) => {
+            execute_build(config, args, command_line, presenter, dry_run, cancellation)
+        }
+        Command::Apply(args) => {
+            execute_apply(config, args, command_line, presenter, dry_run, cancellation)
+        }
+        Command::Reset(args) => {
+            execute_reset(config, args, command_line, presenter, dry_run, cancellation)
+        }
+        Command::Diff(args) => execute_diff(config, args, presenter, cancellation),
+        Command::Load(args) => execute_load(config, args, presenter, dry_run, cancellation),
+        Command::Test(args) => execute_test(config, args, command_line, presenter, cancellation),
+        Command::Dump(args) => {
+            execute_dump(config, args, command_line, presenter, dry_run, cancellation)
+        }
+        Command::Init(args) => execute_init(config, args, presenter, dry_run, cancellation),
+        Command::Infobase(args) => execute_infobase(config, args, presenter, dry_run, cancellation),
+        Command::Convert(args) => execute_convert(config, args, presenter, dry_run, cancellation),
+        Command::Artifacts(args) => {
+            execute_artifacts(config, args, presenter, dry_run, cancellation)
+        }
+        Command::Syntax(args) => execute_syntax(config, args, presenter, dry_run, cancellation),
+        Command::Launch(args) => execute_launch(config, args, presenter, dry_run, cancellation),
+        Command::Publish(args) => execute_publish(config, args, presenter, dry_run, cancellation),
         Command::Platforms { .. } => {
             execute_platforms(
                 crate::use_cases::platforms::PlatformsScope::Project(config),
@@ -261,26 +161,20 @@ pub fn execute_command(
             args.command,
             command_line,
             presenter,
-            clean_before_execution,
             dry_run,
             cancellation,
         ),
         Command::DebugServer(args) => {
             execute_debug_server(config, args.command, presenter, dry_run, cancellation)
         }
-        Command::Sessions(args) => super::sessions::execute(
-            config,
-            &args.command,
-            presenter,
-            clean_before_execution,
-            cancellation,
-        ),
+        Command::Sessions(args) => {
+            super::sessions::execute(config, &args.command, presenter, cancellation)
+        }
         Command::Cluster(args) => execute_cluster(
             config,
             args.command,
             command_line,
             presenter,
-            clean_before_execution,
             dry_run,
             cancellation,
         ),
@@ -289,7 +183,6 @@ pub fn execute_command(
             args.command,
             command_line,
             presenter,
-            clean_before_execution,
             dry_run,
             cancellation,
         ),
@@ -298,29 +191,18 @@ pub fn execute_command(
             web_service_command(&args.command),
             command_line,
             presenter,
-            clean_before_execution,
             dry_run,
             cancellation,
         ),
-        Command::Status(args) => execute_status(
-            config,
-            args,
-            command_line,
-            presenter,
-            clean_before_execution,
-            cancellation,
-        ),
+        Command::Status(args) => {
+            execute_status(config, args, command_line, presenter, cancellation)
+        }
         Command::RemoveBackup(_) => {
             unreachable!("the background removal is handled outside cli::execute")
         }
-        Command::Agent(args) => execute_agent(
-            config,
-            &args.command,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        ),
+        Command::Agent(args) => {
+            execute_agent(config, &args.command, presenter, dry_run, cancellation)
+        }
     }
 }
 
@@ -417,7 +299,6 @@ fn execute_status(
     args: &crate::cli::args::StatusArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     use crate::domain::status::StatusScope;
@@ -440,8 +321,7 @@ fn execute_status(
         } else {
             BaseAccess::Untouched
         },
-        clean_before_execution,
-        false,
+        scope != StatusScope::Deep && context.source_history().is_none(),
         || match status::execute(&context, config, scope) {
             Ok(result) => {
                 if presenter.is_json() {
@@ -598,7 +478,6 @@ fn execute_publish(
     config: &AppConfig,
     args: &crate::cli::args::PublishArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -625,7 +504,6 @@ fn execute_publish(
         presenter,
         CommandName::Publish,
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || match publish_infobase::execute(&context, config, &request) {
             Ok(result) => {
@@ -856,7 +734,6 @@ fn execute_tools(
     args: &ToolsArgs,
     primary_config_path: PathBuf,
     presenter: &Presenter,
-    clean_before_execution: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     match &args.command {
@@ -865,7 +742,6 @@ fn execute_tools(
             download,
             primary_config_path,
             presenter,
-            clean_before_execution,
             cancellation,
         ),
     }
@@ -898,9 +774,9 @@ pub(crate) fn execute_pinned_tools_download(
     let command = CommandName::ToolsDownload;
     let result = (|| {
         let invalid = |message| UseCaseError::new(UseCaseErrorKind::Validation, message);
-        if conflicting_options || cli.infobase.is_some() || cli.clean_before_execution {
+        if conflicting_options || cli.infobase.is_some() {
             return Err(invalid(
-                "--cache-only cannot be combined with --sources, --force, --prerelease, --infobase or --clean-before-execution",
+                "--cache-only cannot be combined with --sources, --force, --prerelease or --infobase",
             ));
         }
         let (true, Some(tag), Some(sha256), Some(workdir)) = (
@@ -959,7 +835,6 @@ fn execute_tools_download(
     args: &ToolsDownloadArgs,
     primary_config_path: PathBuf,
     presenter: &Presenter,
-    clean_before_execution: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     let request = ToolsDownloadRequest {
@@ -975,7 +850,6 @@ fn execute_tools_download(
         presenter,
         CommandName::ToolsDownload,
         BaseAccess::Untouched,
-        clean_before_execution,
         // превью у загрузки инструментов нет.
         false,
         || match tools_download::execute(&context, config, &request) {
@@ -1025,7 +899,6 @@ fn execute_extensions(
     config: &AppConfig,
     args: &ExtensionsArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1037,14 +910,7 @@ fn execute_extensions(
         )
     })?;
     if let Some(command) = &args.command {
-        return execute_extension_command(
-            config,
-            command,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        );
+        return execute_extension_command(config, command, presenter, dry_run, cancellation);
     }
     let request = map_extensions_request(args, dry_run);
     configure_extensions::resolve_targets(config, &request)
@@ -1055,7 +921,6 @@ fn execute_extensions(
         presenter,
         CommandName::Extensions,
         BaseAccess::Writes,
-        clean_before_execution,
         dry_run,
         || match configure_extensions::execute(&context, config, &request) {
             Ok(result) => {
@@ -1097,17 +962,36 @@ fn execute_extension_command(
     config: &AppConfig,
     command: &ExtensionsCommand,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
+    if let ExtensionsCommand::Delete(args) = command {
+        let name = &args.name;
+        extension_inventory::validate_delete(config, name).map_err(|error| {
+            render_pre_dispatch_error(presenter, CommandName::Extensions, error)
+        })?;
+        if !dry_run {
+            eprintln!("Delete extension '{name}'? All its data will be permanently lost. [y/N]");
+            let mut answer = String::new();
+            if std::io::stdin().read_line(&mut answer).is_err()
+                || !answer.trim().eq_ignore_ascii_case("y")
+            {
+                return Err(render_pre_dispatch_error(
+                    presenter,
+                    CommandName::Extensions,
+                    AppError::Validation(
+                        "extension deletion was not confirmed; no changes made".to_owned(),
+                    ),
+                ));
+            }
+        }
+    }
     let context = cli_context(config, CommandName::Extensions, cancellation);
     with_cli_workspace_lock(
         config,
         presenter,
         CommandName::Extensions,
         extension_base_access(command),
-        clean_before_execution,
         // Превью любой подкоманды платформу не поднимает, значит и `workPath` ему не нужен.
         dry_run,
         || match command {
@@ -1238,12 +1122,7 @@ fn run_extension_change(
     request: ExtensionChangeRequest,
     dry_run: bool,
 ) -> Result<(), UseCaseError> {
-    let confirm_delete = |name: &str| {
-        eprintln!("Delete extension '{name}'? All its data will be permanently lost. [y/N]");
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer).is_ok() && answer.trim().eq_ignore_ascii_case("y")
-    };
-    match extension_inventory::change(context, config, &request, dry_run, confirm_delete) {
+    match extension_inventory::change(context, config, &request, dry_run) {
         Ok(result) => {
             if presenter.is_json() {
                 presenter.print_envelope(&Envelope::ok(
@@ -1377,7 +1256,6 @@ fn execute_init(
     config: &AppConfig,
     args: &crate::cli::args::InfobaseCreateArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1395,12 +1273,9 @@ fn execute_init(
 
     let context = cli_context(config, CommandName::Init, cancellation);
     let file_creation = if args.seeds_a_new_file_base() {
-        let creation = init_project::file_seed::FileCreation::prepare(
-            config,
-            args.input.as_deref(),
-            clean_before_execution,
-        )
-        .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Init, error))?;
+        let creation =
+            init_project::file_seed::FileCreation::prepare(config, args.input.as_deref())
+                .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Init, error))?;
         Some(creation)
     } else {
         None
@@ -1436,13 +1311,11 @@ fn execute_init(
         presenter,
         CommandName::Init,
         access,
-        clean_before_execution,
         dry_run,
         || {
-            // Источник `--from` читается целиком: его замок берёт граница вслед за замками
-            // своей базы, и держится он до конца команды. Источник, которого нет, называет
-            // сценарий своим отказом; превью замков не берёт.
-            let _source_lock = match args
+            // Проверяем занятость источника до замены цели при `--recreate`.
+            // Сценарий освобождает замок сразу после проверки снимка.
+            let source_lock = match args
                 .from
                 .as_deref()
                 .filter(|_| !dry_run)
@@ -1462,7 +1335,7 @@ fn execute_init(
                     }
                 },
             };
-            run_init_use_case(&context, config, &request, presenter)
+            run_init_use_case(&context, config, &request, source_lock, presenter)
         },
     )
 }
@@ -1471,9 +1344,10 @@ fn run_init_use_case(
     context: &crate::use_cases::context::ExecutionContext,
     config: &AppConfig,
     request: &InitRequest,
+    source_lock: Option<InfobaseLock>,
     presenter: &Presenter,
 ) -> Result<(), UseCaseError> {
-    match init_project::execute(context, config, request) {
+    match init_project::execute(context, config, request, source_lock) {
         Ok(result) => {
             if presenter.is_json() {
                 presenter.print_envelope(&Envelope::ok(
@@ -1513,7 +1387,6 @@ fn execute_build(
     args: &BuildArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1530,7 +1403,6 @@ fn execute_build(
         presenter,
         CommandName::Build,
         BaseAccess::Writes,
-        clean_before_execution,
         dry_run,
         || match build_project::execute(&context, config, &request) {
             Ok(result) => {
@@ -1576,7 +1448,6 @@ fn execute_apply(
     args: &crate::cli::args::ApplyArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1594,7 +1465,6 @@ fn execute_apply(
         presenter,
         CommandName::Apply,
         BaseAccess::Writes,
-        clean_before_execution,
         dry_run,
         || match crate::use_cases::apply::execute(&context, config, &request) {
             Ok(result) => {
@@ -1638,7 +1508,6 @@ fn execute_reset(
     args: &crate::cli::args::ResetArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1653,7 +1522,6 @@ fn execute_reset(
         presenter,
         CommandName::Reset,
         BaseAccess::Writes,
-        clean_before_execution,
         dry_run,
         || match crate::use_cases::reset::execute(&context, config, &request) {
             Ok(result) => {
@@ -1698,7 +1566,6 @@ fn execute_dbms(
     action: crate::cli::args::ServiceCommandArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1747,7 +1614,6 @@ fn execute_dbms(
         presenter,
         name,
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || present(run(&context, config, command, dry_run)),
     )
@@ -1769,7 +1635,6 @@ fn execute_web(
     action: crate::cli::args::ServiceCommandArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1818,7 +1683,6 @@ fn execute_web(
         presenter,
         name,
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || present(run(&context, config, command, dry_run)),
     )
@@ -1885,7 +1749,6 @@ fn execute_standalone(
     action: crate::cli::args::StandaloneCommandArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -1949,7 +1812,6 @@ fn execute_standalone(
         presenter,
         name,
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || present(run(&context, config, command, dry_run)),
     )
@@ -2235,15 +2097,12 @@ fn agent_command_name(command: &crate::cli::args::AgentCommand) -> CommandName {
     }
 }
 
-/// `agent hold|release|stop|status` (#577) с проектом. `hold` и `release` берут замок рабочего
-/// каталога, базу не трогая; `stop` и `status` по цели проекта берут из проекта только ключ
-/// агента и замка не берут: их область — учётная запись ОС. С `--all` они идут без проекта
-/// ([`execute_agent_account`]).
+/// Команды агента работают без замка рабочего каталога. Для `stop` и `status` с `--all`
+/// проект не нужен ([`execute_agent_account`]).
 fn execute_agent(
     config: &AppConfig,
     command: &crate::cli::args::AgentCommand,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -2286,7 +2145,6 @@ fn execute_agent(
         presenter,
         name,
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || match command {
             AgentCommand::Hold(args) => present_agent(
@@ -2477,7 +2335,6 @@ fn execute_cluster(
     action: crate::cli::args::ClusterCommandArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -2540,7 +2397,6 @@ fn execute_cluster(
         presenter,
         name,
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || present(run(&context, config, command, dry_run)),
     )
@@ -2752,7 +2608,6 @@ fn execute_diff(
     config: &AppConfig,
     args: &crate::cli::args::DiffArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     use crate::domain::diff::DiffAgainst;
@@ -2781,14 +2636,8 @@ fn execute_diff(
         BaseAccess::Writes
     };
     let context = cli_context(config, command, cancellation);
-    with_cli_workspace_lock(
-        config,
-        presenter,
-        command,
-        access,
-        clean_before_execution,
-        false,
-        || match crate::use_cases::diff::execute(&context, config, against.as_ref()) {
+    with_cli_workspace_lock(config, presenter, command, access, false, || {
+        match crate::use_cases::diff::execute(&context, config, against.as_ref()) {
             Ok(result) => {
                 if presenter.is_json() {
                     presenter.print_envelope(&Envelope::ok(
@@ -2816,8 +2665,8 @@ fn execute_diff(
                 }
                 Err(error)
             }
-        },
-    )
+        }
+    })
 }
 
 fn render_diff_text(result: &crate::domain::diff::DiffResult, presenter: &Presenter) {
@@ -2848,7 +2697,6 @@ fn execute_test(
     args: &TestArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     let request = map_test_request(config, args)
@@ -2871,7 +2719,7 @@ fn execute_test(
     }
     let effective_config = effective_test_config(config, args)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Test, error))?;
-    // Прогон собирает проект: совет отказа сборки несёт глобальные ключи этого вызова.
+    // При подготовке базы совет об отказе сборки несёт глобальные ключи этого вызова.
     let context = cli_context(&effective_config, CommandName::Test, cancellation)
         .with_command_line(command_line.clone());
     let context = super::source_history::attach(context, presenter);
@@ -2879,8 +2727,10 @@ fn execute_test(
         &effective_config,
         presenter,
         CommandName::Test,
-        BaseAccess::Writes,
-        clean_before_execution,
+        match request.build_policy {
+            TestBuildPolicy::BuildFirst => BaseAccess::Writes,
+            TestBuildPolicy::Skip => BaseAccess::FileLockOnly,
+        },
         // превью у прогона тестов нет.
         false,
         || match run_tests::execute(&context, &effective_config, &request) {
@@ -2918,7 +2768,6 @@ fn execute_load(
     config: &AppConfig,
     args: &LoadArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -2930,7 +2779,6 @@ fn execute_load(
         presenter,
         CommandName::Load,
         BaseAccess::Writes,
-        clean_before_execution,
         dry_run,
         || match load_artifact::execute(&context, config, &request) {
             Ok(result) => {
@@ -2974,7 +2822,6 @@ fn execute_dump(
     args: &DumpArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -3021,7 +2868,6 @@ fn execute_dump(
             presenter,
             CommandName::Dump,
             BaseAccess::Writes,
-            clean_before_execution,
             dry_run,
             || {
                 present_outcome(
@@ -3038,7 +2884,6 @@ fn execute_dump(
         presenter,
         CommandName::Dump,
         BaseAccess::Writes,
-        clean_before_execution,
         dry_run,
         || {
             present_outcome(
@@ -3485,19 +3330,12 @@ fn execute_infobase(
     config: &AppConfig,
     args: &InfobaseArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     let context = cli_context(config, infobase_command_name(args), cancellation);
     let prepared = prepare_infobase_command(config, args, presenter, &context, dry_run)?;
-    execute_prepared_infobase(
-        config,
-        prepared,
-        &context,
-        presenter,
-        clean_before_execution,
-    )
+    execute_prepared_infobase(config, prepared, &context, presenter)
 }
 
 pub fn execute_prepared_infobase(
@@ -3505,35 +3343,17 @@ pub fn execute_prepared_infobase(
     prepared: PreparedInfobaseCommand,
     context: &ExecutionContext,
     presenter: &Presenter,
-    clean_before_execution: bool,
 ) -> Result<(), UseCaseError> {
     match prepared {
         PreparedInfobaseCommand::Configuration { request, provider } => {
-            execute_infobase_configuration_export(
-                config,
-                request,
-                provider,
-                context,
-                presenter,
-                clean_before_execution,
-            )
+            execute_infobase_configuration_export(config, request, provider, context, presenter)
         }
-        PreparedInfobaseCommand::Snapshot { request, provider } => execute_infobase_dump(
-            config,
-            request,
-            provider,
-            context,
-            presenter,
-            clean_before_execution,
-        ),
-        PreparedInfobaseCommand::Restore { request, provider } => execute_infobase_restore(
-            config,
-            request,
-            provider,
-            context,
-            presenter,
-            clean_before_execution,
-        ),
+        PreparedInfobaseCommand::Snapshot { request, provider } => {
+            execute_infobase_dump(config, request, provider, context, presenter)
+        }
+        PreparedInfobaseCommand::Restore { request, provider } => {
+            execute_infobase_restore(config, request, provider, context, presenter)
+        }
     }
 }
 
@@ -3541,15 +3361,8 @@ pub fn execute_prepared_infobase_command(
     config: &AppConfig,
     prepared: PreparedInfobaseCliCommand,
     presenter: &Presenter,
-    clean_before_execution: bool,
 ) -> Result<(), UseCaseError> {
-    execute_prepared_infobase(
-        config,
-        prepared.command,
-        &prepared.context,
-        presenter,
-        clean_before_execution,
-    )
+    execute_prepared_infobase(config, prepared.command, &prepared.context, presenter)
 }
 
 pub fn preview_prepared_infobase_command(
@@ -3661,17 +3474,11 @@ fn execute_infobase_restore(
     prepared: infobase_export::PreparedTransferProvider,
     context: &ExecutionContext,
     presenter: &Presenter,
-    clean_before_execution: bool,
 ) -> Result<(), UseCaseError> {
     let command = CommandName::InfobaseRestore;
     let started = Instant::now();
-    let outcome = dispatch_under_cli_workspace_lock(
-        config,
-        presenter,
-        command,
-        BaseAccess::Writes,
-        clean_before_execution,
-        || {
+    let outcome =
+        dispatch_under_cli_workspace_lock(config, presenter, command, BaseAccess::Writes, || {
             info!(
                 command = command.as_str(),
                 "starting command under workspace lock"
@@ -3719,8 +3526,7 @@ fn execute_infobase_restore(
                     Err(error)
                 }
             }
-        },
-    );
+        });
     outcome.unwrap_or_else(|refusal| {
         let result = restore_pre_dispatch_failure(
             &request,
@@ -3739,17 +3545,11 @@ fn execute_infobase_configuration_export(
     prepared: infobase_export::PreparedTransferProvider,
     context: &ExecutionContext,
     presenter: &Presenter,
-    clean_before_execution: bool,
 ) -> Result<(), UseCaseError> {
     let command = CommandName::InfobaseConfigurationExport;
     let started = Instant::now();
-    let outcome = dispatch_under_cli_workspace_lock(
-        config,
-        presenter,
-        command,
-        BaseAccess::Reads,
-        clean_before_execution,
-        || {
+    let outcome =
+        dispatch_under_cli_workspace_lock(config, presenter, command, BaseAccess::Reads, || {
             info!(
                 command = command.as_str(),
                 "starting command under workspace lock"
@@ -3799,8 +3599,7 @@ fn execute_infobase_configuration_export(
                     Err(error)
                 }
             }
-        },
-    );
+        });
     outcome.unwrap_or_else(|refusal| {
         let result = configuration_pre_dispatch_failure(
             &request,
@@ -3819,17 +3618,11 @@ fn execute_infobase_dump(
     prepared: infobase_export::PreparedTransferProvider,
     context: &ExecutionContext,
     presenter: &Presenter,
-    clean_before_execution: bool,
 ) -> Result<(), UseCaseError> {
     let command = CommandName::InfobaseDump;
     let started = Instant::now();
-    let outcome = dispatch_under_cli_workspace_lock(
-        config,
-        presenter,
-        command,
-        BaseAccess::Reads,
-        clean_before_execution,
-        || {
+    let outcome =
+        dispatch_under_cli_workspace_lock(config, presenter, command, BaseAccess::Reads, || {
             info!(
                 command = command.as_str(),
                 "starting command under workspace lock"
@@ -3877,8 +3670,7 @@ fn execute_infobase_dump(
                     Err(error)
                 }
             }
-        },
-    );
+        });
     outcome.unwrap_or_else(|refusal| {
         let result = snapshot_pre_dispatch_failure(
             &request,
@@ -3899,7 +3691,7 @@ fn failed_phase_step(phase: InfobaseTransferPhase, error: &UseCaseError) -> Step
 /// Итог исполнения у отказа до работы исполнителя в фазе `phase`.
 ///
 /// Отмены здесь сегодня не бывает: сюда приходят только отказы разбора запроса, загрузки
-/// настроек, набора исходников и границы `workPath` (замок и очистка журналов) — ни один
+/// настроек, набора исходников и границы `workPath` (замок) — ни один
 /// из этих шагов не смотрит на сигнал отмены и не зовёт платформу. Если отмена всё же
 /// придёт, её статус, ошибку и запись ставит владелец, а не этот разбор.
 fn annotate_pre_dispatch_failure(
@@ -4252,7 +4044,6 @@ fn execute_convert(
     config: &AppConfig,
     args: &ConvertArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -4264,9 +4055,7 @@ fn execute_convert(
             &Warning::Coded(CodedWarning::external_reference_types_may_change()),
         );
     }
-    if let Err(error) =
-        convert_sources::preflight_validate(config, &request, clean_before_execution)
-    {
+    if let Err(error) = convert_sources::preflight_validate(config, &request) {
         return Err(render_pre_dispatch_error(
             presenter,
             CommandName::Convert,
@@ -4279,7 +4068,6 @@ fn execute_convert(
         presenter,
         CommandName::Convert,
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || match convert_sources::execute(&context, config, &request) {
             Ok(result) => {
@@ -4321,19 +4109,11 @@ fn execute_artifacts(
     config: &AppConfig,
     args: &ArtifactsArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     if args.source_set.name().is_none() && args.extension.is_none() {
-        return execute_make_all(
-            config,
-            args,
-            presenter,
-            clean_before_execution,
-            dry_run,
-            cancellation,
-        );
+        return execute_make_all(config, args, presenter, dry_run, cancellation);
     }
     let request = map_artifacts_request_with_config(config, args, dry_run)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Artifacts, error))?;
@@ -4344,7 +4124,6 @@ fn execute_artifacts(
         CommandName::Artifacts,
         // `make` собирает во временной базе раннера: базу проекта он не открывает (#364).
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || match artifacts::execute(&context, config, &request) {
             Ok(result) => {
@@ -4381,7 +4160,6 @@ fn execute_make_all(
     config: &AppConfig,
     args: &ArtifactsArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -4401,7 +4179,6 @@ fn execute_make_all(
         command,
         // `make` собирает во временной базе раннера: базу проекта он не открывает (#364).
         BaseAccess::Untouched,
-        clean_before_execution,
         dry_run,
         || {
             present_outcome(
@@ -4421,7 +4198,6 @@ fn execute_download_all(
     config: &AppConfig,
     args: &InfobaseConfigurationExportArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -4440,7 +4216,6 @@ fn execute_download_all(
         presenter,
         command,
         BaseAccess::Reads,
-        clean_before_execution,
         dry_run,
         || {
             present_outcome(
@@ -4459,19 +4234,11 @@ pub fn execute_download_all_command(
     config: &AppConfig,
     export: &InfobaseConfigurationExportArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
 ) -> Result<(), UseCaseError> {
     let cancellation = CancellationToken::new();
     let _signal_guard = CliSignalGuard::install(cancellation.clone());
-    execute_download_all(
-        config,
-        export,
-        presenter,
-        clean_before_execution,
-        dry_run,
-        cancellation,
-    )
+    execute_download_all(config, export, presenter, dry_run, cancellation)
 }
 
 /// `download` без набора и без `--extension` выгружает каждый пакет конфигурации проекта:
@@ -4500,7 +4267,6 @@ fn execute_syntax(
     config: &AppConfig,
     args: &SyntaxArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -4512,7 +4278,6 @@ fn execute_syntax(
         presenter,
         CommandName::Syntax,
         request.base_access(),
-        clean_before_execution,
         dry_run,
         || match check_syntax::execute(&context, config, &request) {
             Ok(result) => {
@@ -4554,7 +4319,6 @@ fn execute_launch(
     config: &AppConfig,
     args: &LaunchArgs,
     presenter: &Presenter,
-    clean_before_execution: bool,
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -4567,7 +4331,6 @@ fn execute_launch(
         presenter,
         CommandName::Launch,
         BaseAccess::FileLockOnly,
-        clean_before_execution,
         dry_run,
         || match launch_app::execute(&context, config, &request) {
             Ok(result) => {
@@ -4618,47 +4381,22 @@ fn execute_launch(
     )
 }
 
-/// Граница владения `workPath` у CLI-адаптера.
-///
-/// `preview` говорит, что запуск ничего в `workPath` не изменит. Тогда блокировка не
-/// берётся: держать её не за что, а вред настоящий — «покажи план» упиралось бы в
-/// занятое пространство и отказывало `workspace_busy`, а два одновременных превью
-/// выстраивались бы в очередь. Прецедент — `infobase ... --dry-run` по DEC.2026-09-11.PREVIEW-STOPS-BEFORE-THE-PROVIDER-IS-DISPATCHED,
-/// который возвращается до блокировок вообще.
-///
-/// Решение о замке задаёт общая граница `dispatch_with_workspace_boundary`; здесь
-/// адаптер печатает её сообщения. Спор превью с очисткой разрешает `app::run`.
+/// Превью и локальный `status` без канала истории выполняются без замков.
+/// Адаптер передаёт выбор общей границе и печатает её сообщения.
 pub(crate) fn with_cli_workspace_lock<T>(
     config: &AppConfig,
     presenter: &Presenter,
     command: CommandName,
     base: BaseAccess,
-    clean_before_execution: bool,
-    preview: bool,
+    without_locks: bool,
     run: impl FnOnce() -> Result<T, UseCaseError>,
 ) -> Result<T, UseCaseError> {
-    debug_assert!(
-        !preview || !clean_before_execution,
-        "очистка с превью отклонена на запуске"
-    );
-    match dispatch_with_workspace_boundary(
-        config,
-        command,
-        base,
-        preview,
-        clean_before_execution,
-        |notes| {
-            for note in notes {
-                presenter.note_leading_warning(note.phase.as_str(), &note.warning);
-            }
-            if clean_before_execution {
-                clean_platform_logs_under_lock(config)
-            } else {
-                Ok(())
-            }
-        },
-        run,
-    ) {
+    match dispatch_with_workspace_boundary(config, command, base, without_locks, |notes| {
+        for note in notes {
+            presenter.note_leading_warning(note.phase.as_str(), &note.warning);
+        }
+        run()
+    }) {
         Ok(outcome) => outcome,
         Err(refusal) => {
             print_workspace_refusal(presenter, command, &refusal);
@@ -4676,26 +4414,14 @@ fn dispatch_under_cli_workspace_lock<T>(
     presenter: &Presenter,
     command: CommandName,
     base: BaseAccess,
-    clean_before_execution: bool,
     run: impl FnOnce() -> T,
 ) -> Result<T, BoundaryRefusal> {
-    dispatch_with_workspace_lock(
-        config,
-        command,
-        base,
-        clean_before_execution,
-        |notes| {
-            for note in notes {
-                presenter.note_leading_warning(note.phase.as_str(), &note.warning);
-            }
-            if clean_before_execution {
-                clean_platform_logs_under_lock(config)
-            } else {
-                Ok(())
-            }
-        },
-        run,
-    )
+    dispatch_with_workspace_lock(config, command, base, |notes| {
+        for note in notes {
+            presenter.note_leading_warning(note.phase.as_str(), &note.warning);
+        }
+        run()
+    })
 }
 
 /// Подкоманды `extensions`, которые только читают состав базы, — команды чтения.
@@ -4718,16 +4444,6 @@ fn print_workspace_refusal(presenter: &Presenter, command: CommandName, refusal:
     } else {
         presenter.print_error(&refusal.error.to_string());
     }
-}
-
-fn clean_platform_logs_under_lock(config: &AppConfig) -> Result<(), UseCaseError> {
-    platform_logs_dir(&config.work_path)
-        .and_then(|dir| clean_dir(&dir))
-        .map_err(|error| {
-            UseCaseError::from(AppError::Runtime(format!(
-                "failed to clean platform logs: {error}"
-            )))
-        })
 }
 
 fn render_pre_dispatch_error(
@@ -4839,9 +4555,9 @@ fn map_tools_download_release(args: &ToolsDownloadArgs) -> ToolReleaseChannel {
 fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, UseCaseError> {
     let client_mode = map_test_client_mode(args.client_mode.as_deref())?;
     let build_policy = if args.no_build {
-        crate::use_cases::request::TestBuildPolicy::Skip
+        TestBuildPolicy::Skip
     } else {
-        crate::use_cases::request::TestBuildPolicy::BuildFirst
+        TestBuildPolicy::BuildFirst
     };
     match &args.runner {
         TestRunner::Yaxunit(yaxunit) => {
@@ -7959,7 +7675,6 @@ mod tests {
             &CommandLineTarget::default(),
             &presenter,
             false,
-            false,
         )
         .expect_err("busy workspace");
 
@@ -7996,7 +7711,6 @@ mod tests {
             }),
             &CommandLineTarget::default(),
             &presenter,
-            false,
             false,
         )
         .expect_err("busy workspace");
@@ -8062,7 +7776,6 @@ mod tests {
                 &CommandLineTarget::default(),
                 &presenter,
                 false,
-                false,
             )
             .expect_err("busy workspace");
             assert_eq!(error.kind(), UseCaseErrorKind::WorkspaceBusy);
@@ -8098,7 +7811,6 @@ mod tests {
             }),
             &CommandLineTarget::default(),
             &presenter,
-            false,
             false,
         )
         .expect_err("invalid mode");
@@ -8138,7 +7850,6 @@ mod tests {
             &CommandLineTarget::default(),
             &presenter,
             false,
-            false,
         )
         .expect_err("invalid module");
 
@@ -8147,7 +7858,7 @@ mod tests {
     }
 
     #[test]
-    fn execute_command_does_not_clean_logs_when_workspace_is_busy() {
+    fn execute_command_preserves_logs_when_workspace_is_busy() {
         let dir = tempdir().expect("tempdir");
         let work = dir.path().join("work");
         fs::create_dir_all(&work).expect("work dir");
@@ -8173,7 +7884,6 @@ mod tests {
             }),
             &CommandLineTarget::default(),
             &presenter,
-            true,
             false,
         )
         .expect_err("busy workspace");

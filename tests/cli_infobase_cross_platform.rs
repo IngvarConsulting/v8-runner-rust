@@ -1404,6 +1404,152 @@ fn designer_configuration_and_dt_exports_publish_through_native_cli() {
 }
 
 #[test]
+fn test_without_push_skips_memory_but_keeps_workspace_and_file_base_locks() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let platform = compile_fake_designer(&root.join("platform"));
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("1cv8c{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let config = write_config(root, &platform);
+    with_main_set(&config);
+    fs::write(root.join("va.epf"), "epf").unwrap();
+    fs::write(root.join("va.json"), "{}").unwrap();
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "tools:\n",
+            "tests:
+  va:
+    params_path: ./va.json
+    profile: smoke
+    profiles:
+      smoke:
+        feature_path: ./project
+tools:
+  va:
+    epf_path: ./va.epf
+",
+        ),
+    )
+    .unwrap();
+    let report = root.join("fixture.xml");
+    fs::write(
+        &report,
+        r#"<testsuites><testsuite name="Spec"><testcase name="pass" classname="Spec.Pass"/></testsuite></testsuites>"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args(["--infobase", "dev", "--json-message", "test"])
+            .args(args)
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &report)
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), result["ok"], "{result}");
+        result
+    };
+
+    let memory = root.join(".local/infobases/dev");
+    fs::create_dir_all(&memory).unwrap();
+    let lock = fs::File::create(memory.join(".lock")).unwrap();
+    lock.try_lock().unwrap();
+    let cases = [&["--no-build", "yaxunit", "all"][..], &["--no-push", "va"]];
+    for connection in ["Srvr=test;Ref=sample", "File=./ib"] {
+        fs::write(
+            root.join("v8project.local.yaml"),
+            format!("infobases:\n  dev:\n    connection: '{connection}'\n"),
+        )
+        .unwrap();
+        for args in cases {
+            let build = run(&args[1..]);
+            assert_eq!(build["error"]["code"], "workspace_busy", "{build}");
+            let result = run(args);
+            assert_eq!(result["ok"], true, "{connection} {args:?}: {result}");
+        }
+    }
+    drop(lock);
+
+    let base = fs::File::create(root.join(".ib.v8-runner.infobase.lock")).unwrap();
+    base.try_lock().unwrap();
+    for args in cases {
+        assert_eq!(run(args)["error"]["code"], "infobase_busy");
+    }
+    drop(base);
+    let _work = support::hold_workspace_lock(&root.join("work"));
+    for args in cases {
+        assert_eq!(run(args)["error"]["code"], "workspace_busy");
+    }
+}
+
+#[test]
+fn extensions_delete_asks_before_locks_and_takes_them_only_after_yes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let platform = compile_fake_designer(&root.join("platform"));
+    fs::copy(
+        &platform,
+        platform.with_file_name(format!("ibcmd{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let config = write_config(root, &platform);
+    with_main_set(&config);
+    fs::write(
+        root.join("v8project.local.yaml"),
+        "infobases:\n  dev:\n    connection: 'File=./ib'\n",
+    )
+    .unwrap();
+    let answer = root.join("answer");
+    let delete = |input: &str| {
+        fs::write(&answer, input).unwrap();
+        let output = support::v8_runner_command()
+            .arg("--config")
+            .arg(&config)
+            .args(["--infobase", "dev", "--json-message"])
+            .args(["extensions", "delete", "--name", "Sample"])
+            .stdin(fs::File::open(&answer).unwrap())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Sample") && stderr.contains("[y/N]"),
+            "{stderr} {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{result}");
+        result["error"].clone()
+    };
+
+    let work = support::hold_workspace_lock(&root.join("work"));
+    for input in ["n\n", ""] {
+        let error = delete(input);
+        assert!(
+            error["message"].as_str().unwrap().contains("not confirmed"),
+            "{error}"
+        );
+    }
+    assert_eq!(delete("y\n")["code"], "workspace_busy");
+    drop(work);
+
+    let memory = root.join(".local/infobases/dev");
+    fs::create_dir_all(&memory).unwrap();
+    let lock = fs::File::create(memory.join(".lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(delete("y\n")["code"], "workspace_busy");
+    drop(lock);
+
+    let base = fs::File::create(root.join(".ib.v8-runner.infobase.lock")).unwrap();
+    base.try_lock().unwrap();
+    assert_eq!(delete("y\n")["code"], "infobase_busy");
+}
+
+#[test]
 fn designer_check_skips_memory_but_keeps_workspace_and_file_base_locks() {
     let dir = tempdir().unwrap();
     let root = dir.path();

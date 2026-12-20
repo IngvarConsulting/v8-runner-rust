@@ -907,6 +907,7 @@ fn holders(payload: &Value) -> &Vec<Value> {
 #[test]
 fn agent_hold_is_idempotent_and_release_removes_the_mark() {
     let bench = Bench::new("");
+    let workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let own = std::process::id().to_string();
 
     let (code, payload) = bench.run(&["agent", "hold", "--ttl", "600"]);
@@ -932,6 +933,7 @@ fn agent_hold_is_idempotent_and_release_removes_the_mark() {
     }
     assert_eq!(bench.launches(), 1, "hold starts the agent once");
 
+    drop(workspace);
     let (code, payload) = bench.download();
     assert_eq!(code, 0, "{payload}");
     assert_eq!(live(&payload)["reused"], true, "{payload}");
@@ -941,6 +943,7 @@ fn agent_hold_is_idempotent_and_release_removes_the_mark() {
         "{payload}"
     );
 
+    let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let (code, payload) = bench.run(&["agent", "release", "--ttl"]);
     assert_eq!(code, 0, "{payload}");
     assert_eq!(payload["data"]["released"], true, "{payload}");
@@ -1079,6 +1082,37 @@ fn agent_hold_over_the_limit_waits_for_an_agent_busy_with_a_command() {
         wait_until(Duration::from_secs(20), || !alive(busy.designer_pid())),
         "the agent that finished its command gave way"
     );
+}
+
+#[test]
+fn starting_a_live_agent_leaves_the_former_registry_untouched() {
+    let bench = Bench::new("");
+    let state = bench.state.path();
+    let agents = state.join("agents");
+    let record = agents.join("0a".repeat(16)).join("agent/record.json");
+    let salt = state.join("account-salt");
+    let bin = state.join("bin/0.17.3/abcdef/v8-runner");
+    for path in [&record, &salt, &bin] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"old").unwrap();
+    }
+    fs::File::options()
+        .write(true)
+        .open(&bin)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86400))
+        .unwrap();
+
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
+    if in_a_closed_job(&payload) {
+        return;
+    }
+    assert_eq!(bench.homes().len(), 1, "{payload}");
+    for path in [record, salt, bin] {
+        assert_eq!(fs::read(path).unwrap(), b"old");
+    }
+    assert!(!agents.join("registry.lock").exists());
 }
 
 /// Живой агент живёт в рабочей копии: его `AgentBaseDir`, текущий каталог и запись — в
@@ -1406,6 +1440,40 @@ fn only_a_designer_launch_disconnects_the_idle_agent() {
     }
 }
 
+#[test]
+fn agent_hold_skips_the_workspace_lock() {
+    let bench = Bench::new("    live: false\n");
+    let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
+    let pid = std::process::id().to_string();
+    for args in [
+        ["agent", "hold", "--ttl", "60"],
+        ["agent", "hold", "--holder-pid", &pid],
+    ] {
+        let (code, payload) = bench.run(&args);
+        assert_eq!(code, 2, "{args:?}: {payload}");
+        assert_eq!(payload["error"]["code"], "live_agent_off", "{payload}");
+    }
+    assert_eq!(bench.launches(), 0);
+}
+
+#[test]
+fn agent_release_skips_the_workspace_lock() {
+    let bench = Bench::new("");
+    let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
+    let pid = std::process::id().to_string();
+    for args in [
+        &["agent", "release"][..],
+        &["agent", "release", "--ttl"],
+        &["agent", "release", "--holder-pid", &pid],
+    ] {
+        let (code, payload) = bench.run(args);
+        assert_eq!(code, 0, "{args:?}: {payload}");
+        assert_eq!(payload["data"]["released"], false, "{payload}");
+        assert_eq!(payload["data"]["disconnected"], false, "{payload}");
+    }
+    assert_eq!(bench.launches(), 0);
+}
+
 /// `agent release` отключает живого агента от базы — так её отпускают чужому Конфигуратору или
 /// чужой монопольной операции, — а сам агент остаётся; следующая команда подключает его заново
 /// (`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`, `CTR.WIRE.AGENT-RELEASE-DATA`).
@@ -1417,6 +1485,7 @@ fn agent_release_disconnects_the_live_agent_from_the_infobase() {
     if in_a_closed_job(&payload) {
         return;
     }
+    let workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let (code, payload) = bench.run(&["agent", "release"]);
     assert_eq!(code, 0, "{payload}");
     assert_eq!(payload["data"]["released"], false, "{payload}");
@@ -1435,6 +1504,7 @@ fn agent_release_disconnects_the_live_agent_from_the_infobase() {
         "release does not stop the agent"
     );
 
+    drop(workspace);
     let (code, payload) = bench.download();
     assert_eq!(code, 0, "{payload}");
     assert_eq!(live(&payload)["reused"], true, "{payload}");
@@ -1444,6 +1514,53 @@ fn agent_release_disconnects_the_live_agent_from_the_infobase() {
         "{:?}",
         bench.agent_commands()
     );
+}
+
+#[test]
+fn agent_release_removes_the_mark_without_disconnecting_a_busy_agent() {
+    let bench = Bench::held("");
+    let (code, payload) = bench.run(&["agent", "hold", "--ttl", "600"]);
+    if in_a_closed_job(&payload) {
+        return;
+    }
+    assert_eq!(code, 0, "{payload}");
+    let mut download = bench
+        .download_command()
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start download");
+    let started = wait_until(Duration::from_secs(30), || bench.held_started().exists());
+    let (renew_code, renewed) = bench.run(&["agent", "hold", "--ttl", "1200"]);
+    // Сторож снимает отметку сразу, но обрабатывает отключение в очереди за выгрузкой.
+    let release = bench
+        .command(&["agent", "release", "--ttl"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start release");
+    let unheld = wait_until(Duration::from_secs(10), || {
+        let (_, status) = bench.run(&["agent", "status"]);
+        let agent = &status["data"]["agents"][0];
+        agent["connected"] == true && agent["attached"] == true && agent["holders"] == json!([])
+    });
+    bench.release_held();
+    let status = download.wait().expect("finish download");
+    let output = release.wait_with_output().expect("finish release");
+
+    assert!(started, "the dump reached the agent");
+    assert_eq!(renew_code, 0, "{renewed}");
+    assert_eq!(renewed["data"]["reused"], true, "{renewed}");
+    assert_eq!(holders(&renewed).len(), 1, "{renewed}");
+    let before = holders(&payload)[0]["until"].as_str().expect("initial TTL");
+    let after = holders(&renewed)[0]["until"].as_str().expect("renewed TTL");
+    assert!(after > before, "{renewed}");
+    assert!(unheld, "the holder left while the session was active");
+    assert!(status.success(), "{status}");
+    assert!(output.status.success(), "{output:?}");
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("release envelope");
+    assert_eq!(payload["data"]["released"], true, "{payload}");
+    assert!(holders(&payload).is_empty(), "{payload}");
 }
 
 /// Команда, выбравшая другого исполнителя той же базы, сначала отключает от неё живого агента:
@@ -1676,6 +1793,9 @@ fn check_early_attach(order: AttachScenario) {
             assert_eq!(result["error"]["code"], "cancelled", "{terminal}");
         }
         // The push has released both locks, but the keeper is still busy.
+        // Listing sessions must reach the file target refusal even with a busy agent.
+        let (_, list) = bench.run(&["sessions", "list"]);
+        assert_eq!(list["error"]["code"], "target", "{list}");
         let busy = launch();
         assert_eq!(busy["ok"], false, "{busy}");
         assert!(!log.exists());
