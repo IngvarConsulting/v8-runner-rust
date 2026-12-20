@@ -1,4 +1,5 @@
 use crate::use_cases::provider_selection::stamp_session;
+use crate::use_cases::staged_publication::publication_warnings;
 use std::io::ErrorKind;
 mod agent;
 mod all;
@@ -47,7 +48,7 @@ use super::interruption::{
 };
 use super::staged_publication::{
     cleanup_owned_orphan_files, interruption_before_publish, PublicationFailureState,
-    StagedPublication,
+    StagedPublication, StagedPublicationOutcome,
 };
 
 const CONFIGURATION_COMMAND: &str = "infobase.configuration.export";
@@ -69,6 +70,28 @@ impl PreparedTransferProvider {
     pub fn receipt(&self) -> &ProviderReceipt {
         &self.receipt
     }
+}
+
+fn export_warnings<'a>(
+    published: StagedPublicationOutcome,
+    execution: &'a mut ExecutionOutcome<()>,
+    message: &'static str,
+) -> impl Iterator<Item = String> + 'a {
+    publication_warnings(
+        published.cleanup_warning,
+        [],
+        published.deferred_interruption,
+        move |interruption| {
+            execution
+                .interruptions
+                .push(deferred_command_interruption_details(
+                    interruption,
+                    ExecutionInterruptionPhase::Publication,
+                    message,
+                ));
+            message.to_owned()
+        },
+    )
 }
 
 /// Квитанция ответа называет точку входа сессии агента, если исполнение шло через неё.
@@ -266,21 +289,11 @@ fn run_configuration_export(
         InfobaseTargetState::Created
     };
     result.mark_succeeded();
-    if let Some(warning) = publication_outcome.cleanup_warning {
-        result.warnings.push(warning);
-    }
-    if let Some(interruption) = publication_outcome.deferred_interruption {
-        let message = "interruption was deferred until configuration publication completed";
-        result.warnings.push(message.to_owned());
-        result
-            .execution
-            .interruptions
-            .push(deferred_command_interruption_details(
-                interruption,
-                ExecutionInterruptionPhase::Publication,
-                message,
-            ));
-    }
+    result.warnings.extend(export_warnings(
+        publication_outcome,
+        &mut result.execution,
+        "interruption was deferred until configuration publication completed",
+    ));
     Ok(result)
 }
 
@@ -469,21 +482,11 @@ fn run_infobase_snapshot(
         InfobaseTargetState::Created
     };
     result.mark_succeeded();
-    if let Some(warning) = publication_outcome.cleanup_warning {
-        result.warnings.push(warning);
-    }
-    if let Some(interruption) = publication_outcome.deferred_interruption {
-        let message = "interruption was deferred until DT publication completed";
-        result.warnings.push(message.to_owned());
-        result
-            .execution
-            .interruptions
-            .push(deferred_command_interruption_details(
-                interruption,
-                ExecutionInterruptionPhase::Publication,
-                message,
-            ));
-    }
+    result.warnings.extend(export_warnings(
+        publication_outcome,
+        &mut result.execution,
+        "interruption was deferred until DT publication completed",
+    ));
     Ok(result)
 }
 
@@ -1885,6 +1888,25 @@ mod tests {
             tools: ToolsConfig::default(),
             tests: TestsConfig::default(),
         }
+    }
+
+    #[test]
+    fn export_reports_cleanup_once_and_preserves_deferred_interruption() {
+        let mut execution = ExecutionOutcome::new(ExecutionStatus::Succeeded);
+        let published = super::StagedPublicationOutcome {
+            cleanup_warning: Some("cleanup".into()),
+            discarded: Default::default(),
+            deferred_interruption: Some(
+                crate::use_cases::context::ExecutionInterruption::Cancelled,
+            ),
+            previous_target_present: true,
+        };
+        let warnings: Vec<_> =
+            super::export_warnings(published, &mut execution, "deferred").collect();
+        assert_eq!(warnings, ["cleanup", "deferred"]);
+        assert_eq!(execution.status, ExecutionStatus::Succeeded);
+        assert_eq!(execution.interruptions.len(), 1);
+        assert!(execution.interruptions[0].deferred);
     }
 
     #[test]

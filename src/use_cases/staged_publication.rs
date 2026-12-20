@@ -15,7 +15,7 @@ use crate::use_cases::destruction_guard::{
 };
 use crate::use_cases::interruption;
 
-const ORPHAN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const ORPHAN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone)]
 pub(super) struct StagedPublication {
@@ -557,6 +557,39 @@ pub(super) fn cleanup_staging_path(staging_path: &Path, error: AppError) -> AppE
 /// Reintroduction guard: this is the single scanner for stale staged/backup
 /// files published through [`StagedPublication`]. Callers supply only naming
 /// policy; metadata ownership and target identity remain centralized here.
+/// Read entries lazily so a removal failure still stops the scan at the same entry.
+pub(super) fn publication_entries(
+    root: &Path,
+    description: &str,
+) -> Result<impl Iterator<Item = Result<std::fs::DirEntry, AppError>>, AppError> {
+    let entries = std::fs::read_dir(root)
+        .map_err(|error| AppError::Runtime(format!("failed to read {description}: {error}")))?;
+    Ok(entries.map(|entry| {
+        entry.map_err(|error| AppError::Runtime(format!("failed to read dir entry: {error}")))
+    }))
+}
+
+/// Command-specific notes belong between cleanup and a deferred interruption.
+pub(super) fn publication_warnings(
+    cleanup: Option<String>,
+    notes: impl IntoIterator<Item = Option<String>>,
+    deferred: Option<ExecutionInterruption>,
+    describe: impl FnOnce(ExecutionInterruption) -> String,
+) -> impl Iterator<Item = String> {
+    cleanup
+        .into_iter()
+        .chain(notes.into_iter().flatten())
+        .chain(deferred.map(describe))
+}
+
+pub(super) fn join_publication_warnings(warnings: impl Iterator<Item = String>) -> Option<String> {
+    warnings.reduce(|mut message, next| {
+        message.push_str("; ");
+        message.push_str(&next);
+        message
+    })
+}
+
 pub(super) fn cleanup_owned_orphan_files(
     scan_roots: &[PathBuf],
     target_path: &Path,
@@ -573,11 +606,8 @@ pub(super) fn cleanup_owned_orphan_files(
         if !root.exists() {
             continue;
         }
-        for entry in std::fs::read_dir(&root)
-            .map_err(|error| AppError::Runtime(format!("failed to read output dir: {error}")))?
-        {
-            let entry = entry
-                .map_err(|error| AppError::Runtime(format!("failed to read dir entry: {error}")))?;
+        for entry in publication_entries(&root, "output dir")? {
+            let entry = entry?;
             let path = entry.path();
             let (temp_path, metadata_path) = orphan_cleanup_paths(&path);
             let Ok(metadata) = read_orphan_metadata(&temp_path, &metadata_path) else {
@@ -588,9 +618,7 @@ pub(super) fn cleanup_owned_orphan_files(
             };
             let target_matches = metadata.target_path == target_path
                 || (allow_descendant_targets && metadata.target_path.starts_with(target_path));
-            if !is_known_tool_name(&metadata.tool)
-                || !target_matches
-                || metadata.target_identity != target_identity
+            if !target_matches
                 || !orphan_name_matches_contract(
                     temp_name,
                     target_path,
@@ -601,7 +629,9 @@ pub(super) fn cleanup_owned_orphan_files(
             {
                 continue;
             }
-            if !is_a_leftover(&metadata, &temp_path) {
+            if !is_owned_leftover(&metadata, target_identity)
+                || backup_is_the_only_copy(&metadata.kind, &temp_path, &metadata.target_path)
+            {
                 continue;
             }
 
@@ -637,14 +667,15 @@ pub(super) fn cleanup_owned_orphan_files(
 
 /// A backup of a finished replacement is a leftover at any age: its tree is older than the
 /// target, and the background removal (#616) may have left part of it. Anything else is a
-/// leftover once stale. Neither goes while it may be the only copy of its target.
-fn is_a_leftover(metadata: &TempDirMetadata, temp_path: &Path) -> bool {
-    (metadata.is_superseded_backup()
-        || (Utc::now() - metadata.created_at)
-            .to_std()
-            .unwrap_or_default()
-            >= ORPHAN_TTL)
-        && !backup_is_the_only_copy(&metadata.kind, temp_path, &metadata.target_path)
+/// leftover once stale. Callers protect the only backup before deletion.
+pub(super) fn is_owned_leftover(metadata: &TempDirMetadata, target_identity: &str) -> bool {
+    is_known_tool_name(&metadata.tool)
+        && metadata.target_identity == target_identity
+        && (metadata.is_superseded_backup()
+            || (Utc::now() - metadata.created_at)
+                .to_std()
+                .unwrap_or_default()
+                >= ORPHAN_TTL)
 }
 
 /// A process that died between the two renames of a replacement leaves the backup and no
@@ -751,6 +782,29 @@ mod tests {
         cleanup_owned_orphan_files, cleanup_staging_path, interruption_before_publish,
         StagedPublication,
     };
+
+    #[test]
+    fn publication_keeps_command_notes_between_cleanup_and_interruption() {
+        let warnings = super::publication_warnings(
+            Some("cleanup".into()),
+            [None, Some("memory".into()), Some("copy".into())],
+            Some(super::ExecutionInterruption::Cancelled),
+            |_| "deferred".into(),
+        );
+        assert_eq!(
+            super::join_publication_warnings(warnings).as_deref(),
+            Some("cleanup; memory; copy; deferred")
+        );
+        assert_eq!(
+            super::join_publication_warnings(super::publication_warnings(
+                None,
+                [],
+                None,
+                |_| unreachable!()
+            )),
+            None
+        );
+    }
 
     fn make_stale(path: &std::path::Path) {
         let metadata_path = metadata_sidecar_path(path);

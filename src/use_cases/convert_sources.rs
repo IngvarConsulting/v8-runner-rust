@@ -1,3 +1,4 @@
+use crate::use_cases::staged_publication::publication_warnings;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -655,12 +656,12 @@ fn execute_with_dsl(
         if let Some(message) = discard_note(&item.target_path, &discarded) {
             messages.push(message);
         }
-        if let Some(message) = publish_phase.value.cleanup_warning {
-            messages.push(message);
-        }
-        if let Some(message) = deferred_interruption_warning(publish_phase.deferred_interruption) {
-            messages.push(message);
-        }
+        messages.extend(publication_warnings(
+            publish_phase.value.cleanup_warning,
+            [],
+            publish_phase.deferred_interruption,
+            deferred_interruption_warning,
+        ));
         outputs.push(ConvertOutput {
             source_set: Some(item.source_set_name.clone()),
             source_path: item.source_path.clone(),
@@ -1748,14 +1749,12 @@ fn external_artifact_kind(purpose: SourceSetPurpose) -> Option<ExternalArtifactK
 }
 
 fn deferred_interruption_warning(
-    interruption: Option<crate::use_cases::context::ExecutionInterruption>,
-) -> Option<String> {
-    interruption.map(|interruption| {
-        interruption::deferred_interruption_warning(
-            "convert publication completed successfully",
-            interruption,
-        )
-    })
+    interruption: crate::use_cases::context::ExecutionInterruption,
+) -> String {
+    interruption::deferred_interruption_warning(
+        "convert publication completed successfully",
+        interruption,
+    )
 }
 
 fn merge_messages(messages: Vec<String>) -> Option<String> {

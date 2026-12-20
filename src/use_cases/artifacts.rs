@@ -1,5 +1,6 @@
 //! Build packages from source sets in the runner-owned build infobase.
 
+use crate::use_cases::staged_publication::{join_publication_warnings, publication_warnings};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -1297,15 +1298,6 @@ fn empty_result(
     }
 }
 
-fn merge_optional_messages(left: Option<String>, right: Option<String>) -> Option<String> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(format!("{left}; {right}")),
-        (Some(left), None) => Some(left),
-        (None, Some(right)) => Some(right),
-        (None, None) => None,
-    }
-}
-
 /// What the publish phase has to say, and whether an interruption was deferred through it.
 ///
 /// The flag used to be recovered by searching the message for the words "critical phase" — a
@@ -1324,20 +1316,14 @@ fn publication_message(
     context: &ExecutionContext,
     published: StagedPublicationOutcome,
 ) -> PublicationOutcome {
-    let StagedPublicationOutcome {
-        cleanup_warning,
-        // Выход `make` — каталог раннера: сторож его не спрашивает, уничтоженного нет.
-        discarded: _,
-        deferred_interruption,
-        previous_target_present: _,
-    } = published;
     PublicationOutcome {
-        message: merge_optional_messages(
-            cleanup_warning,
-            deferred_interruption
-                .map(|interruption| publication_warning(context.command(), interruption)),
-        ),
-        deferred_interruption,
+        message: join_publication_warnings(publication_warnings(
+            published.cleanup_warning,
+            [],
+            published.deferred_interruption,
+            |interruption| publication_warning(context.command(), interruption),
+        )),
+        deferred_interruption: published.deferred_interruption,
     }
 }
 
@@ -3417,7 +3403,7 @@ fi"#;
         let [message] = execution.diagnostics.as_slice() else {
             panic!("one diagnostic expected: {:?}", execution.diagnostics);
         };
-        assert!(message.contains("cleanup warning"), "{message}");
+        assert_eq!(message.matches("cleanup warning").count(), 1, "{message}");
         assert!(message.contains("cancellation request"), "{message}");
         // The fact travels beside the text, so nobody has to read the text to recover it.
         let [interruption] = execution.interruptions.as_slice() else {
