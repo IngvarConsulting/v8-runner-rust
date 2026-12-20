@@ -1,34 +1,14 @@
-//! Состояние пары «каталог ↔ база»: ответ `status`, `status --all` и `status --deep`.
-//!
-//! Без `--deep` ответ собран из памяти под `workPath` и платформу не запускает
-//! (`INV.CLI.STATUS-WITHOUT-DEEP-STARTS-NO-PLATFORM`); с `--deep` к нему добавляется то, что
-//! ответила платформа о поколениях наборов и составе расширений. См. CTR.WIRE.STATUS-DATA.
+//! Состояние исходников и каждой опрошенной базы. См. CTR.WIRE.STATUS-DATA.
 
 use serde::{Deserialize, Serialize};
 
 use crate::domain::capability::{Provider, ProviderReceipt, TargetKind};
 use crate::domain::source_set::SourceSetPurpose;
 
-/// Что спрашивают у `status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusScope {
-    /// Выбранная база, по памяти.
-    Selected,
-    /// Каждая база местного слоя, по памяти (`--all`).
-    All,
-    /// Выбранная база с вопросом к платформе (`--deep`).
-    Deep,
-}
-
 /// Ответ `status`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct StatusResult {
-    /// Спрашивали ли платформу (`--deep`). `false` — ответ собран из памяти под `workPath`.
-    pub deep: bool,
-    /// Квитанция исполнителя, подготовленного для чтения поколения у `--deep`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<ProviderReceipt>,
-    /// Базы ответа: выбранная или, у `--all`, все объявленные в местном слое по имени.
+    /// Все объявленные базы или одна, указанная явно.
     pub infobases: Vec<InfobaseStatus>,
     pub duration_ms: u64,
 }
@@ -47,9 +27,37 @@ pub struct InfobaseStatus {
     pub address: Option<String>,
     /// Наборы исходников, которые ходят в базу: конфигурация и расширения.
     pub source_sets: Vec<SourceSetStatus>,
-    /// Состав расширений базы рядом с наборами проекта; только у `--deep`.
+    /// Исполнитель чтения поколения этой базы.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderReceipt>,
+    /// Состав расширений базы рядом с наборами проекта.
     pub extensions: Option<ExtensionsStatus>,
+}
+
+/// Не удалось начать опрос. Остальные базы по-прежнему можно проверить.
+impl InfobaseStatus {
+    pub(crate) fn mark_unavailable(&mut self, reason: String) {
+        for set in &mut self.source_sets {
+            set.base = Some(BaseGeneration::unanswered(None, &reason));
+        }
+        self.extensions = Some(ExtensionsStatus {
+            provider: None,
+            installed: None,
+            missing_in_base: None,
+            reason: Some(reason),
+        });
+    }
+}
+
+impl BaseGeneration {
+    pub(crate) fn unanswered(tool: Option<Provider>, reason: &str) -> BaseGeneration {
+        BaseGeneration {
+            tool,
+            token: None,
+            comparison: GenerationVerdict::NoAnswer,
+            reason: Some(reason.to_owned()),
+        }
+    }
 }
 
 /// Состояние набора исходников относительно базы.
@@ -67,8 +75,7 @@ pub struct SourceSetStatus {
     pub changed_files: Option<u64>,
     /// Источник состава набора. При отсутствии анализа поле равно null.
     pub detection: Option<crate::domain::git_worktree::ChangeDetection>,
-    /// Что о поколении ответила платформа; только у `--deep`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Что о поколении ответила платформа.
     pub base: Option<BaseGeneration>,
 }
 
@@ -138,14 +145,6 @@ pub struct BaseGeneration {
     /// Почему ответа нет, если его нет.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Есть ли в базе непринятое: основная конфигурация (у набора расширения — само
-    /// расширение) отличается от конфигурации базы данных. `null` — исполнитель не ответил,
-    /// причина в `unapplied_reason`.
-    #[schemars(required, extend("type" = ["boolean", "null"]))]
-    pub unapplied: Option<bool>,
-    /// Почему `unapplied` не известно, если не известно.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unapplied_reason: Option<String>,
 }
 
 /// Сверка ответа с записью — та же, что сделает `push` перед загрузкой.

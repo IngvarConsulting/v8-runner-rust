@@ -450,7 +450,13 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 fn live(payload: &Value) -> &Value {
-    &payload["data"]["provider"]["endpoint"]["live"]
+    let data = &payload["data"];
+    let target = if payload["command"] == "status" {
+        &data["infobases"][0]
+    } else {
+        data
+    };
+    &target["provider"]["endpoint"]["live"]
 }
 
 /// Раннер здесь в Job, из которого сторож выйти не может (так запускает тесты, например,
@@ -592,7 +598,7 @@ fn a_second_command_reuses_the_live_agent_on_any_os() {
 }
 
 #[test]
-fn status_deep_reports_reusing_the_generation_agent() {
+fn status_reports_reusing_the_generation_agent() {
     let bench = Bench::new("    live: true\n");
     let config = fs::read_to_string(&bench.config_path).expect("config");
     fs::write(
@@ -601,20 +607,15 @@ fn status_deep_reports_reusing_the_generation_agent() {
     )
     .expect("read extensions with the same agent");
 
-    let (code, shallow) = bench.run(&["status"]);
-    assert_eq!(code, 0, "{shallow}");
-    assert!(shallow["data"].get("provider").is_none(), "{shallow}");
-    assert_eq!(bench.launches(), 0);
-
     for reused in [false, true] {
-        let (code, payload) = bench.run(&["status", "--deep"]);
+        let (code, payload) = bench.run(&["status"]);
         assert_eq!(code, 0, "{payload}");
         let base = &payload["data"]["infobases"][0]["source_sets"][0]["base"];
         assert_eq!(base["tool"], "agent", "{payload}");
         assert!(base["token"].is_string(), "{payload}");
-        assert!(base["unapplied"].is_null(), "{payload}");
+        assert!(base.get("unapplied").is_none(), "{payload}");
         assert_eq!(
-            payload["data"]["provider"]["selected"], "agent",
+            payload["data"]["infobases"][0]["provider"]["selected"], "agent",
             "{payload}"
         );
         if in_a_closed_job(&payload) {
@@ -632,29 +633,29 @@ fn status_deep_reports_reusing_the_generation_agent() {
     assert_eq!(bench.launches(), 1, "one 1cv8 for both status commands");
 }
 
-/// `status --deep`, поколение которого спросил агент, читает состав расширений в той же сессии
+/// `status`, поколение которого спросил агент, читает состав расширений в той же сессии
 /// (#631). Агент стоит первым, поэтому пропущенных исполнителей нет. Ответ сверяется
 /// с ответом явно назначенного ibcmd той же базы. Проверка работает и с разовым агентом.
 #[test]
-fn status_deep_lists_the_extensions_in_the_generation_agent_session() {
+fn status_lists_the_extensions_in_the_generation_agent_session() {
     let bench = Bench::new(
         "    live: true
 ",
     );
     bench.with_ibcmd();
 
-    let (code, payload) = bench.run(&["status", "--deep"]);
+    let (code, payload) = bench.run(&["status"]);
 
     assert_eq!(code, 0, "{payload}");
     assert_eq!(
-        payload["data"]["provider"]["selected"], "agent",
+        payload["data"]["infobases"][0]["provider"]["selected"], "agent",
         "{payload}"
     );
     let extensions = &payload["data"]["infobases"][0]["extensions"];
     assert_eq!(extensions["provider"]["selected"], "agent", "{payload}");
     assert!(extensions["provider"]["endpoint"].is_object(), "{payload}");
     assert_eq!(
-        extensions["provider"]["endpoint"], payload["data"]["provider"]["endpoint"],
+        extensions["provider"]["endpoint"], payload["data"]["infobases"][0]["provider"]["endpoint"],
         "one session for the generation and the extensions: {payload}"
     );
     assert!(extensions["provider"].get("skipped").is_none(), "{payload}");
@@ -695,7 +696,7 @@ fn status_deep_lists_the_extensions_in_the_generation_agent_session() {
     // Тот же вопрос `ibcmd` той же базы: ключ `providers.extensions` назначает его, и агент
     // поколения состав больше не читает.
     bench.assign("extensions", "ibcmd");
-    let (code, payload) = bench.run(&["status", "--deep"]);
+    let (code, payload) = bench.run(&["status"]);
 
     assert_eq!(code, 0, "{payload}");
     let extensions = &payload["data"]["infobases"][0]["extensions"];
@@ -730,7 +731,7 @@ fn extensions_list_takes_the_live_agent_and_reports_no_prefix() {
     assert!(entries[0]["name_prefix"].is_null(), "{first}");
 
     if !in_a_closed_job(&first) {
-        let (code, status) = bench.run(&["status", "--deep"]);
+        let (code, status) = bench.run(&["status"]);
         assert_eq!(code, 0, "{status}");
         assert_eq!(live(&status)["reused"], true, "{status}");
         let (code, reused) = bench.run(&["extensions", "list"]);

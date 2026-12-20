@@ -53,7 +53,7 @@ impl Project {
             root.join("v8project.yaml"),
             json!({
                 "workPath": root.join("work"), "format": "DESIGNER",
-                "providers": {"push":"ibcmd","pull":"ibcmd"},
+                "providers": {"push":"ibcmd","pull":"ibcmd","extensions":"ibcmd"},
                 "source-set": [{"name":"main", "path":"main","type":"CONFIGURATION"}],
                 "tools": {"platform":{"path":platform(),"strict":true,"version":"8.3.27.2074"}}
             })
@@ -89,7 +89,7 @@ impl Project {
         project
     }
 
-    fn command(&self, base: &str, args: &[&str]) -> Command {
+    fn command(&self) -> Command {
         let root = self.0.path();
         let mut command = support::v8_runner_command();
         command
@@ -98,19 +98,17 @@ impl Project {
             .env("V8_RUNNER_FAKE_PLATFORM_GENERATION", "1".repeat(40))
             .env("V8_RUNNER_FAKE_F5", root)
             .env("V8_RUNNER_FAKE_PLATFORM_CALLS", root.join("calls.log"))
-            .args([
-                "--config",
-                "v8project.yaml",
-                "--infobase",
-                base,
-                "--json-message",
-            ])
-            .args(args);
+            .args(["--config", "v8project.yaml", "--json-message"]);
         command
     }
 
     fn run(&self, base: &str, args: &[&str]) -> Value {
-        let output = self.command(base, args).output().unwrap();
+        let output = self
+            .command()
+            .args(["--infobase", base])
+            .args(args)
+            .output()
+            .unwrap();
         let result: Value = serde_json::from_slice(&output.stdout).expect("command envelope");
         assert_eq!(output.status.success(), result["ok"], "{result}");
         result
@@ -182,21 +180,108 @@ fn launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
     }
 }
 
+fn assert_local_status(base: &Value) {
+    let set = &base["source_sets"][0];
+    assert_eq!(set["memory"], "remembered", "{base}");
+    assert!(set["recorded"]["token"].is_string(), "{base}");
+    assert!(set["changed_files"].is_number(), "{base}");
+    assert!(set["base"]["token"].is_null(), "{base}");
+    assert!(set["base"]["reason"].is_string(), "{base}");
+    assert!(base["extensions"]["installed"].is_null(), "{base}");
+    assert!(base["extensions"]["reason"].is_string(), "{base}");
+}
+
 #[test]
-fn only_local_status_without_source_history_skips_the_workspace_lock() {
+fn status_returns_local_memory_when_the_workspace_is_busy() {
     let project = Project::new();
     let _workspace = support::hold_workspace_lock(&project.0.path().join("work"));
-
     let selected = project.run("dev", &["status"]);
     assert_eq!(selected["ok"], true, "{selected}");
-    assert_eq!(selected["data"]["infobases"][0]["name"], "dev");
-    let all = project.run("dev", &["status", "--all"]);
-    assert_eq!(all["ok"], true, "{all}");
-    assert_eq!(all["data"]["infobases"].as_array().unwrap().len(), 2);
-
-    let deep = project.run("dev", &["status", "--deep"]);
-    assert_eq!(deep["error"]["code"], "workspace_busy", "{deep}");
+    let bases = selected["data"]["infobases"].as_array().unwrap();
+    assert_eq!(bases.len(), 1);
+    assert_eq!(bases[0]["name"], "dev");
+    assert_local_status(&bases[0]);
     assert!(project.calls().is_empty());
+}
+
+#[test]
+fn status_skips_a_busy_file_base_and_queries_the_next_one() {
+    let project = Project::new();
+    let root = project.0.path();
+    let lock = fs::File::create(root.join(".dev.v8-runner.infobase.lock")).unwrap();
+    lock.try_lock().unwrap();
+
+    let output = project.command().arg("status").output().unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result}");
+    let bases = result["data"]["infobases"].as_array().unwrap();
+    assert_eq!(bases.len(), 2);
+    assert_eq!(bases[0]["name"], "dev");
+    assert_local_status(&bases[0]);
+    assert_eq!(bases[1]["name"], "qa");
+    assert_eq!(
+        bases[1]["source_sets"][0]["base"]["comparison"], "unchanged",
+        "{result}"
+    );
+    assert_eq!(project.calls().matches("generation-id").count(), 1);
+}
+
+#[test]
+fn status_checks_provider_support_per_base() {
+    let project = Project::with_name("origin");
+    let root = project.0.path();
+    fs::write(
+        root.join("v8project.local.yaml"),
+        json!({"infobases":{
+            "origin":{"connection":"Srvr=test;Ref=sample"},
+            "qa":{"connection": format!("File={}", root.join("qa").display())}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let output = project.command().arg("status").output().unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result}");
+    let bases = result["data"]["infobases"].as_array().unwrap();
+    assert_eq!(bases.len(), 2);
+    assert_eq!(bases[0]["name"], "origin");
+    assert!(
+        bases[0]["source_sets"][0]["base"]["reason"].is_string(),
+        "{result}"
+    );
+    assert_eq!(bases[1]["name"], "qa");
+    assert_eq!(
+        bases[1]["source_sets"][0]["base"]["comparison"], "unchanged",
+        "{result}"
+    );
+    assert_eq!(project.calls().matches("generation-id").count(), 1);
+}
+
+#[test]
+fn status_limits_the_query_to_an_explicit_name_or_connection() {
+    let project = Project::with_name("origin");
+    let root = project.0.path();
+    let connection = format!("File={}", root.join("qa").display());
+    for (selector, name) in [
+        ("origin", json!("origin")),
+        ("qa", json!("qa")),
+        (connection.as_str(), Value::Null),
+    ] {
+        fs::write(root.join("calls.log"), "").unwrap();
+        let status = project.run(selector, &["status"]);
+        assert_eq!(status["ok"], true, "{status}");
+        let bases = status["data"]["infobases"].as_array().unwrap();
+        assert_eq!(bases.len(), 1, "{status}");
+        assert_eq!(bases[0]["name"], name);
+        assert_eq!(bases[0]["selected"], true);
+        assert!(
+            bases[0]["source_sets"][0]["base"]["token"].is_string(),
+            "{status}"
+        );
+        let calls = project.calls();
+        assert_eq!(calls.matches("generation-id").count(), 1, "{calls}");
+        assert!(!calls.contains("\"save\""), "{calls}");
+    }
 }
 
 #[test]
@@ -287,7 +372,9 @@ fn a_second_copy_can_write_without_a_marker_and_the_first_detects_the_change() {
     .unwrap();
     let push = |args: &[&str]| {
         let output = second
-            .command("dev", args)
+            .command()
+            .args(["--infobase", "dev"])
+            .args(args)
             .env("V8_RUNNER_FAKE_F5", root)
             .output()
             .unwrap();

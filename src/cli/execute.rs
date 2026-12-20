@@ -194,9 +194,7 @@ pub fn execute_command(
             dry_run,
             cancellation,
         ),
-        Command::Status(args) => {
-            execute_status(config, args, command_line, presenter, cancellation)
-        }
+        Command::Status(_) => execute_status(config, command_line, presenter, cancellation),
         Command::RemoveBackup(_) => {
             unreachable!("the background removal is handled outside cli::execute")
         }
@@ -293,65 +291,64 @@ fn render_platforms_text(
     ]);
 }
 
-/// Обычный status не открывает базу. --deep берёт её замок на время чтения.
+/// Общий запрос истории заканчивается до первого обращения к платформе.
+/// Для каждой базы свой допуск и своя квитанция агента.
 fn execute_status(
     config: &AppConfig,
-    args: &crate::cli::args::StatusArgs,
     command_line: &CommandLineTarget,
     presenter: &Presenter,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
-    use crate::domain::status::StatusScope;
     use crate::use_cases::status;
-
-    let scope = match (args.deep, args.all) {
-        (true, _) => StatusScope::Deep,
-        (false, true) => StatusScope::All,
-        (false, false) => StatusScope::Selected,
-    };
-    let context = cli_context(config, CommandName::Status, cancellation)
-        .with_command_line(command_line.clone());
-    let context = super::source_history::attach(context, presenter);
-    with_cli_workspace_lock(
+    let started = Instant::now();
+    let command = CommandName::Status;
+    let context = super::source_history::attach(
+        cli_context(config, command, cancellation.clone()).with_command_line(command_line.clone()),
+        presenter,
+    );
+    let mut infobases = with_cli_workspace_lock(
         config,
         presenter,
-        CommandName::Status,
-        if scope == StatusScope::Deep {
-            BaseAccess::Reads
-        } else {
-            BaseAccess::Untouched
+        command,
+        BaseAccess::Untouched,
+        context.source_history().is_none(),
+        || {
+            status::local_status(&context, config)
+                .map_err(|error| render_pre_dispatch_error(presenter, command, error))
         },
-        scope != StatusScope::Deep && context.source_history().is_none(),
-        || match status::execute(&context, config, scope) {
+    )?;
+    let mut target = config.clone();
+    for base in &mut infobases {
+        if let Err(error) =
+            crate::config::loader::prepare_status_target(&mut target, base.name.as_deref())
+        {
+            base.mark_unavailable(error.to_string());
+            continue;
+        }
+        let session = cli_context(&target, command, cancellation.clone());
+        match dispatch_under_cli_workspace_lock(
+            &target,
+            presenter,
+            command,
+            BaseAccess::Reads,
+            || status::read_platform(&session, &target, base),
+        ) {
             Ok(result) => {
-                if presenter.is_json() {
-                    presenter.print_envelope(&Envelope::ok(
-                        CommandName::Status.as_str(),
-                        result.duration_ms,
-                        result,
-                    ));
-                } else {
-                    render_status_text(&result, presenter);
-                }
-                Ok(())
+                result.map_err(|error| render_pre_dispatch_error(presenter, command, error))?
             }
-            Err(failure) => {
-                let error = failure.error;
-                if presenter.is_json() {
-                    print_failure(
-                        presenter,
-                        CommandName::Status,
-                        failure.payload,
-                        |result| result.duration_ms,
-                        &error,
-                    );
-                } else {
-                    presenter.print_error(&error.to_string());
-                }
-                Err(error)
-            }
-        },
-    )
+            Err(refusal) => base.mark_unavailable(refusal.error.to_string()),
+        }
+    }
+    let result = crate::domain::status::StatusResult {
+        infobases,
+        duration_ms: started.elapsed().as_millis() as u64,
+    };
+    if presenter.is_json() {
+        presenter.print_envelope(&Envelope::ok(command.as_str(), result.duration_ms, result));
+    } else {
+        render_status_text(&result, presenter);
+    }
+    Ok(())
 }
 
 fn render_status_text(result: &crate::domain::status::StatusResult, presenter: &Presenter) {
@@ -440,12 +437,15 @@ fn render_status_text(result: &crate::domain::status::StatusResult, presenter: &
             if let Some(extensions) = &base.extensions {
                 match (&extensions.installed, &extensions.missing_in_base) {
                     (Some(installed), Some(missing)) => {
-                        for extension in installed.iter().filter(|e| e.source_set.is_none()) {
+                        for extension in installed {
                             lines.push(format!(
-                                "— → {}: {}{}",
+                                "{} → {}: {}{}",
+                                extension.source_set.as_deref().unwrap_or("—"),
                                 extension.name,
                                 if extension.tool {
                                     "the client MCP tool extension the runner installs itself"
+                                } else if extension.source_set.is_some() {
+                                    "installed in the infobase"
                                 } else {
                                     "installed in the infobase, not in the project"
                                 },

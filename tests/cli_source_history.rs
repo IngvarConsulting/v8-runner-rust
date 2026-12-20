@@ -680,7 +680,7 @@ const EVENTS: [&str; 3] = ["--json-message", "--events", "-"];
 fn status_with_source_history_refuses_a_busy_workspace_before_requesting_sources() {
     let project = Project::new(&["main"]);
     let _workspace = support::hold_workspace_lock(&project.root.path().join("work"));
-    for args in [&["status"][..], &["status", "--all"]] {
+    for args in [&["status"][..], &["status", "--infobase", "origin"]] {
         let terminal = project.exchange(args, 0, false, |_| unreachable!());
         assert_eq!(
             terminal["result"]["error"]["code"], "workspace_busy",
@@ -719,6 +719,13 @@ fn project_history_shares_a_cursor_across_bases_with_independent_memory() {
         .status
         .success());
     let seed = project.exchange(&["--infobase", "origin", "status"], 1, true, baseline_reply);
+    assert_eq!(
+        seed["result"]["data"]["infobases"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let binding = &analysis(&seed, "main")["binding"];
     project.edit();
     let pushed = project.exchange(
@@ -731,7 +738,7 @@ fn project_history_shares_a_cursor_across_bases_with_independent_memory() {
         },
     );
     assert_eq!(analysis(&pushed, "main")["stored"], position(1));
-    let both = project.exchange(&["status", "--all"], 1, true, |request| {
+    let both = project.exchange(&["status"], 1, true, |request| {
         assert_eq!(request["binding"], *binding);
         delta(request, 1, 1, json!([]))
     });

@@ -819,6 +819,10 @@ impl InfobaseDbmsConfig {
 }
 
 impl AppConfig {
+    pub(crate) fn has_selected_infobase(&self) -> bool {
+        self.infobase_name.is_some() || self.connection_declared()
+    }
+
     /// Каталог личного состояния этой рабочей копии и проект, которому он принадлежит.
     pub fn local_dir(&self) -> crate::support::local_dir::LocalDir {
         crate::support::local_dir::LocalDir::new(&self.local_path, &self.base_path)

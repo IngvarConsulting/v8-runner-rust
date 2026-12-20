@@ -167,7 +167,7 @@ fn assert_release_refusal(code: i32, payload: &Value) {
 }
 
 /// Формат 2.21 пишет 8.5.1, а установлены 8.3.27 и 8.5.4: `pull`, `push`, `make`, `check`,
-/// `launch`, `download`, `infobase dump` и `status --deep` отвечают одним кодом
+/// `launch`, `download` и `infobase dump` отвечают одним кодом
 /// `platform_release_missing` с описью, платформу не запускают и исходников не трогают.
 #[test]
 fn every_platform_command_refuses_without_the_release_of_the_sources_format() {
@@ -183,7 +183,6 @@ fn every_platform_command_refuses_without_the_release_of_the_sources_format() {
         &["--dry-run", "push"],
         &["download", "main", "--output", "main.cf"],
         &["infobase", "dump", "--output", "ib.dt"],
-        &["status", "--deep"],
     ] {
         let (code, payload) = run(&project, arguments);
         assert_release_refusal(code, &payload);
@@ -195,6 +194,25 @@ fn every_platform_command_refuses_without_the_release_of_the_sources_format() {
         before,
         "the sources were touched"
     );
+}
+
+#[test]
+fn status_reports_a_missing_release_per_base() {
+    let project = project("2.21");
+    let before = snapshot(&project.sources);
+    let (code, payload) = run(&project, &["status"]);
+    assert_eq!(code, 0, "{payload}");
+    let base = &payload["data"]["infobases"][0];
+    let set = &base["source_sets"][0];
+    assert_eq!(set["memory"], "remembered", "{payload}");
+    assert!(set["base"]["token"].is_null(), "{payload}");
+    assert!(
+        set["base"]["reason"].as_str().unwrap().contains("8.5.1"),
+        "{payload}"
+    );
+    assert!(base["extensions"]["reason"].is_string(), "{payload}");
+    assert!(!project.calls.exists(), "the platform was started");
+    assert_eq!(snapshot(&project.sources), before);
 }
 
 /// Запись поколения сделал другой инструмент, а исполнителю утилиты не нужны: поколение

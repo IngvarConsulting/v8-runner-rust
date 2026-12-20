@@ -985,7 +985,7 @@ fn workdir_rejects_file_traversal_before_creating_a_directory() {
     let config = root.path().join("v8project.yaml");
     fs::write(
         &config,
-        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  platform:\n    path: empty-platform\n    strict: true\n",
     )
     .expect("config");
     let infobase = format!("File={}", root.path().join("empty-base").display());

@@ -373,9 +373,9 @@ fn every_scenario_is_dispatched_under_the_workspace_lock() {
         unused.is_empty(),
         "an exemption names a scenario no adapter reaches any more: {unused:?}"
     );
-    // Проверка и принятие baseline делят один вызов под замком.
+    // У status раздельные границы запроса истории и опроса ИБ.
     assert_eq!(
-        report.accepted, 36,
+        report.accepted, 37,
         "the number of locked dispatches changed: update it when a command is added or removed, \
          or find the dispatch that moved out of the guard's sight"
     );

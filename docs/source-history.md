@@ -6,7 +6,7 @@
 не удостоверяют.
 
 ```shell
-v8-runner --json-message --events - status --source-history-stdio --all
+v8-runner --json-message --events - status --source-history-stdio
 v8-runner --json-message --events - push --source-history-stdio main --dry-run
 v8-runner --json-message --events - push --source-history-stdio main
 v8-runner --json-message --events - test --source-history-stdio yaxunit
@@ -24,7 +24,7 @@ v8-runner --json-message --events - test --source-history-stdio yaxunit
 `unavailable` до восстановления. Не смешивайте разные моменты переноса между наборами.
 
 Раннер запрашивает нужные наборы последовательно, однократно для каждой привязки.
-Для `status --all` версию разделяют базы одной рабочей копии. Каждое сообщение
+Для `status` версию разделяют базы одной рабочей копии. Каждое сообщение
 занимает строку UTF-8 с LF. Все указанные поля обязательны, дополнительные
 и повторяющиеся поля запрещены. Пример запроса и полного ответа для пустого файла
 показан с сокращёнными идентификаторами.

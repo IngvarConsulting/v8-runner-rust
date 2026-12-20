@@ -93,10 +93,13 @@ window.RUNNER_DATA = (function () {
   var SCENARIOS = [
     {
       id: 'status', verb: 'status', title: 'Понять, что происходит',
-      what: 'Называет, к какой базе привязан каталог, что разошлось и что потеряется при замене.',
+      what: 'Показывает изменения исходников, поколения и расширения всех объявленных баз.',
       cmd: function (ctx) { return 'v8-runner status'; },
       applies: function () { return null; },
-      target: function (ctx) { return { chain: [], config: [], note: 'платформу не запускает и базу не трогает: это первая команда, когда непонятно' }; }
+      target: function (ctx) {
+        var chain = ctx.target === 'file' ? [P.agent, P.designer, P.ibcmd] : [P.agent, P.designer];
+        return { chain: firstReady(chain, ctx) ? chain : [], config: ['source-set[]'], note: 'поколение читает исполнитель push, состав расширений — исполнитель extensions list. Если опрос невозможен, остаются местные данные и причина' };
+      }
     },
     {
       id: 'init', verb: 'init', title: 'Завести проект здесь',

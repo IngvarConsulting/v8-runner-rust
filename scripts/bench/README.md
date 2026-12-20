@@ -114,8 +114,7 @@ python scripts/bench/bench.py run --stand ka --flag-text "..." `
 пропускаются, стенд возвращается, сценарий идёт дальше.
 
 Новый сценарий — таблица в `scenarios.toml`: `kind` (`push`, `pull`, `status`), `modules`
-(набор стенда), `executors`, при необходимости `runner_args` (например `["--deep"]` у
-`status`). Новый вид работы — код: метод `<вид>_runner` и `<вид>_other` в `bench.py`, командные
+(набор стенда), `executors`, при необходимости `runner_args`. Новый вид работы — код: метод `<вид>_runner` и `<вид>_other` в `bench.py`, командные
 строки в `executors.py`, вид в `describe.KINDS` и `describe.CAN`.
 
 ## Результаты

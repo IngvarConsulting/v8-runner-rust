@@ -1,6 +1,7 @@
 ---
 id: INV.PLATFORM.A-MISSING-RELEASE-OF-THE-SOURCES-FORMAT-IS-REFUSED
 check:
+  - tests/cli_platform_release.rs::status_reports_a_missing_release_per_base
   - src/platform/locator.rs::a_missing_release_of_the_sources_format_is_refused_with_the_inventory
   - src/platform/locator.rs::the_sources_setting_chooses_the_installed_release
   - src/platform/locator.rs::an_unknown_sources_format_is_refused
@@ -57,9 +58,8 @@ check:
 проекта без основного набора: проверка ключа идёт во всех путях проверки настроек, где
 команда может искать платформу.
 
-Отказ доходит до ответа как есть от каждой команды, которая запустила бы платформу, включая
-`status --deep`: выбор исполнителя, когда не готов никто, отвечает им, а не перечнем
-пропущенных; сверка поколения инструментом записи не превращает его в «инструмент не
-ответил» и отказ `non_fast_forward`; `status --deep` отвечает отказом, а не причиной по
-наборам. `platforms` называет
+Рабочие команды передают отказ как есть. Когда не готов никто, выбор исполнителя
+сообщает этот отказ вместо перечня пропущенных. Сверка поколения инструментом записи
+сохраняет отказ без подмены на `non_fast_forward`. В `status` причина указана
+у недоступных сведений конкретной базы. `platforms` называет
 его в `warnings` и ставит `null` в `selected`.

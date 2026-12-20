@@ -31,25 +31,10 @@
             }
           ],
           "description": "Инструмент, которым спрошено поколение: исполнитель `push` для этой базы. `null` —\nготового исполнителя нет."
-        },
-        "unapplied": {
-          "description": "Есть ли в базе непринятое: основная конфигурация (у набора расширения — само\nрасширение) отличается от конфигурации базы данных. `null` — исполнитель не ответил,\nпричина в `unapplied_reason`.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "unapplied_reason": {
-          "description": "Почему `unapplied` не известно, если не известно.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [
-        "comparison",
-        "unapplied"
+        "comparison"
       ],
       "type": "object"
     },
@@ -203,7 +188,7 @@
               "type": "null"
             }
           ],
-          "description": "Состав расширений базы рядом с наборами проекта; только у `--deep`."
+          "description": "Состав расширений базы рядом с наборами проекта."
         },
         "kind": {
           "$ref": "#/$defs/TargetKind"
@@ -214,6 +199,17 @@
             "string",
             "null"
           ]
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Исполнитель чтения поколения этой базы."
         },
         "selected": {
           "description": "Та база, с которой работает команда без `--infobase` или с ним.",
@@ -682,7 +678,7 @@
               "type": "null"
             }
           ],
-          "description": "Что о поколении ответила платформа; только у `--deep`."
+          "description": "Что о поколении ответила платформа."
         },
         "changed_files": {
           "description": "Файлы каталога, изменившиеся с тех пор, как раннер его последний раз читал; `null` —\nсравнить не с чем.",
@@ -749,36 +745,20 @@
   "additionalProperties": false,
   "description": "Ответ `status`.",
   "properties": {
-    "deep": {
-      "description": "Спрашивали ли платформу (`--deep`). `false` — ответ собран из памяти под `workPath`.",
-      "type": "boolean"
-    },
     "duration_ms": {
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
     },
     "infobases": {
-      "description": "Базы ответа: выбранная или, у `--all`, все объявленные в местном слое по имени.",
+      "description": "Все объявленные базы или одна, указанная явно.",
       "items": {
         "$ref": "#/$defs/InfobaseStatus"
       },
       "type": "array"
-    },
-    "provider": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ProviderReceipt"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Квитанция исполнителя, подготовленного для чтения поколения у `--deep`."
     }
   },
   "required": [
-    "deep",
     "infobases",
     "duration_ms"
   ],

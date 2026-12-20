@@ -116,7 +116,7 @@ fn status_and_platforms_work_without_the_server() {
     project(dir.path(), MANAGED);
     let (code, status) = run(dir.path(), &["status"]);
     assert_eq!(code, 0, "{status}");
-    assert!(!status.to_string().contains("standalone start"), "{status}");
+    assert_eq!(status["data"]["infobases"][0]["name"], "origin");
     let (code, platforms) = run(dir.path(), &["platforms"]);
     assert_eq!(code, 0, "{platforms}");
     assert!(
@@ -126,12 +126,24 @@ fn status_and_platforms_work_without_the_server() {
 }
 
 #[test]
-fn a_deep_status_without_the_server_names_the_next_command() {
+fn status_reports_an_unavailable_managed_server_per_base() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
-    let (code, answer) = run(dir.path(), &["status", "--deep"]);
-    assert_ne!(code, 0, "{answer}");
-    assert!(answer.to_string().contains("standalone start"), "{answer}");
+    let (code, answer) = run(dir.path(), &["status"]);
+    assert_eq!(code, 0, "{answer}");
+    let base = &answer["data"]["infobases"][0];
+    let set = &base["source_sets"][0];
+    assert_eq!(set["memory"], "none", "{answer}");
+    assert!(set["base"]["token"].is_null(), "{answer}");
+    assert!(
+        set["base"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("standalone start"),
+        "{answer}"
+    );
+    assert!(base["extensions"]["installed"].is_null(), "{answer}");
+    assert!(base["extensions"]["reason"].is_string(), "{answer}");
 }
 
 #[test]

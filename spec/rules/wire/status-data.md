@@ -1,17 +1,17 @@
 ---
 id: CTR.WIRE.STATUS-DATA
-version: 9
+version: 10
 artifact: docs/schemas/command-data/status.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
-  - tests/cli_status.rs::status_without_deep_starts_no_platform
-  - tests/cli_status.rs::status_deep_preserves_memory_and_omits_ownership
+  - tests/cli_status.rs::status_queries_every_declared_base_and_keeps_local_changes_without_a_platform
+  - tests/cli_status.rs::status_preserves_memory_and_omits_ownership
   - tests/cli_status.rs::status_names_a_load_without_apply
-  - tests/cli_status.rs::status_deep_predicts_the_push_generation_check
-  - tests/cli_status.rs::status_deep_without_a_platform_answers_null_with_a_reason
+  - tests/cli_status.rs::status_predicts_the_push_generation_check
+  - tests/cli_status.rs::status_without_a_platform_answers_null_with_a_reason
   - tests/cli_extensions.rs::cluster_designer_names_are_used_by_status_and_extension_upload
   - tests/cli_status.rs::status_and_push_name_how_the_changes_were_found
-  - tests/cli_live_agent_portable.rs::status_deep_reports_reusing_the_generation_agent
+  - tests/cli_live_agent_portable.rs::status_reports_reusing_the_generation_agent
 ---
 
 # `data` команды `status`
@@ -21,26 +21,29 @@ check:
 Для самостоятельной проверки EDT допустимо `edt_format`. Без анализа поле набора равно `null`.
 
 
-Форма отвечает о каждой базе ответа — выбранной или, у `--all`, о каждой объявленной в
-местном слое — сообщает адрес без учётных данных и по набору конфигурации и расширений — назначение (`purpose`, как ключ `type`
+Массив `infobases` содержит все объявленные базы или одну, указанную через
+`--infobase`. Признак `selected` отмечает явно выбранную ИБ или `origin` при её наличии.
+У каждой ИБ указан адрес без учётных данных. По каждому набору конфигурации и расширений — назначение (`purpose`, как ключ `type`
 проекта: `CONFIGURATION` или `EXTENSION`), память о базе (`memory`), запись журнала
 поколений (`recorded`) и число файлов каталога, изменившихся с последнего чтения
 (`changed_files`; `null` — сравнить не с чем) и каким путём эти изменения найдены
 (`detection`; `null` — изменений не искали).
 
-У `--deep` к набору добавляется `base`: поколение, которое ответил исполнитель `push`, и его
-сверка с записью — `unchanged`, `moved_ahead`, `other_tool`, `no_record` или `no_answer`. К базе
-добавляются `extensions` — состав расширений базы рядом с наборами проекта, у
-расширения-инструмента клиентского MCP `tool: true`. Без `--deep` этих полей нет. Что платформа не
-ответила, форма называет `null` с причиной в `reason`, а не отказом команды.
+В `base` каждого набора указаны поколение от исполнителя `push` и результат сверки
+с журналом — `unchanged`, `moved_ahead`, `other_tool`, `no_record` или `no_answer`.
+Состав расширений каждой базы представлен в `extensions`. У расширения-инструмента
+клиентского MCP стоит `tool: true`. Если ответа нет, значение равно `null`,
+а причина указана в `reason`.
 
-У подготовленного исполнителя поколения есть верхнеуровневая квитанция `provider`. Она
-включает `endpoint.live`, если поколение спрашивал управляемый агент, и отражает завершение
-именно этой сессии. При отказе выбора или подготовки исполнителя и без `--deep` поля нет.
+Квитанция `infobases[].provider` появляется, когда исполнитель поколения подготовлен.
+У управляемого агента `endpoint.live` отражает завершение сессии именно этой базы.
 `extensions.provider` описывает исполнителя списка расширений. Если состав прочитал агент поколения
 в своей сессии, это агент с той же точкой входа
 ([правило](../use-cases/the-generation-agent-lists-the-extensions.md)).
-Поле добавлено в версию 6 до выпуска 0.17.
+
+**Что изменила версия 10.** Удалены `deep`, `base.unapplied` и `base.unapplied_reason`.
+Квитанция поколения относится к каждой базе отдельно. `recorded.applied` по-прежнему
+отражает запись журнала.
 
 **Что изменила версия 9.** Из ответа убраны сведения о владении файловой ИБ.
 
@@ -55,22 +58,16 @@ check:
 применения), и `apply` ещё не прошёл
 ([правило](../use-cases/a-load-without-apply-is-remembered-as-unapplied.md)).
 
-**Что изменила версия 3.** У `base` новые поля: `unapplied` — есть ли в базе непринятое
-(основная конфигурация, у набора расширения — само расширение, отличается от конфигурации
-базы данных), `true`, `false` или `null`, и `unapplied_reason` — почему `null`
-([правило](../cli/status-deep-names-the-unapplied.md)).
-
 ## Пример
 
 ```json
 {
-  "deep": true,
-  "provider": {"selected": "designer", "origin": {"kind": "default"}},
   "infobases": [
     {
       "name": "origin",
       "selected": true,
       "kind": "file",
+      "provider": {"selected": "designer", "origin": {"kind": "default"}},
       "address": "file:/srv/ib/demo",
       "source_sets": [
         {
@@ -89,8 +86,7 @@ check:
           "base": {
             "tool": "designer",
             "token": "2222222222222222222222222222222222222222",
-            "comparison": "moved_ahead",
-            "unapplied": false
+            "comparison": "moved_ahead"
           }
         }
       ],
