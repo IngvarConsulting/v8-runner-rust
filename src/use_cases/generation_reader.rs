@@ -298,19 +298,29 @@ pub(crate) fn read_with_record_tool(
     );
     match read {
         Ok(token) => answer(token),
-        // Вопрос `ibcmd` о пользователе базы — не «нет ответа»: иначе сверка поколения назвала
-        // бы его расхождением и спрятала причину.
-        Err(error)
-            if error.file_access_was_refused()
-                || error.cancellation().is_some()
-                || error.environment_layer() == Some(EnvironmentLayer::InfobaseUser) =>
-        {
-            Err(error)
-        }
-        Err(error) => Ok(RecordToolAnswer::NoAnswer(format!(
-            "{tool} gave no configuration generation: {error}"
-        ))),
+        Err(error) => record_tool_failure(tool, error),
     }
+}
+
+fn record_tool_failure(tool: Provider, error: AppError) -> Result<RecordToolAnswer, AppError> {
+    // Вопрос `ibcmd` о пользователе базы — не «нет ответа»: иначе сверка поколения назвала
+    // бы его расхождением и спрятала причину.
+    if error.file_access_was_refused()
+        || error.cancellation().is_some()
+        || error.environment_layer() == Some(EnvironmentLayer::InfobaseUser)
+    {
+        return Err(error);
+    }
+    Ok(RecordToolAnswer::NoAnswer(format!(
+        "{tool} gave no configuration generation: {error}"
+    )))
+}
+
+#[test]
+fn generation_failure_preserves_infobase_user() {
+    let error = AppError::environment_at(EnvironmentLayer::InfobaseUser, "user?");
+    assert!(matches!(record_tool_failure(Provider::Ibcmd, error),
+        Err(error) if error.environment_layer() == Some(EnvironmentLayer::InfobaseUser)));
 }
 
 /// Applied-generation evidence from the extension inventory, independent of the loaded token.
