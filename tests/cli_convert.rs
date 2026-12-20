@@ -952,6 +952,116 @@ fn convert_external_designer_source_set_does_not_require_configuration_source_se
 }
 
 #[test]
+fn convert_rechecks_the_xml_destination_after_edt_export() {
+    check_convert_destination("EDT", "Configuration.xml");
+}
+
+#[test]
+fn convert_rechecks_the_edt_destination_after_xml_import() {
+    check_convert_destination("DESIGNER", ".project");
+}
+
+fn check_convert_destination(format: &str, marker: &str) {
+    for force in [true, false] {
+        for swap in ["target", "parent", "unchanged"] {
+            let (dir, config, base, work, edt, _) = setup_project();
+            write_config(
+                &config,
+                &base,
+                &work,
+                &edt,
+                format,
+                &[SourceSetSpec {
+                    name: "main",
+                    kind: "CONFIGURATION",
+                    path: "main",
+                }],
+                None,
+            );
+            if format == "EDT" {
+                write_edt_source(&base.join("main"), "MainConfiguration", "<Configuration />");
+            } else {
+                write_designer_source(&base.join("main"), "MainConfiguration", false);
+            }
+
+            let root = dir.path().join("out");
+            let target = root.join("main");
+            let other = dir.path().join("other");
+            for path in [&target, &other.join("main")] {
+                fs::create_dir_all(path).unwrap();
+                fs::write(path.join("keep"), "original").unwrap();
+            }
+            support::commit_sources(&root);
+            let mut command = v8_runner_command();
+            command
+                .arg("--config")
+                .arg(&config)
+                .args(["--json-message", "convert", "--output"])
+                .arg(&root);
+            if force {
+                command.arg("--force");
+            }
+            if swap != "unchanged" {
+                fs::rename(&edt, edt.with_extension("real")).unwrap();
+                let redirect = r#"
+set -eu
+"$0.real" "$@"
+if [ "$SWAP" = parent ]; then
+    for stage in "$ROOT"/.convert-stage-*; do
+        [ -d "$stage" ] || continue
+        mkdir "$OTHER/$(basename "$stage")"
+        echo keep > "$OTHER/$(basename "$stage")/foreign"
+    done
+    mv "$ROOT" "$ROOT.saved"
+    ln -s "$OTHER" "$ROOT"
+else
+    mv "$ROOT/main" "$ROOT/saved"
+    ln -s "$OTHER/main" "$ROOT/main"
+fi
+"#;
+                write_script(&edt, redirect);
+                command
+                    .env("SWAP", swap)
+                    .env("ROOT", &root)
+                    .env("OTHER", &other);
+            }
+            let output = command.output().unwrap();
+            let reply = String::from_utf8_lossy(&output.stdout);
+            if swap == "unchanged" {
+                assert!(output.status.success(), "{reply}");
+                assert!(target.join(marker).is_file());
+                continue;
+            }
+            assert!(!output.status.success(), "{swap}, force={force}: {reply}");
+            assert!(
+                reply.contains("convert output path changed")
+                    && reply.contains(&target.display().to_string()),
+                "{reply}"
+            );
+            let saved = if swap == "parent" {
+                assert!(fs::read_dir(&other).unwrap().any(|e| e
+                    .unwrap()
+                    .path()
+                    .join("foreign")
+                    .is_file()));
+                dir.path().join("out.saved/main")
+            } else {
+                assert!(!fs::read_dir(&root).unwrap().any(|e| e
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".convert-stage-")));
+                root.join("saved")
+            };
+            for path in [saved, other.join("main")] {
+                assert_eq!(fs::read_to_string(path.join("keep")).unwrap(), "original");
+                assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn convert_output_root_mirrors_source_set_layout_and_stabilizes_edt_project_names() {
     let dir = temp_workspace();
     let base_path = dir.path().join("designer");

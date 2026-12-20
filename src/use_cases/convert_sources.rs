@@ -18,7 +18,8 @@ use crate::platform::utilities::PlatformUtilities;
 use crate::support::edt_project::{self, EdtProjectKind};
 use crate::support::error::AppError;
 use crate::support::fs::{
-    ensure_dir, remove_path_if_exists, replace_dir_atomically, write_temp_dir_metadata, TempDirKind,
+    ensure_dir, metadata_sidecar_path, remove_path_if_exists, replace_dir_atomically,
+    write_temp_dir_metadata, TempDirKind,
 };
 use crate::support::path::{
     is_filesystem_root, nearest_existing_canonical_path, stable_path_identity,
@@ -423,30 +424,42 @@ fn execute_with_dsl(
                 ),
             )
         })?;
-        ensure_dir(target_parent).map_err(|error| {
-            ConvertExecutionFailure::with_payload(
-                AppError::Runtime(format!(
-                    "failed to create convert output parent '{}': {error}",
-                    target_parent.display()
-                )),
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(format!(
-                        "failed to create convert output parent '{}': {error}",
+        let stage_parent = ensure_dir(target_parent)
+            .and_then(|()| std::fs::canonicalize(target_parent))
+            .map_err(|error| {
+                ConvertExecutionFailure::with_payload(
+                    AppError::Runtime(format!(
+                        "failed to prepare convert output parent '{}': {error}",
                         target_parent.display()
                     )),
-                ),
-            )
-        })?;
+                    result_snapshot(
+                        false,
+                        resolved.direction,
+                        resolved.scope,
+                        resolved.source_set.clone(),
+                        Some(workspace.last_path().to_path_buf()),
+                        outputs.clone(),
+                        started,
+                        Some(format!(
+                            "failed to prepare convert output parent '{}': {error}",
+                            target_parent.display()
+                        )),
+                    ),
+                )
+            })?;
 
         let run_id = make_run_id();
-        let staging_root = target_parent.join(format!(".convert-stage-{run_id}"));
+        let staging_root = stage_parent.join(format!(".convert-stage-{run_id}"));
+        let staging_publish_dir = staging_publication_dir(resolved.direction, item, &staging_root);
+        // После перенаправления родителя одноимённый каталог может оказаться чужим.
+        let discard_stage = || {
+            if !std::fs::canonicalize(&staging_root).is_ok_and(|path| path == staging_root) {
+                return;
+            }
+            if remove_path_if_exists(&staging_root).is_ok() && staging_publish_dir == staging_root {
+                let _ = std::fs::remove_file(metadata_sidecar_path(&staging_root));
+            }
+        };
         ensure_dir(&staging_root).map_err(|error| {
             ConvertExecutionFailure::with_payload(
                 AppError::Runtime(format!(
@@ -468,9 +481,8 @@ fn execute_with_dsl(
                 ),
             )
         })?;
-        let staging_publish_dir = staging_publication_dir(resolved.direction, item, &staging_root);
         ensure_dir(&staging_publish_dir).map_err(|error| {
-            let _ = remove_path_if_exists(&staging_root);
+            discard_stage();
             ConvertExecutionFailure::with_payload(
                 AppError::Runtime(format!(
                     "failed to create convert staging directory '{}': {error}",
@@ -499,7 +511,7 @@ fn execute_with_dsl(
             &item.target_identity,
         )
         .map_err(|error| {
-            let _ = remove_path_if_exists(&staging_root);
+            discard_stage();
             ConvertExecutionFailure::with_payload(
                 AppError::Runtime(format!(
                     "failed to write convert staging metadata '{}': {error}",
@@ -528,8 +540,9 @@ fn execute_with_dsl(
             &import_options,
             &staging_publish_dir,
         )
+        .and_then(|()| validate_publish_target(&item.target_path, &item.canonical_target_path))
         .map_err(|error| {
-            let _ = remove_path_if_exists(&staging_root);
+            discard_stage();
             let message = error.to_string();
             ConvertExecutionFailure::with_payload(
                 error,
@@ -553,7 +566,7 @@ fn execute_with_dsl(
             &staging_publish_dir,
         )
         .map_err(|error| {
-            let _ = remove_path_if_exists(&staging_root);
+            discard_stage();
             let message = error.to_string();
             ConvertExecutionFailure::with_payload(
                 error,
@@ -573,7 +586,7 @@ fn execute_with_dsl(
         if let Some(error) =
             interruption::interruption_before_safe_point(context, "convert publication")
         {
-            let _ = remove_path_if_exists(&staging_root);
+            discard_stage();
             let message = error.to_string();
             return Err(ConvertExecutionFailure::with_payload(
                 error,
@@ -616,6 +629,7 @@ fn execute_with_dsl(
         })?;
         let publish_phase = context
             .run_no_process_critical_phase(|| {
+                validate_publish_target(&item.target_path, &item.canonical_target_path)?;
                 replace_dir_atomically(
                     &staging_publish_dir,
                     &item.target_path,
@@ -907,6 +921,22 @@ fn validate_selected_source(
             )))
         }
     }
+}
+
+fn validate_publish_target(target: &Path, expected: &Path) -> Result<(), AppError> {
+    let current = nearest_existing_canonical_path(target).map_err(|error| {
+        AppError::Runtime(format!(
+            "failed to re-canonicalize convert output '{}': {error}",
+            target.display()
+        ))
+    })?;
+    if current != expected {
+        return Err(AppError::Validation(format!(
+            "convert output path changed since the target was resolved: {}",
+            target.display()
+        )));
+    }
+    Ok(())
 }
 
 /// `subject` называет, чей это вывод: `source-set 'main'` или `package 'main.cf'`.

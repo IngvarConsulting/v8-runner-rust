@@ -666,18 +666,7 @@ fn export_package(
 /// (`INV.USE-CASES.A-TARGET-IS-RECHECKED-BEFORE-PUBLICATION`). Файл пакета не ложится на
 /// каталог, появившийся на его месте.
 fn revalidate_before_publish(item: &Item) -> Result<(), AppError> {
-    let current = nearest_existing_canonical_path(&item.target_path).map_err(|error| {
-        AppError::Runtime(format!(
-            "failed to re-canonicalize convert output '{}': {error}",
-            item.target_path.display()
-        ))
-    })?;
-    if current != item.canonical_target {
-        return Err(AppError::Validation(format!(
-            "convert output path changed since the target was resolved: {}",
-            item.target_path.display()
-        )));
-    }
+    super::validate_publish_target(&item.target_path, &item.canonical_target)?;
     if matches!(item.input, Input::SourceSet { .. }) && item.target_path.is_dir() {
         return Err(AppError::Validation(format!(
             "convert package output conflicts with existing directory '{}'",
