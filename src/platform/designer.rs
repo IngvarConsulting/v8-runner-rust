@@ -780,7 +780,7 @@ impl<'a> DesignerDsl<'a> {
             let prefix = self.base_args_with_log(log_file);
             designer_operation(args.strip_prefix(prefix.as_slice()).unwrap_or_default())
         });
-        let mut process = self
+        let execution = self
             .runner
             .run_with_policy(
                 &ProcessRequest {
@@ -794,10 +794,10 @@ impl<'a> DesignerDsl<'a> {
                 },
                 policy,
             )
-            .map_err(DesignerError::Spawn)?;
+            .map_err(DesignerError::Spawn);
         drop(timing);
 
-        let (platform_log_path, platform_log, platform_log_read_error) =
+        let (mut platform_log_path, platform_log, platform_log_read_error) =
             if let Some(path) = log_file {
                 match crate::support::fs::read_platform_log(path) {
                     Ok(contents) => (Some(path.to_path_buf()), Some(contents), None),
@@ -814,6 +814,20 @@ impl<'a> DesignerDsl<'a> {
                 (None, None, None)
             };
 
+        // У парсеров остаётся исходный ответ. Файл /Out после отказа или прерывания
+        // закрываем маской и для служебных команд, включая чтение поколения.
+        if !execution
+            .as_ref()
+            .is_ok_and(|result| result.outcome().is_ok())
+        {
+            let secrets = [
+                self.connection.password.as_deref().unwrap_or_default(),
+                self.connection.maintenance_code().unwrap_or_default(),
+            ];
+            platform_log_path = platform_log_path
+                .filter(|path| redact_failed_log(path, platform_log.as_deref(), &secrets));
+        }
+        let mut process = execution?;
         if let Some(code) = self.connection.maintenance_code() {
             process.stdout = mask_text(&process.stdout, &[code]);
             process.stderr = mask_text(&process.stderr, &[code]);
@@ -825,6 +839,30 @@ impl<'a> DesignerDsl<'a> {
             platform_log_read_error,
         })
     }
+}
+
+/// Keep only a safe diagnostic. An interrupted UTF-16 log can be undecodable.
+fn redact_failed_log(path: &Path, log: Option<&str>, secrets: &[&str]) -> bool {
+    use std::io::Write;
+    if let Some(log) = log {
+        let masked = mask_text(log, secrets);
+        if masked == log
+            || crate::support::fs::write_file_atomically(path, |file| {
+                file.write_all(masked.as_bytes())
+            })
+            .is_ok()
+        {
+            return true;
+        }
+    } else if secrets.iter().all(|secret| secret.is_empty()) {
+        return true;
+    }
+    if let Err(error) = std::fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%error, "could not redact the failed Designer log");
+        }
+    }
+    false
 }
 
 /// Match the complete /Out of the failed RestoreIB before its evidence becomes diagnostic prose.
@@ -895,6 +933,24 @@ mod tests {
 
     #[derive(Default)]
     struct CapturingRunner(std::cell::RefCell<Vec<crate::platform::process::ProcessRequest>>);
+
+    #[test]
+    fn an_interrupted_utf16_log_cannot_leave_the_password_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.log");
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend("secret".encode_utf16().flat_map(u16::to_le_bytes));
+        bytes.push(0);
+        std::fs::write(&path, bytes).unwrap();
+        let log = crate::support::fs::read_platform_log(&path).ok();
+        assert!(log.is_none());
+        assert!(!super::redact_failed_log(
+            &path,
+            log.as_deref(),
+            &["secret"]
+        ));
+        assert!(!path.exists());
+    }
 
     struct DirectGateRunner {
         calls: std::cell::RefCell<Vec<Vec<String>>>,

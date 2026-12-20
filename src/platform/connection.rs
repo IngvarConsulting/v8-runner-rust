@@ -494,16 +494,8 @@ impl<'a> DtRestoreAddress<'a> {
         let mut sensitive_values = Vec::new();
         while let Some((_, flag)) = args.next() {
             let name = flag.strip_prefix(['/', '-'])?.to_ascii_lowercase();
-            match name.as_str() {
-                "wa"
-                | "wa+"
-                | "wa-"
-                | "disablestartupdialogs"
-                | "disablestartupmessages"
-                | "useprivilegedmode" => continue,
-                "f" | "l" | "vl" | "o" | "n" | "p" | "uc" => {}
-                _ if is_glued_dt_switch(&name) => continue,
-                _ => return None,
+            if !raw_option_takes_value(&name)? {
+                continue;
             }
             let (index, value) = args.next()?;
             if value.trim().is_empty() || value.trim_start().starts_with(['/', '-']) {
@@ -571,6 +563,23 @@ impl<'a> DtRestoreAddress<'a> {
             .iter()
             .copied()
             .filter(|value| !value.is_empty())
+    }
+}
+
+/// Lowercase raw switches shared by staged file restore and Windows argument quoting.
+/// Unknown options end the connection prefix and cannot authorize a staged restore.
+#[cfg(windows)]
+pub(super) fn raw_option_takes_value(name: &str) -> Option<bool> {
+    match name {
+        "wa"
+        | "wa+"
+        | "wa-"
+        | "disablestartupdialogs"
+        | "disablestartupmessages"
+        | "useprivilegedmode" => Some(false),
+        "f" | "l" | "vl" | "o" | "n" | "p" | "uc" => Some(true),
+        _ if is_glued_dt_switch(name) => Some(false),
+        _ => None,
     }
 }
 

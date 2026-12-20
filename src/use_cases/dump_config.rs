@@ -1194,8 +1194,9 @@ fn run_full_dump_designer(
 }
 
 /// Выгрузка `ibcmd` поверх каталога набора через стадию ([`landing::dump_over_directory`]).
-/// Обычная выгрузка с описью сразу пробует `config export --base`. Только выборка
-/// запрашивает прогноз. Если платформа требует полную выгрузку (#646), повторяем её
+/// Только выборка запрашивает прогноз заранее. Обычная выгрузка с описью сразу
+/// пробует `config export --base`. При неоднозначном отказе уточняем прогноз
+/// по той же описи. Если платформа требует полную выгрузку, повторяем её
 /// в чистой стадии, сохраняя исходную опись для проверки удалений в landing.
 /// Без годной копии описи сразу выгружаем полностью
 /// (`INV.USE-CASES.AN-IBCMD-FULL-DUMP-LANDS-OVER-THE-DIRECTORY-THROUGH-A-STAGE`).
@@ -1268,25 +1269,24 @@ fn run_dump_over_directory_ibcmd(
             let result = dsl
                 .config_export_for_changes(into.output, description, extension)
                 .map_err(map_ibcmd_error)?;
-            if crate::platform::ibcmd::asks_for_a_full_export(&result.process) {
+            if let Err(refused) = ensure_platform_success("dump", resolved, &result) {
+                if !crate::platform::ibcmd::needs_export_status(&result.process) {
+                    return Err(refused);
+                }
+                // Один код и у требования полной выгрузки, и у отказа во входе (#914).
+                // Прогноз до выгрузки мог устареть, спрашиваем о той же описи после отказа.
+                ensure_interruption_clear(context, "before checking the refused export")?;
+                let with_refusal = |error: AppError| error.with_context(refused.to_string());
+                let forecast =
+                    forecast_ibcmd(context, resolved, &dsl, description).map_err(with_refusal)?;
+                if forecast != DumpForecast::Full {
+                    return Err(refused);
+                }
                 ensure_interruption_clear(context, "before the full dump the platform asked for")?;
-                let evidence = Some(ModeEvidence::Ibcmd(DumpForecast::Full));
-                let refused = result.process.stderr.trim().to_owned();
                 return full_into(into.output)
-                    .map(|result| (result, evidence))
-                    .map_err(|error| {
-                        // Класс отказа полной выгрузки сохраняется; причина первой попытки — в
-                        // тексте при любом классе.
-                        if refused.is_empty() {
-                            error
-                        } else {
-                            error.with_context(format!(
-                                "the dump by changes was refused before the full dump: {refused}"
-                            ))
-                        }
-                    });
+                    .map(|result| (result, Some(ModeEvidence::Ibcmd(forecast))))
+                    .map_err(with_refusal);
             }
-            ensure_platform_success("dump", resolved, &result)?;
             Ok((result, evidence))
         })?;
     Ok((
@@ -6095,6 +6095,8 @@ exit 0"#,
         assert_eq!(result.mode, ReportedDumpMode::Incremental);
         assert_eq!(result.mode_reason, None);
         let calls = fs::read_to_string(calls).expect("calls");
+        // Двойник не вернул токен. Было только штатное чтение до выгрузки.
+        assert_eq!(calls.matches(" config generation-id").count(), 1, "{calls}");
         assert_eq!(calls.matches(" config export ").count(), 1, "{calls}");
         assert!(calls.contains("--base="), "{calls}");
         assert!(!calls.contains(" export status "), "{calls}");
@@ -6230,9 +6232,8 @@ exit 0"#,
         assert_eq!(stage_leftovers(&base), 0);
     }
 
-    /// Выгрузка `ibcmd` по копии описи отказывает кодом `-1` («Требуется экспортировать
-    /// конфигурацию полностью», удаление объекта, замер #646): раннер выгружает полностью в
-    /// чистую стадию, и ответ называет режим `FULL`.
+    /// Код -1 (255 на Unix) неоднозначен. Только подтверждение `modified: all`
+    /// после отказа разрешает полную выгрузку в чистую стадию (замер #646).
     #[test]
     fn an_ibcmd_refusal_to_export_by_changes_falls_back_to_a_full_export() {
         use crate::domain::dump::DumpModeReason;
@@ -6243,7 +6244,7 @@ exit 0"#,
         let script = DumpFixture {
             staged: true,
             refusal: Some((-1, "--base=")),
-            forecast: Some("modified: CommonModule.A\n"),
+            forecast: Some("modified: all\n"),
         }
         .install(&script, &calls);
         let config = build_config_with_builder(
@@ -6259,15 +6260,17 @@ exit 0"#,
         assert_eq!(result.mode, ReportedDumpMode::Full);
         assert_eq!(result.mode_reason, Some(DumpModeReason::PlatformForecast));
         let calls = fs::read_to_string(calls).expect("calls");
-        assert!(!calls.contains(" export status "), "{calls}");
         assert!(!base.join("main/unfinished.xml").exists());
-        let staged_exports: Vec<_> = calls
+        let exports: Vec<_> = calls
             .lines()
-            .filter(|call| call.contains(" config export ") && call.contains(".dump-stage-"))
+            .filter(|call| call.contains(" config export "))
             .collect();
-        let [by_changes, full] = staged_exports.as_slice() else {
-            panic!("expected two staged exports: {calls}");
+        let [by_changes, status, full] = exports.as_slice() else {
+            panic!("expected a status check between the two staged exports: {calls}");
         };
+        assert!(by_changes.contains(".dump-stage-") && full.contains(".dump-stage-"));
+        assert!(!by_changes.contains(" export status "));
+        assert!(status.contains(" export status ") && status.contains("--base="));
         assert!(
             by_changes.contains("--base=") && !by_changes.contains("--force"),
             "{calls}"
@@ -6281,6 +6284,79 @@ exit 0"#,
             "new\n"
         );
         assert!(!base.join("main/ConfigDumpInfo.xml").exists());
+    }
+
+    #[test]
+    fn an_ibcmd_login_refusal_keeps_the_export_error_without_a_full_retry() {
+        assert_ibcmd_export_refusal("Пользователь ИБ не идентифицирован", None);
+    }
+
+    #[test]
+    fn an_ibcmd_directory_refusal_does_not_become_a_login_or_full_retry() {
+        assert_ibcmd_export_refusal(
+            "Нет доступа к каталогу базы",
+            Some("modified: CommonModule.A\n"),
+        );
+    }
+
+    /// Отказ самого status и успешный прогноз отдельных изменений не подтверждают
+    /// полную выгрузку. Текст отказа — улика, по нему нельзя выбрать слой ошибки.
+    fn assert_ibcmd_export_refusal(diagnostic: &str, forecast: Option<&'static str>) {
+        const PASSWORD: &str = "fake-export-password";
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path().join("base");
+        let calls = dir.path().join("calls.log");
+        let script = DumpFixture {
+            staged: true,
+            refusal: Some((-1, "--base=")),
+            forecast,
+        }
+        .install(&dir.path().join("ibcmd"), &calls);
+        let scenario = script.with_extension("dump-fixture");
+        fs::write(
+            scenario.join("export-error"),
+            format!("{diagnostic}: {PASSWORD}"),
+        )
+        .expect("configure export diagnostic");
+        if forecast.is_none() {
+            fs::write(scenario.join("status-error"), "secondary failure")
+                .expect("configure status refusal");
+        }
+        let mut config = build_config_with_builder(
+            &base,
+            &dir.path().join("work"),
+            &script,
+            crate::domain::capability::ibcmd_for_every_choice(),
+        );
+        config.infobase = config
+            .infobase
+            .with_credentials(Some("Admin".to_owned()), Some(PASSWORD.to_owned()));
+        create_source_tree(&base);
+        let old = r#"<ConfigDumpInfo version="2.20"/>"#;
+        let copy = seed_runner_copy(&config, "main", old);
+        commit_sources(&base);
+
+        let failure = run_dump(&config, &incremental_main()).expect_err("export refused");
+        let message = failure.error.message();
+        assert!(!message.contains(PASSWORD));
+        assert!(message.contains(diagnostic), "{message}");
+        assert!(!message.contains("secondary failure"), "{message}");
+        assert_eq!(failure.error.kind(), UseCaseErrorKind::Platform);
+        assert_eq!(failure.error.environment_layer(), None);
+        let calls = fs::read_to_string(calls).expect("calls");
+        let mut exports = calls
+            .lines()
+            .filter(|call| call.contains(" config export "));
+        let dump = exports.next().expect("export by changes");
+        assert!(dump.contains("--base=") && !dump.contains(" export status "));
+        let status = exports.next().expect("status check");
+        assert!(status.contains(" export status ") && status.contains("--base="));
+        assert!(exports.next().is_none());
+        assert!(!calls.contains("--force"));
+        assert_eq!(fs::read_to_string(copy).expect("old description"), old);
+        assert!(!base.join("main/unfinished.xml").exists());
+        assert!(!base.join("main/Configuration.xml").exists());
+        assert_eq!(stage_leftovers(&base), 0);
     }
 
     /// Выгрузка Конфигуратора по изменившемуся идёт в стадию по копии описи раннера
