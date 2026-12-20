@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.AN-INTERRUPTION-STATUS-MEANS-A-TERMINAL-OUTCOME
 check:
+  - src/use_cases/tools_download.rs::a_standalone_file_reports_deferred_cancellation_without_a_settings_write
   - src/use_cases/tools_download.rs::installation_reports_cleanup_and_deferred_cancellation_once
   - src/use_cases/infobase_export.rs::cancelled_process_is_not_collapsed_into_generic_failure
   - src/use_cases/infobase_export.rs::unrelated_failure_is_not_reclassified_by_an_interrupted_context

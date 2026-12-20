@@ -1350,6 +1350,35 @@ fn sha256(bytes: &[u8]) -> String {
 mod tests {
     use super::{verify_asset_digest, DigestVerdict};
     #[test]
+    fn a_standalone_file_reports_deferred_cancellation_without_a_settings_write() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        let token = tokio_util::sync::CancellationToken::new();
+        let context =
+            ExecutionContext::cli(CommandName::ToolsDownload).with_cancellation(token.clone());
+        let mut install = super::Installation {
+            context: &context,
+            warnings: vec![],
+            deferred: None,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tool.cfe");
+        std::fs::write(&path, b"old").unwrap();
+        let expected = super::Destination::observe(&path).unwrap();
+        let staged = root.path().join("staged");
+        std::fs::write(&staged, b"new").unwrap();
+        install
+            .publish(&expected, &path, || {
+                token.cancel();
+                super::publish_file_atomically(&staged, &path)
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"new");
+        let warnings = install.finish();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("tools download"), "{warnings:?}");
+    }
+
+    #[test]
     fn installation_reports_cleanup_and_deferred_cancellation_once() {
         use crate::use_cases::context::{CommandName, ExecutionContext};
         let token = tokio_util::sync::CancellationToken::new();
