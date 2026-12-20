@@ -951,6 +951,23 @@ mod tests {
     use crate::platform::result::PlatformCommandResult;
     use crate::use_cases::request::{ExtensionInventoryRequest, ExtensionInventoryScope};
 
+    #[test]
+    fn snapshot_preserves_infobase_user() {
+        use crate::support::error::EnvironmentLayer;
+        let error = super::snapshot_dispatch_error(
+            super::IbcmdError::UnansweredQuestion {
+                target: "base".into(),
+                question: "user?".into(),
+            },
+            "read",
+            "extensions",
+        );
+        assert_eq!(
+            error.environment_layer(),
+            Some(EnvironmentLayer::InfobaseUser)
+        );
+    }
+
     fn platform_result(stdout: &str) -> PlatformCommandResult {
         PlatformCommandResult {
             process: ProcessResult {
