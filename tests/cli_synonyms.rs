@@ -702,7 +702,7 @@ fn pull_help_says_what_each_form_does() {
         for phrase in [
             "Without keys: incremental dump",
             "With --force: full dump that replaces the source tree",
-            "uncommitted changes and untracked files there are discarded",
+            "A directory replacement also removes extra files",
             "cannot be combined with --force",
         ] {
             assert!(help.contains(phrase), "{flag} must say {phrase:?}:\n{help}");

@@ -11,7 +11,7 @@ check:
   - tests/cli_pull_memory.rs::full_pull_replacing_a_source_symlink_records_the_published_directory_identity
   - tests/cli_pull_memory.rs::full_pull_replaces_a_previous_push_baseline
   - tests/cli_pull_memory.rs::full_pull_repairs_corrupt_hash_memory
-  - tests/cli_pull_memory.rs::git_refusal_preserves_memory_and_a_retry_can_publish
+  - tests/cli_pull_memory.rs::a_pull_over_local_edits_needs_no_git_and_the_next_push_skips
   - src/use_cases/dump_config.rs::cancelled_full_publication_leaves_source_and_memory_unchanged_and_can_retry
   - src/use_cases/dump_config.rs::full_publication_reports_memory_write_failure_after_publishing
   - src/use_cases/dump_config.rs::a_staging_scan_failure_does_not_discard_the_successful_full_dump
@@ -31,17 +31,16 @@ check:
 журналу поколений: она восстанавливает и дерево, и хеш-память.
 
 Хеши RawBlob готовятся по промежуточному дереву до публикации и сохраняются после успеха.
-Изменение после публикации останется изменением. Обновление индекса Git
-[оставлено Git](a-full-pull-can-defer-git-refresh.md).
+Изменение после публикации останется изменением.
 
 При встроенной полной выгрузке `pull --force` с памятью набора раннер может оставить
 обычный каталог на месте. Для этого оба обхода должны охватывать всё дерево, кроме
 отдельно обрабатываемой корневой описи, а пути и хеши исходных байтов всех файлов
 должны совпадать. Время и размер файла совпадения не доказывают. Ссылки,
 неоднозначные имена, пропущенные файлы и пустые подкаталоги мешают подтвердить совпадение.
-В этом случае и при отличиях остаётся прежняя замена с проверкой потерь.
-После сравнения раннер перепроверяет цель и отмену. При совпадении без замены нет
-потерь и запроса к Git. В память идут хеши стадии с временами оставленных файлов.
+В этом случае и при отличиях раннер заменяет каталог.
+После сравнения раннер перепроверяет цель и отмену. При совпадении каталог остаётся на месте.
+В память идут хеши стадии с временами оставленных файлов.
 Свежая опись и поколение базы записываются как при замене.
 
 Превью ничего не публикует и индекса не трогает. Привязка соответствует получившемуся

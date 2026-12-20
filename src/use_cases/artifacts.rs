@@ -885,9 +885,7 @@ fn build_external_in(
             context,
             ARTIFACTS_BACKUP_PREFIX,
             "failed to publish staged external directory",
-            // Путь вывода — место для порождённого, а не для чьей-то работы.
-            &crate::use_cases::destruction_guard::DestructionConsent::RunnerOwned,
-            &[],
+            |_| Ok(()),
             crate::use_cases::staged_publication::BackupRemoval::Inline,
         )
         .map_err(|error| {
@@ -1326,8 +1324,6 @@ fn publication_message(
 ) -> PublicationOutcome {
     let StagedPublicationOutcome {
         cleanup_warning,
-        // Выход `make` — каталог раннера: сторож его не спрашивает, уничтоженного нет.
-        discarded: _,
         deferred_interruption,
         previous_target_present: _,
     } = published;
@@ -3394,7 +3390,6 @@ fi"#;
             &context,
             StagedPublicationOutcome {
                 cleanup_warning: Some("cleanup warning".to_owned()),
-                discarded: Default::default(),
                 deferred_interruption: Some(
                     crate::use_cases::context::ExecutionInterruption::Cancelled,
                 ),

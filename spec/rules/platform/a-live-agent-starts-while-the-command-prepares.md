@@ -9,7 +9,7 @@ check:
   - tests/cli_build_agent.rs::a_push_with_nothing_to_load_leaves_the_early_agent_connected_without_work
   - tests/agent_keeper.rs::an_attach_connects_without_a_session_and_the_session_takes_it
   - tests/agent_keeper.rs::an_attach_with_other_credentials_removes_the_agent
-  - tests/cli_live_agent.rs::a_pull_the_guard_refuses_answers_alike_and_sends_the_platform_no_work
+  - tests/cli_live_agent.rs::a_live_and_a_one_shot_agent_pull_into_an_existing_directory
   - src/use_cases/agent_session.rs::an_early_agent_the_command_did_not_take_is_let_go_at_once
   - src/use_cases/agent_session.rs::an_early_agent_of_another_key_is_not_taken
   - src/use_cases/agent_session.rs::an_early_agent_removed_before_its_session_is_taken_again
@@ -29,11 +29,10 @@ check:
 
 `pull` и `push` с исходниками Конфигуратора, у которых живой агент управляемой точки входа
 по дешёвому прогнозу станет исполнителем, поднимают его в начале команды, а свою подготовку —
-отказы, сторож замены каталога, выбор копии описи, перечень дерева, разбор изменений — ведут
-тем временем. Выгрузку по изменившемуся по годной копии описи сторож спрашивает уже в сессии,
-после вопроса о поколении (`INV.USE-CASES.AN-UNCHANGED-GENERATION-IS-NOT-DUMPED`). Первая
+проверку цели, выбор копии описи, перечень дерева и разбор изменений выполняют
+тем временем. Первая
 рабочая команда платформе ждёт конца подготовки. Для обычного `pull` через стадию
-[сверка перед переносом](../use-cases/a-pull-protects-the-paths-it-changes.md) в рабочей копии Git
+[сверка перед переносом](../use-cases/a-pull-protects-the-paths-it-changes.md)
 выполняется после работы платформы. Агента поднимают без подключения к базе: `pull` сразу открывает сессию, и агент подключается ею; `push` подключает
 его к базе без сессии команды, пока идёт разбор, а сессию открывает, только когда разбор нашёл
 работу (`INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK`); без работы агент остаётся

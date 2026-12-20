@@ -64,7 +64,7 @@ pub(super) fn dump_over_directory<T>(
         "the dump overlay stage was prepared"
     );
     let output = stage.staging_path().join(OUTPUT_DIR);
-    let original = if protected_overlay(config, resolved, how) {
+    let original = if protected_overlay(config, how) {
         Some(
             crate::support::path::filesystem_object_identity(&resolved.platform_target_path)
                 .map_err(|e| {
@@ -156,8 +156,7 @@ fn land(
             &resolved.platform_target_path,
             output,
             &dropped,
-            context,
-            &resolved.consent,
+            &interrupted,
             &original,
         )
         .and_then(|plan| plan.publish(&config.local_dir(), &interrupted))

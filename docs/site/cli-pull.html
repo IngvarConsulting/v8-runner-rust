@@ -77,12 +77,13 @@
 <main class="page">
 <h1>pull</h1>
 <p class="lede">Выгружает основную конфигурацию или расширение из базы в исходники.</p>
+<p><strong>Сохраните нужные файлы отдельно до выгрузки.</strong> Даже без <code>--force</code> раннер может перезаписать ваши правки. Он не проверяет, можно ли их восстановить.</p>
 <p class="hint">Ход выгрузки можно читать в <a href="glossary.html#command-progress">потоке прогресса</a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="pull-current-full-command">pull main --force <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner pull main --force</code></pre>
-<p>Полностью заменяет каталог выбранного набора состоянием базы. Незакоммиченные изменения и файлы вне системы версий в этом каталоге теряются.</p>
+<p>Заменяет каталог выбранного набора состоянием базы. Файлы, которых нет в выгрузке, удаляются.</p>
 <h3 id="pull-source-format">Формат исходников</h3>
 <dl class="mode-behavior" aria-label="Поведение по форматам исходников">
   <div class="mode-row"><dt><a class="mode-label mode-designer" href="glossary.html#format-designer"><span class="mode-icon" aria-hidden="true"></span>Конфигуратор</a></dt><dd>Выгружает конфигурацию базы в XML-исходники платформы.</dd></div>
@@ -99,7 +100,7 @@
 <tr data-response-class="refusal"><td>Выгрузка не разрешена</td><td>Неверный набор/селекторы, неподходящий исполнитель или небезопасная замена цели.</td></tr>
 <tr data-response-class="failure"><td>Выгрузка или сохранение результата сорвались</td><td><code>ok: false</code>; target_path не является доказательством готового результата.</td></tr>
 <tr data-response-class="interruption"><td>Выполнение прервано</td><td>Отмена или таймаут. Успешно завершённая публикация может сохранить успех и сообщение об отложенном прерывании.</td></tr>
-<tr data-response-class="planned"><td>Слияние отклонено</td><td>Обычный pull не теряет несохранённую работу; для EDT слияния нет. <code>--force</code> задаёт замену.</td></tr></tbody>
+</tbody>
 </table></div>
 <p class="hint">Причины отказов и различия между ошибкой команды, ошибкой шага и диагностикой запуска — в <a href="glossary.html#command-responses">словаре ответов</a>.</p>
 <h3>Варианты ответа</h3>
@@ -122,7 +123,7 @@ Dump failed
 ERROR: platform error: dump failed</code></pre>
 <h2 class="command-variant" id="op-pull">pull <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner pull</code></pre>
-<p>База → исходники. Для формата Конфигуратора сливает пообъектно и отказывается, когда потерялась бы работа, которую система версий не вернёт. Для EDT слияния нет: выгрузка либо заменяет проект, либо отказывается. Подробнее — <a href="sources.html#merge">слияние и замена исходников</a>.</p>
+<p>В формате Конфигуратора раннер переносит выгрузку поверх исходников. Ключ <code>--object</code> запрашивает отдельные объекты. В EDT даже такая выгрузка заменяет весь проект. Подробнее о <a href="sources.html#merge">режимах выгрузки</a>.</p>
 <h3>Варианты ответа</h3>
 <h4 id="pull-variant-1-outcome">Набор синхронизирован <span class="plan-badge" title="Плановый формат ответа">План</span></h4>
 <p>Ответ называет базу, выбранный набор и результат обмена.</p>
@@ -138,7 +139,9 @@ main: получен</code></pre>
 main: получен</code></pre>
 <h2 class="command-variant" id="pull-preview">pull main --force --dry-run <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner pull main --force --dry-run</code></pre>
-<p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается; база и выходные файлы не меняются. Без <code>--dry-run</code> выполняется указанная операция. Для <code>--force</code> план показывает число путей, которые исчезнут при замене, и первые имена в этом списке.</p>
+<p>Превью проверяет настройки и доступность исполнителя. Платформа не запускается, база и выходные файлы не меняются.</p>
+<p>В превью и при замене с <code>--force</code> поле <code>data.losses.count</code> показывает, сколько файлов уже было в каталоге, а <code>data.losses.named</code> содержит до 20 полных путей. Для <code>--all</code> эти сведения приводятся по наборам. В список могут войти файлы, которые есть и в выгрузке. По нему нельзя определить, что вы потеряете.</p>
+<p>В формате Конфигуратора раннер сохраняет корневой <code>ConfigDumpInfo.xml</code> и исключает его из подсчёта. Если считать нечего или при публикации раннер оставил совпавшее дерево на месте, поля <code>losses</code> нет. При обычном выполнении без <code>--force</code> раннер такой отчёт не составляет.</p>
 <h3>Варианты ответа</h3>
 <h4 id="pull-example-outcome">План выгрузки подготовлен</h4>
 <p>Успех превью подтверждает подготовку плана, а не выполнение операции. Фрагмент текстового ответа:</p>
