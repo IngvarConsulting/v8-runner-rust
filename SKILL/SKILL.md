@@ -152,7 +152,8 @@ v8-runner infobase create
   `tools download vanessa --prerelease` takes the highest version including pre-releases.
   `tools download vanessa` also works without `origin` and with a stopped managed cluster.
   For an exact release in a standalone cache, use
-  `v8-runner --workdir <absolute-cache-root> --json-message tools download <vanessa|yaxunit> --cache-only --tag <tag> --sha256 <asset-sha256>`.
+  `v8-runner --workdir <absolute-cache-root> --json-message tools download <vanessa|yaxunit|client-mcp> --cache-only --tag <tag> --sha256 <asset-sha256>`.
+  Add `--offline` to verify only the local entry. A missing or corrupt entry fails without a network request.
   Use the verified file at `data.artifact.path` and its checksum at `data.artifact.sha256`.
   For `runtime_failure`, use `error.download_reason` when present. Keep the failure generic when it is absent.
 - Vanessa Automation debugging or scenario authoring: use `v8-runner launch mcp va --wait-ready ...` to start the client MCP server with VA loaded and verify the VA MCP tools before driving `.feature` workflows.
