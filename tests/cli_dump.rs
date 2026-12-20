@@ -458,10 +458,7 @@ fn dump_edt_full_json_success_updates_designer_mirror_and_edt_target() {
     assert!(edt_calls.contains(snapshot.display().to_string().as_str()));
 }
 
-#[test]
-fn dump_text_success_is_compact_and_keeps_output_visible() {
-    let (_dir, config_path, _binary_path, _work_path, base_path, _calls_log) = setup_project();
-
+fn full_dump_text(config_path: &Path) -> String {
     let output = v8_runner_command()
         .args([
             "--config",
@@ -476,7 +473,15 @@ fn dump_text_success_is_compact_and_keeps_output_visible() {
         .expect("run command");
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    String::from_utf8(output.stdout).expect("dump output")
+}
+
+#[test]
+fn dump_text_success_is_compact_and_keeps_output_visible() {
+    let (_dir, config_path, _binary_path, _work_path, base_path, _calls_log) = setup_project();
+
+    fs::remove_file(base_path.join("main/old.txt")).expect("empty target");
+    let stdout = full_dump_text(&config_path);
     assert!(stdout.contains("◌ dump: full"));
     assert!(!stdout.contains("started_at: "));
     assert!(stdout.contains("[ibcmd] exporting configuration files"));
@@ -493,6 +498,20 @@ fn dump_text_success_is_compact_and_keeps_output_visible() {
     assert!(stdout.contains("│   mode: full"));
     assert!(stdout.contains(base_path.join("main").display().to_string().as_str()));
     assert!(!stdout.contains("platform log"));
+}
+
+#[test]
+fn dump_text_warns_about_the_file_replaced_by_force() {
+    let (_dir, config_path, _, _, base_path, _) = setup_project();
+    let stdout = full_dump_text(&config_path);
+
+    assert!(
+        stdout.contains("▲ Dump completed with warnings"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("[warning]"), "{stdout}");
+    assert!(stdout.contains("old.txt"), "{stdout}");
+    assert!(!base_path.join("main/old.txt").exists());
 }
 
 #[test]
