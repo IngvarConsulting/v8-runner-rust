@@ -71,28 +71,13 @@ fn main() {
         if std::env::var_os("V8_RUNNER_FAKE_RESTORE_COMPANIONS").is_some() {
             restore_companions(&dir);
         }
-        if let Ok(address) = std::env::var("V8_RUNNER_FAKE_RESTORE_RENDEZVOUS") {
-            use std::io::Read as _;
-            use std::net::TcpStream;
-            use std::time::Duration;
-
-            let address = address.parse().expect("loopback rendezvous address");
-            let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-                .expect("signal that the stage is populated");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(20)))
-                .unwrap();
-            let mut released = [0];
-            stream
-                .read_exact(&mut released)
-                .expect("wait for the foreign writer");
-            assert_eq!(released, *b"1");
-        }
+        rendezvous("V8_RUNNER_FAKE_RESTORE_RENDEZVOUS");
         return;
     }
     let Some(at) = arguments.iter().position(|arg| arg == "CREATEINFOBASE") else {
         return;
     };
+    rendezvous("V8_RUNNER_FAKE_CREATE_RENDEZVOUS");
     let connection = &arguments[at + 1];
     let path = connection
         .strip_prefix("File='")
@@ -111,4 +96,22 @@ fn main() {
         std::fs::write(dir.join("1Cv8.1CD"), "new").expect("new base");
     }
     std::fs::write(dir.join("1Cv8.1CL"), "new log").expect("new log");
+}
+
+fn rendezvous(variable: &str) {
+    if let Ok(address) = std::env::var(variable) {
+        use std::io::Read as _;
+        use std::net::TcpStream;
+        use std::time::Duration;
+
+        let address = address.parse().expect("loopback rendezvous address");
+        let mut stream =
+            TcpStream::connect_timeout(&address, Duration::from_secs(5)).expect("signal the test");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let mut released = [0];
+        stream.read_exact(&mut released).expect("wait for the test");
+        assert_eq!(released, *b"1");
+    }
 }
