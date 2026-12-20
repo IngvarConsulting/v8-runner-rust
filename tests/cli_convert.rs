@@ -998,15 +998,14 @@ fn convert_output_root_mirrors_source_set_layout_and_stabilizes_edt_project_name
     let stale_file = output_root.join("configuration").join("stale.txt");
     fs::create_dir_all(stale_file.parent().expect("stale parent")).expect("stale dir");
     fs::write(&stale_file, "stale").expect("stale");
-    // Каталог вывода, названный человеком, вне системы контроля версий заменить нельзя.
-    support::commit_sources(&output_root);
-
+    // В явно заданном каталоге уже есть файл. Замену подтверждаем через `--force`.
     let output = v8_runner_command()
         .args([
             "--config",
             &config_path.display().to_string(),
             "--json-message",
             "convert",
+            "--force",
             "--output",
             &output_root.display().to_string(),
         ])
@@ -1338,8 +1337,7 @@ fn convert_output_root_rejects_overlapping_targets_before_workspace_lock() {
         .contains("output targets overlap"));
 }
 
-/// `convert <SET> --output X` над работой вне учёта: совет — тот же вызов с `--force`, а не
-/// урезанный `convert --force`, который потерял бы набор и каталог вывода.
+/// Подсказка для `convert <SET> --output X` сохраняет набор и каталог вывода при добавлении `--force`.
 #[test]
 fn a_convert_refusal_does_not_offer_a_truncated_command() {
     let (dir, config_path, base_path, work_path, edt_cli_path, _calls_log) = setup_project();
