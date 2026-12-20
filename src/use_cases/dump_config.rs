@@ -1089,8 +1089,9 @@ fn run_dump_over_directory_designer(
         &resolved.source_set_name,
         label,
     )?;
+    let input = landing::Input::Directory(how, version);
     let (dump_result, message) =
-        landing::dump_over_directory(context, config, resolved, how, version, |into| {
+        landing::dump_over_directory(context, config, resolved, input, |into| {
             log_live_stage(
                 ProgressPhase::Dump,
                 Some(resolved.source_set_name.as_str()),
@@ -1245,8 +1246,12 @@ fn run_dump_over_directory_ibcmd(
         ensure_platform_success("dump", resolved, &result)?;
         Ok(result)
     };
-    let ((dump_result, evidence), message) =
-        landing::dump_over_directory(context, config, resolved, how, version, |into| {
+    let ((dump_result, evidence), message) = landing::dump_over_directory(
+        context,
+        config,
+        resolved,
+        landing::Input::Directory(how, version),
+        |into| {
             let Some(description) = into.description else {
                 return full_into(into.output).map(|result| (result, None));
             };
@@ -1288,7 +1293,8 @@ fn run_dump_over_directory_ibcmd(
                     .map_err(with_refusal);
             }
             Ok((result, evidence))
-        })?;
+        },
+    )?;
     Ok((
         dump_result,
         DumpNotes {
@@ -1368,32 +1374,36 @@ fn run_partial_dump_designer(
         object_count = objects.len(),
         "running partial designer dump"
     );
-    ensure_dir(&resolved.platform_target_path)
-        .map_err(|error| AppError::Runtime(format!("failed to create target dir: {error}")))?;
+    let dump = |output: &Path| {
+        let list_file = create_dump_object_list_file(&config.work_path, objects)?;
+        log_live_stage(
+            ProgressPhase::Dump,
+            Some(resolved.source_set_name.as_str()),
+            "dump: partial",
+            "[Конфигуратор] exporting selected configuration objects",
+        );
+        let dump_result = build_designer_dsl(
+            context,
+            config,
+            binary,
+            runner,
+            &resolved.source_set_name,
+            "partial",
+        )?
+        .dump_config_to_files_partial(output, &list_file, resolved.extension.as_deref())
+        .map_err(AppError::from)?;
+        ensure_platform_success("dump", resolved, &dump_result)?;
+        Ok(dump_result)
+    };
+    if config.format == SourceFormat::Designer {
+        landing::dump_selected(context, config, resolved, dump)
+    } else {
+        // EDT обновляет собственный снимок, затем заменяет проект целиком.
+        ensure_dir(&resolved.platform_target_path)
+            .map_err(|error| AppError::Runtime(format!("failed to create target dir: {error}")))?;
 
-    let list_file = create_dump_object_list_file(&config.work_path, objects)?;
-    log_live_stage(
-        ProgressPhase::Dump,
-        Some(resolved.source_set_name.as_str()),
-        "dump: partial",
-        "[Конфигуратор] exporting selected configuration objects",
-    );
-    let dump_result = build_designer_dsl(
-        context,
-        config,
-        binary,
-        runner,
-        &resolved.source_set_name,
-        "partial",
-    )?
-    .dump_config_to_files_partial(
-        &resolved.platform_target_path,
-        &list_file,
-        resolved.extension.as_deref(),
-    )
-    .map_err(AppError::from)?;
-    ensure_platform_success("dump", resolved, &dump_result)?;
-    Ok((dump_result, DumpNotes::default()))
+        Ok((dump(&resolved.platform_target_path)?, DumpNotes::default()))
+    }
 }
 
 /// Выборку `ibcmd` не умеет: она идёт выгрузкой по изменившемуся по копии описи раннера, а без
@@ -4934,6 +4944,29 @@ exit 0"#,
         )
         .expect("target");
         (dir, config, resolved)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_partial_dump_refuses_a_file_created_during_the_designer_call() {
+        let (dir, config, resolved) = designer_dump_fixture(&["Catalog.Items"]);
+        let target = resolved.platform_target_path.join("Items.xml");
+        let edited = target.clone();
+        let runner = TestProcessRunner::with_on_run(move |request| {
+            let output = designer_option(request, "/DumpConfigToFiles").unwrap();
+            fs::write(&edited, "mine").unwrap();
+            fs::write(output.join("Items.xml"), "theirs").unwrap();
+        });
+        let result = super::run_partial_dump_designer(
+            &ExecutionContext::cli(crate::use_cases::context::CommandName::Dump),
+            &config,
+            &resolved,
+            &dir.path().join("1cv8"),
+            &runner,
+            &[PartialDumpSelector::parse("Catalog.Items").unwrap()],
+        );
+        assert_eq!(fs::read_to_string(target).unwrap(), "mine");
+        assert!(result.err().unwrap().to_string().contains("Items.xml"));
     }
 
     #[cfg(windows)]

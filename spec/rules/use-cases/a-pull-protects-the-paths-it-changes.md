@@ -1,6 +1,9 @@
 ---
 id: INV.USE-CASES.A-PULL-PROTECTS-THE-PATHS-IT-CHANGES
 check:
+  - tests/cli_pull_memory.rs::object_pull_protects_a_concurrent_edit_and_keeps_neighbor_changes_visible
+  - tests/cli_agent_standalone.rs::a_selected_agent_dump_preserves_an_edit_during_the_command
+  - src/use_cases/dump_config.rs::a_partial_dump_refuses_a_file_created_during_the_designer_call
   - src/use_cases/dump_config/overlay.rs::preparation_opens_each_original_once_before_git_and_rechecks_it_afterwards
   - src/change_detection/scanner.rs::retrying_a_hash_by_name_keeps_the_first_original_stamp
   - src/use_cases/dump_config/overlay.rs::a_kept_file_replaced_with_equal_bytes_after_moves_is_a_conflict
@@ -39,8 +42,15 @@ check:
 и заменой либо удалением, должна сохраниться.
 Нельзя записать её в память как результат платформы.
 
-При полной замене без `--force` под защитой весь каталог. Согласие `--force`,
-прямая запись по `--object` и замена проекта EDT сохраняют свои границы. Вне Git [проверка](replacing-a-user-directory-asks-first.md) охватывает весь каталог до выгрузки.
+При `pull --object` в формате DESIGNER раннер проверяет весь каталог до запуска.
+Конфигуратор и агент пишут выборку в промежуточный каталог. До первого переноса
+раннер проверяет все фактические назначения по тем же правилам, что при выгрузке
+по описи. Отсутствие файла в выборке не означает удаления. Выборка не обновляет
+опись и память обмена. Соседняя правка остаётся видна следующему `push`.
+У `ibcmd` сохраняется переход к выгрузке по изменившемуся или полной поверх каталога.
+
+При полной замене без `--force` под защитой весь каталог. Согласие `--force`
+и замена проекта EDT сохраняют свои границы. Вне Git [проверка](replacing-a-user-directory-asks-first.md) охватывает весь каталог до выгрузки.
 
 До первой сверки Git раннер получает идентичность, время изменения записи и байты
 оригинала при одном открытии. Если длина меняется при чтении, повторное открытие

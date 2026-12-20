@@ -290,6 +290,48 @@ fn sftp_lines(harness: &Harness) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn a_selected_agent_dump_preserves_an_edit_during_the_command() {
+    for channel in [Channel::Dir, Channel::Sftp] {
+        let marks = temp_workspace();
+        let started = marks.path().join("started");
+        let release = marks.path().join("release");
+        let harness = harness_holding(
+            channel,
+            random_host_key(),
+            |_| None,
+            None,
+            Some(Hold {
+                command: "config dump-config-to-files".to_owned(),
+                started: started.clone(),
+                release: release.clone(),
+                reply: support::fake_agent::HoldReply::Normal,
+            }),
+            |_| {},
+        );
+        let project = harness.dir.path().join("project");
+        support::commit_sources(&project);
+        let file = project.join("configuration/Configuration.xml");
+        let edited = file.clone();
+        let editor = std::thread::spawn(move || {
+            let ready = support::wait_for_file(&started, std::time::Duration::from_secs(30));
+            if ready {
+                fs::write(edited, "local edit").unwrap();
+            }
+            fs::write(release, "").unwrap();
+            ready
+        });
+        let (code, payload) = run(&harness, &["pull", "main", "--object", "Catalog:Items"]);
+        assert!(editor.join().unwrap(), "{payload}");
+        assert_eq!(code, 2, "{payload}");
+        assert!(
+            payload.to_string().contains("Configuration.xml"),
+            "{payload}"
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "local edit");
+    }
+}
+
 /// По SFTP выгрузка приходит к раннеру через шлюз: результат опубликован локально, на
 /// стороне сервера следа нет, а каталог пользователя шлюза раннер напрямую не трогал.
 #[test]

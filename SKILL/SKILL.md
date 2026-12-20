@@ -293,6 +293,7 @@ v8-runner infobase create
   `--object <TYPE:NAME>` — partial; `--force` — full dump that replaces the directory. The hidden
   `--mode incremental|partial` means no key; `--mode full` is refused and names `pull [SET] --force` for the same set.
   `--force` next to `--object` or `--mode` is refused before the platform; pick one form.
+- For DESIGNER `pull --object`, Designer and the agent stage selected files and recheck destinations before publishing. Save the named local edit before retrying. The selection leaves exchange memory unchanged.
 - In an EDT-format project every `pull` (no key, `--object`) replaces the whole project directory.
   Without `--force`, uncommitted work there makes it refuse: commit or stash it and repeat, or
   run the exact `v8-runner --config … pull <SET> --force` the refusal names (full dump, uncommitted

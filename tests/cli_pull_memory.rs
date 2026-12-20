@@ -1285,6 +1285,68 @@ fn pull_by_changes(project: &Project) -> Output {
     run(project, &["pull", "--source-set", "main"])
 }
 
+#[test]
+fn object_pull_protects_a_concurrent_edit_and_keeps_neighbor_changes_visible() {
+    for selected in [true, false] {
+        let project = remembering_project("designer");
+        let root = root_of(&project);
+        commit_project(&project);
+        pull(&project);
+        let module = project.sources.join("Module.bsl");
+        let other = project.sources.join("Kept.bsl");
+        let first = project.sources.join("CommonModules/Gone.xml");
+        fs::write(&other, "before").unwrap();
+        commit_project(&project);
+        assert!(push_loads(&project));
+        assert!(!push_loads(&project));
+        fs::write(root.join("module"), "updated module").unwrap();
+        let inventory = project.sources.join("ConfigDumpInfo.xml");
+        let target = if selected { &module } else { &other };
+        let memory = snapshot(&project);
+        let copy = runner_copy(&project);
+        let ledger = project.local().join("infobases/origin/generation.json");
+        let remembered = [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap());
+        // Пользователь сохраняет файл после старта, но до записи платформой.
+        // Оба автора используют одно и то же время изменения.
+        let stub = remembering_platform(root).replace(
+            "  mkdir -p \"$target\"",
+            &format!(
+                r#"  mkdir -p "$target/CommonModules"
+  printf 'late' > '{0}'
+  touch -r '{1}/module' '{0}'
+  printf 'user inventory' > '{2}'
+  printf 'updated\n' > "$target/CommonModules/Gone.xml"
+  cp -p '{1}/module' "$target/Module.bsl"
+  exit 0"#,
+                target.display(),
+                root.display(),
+                inventory.display(),
+            ),
+        );
+        write_shell_script_atomically(&project.binary, &stub);
+        let result = run(&project, &["pull", "main", "--object", "CommonModule:Gone"]);
+        assert_eq!(read(target), "late", "{result:?}");
+        assert_eq!(read(&inventory), "user inventory");
+        assert_eq!(fs::read(&copy).unwrap(), remembered[1]);
+        assert_eq!(fs::read(memory).unwrap(), remembered[0]);
+        assert_eq!(fs::read(ledger).unwrap(), remembered[2]);
+        if selected {
+            assert_eq!(result.status.code(), Some(2), "{result:?}");
+            assert!(String::from_utf8_lossy(&result.stdout).contains("Module.bsl"));
+            assert_eq!(read(&first), "gone\n");
+        } else {
+            succeeded(result);
+            assert_eq!(read(&first), "updated\n");
+            assert_eq!(read(&module), read(&root.join("module")));
+            // Возвращаем все изменения, кроме сохранённой во время pull правки.
+            fs::write(&first, "gone\n").unwrap();
+            fs::write(&module, "Procedure Base()\nEndProcedure\n").unwrap();
+            fs::remove_file(&inventory).unwrap();
+            assert!(push_loads(&project));
+        }
+    }
+}
+
 /// Произвольный путь меняется внутри вызова платформы, после записи стадии.
 /// Одинаковое время не превращает правку человека в результат выгрузки.
 #[test]

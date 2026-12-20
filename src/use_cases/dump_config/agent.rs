@@ -2,8 +2,8 @@
 //!
 //! Агент читает и пишет только внутри своего `AgentBaseDir`, поэтому каталог выставляется
 //! ему символической ссылкой: выгрузка по изменившемуся пишет в стадию раннера по копии
-//! описи (#646) и ложится поверх каталога так же, как у Конфигуратора; выборка обновляет
-//! цель на месте, а полная идёт в каталог пользователя агента и оттуда переносится той же
+//! описи (#646) и ложится поверх каталога так же, как у Конфигуратора; выборка идёт в отдельную
+//! стадию без описи, а полная идёт в каталог пользователя агента и оттуда переносится той же
 //! ступенчатой публикацией. Перед
 //! инкрементальной выгрузкой агента спрашивают о поколении конфигурации: если оно
 //! не изменилось с последней удачной загрузки или выгрузки, выгружать нечего.
@@ -272,8 +272,7 @@ fn dump_through(
                 context,
                 config,
                 resolved,
-                how,
-                version_file,
+                super::landing::Input::Directory(how, version_file),
                 |into| match &exchange {
                     // Каталог точки входа виден раннеру: стадия выставляется ссылкой, опись
                     // раннера — файлом рядом (`--config-dump-info-for-changes`, замер #646), и
@@ -381,9 +380,6 @@ fn dump_through(
                     "partial dump objects were not validated before execution".to_owned(),
                 )
             })?;
-            ensure_dir(&resolved.platform_target_path).map_err(|error| {
-                AppError::Runtime(format!("failed to create target dir: {error}"))
-            })?;
             let list_relative = format!("dump-lists/{run}.txt");
             let list = objects
                 .iter()
@@ -391,13 +387,9 @@ fn dump_through(
                 .collect::<String>();
             write_text(handle, &exchange, &list_relative, &list)?;
             let target_relative = format!("target/{run}");
-            let outcome = match &exchange {
+            let dump = |output: &Path| match &exchange {
                 Exchange::Dir(user_dir) => {
-                    let target = expose_output_dir(
-                        user_dir,
-                        &target_relative,
-                        &resolved.platform_target_path,
-                    )?;
+                    let target = expose_output_dir(user_dir, &target_relative, output)?;
                     let command = with_extension(
                         format!(
                             "config dump-config-to-files --dir={} --list-file={}",
@@ -433,20 +425,17 @@ fn dump_through(
                         "[агент] exporting selected configuration objects",
                     );
                     let outcome = run_command(handle, &command, wait);
-                    let collected = outcome.as_ref().ok().map(|_| {
-                        collect_into_dir(
-                            handle,
-                            &exchange,
-                            &target_relative,
-                            &resolved.platform_target_path,
-                        )
-                    });
+                    let collected = outcome
+                        .as_ref()
+                        .ok()
+                        .map(|_| collect_into_dir(handle, &exchange, &target_relative, output));
                     tidy(handle, &exchange, &target_relative);
                     collected.transpose().and(outcome)
                 }
             };
+            let outcome = super::landing::dump_selected(context, config, resolved, dump);
             tidy(handle, &exchange, &list_relative);
-            (outcome?, DumpNotes::default())
+            outcome?
         }
     };
     // Поколение спрашивается и после выгрузки: то же — память записывается, другое — базу

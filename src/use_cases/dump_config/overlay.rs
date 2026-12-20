@@ -118,6 +118,11 @@ fn destination_spelling(root: &Path, canonical: &Path, rel: &Path) -> Result<Pat
     Ok(actual.to_owned())
 }
 
+pub(super) enum Scope<'a> {
+    ByChanges { dropped: &'a [PathBuf] },
+    Selection,
+}
+
 impl<'a> Overlay<'a> {
     fn check_work(
         &self,
@@ -152,7 +157,7 @@ impl<'a> Overlay<'a> {
     pub(super) fn prepare(
         root: &'a Path,
         stage: &'a Path,
-        dropped: &[PathBuf],
+        scope: Scope<'_>,
         context: &super::ExecutionContext,
         consent: &crate::use_cases::destruction_guard::DestructionConsent,
         original: &FilesystemObjectIdentity,
@@ -165,6 +170,10 @@ impl<'a> Overlay<'a> {
             return Err(conflict(root));
         }
         let mut files = BTreeMap::new();
+        let dropped = match scope {
+            Scope::ByChanges { dropped } => dropped,
+            Scope::Selection => &[],
+        };
         for path in dropped {
             let rel = path.strip_prefix(root).map_err(failure)?.to_path_buf();
             files.insert(
@@ -255,7 +264,13 @@ impl<'a> Overlay<'a> {
                 .then(|| DumpHashing::for_directory(root, &mut || interrupted()))
                 .transpose()?,
         };
-        plan.check_work(context, consent)?;
+        // Вне Git выборка уже проверила весь каталог перед запуском.
+        // verify_indexed откажет для любого существующего назначения.
+        if matches!(scope, Scope::ByChanges { .. })
+            || plan.hashing.as_ref().is_some_and(DumpHashing::has_index)
+        {
+            plan.check_work(context, consent)?;
+        }
         if let Some(index) = &plan.hashing {
             index.verify_indexed(
                 plan.files
@@ -540,7 +555,7 @@ mod tests {
         Overlay::prepare(
             root,
             stage,
-            dropped,
+            Scope::ByChanges { dropped },
             &ExecutionContext::cli(CommandName::Dump),
             &DestructionConsent::AskFirst(WaysOut::SaveWork),
             &filesystem_object_identity(root).unwrap(),
@@ -698,7 +713,7 @@ mod tests {
         assert!(Overlay::prepare(
             &root,
             &stage,
-            &[],
+            Scope::ByChanges { dropped: &[] },
             &ExecutionContext::cli(CommandName::Dump),
             &DestructionConsent::AskFirst(WaysOut::SaveWork),
             &original

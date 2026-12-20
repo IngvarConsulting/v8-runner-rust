@@ -25,31 +25,59 @@ pub(super) struct DumpInto<'a> {
     pub(super) description: Option<&'a Path>,
 }
 
-/// Выгрузка поверх каталога набора через стадию: `dump` пишет в [`DumpInto::output`], по копии
-/// описи раннера, если выгрузка по изменившемуся. Прежняя опись разбирается, пока работает
-/// платформа. После удачи — удаления по двум описям, перенос поверх каталога и новая копия;
-/// возвращает то, что вернул `dump`, и предупреждения переноса. Сбой платформы или переноса
-/// убирает стадию и оставляет копию прежней.
+pub(super) enum Input<'a> {
+    Directory(&'a OverDirectory, Option<&'a RunnerVersionFile>),
+    Selection,
+}
+
+/// Выборка не обновляет опись и не сообщает об удалениях. Платформа получает
+/// пустой каталог, даже если для записи ей нужна уже существующая цель.
+pub(super) fn dump_selected<T>(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    resolved: &ResolvedDumpTarget,
+    dump: impl FnOnce(&Path) -> Result<T, AppError>,
+) -> Result<(T, DumpNotes), AppError> {
+    ensure_dir(&resolved.platform_target_path)
+        .map_err(|error| AppError::Runtime(format!("failed to create target dir: {error}")))?;
+    dump_over_directory(context, config, resolved, Input::Selection, |into| {
+        ensure_dir(into.output).map_err(|error| {
+            AppError::Runtime(format!("failed to create selection stage: {error}"))
+        })?;
+        dump(into.output)
+    })
+}
+
+/// Платформа пишет в стадию. До переноса сверяем назначения, при выгрузке по
+/// описи также определяем удаления. Копия описи меняется последней.
 pub(super) fn dump_over_directory<T>(
     context: &ExecutionContext,
     config: &AppConfig,
     resolved: &ResolvedDumpTarget,
-    how: &OverDirectory,
-    version: Option<&RunnerVersionFile>,
+    input: Input<'_>,
     dump: impl FnOnce(DumpInto<'_>) -> Result<T, AppError>,
 ) -> Result<(T, DumpNotes), AppError> {
-    let description = match how {
-        OverDirectory::ByVersionFile => Some(
-            version
-                .map(RunnerVersionFile::path)
-                .ok_or_else(|| {
-                    AppError::Runtime(format!(
-                        "the dump by changes of source-set '{}' has no runner copy of {VERSION_FILE_NAME}",
-                        resolved.source_set_name
-                    ))
-                })?,
-        ),
-        OverDirectory::Whole(_) => None,
+    let (description, version, protect) = match input {
+        Input::Selection => (None, None, true),
+        Input::Directory(how, version) => {
+            let description = match how {
+                OverDirectory::ByVersionFile => {
+                    let file = version.ok_or_else(|| {
+                        AppError::Runtime(format!(
+                            "the dump by changes of source-set '{}' has no runner copy of {VERSION_FILE_NAME}",
+                            resolved.source_set_name
+                        ))
+                    })?;
+                    Some(file.path())
+                }
+                OverDirectory::Whole(_) => None,
+            };
+            (
+                description,
+                version,
+                protected_overlay(config, resolved, how),
+            )
+        }
     };
     let started = Instant::now();
     let stage = StagedPublication::prepare_dir_in(
@@ -64,7 +92,7 @@ pub(super) fn dump_over_directory<T>(
         "the dump overlay stage was prepared"
     );
     let output = stage.staging_path().join(OUTPUT_DIR);
-    let original = if protected_overlay(config, resolved, how) {
+    let original = if protect {
         Some(
             crate::support::path::filesystem_object_identity(&resolved.platform_target_path)
                 .map_err(|e| {
@@ -88,7 +116,15 @@ pub(super) fn dump_over_directory<T>(
     );
     let dumped = dumped.map_err(|error| stage.cleanup_failure(error))?;
     let message = land(
-        context, config, resolved, &stage, &output, how, before, version, original,
+        context,
+        config,
+        resolved,
+        &stage,
+        &output,
+        description,
+        before,
+        version,
+        original,
     )?;
     Ok((dumped, message))
 }
@@ -103,7 +139,7 @@ enum Removals {
 }
 
 /// Посадка написанного: удаления по двум описям, перенос поверх каталога, новая копия, уборка
-/// стадии. `how` — шла ли выгрузка по копии описи; `before` — элементы прежней описи,
+/// стадии. `baseline` — опись, от которой шла выгрузка; `before` — элементы прежней описи,
 /// `None` — она не разобрана. Пока удаления не известны, копия не меняется.
 #[allow(clippy::too_many_arguments)]
 fn land(
@@ -112,7 +148,7 @@ fn land(
     resolved: &ResolvedDumpTarget,
     stage: &StagedPublication,
     output: &Path,
-    how: &OverDirectory,
+    baseline: Option<&Path>,
     before: Option<HashSet<String>>,
     version: Option<&RunnerVersionFile>,
     original: Option<crate::support::path::FilesystemObjectIdentity>,
@@ -125,9 +161,9 @@ fn land(
     let inventory = SourceSetInventory::new(config);
     let set = inventory.designer_context(&resolved.source_set_name);
     let mut dropped = Vec::new();
-    let removals = match (how, before, set) {
-        (OverDirectory::ByVersionFile, None, _) => Removals::Unknown,
-        (OverDirectory::ByVersionFile, Some(before), Some(set)) => {
+    let removals = match (baseline, before, set) {
+        (Some(_), None, _) => Removals::Unknown,
+        (Some(_), Some(before), Some(set)) => {
             dropped_elements(context, config, set, &description, &before, &mut dropped)
                 .map_err(|error| stage.cleanup_failure(error))?
         }
@@ -155,7 +191,10 @@ fn land(
         let (published, saved) = super::overlay::Overlay::prepare(
             &resolved.platform_target_path,
             output,
-            &dropped,
+            match baseline {
+                Some(_) => super::overlay::Scope::ByChanges { dropped: &dropped },
+                None => super::overlay::Scope::Selection,
+            },
             context,
             &resolved.consent,
             &original,

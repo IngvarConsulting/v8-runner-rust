@@ -292,6 +292,10 @@ pub(crate) struct DumpHashing {
 }
 
 impl DumpHashing {
+    pub(crate) fn has_index(&self) -> bool {
+        self.placed.is_some()
+    }
+
     pub(crate) fn relative_to_set<'a>(&self, path: &'a Path) -> Option<&'a Path> {
         let (_, root, _) = self.placed.as_ref()?;
         path.strip_prefix(root).ok()
@@ -336,10 +340,11 @@ impl DumpHashing {
         interrupted: &mut dyn FnMut() -> bool,
     ) -> Result<(), AppError> {
         let Some((toplevel, root, index)) = &self.placed else {
-            return if relative.any(|(_, present)| present) {
-                Err(AppError::Validation(
-                    "refusing to overwrite files without a verified Git index".into(),
-                ))
+            return if let Some((path, _)) = relative.find(|(_, present)| *present) {
+                Err(AppError::Validation(format!(
+                    "refusing to overwrite '{}' without a verified Git index",
+                    path.display()
+                )))
             } else {
                 Ok(())
             };
