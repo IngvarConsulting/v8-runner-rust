@@ -1706,7 +1706,7 @@ pub(crate) fn create_standalone_base(
     )
 }
 
-/// `standalone start|stop|restart` берут замок стенда. Для `stop` и `restart` сначала нужен `workPath`.
+/// `standalone start|stop|restart` берут замок стенда без замка `workPath`.
 pub fn execute_standalone(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -1813,7 +1813,7 @@ fn locate_ibsrv(config: &AppConfig) -> Result<PathBuf, UseCaseError> {
     locate(config, crate::platform::locator::UtilityType::Ibsrv)
 }
 
-/// `cluster start|stop|restart` берут замок стенда. Для `stop` и `restart` сначала нужен `workPath`.
+/// `cluster start|stop|restart` берут замок стенда без замка `workPath`.
 pub fn execute_cluster(
     context: &ExecutionContext,
     config: &AppConfig,

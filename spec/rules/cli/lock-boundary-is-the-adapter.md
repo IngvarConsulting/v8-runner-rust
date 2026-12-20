@@ -1,7 +1,8 @@
 ---
 id: INV.CLI.LOCK-BOUNDARY-IS-THE-ADAPTER
 check:
-  - tests/cli_cluster_managed.rs::start_skips_a_busy_workspace_but_refuses_a_busy_stand
+  - tests/cli_cluster_managed.rs::cluster_commands_skip_a_busy_workspace_but_refuse_a_busy_stand
+  - tests/cli_standalone_managed.rs::standalone_commands_skip_a_busy_workdir_but_refuse_a_busy_stand
   - tests/cli_standalone_managed.rs::start_without_an_infobase_names_infobase_create
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - tests/cli_sessions.rs::session_changes_skip_the_workspace_but_keep_the_memory_lock
@@ -14,7 +15,7 @@ check:
 
 Публичная команда, работающая с состоянием проекта под `workPath`, захватывает блокировку на границе адаптера; вложенные шаги идут под ней.
 
-`dbms start|stop|restart`, `web start|stop|restart`, `cluster start`, `standalone start`,
+`start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`,
 `agent hold|release` и все команды `sessions` обходятся без замка `workPath`.
 У `status` отдельный захват для истории исходников и для опроса каждой ИБ
 (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`).

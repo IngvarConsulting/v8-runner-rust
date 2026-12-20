@@ -232,23 +232,16 @@ fn acquire(
     command: CommandName,
     base: BaseAccess,
 ) -> Result<(CommandLocks, InfobaseLock, Vec<BoundaryNote>), BoundaryRefusal> {
-    let workspace_lock = if matches!(
-        command,
-        CommandName::DbmsStart
-            | CommandName::DbmsStop
-            | CommandName::DbmsRestart
-            | CommandName::ClusterStart
-            | CommandName::StandaloneStart
-            | CommandName::WebStart
-            | CommandName::WebStop
-            | CommandName::WebRestart
-            | CommandName::SessionsList
-            | CommandName::SessionsTerminate
-            | CommandName::SessionsDeny
-            | CommandName::SessionsAllow
-            | CommandName::AgentHold
-            | CommandName::AgentRelease
-    ) {
+    let workspace_lock = if command.stand_change() == StandChange::Always
+        || matches!(
+            command,
+            CommandName::SessionsList
+                | CommandName::SessionsTerminate
+                | CommandName::SessionsDeny
+                | CommandName::SessionsAllow
+                | CommandName::AgentHold
+                | CommandName::AgentRelease
+        ) {
         None
     } else {
         Some(
@@ -549,25 +542,22 @@ mod tests {
         let canonical_work = fs::canonicalize(&first.work_path).expect("canonical work");
         let workspace =
             acquire_advisory_lock(&workspace_lock_path(&canonical_work)).expect("workspace lock");
-        for command in [
-            CommandName::ClusterStop,
-            CommandName::ClusterRestart,
-            CommandName::StandaloneStop,
-            CommandName::StandaloneRestart,
-        ] {
-            let refusal =
-                dispatch_with_workspace_lock(&first, command, BaseAccess::Untouched, |_| ())
-                    .expect_err("busy workspace");
-            assert_eq!(refusal.error.kind(), UseCaseErrorKind::WorkspaceBusy);
-            assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
-            assert!(!first.local_path.exists(), "the local lock comes later");
-        }
+        let refusal =
+            dispatch_with_workspace_lock(&first, CommandName::Init, BaseAccess::Writes, |_| ())
+                .expect_err("busy workspace");
+        assert_eq!(refusal.error.kind(), UseCaseErrorKind::WorkspaceBusy);
+        assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
+        assert!(!first.local_path.exists(), "the local lock comes later");
         for command in [
             CommandName::DbmsStart,
             CommandName::DbmsStop,
             CommandName::DbmsRestart,
             CommandName::ClusterStart,
+            CommandName::ClusterStop,
+            CommandName::ClusterRestart,
             CommandName::StandaloneStart,
+            CommandName::StandaloneStop,
+            CommandName::StandaloneRestart,
             CommandName::WebStart,
             CommandName::WebStop,
             CommandName::WebRestart,
