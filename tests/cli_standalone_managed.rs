@@ -63,6 +63,7 @@ fn a_working_command_without_the_server_is_refused_and_names_the_next_command() 
 fn start_without_an_infobase_names_infobase_create() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let (code, answer) = run(dir.path(), &["standalone", "start"]);
     assert_ne!(code, 0, "{answer}");
     let text = answer.to_string();

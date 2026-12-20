@@ -1,6 +1,8 @@
 ---
 id: INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK
 check:
+  - tests/cli_cluster_managed.rs::start_skips_a_busy_workspace_but_refuses_a_busy_stand
+  - tests/cli_standalone_managed.rs::start_without_an_infobase_names_infobase_create
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - tests/cli_dbms.rs::dbms_stop_skips_the_workspace_lock_and_preserves_logs
   - tests/cli_dbms.rs::dbms_refuses_a_busy_stand
@@ -20,6 +22,8 @@ check:
 Обычный `push --force` сам по себе этого замка не требует.
 
 `start`, `stop` и `restart` у `dbms` и `web` берут только замок стенда.
+`cluster start` и `standalone start` тоже обходятся без замка `workPath`.
+На macOS `standalone start` для файловой ИБ дополнительно блокирует базу.
 Остальные перечисленные команды сначала берут замок `workPath`.
 Если он занят, `localPath` не создаётся.
 

@@ -1749,7 +1749,7 @@ fn render_web_text(
     }
 }
 
-/// `standalone`: запись под замком `workPath`, `status` без него.
+/// `standalone` берёт замок `workPath` только при остановке и перезапуске.
 fn execute_standalone(
     config: &AppConfig,
     action: crate::cli::args::StandaloneCommandArgs,

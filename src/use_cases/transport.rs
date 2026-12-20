@@ -237,6 +237,8 @@ fn acquire(
         CommandName::DbmsStart
             | CommandName::DbmsStop
             | CommandName::DbmsRestart
+            | CommandName::ClusterStart
+            | CommandName::StandaloneStart
             | CommandName::WebStart
             | CommandName::WebStop
             | CommandName::WebRestart
@@ -524,7 +526,7 @@ mod tests {
     }
 
     /// Один стенд нельзя менять разом из разных `workPath`. Стенд другой ИБ
-    /// и замок памяти той же ИБ доступны. Занятый `workPath` отказывает первым.
+    /// и замок памяти той же ИБ доступны. Если нужны оба замка, `workPath` идёт первым.
     #[test]
     fn a_stand_command_takes_the_local_lock_after_the_work_path_lock() {
         let dir = tempdir().expect("tempdir");
@@ -547,19 +549,25 @@ mod tests {
         let canonical_work = fs::canonicalize(&first.work_path).expect("canonical work");
         let workspace =
             acquire_advisory_lock(&workspace_lock_path(&canonical_work)).expect("workspace lock");
-        let refusal = dispatch_with_workspace_lock(
-            &first,
-            CommandName::ClusterStart,
-            BaseAccess::Untouched,
-            |_| (),
-        )
-        .expect_err("busy workspace");
-        assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
-        assert!(!first.local_path.exists(), "the local lock comes later");
+        for command in [
+            CommandName::ClusterStop,
+            CommandName::ClusterRestart,
+            CommandName::StandaloneStop,
+            CommandName::StandaloneRestart,
+        ] {
+            let refusal =
+                dispatch_with_workspace_lock(&first, command, BaseAccess::Untouched, |_| ())
+                    .expect_err("busy workspace");
+            assert_eq!(refusal.error.kind(), UseCaseErrorKind::WorkspaceBusy);
+            assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
+            assert!(!first.local_path.exists(), "the local lock comes later");
+        }
         for command in [
             CommandName::DbmsStart,
             CommandName::DbmsStop,
             CommandName::DbmsRestart,
+            CommandName::ClusterStart,
+            CommandName::StandaloneStart,
             CommandName::WebStart,
             CommandName::WebStop,
             CommandName::WebRestart,
@@ -570,7 +578,7 @@ mod tests {
                     .join("infobases/origin/.stand.lock")
                     .exists())
             })
-            .expect("dbms and web only lock the stand");
+            .expect("the occupied workspace does not prevent this service command");
         }
         drop(workspace);
 
@@ -621,7 +629,7 @@ mod tests {
                 .expect("a command that leaves the stand alone");
             },
         );
-        refused.expect("the first command holds both locks");
+        refused.expect("cluster start holds the stand lock");
         assert!(!origin.join(".stand.lock").exists());
         assert_eq!(
             fs::read_to_string(first.local_path.join(".gitignore")).expect("gitignore"),
