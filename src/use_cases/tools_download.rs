@@ -8,6 +8,8 @@ use serde::Deserialize;
 use tracing::debug;
 use zip::ZipArchive;
 
+use super::context::ExecutionInterruption;
+use super::interruption::deferred_interruption_warning_for_command;
 use crate::config::loader::LOCAL_CONFIG_FILE_NAME;
 use crate::config::model::AppConfig;
 use crate::domain::capability::Provider;
@@ -20,9 +22,12 @@ use crate::support::error::AppError;
 use crate::support::fs::{
     ensure_dir, publish_file_atomically, remove_path_if_exists, replace_dir_atomically,
 };
+use crate::support::path::{
+    filesystem_object_identity, nearest_existing_canonical_path, FilesystemObjectIdentity,
+};
 use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::request::ToolsDownloadRequest;
-use crate::use_cases::result::{UseCaseFailure, UseCaseResult};
+use crate::use_cases::result::UseCaseError;
 
 pub(crate) mod pinned;
 
@@ -40,12 +45,85 @@ pub fn execute(
     context: &ExecutionContext,
     config: &AppConfig,
     request: &ToolsDownloadRequest,
-) -> UseCaseResult<ToolsDownloadResult> {
-    tools_download(context, config, request).map_err(UseCaseFailure::without_payload)
+) -> (Result<ToolsDownloadResult, UseCaseError>, Vec<String>) {
+    let mut install = Installation {
+        context,
+        warnings: Vec::new(),
+        deferred: None,
+    };
+    let result = tools_download(&mut install, config, request).map_err(UseCaseError::from);
+    (result, install.finish())
+}
+
+// Одна установка публикует инструмент и затем может записать настройки.
+// Сигнал остаётся выставленным на обеих фазах, сообщаем о нём один раз.
+struct Installation<'a> {
+    context: &'a ExecutionContext,
+    warnings: Vec<String>,
+    deferred: Option<ExecutionInterruption>,
+}
+
+impl Installation<'_> {
+    fn publish(
+        &mut self,
+        expected: &Destination,
+        path: &Path,
+        replace: impl FnOnce() -> io::Result<Option<String>>,
+    ) -> io::Result<()> {
+        let phase = self.context.run_no_process_critical_phase(|| {
+            expected.check(path).map_err(io::Error::other)?;
+            replace()
+        })?;
+        self.warnings.extend(phase.value);
+        self.deferred = self.deferred.or(phase.deferred_interruption);
+        Ok(())
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        if let Some(signal) = self.deferred {
+            self.warnings
+                .push(deferred_interruption_warning_for_command(
+                    "tool publication completed",
+                    self.context.command(),
+                    signal,
+                ));
+        }
+        self.warnings
+    }
+}
+
+#[derive(PartialEq)]
+struct Destination {
+    resolved: PathBuf,
+    object: Option<FilesystemObjectIdentity>,
+}
+
+impl Destination {
+    fn observe(path: &Path) -> Result<Self, AppError> {
+        let inspect =
+            |error| AppError::Runtime(format!("failed to inspect '{}': {error}", path.display()));
+        let resolved = nearest_existing_canonical_path(path).map_err(inspect)?;
+        let object = match fs::symlink_metadata(path) {
+            Ok(_) => Some(filesystem_object_identity(path).map_err(inspect)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(inspect(error)),
+        };
+        Ok(Self { resolved, object })
+    }
+
+    fn check(&self, path: &Path) -> Result<(), AppError> {
+        if self != &Self::observe(path)? {
+            return Err(AppError::Validation(format!(
+                "download target changed before publication: {}",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn tools_download(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     config: &AppConfig,
     request: &ToolsDownloadRequest,
 ) -> Result<ToolsDownloadResult, AppError> {
@@ -67,9 +145,22 @@ fn tools_download(
         ))
     })?;
 
+    let settings = match request.target {
+        ToolDownloadTarget::Yaxunit
+            if request.extensions == ToolExtensionInstallMode::Artifacts =>
+        {
+            None
+        }
+        ToolDownloadTarget::Yaxunit => Some(&config_path),
+        ToolDownloadTarget::VanessaAutomationSingle | ToolDownloadTarget::ClientMcp => {
+            Some(&local_config_path)
+        }
+    }
+    .map(|path| Destination::observe(path).map(|expected| (path, expected)))
+    .transpose()?;
     let destinations = match request.target {
         ToolDownloadTarget::Yaxunit => download_yaxunit(
-            context,
+            install,
             config,
             &tools_dir,
             request.extensions,
@@ -77,10 +168,10 @@ fn tools_download(
             &config_path,
         )?,
         ToolDownloadTarget::VanessaAutomationSingle => {
-            download_vanessa(context, &tools_dir, request.release, request.force)?
+            download_vanessa(install, &tools_dir, request.release, request.force)?
         }
         ToolDownloadTarget::ClientMcp => download_client_mcp(
-            context,
+            install,
             config,
             &tools_dir,
             request.extensions,
@@ -88,14 +179,23 @@ fn tools_download(
         )?,
     };
 
-    update_config_for_download(
-        context,
-        &config_path,
-        &local_config_path,
-        request.target,
-        request.extensions,
-        &destinations,
-    )?;
+    if let Some((path, expected)) = settings {
+        expected.check(path)?;
+        let rendered = match request.target {
+            ToolDownloadTarget::Yaxunit => render_yaxunit_source_set(path)?,
+            ToolDownloadTarget::VanessaAutomationSingle => {
+                Some(render_vanessa_local_overlay(path, &destinations)?)
+            }
+            ToolDownloadTarget::ClientMcp => Some(render_client_mcp_local_overlay(
+                path,
+                &destinations,
+                request.extensions,
+            )?),
+        };
+        if let Some(text) = rendered {
+            publish_bytes(install, text.as_bytes(), path, &expected)?;
+        }
+    }
 
     Ok(ToolsDownloadResult {
         ok: true,
@@ -114,7 +214,7 @@ fn tools_dir(config: &AppConfig) -> PathBuf {
 }
 
 fn download_yaxunit(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     config: &AppConfig,
     tools_dir: &Path,
     mode: ToolExtensionInstallMode,
@@ -124,7 +224,7 @@ fn download_yaxunit(
     if mode == ToolExtensionInstallMode::Sources {
         validate_yaxunit_source_set_config(config_path)?;
     }
-    let release = fetch_latest_release(context, YAXUNIT_REPO)?;
+    let release = fetch_latest_release(install.context, YAXUNIT_REPO)?;
     match mode {
         ToolExtensionInstallMode::Sources => {
             let path = config.base_path.join("tests");
@@ -138,7 +238,7 @@ fn download_yaxunit(
                 legacy: Some(config.base_path.join("build").join(&marker_name)),
             };
             download_source_subdir(
-                context,
+                install,
                 &config.local_dir(),
                 &release,
                 YAXUNIT_SOURCE_PREFIX,
@@ -156,28 +256,28 @@ fn download_yaxunit(
         ToolExtensionInstallMode::Artifacts => {
             let asset = release.required_asset("YAxUnit", ".cfe")?;
             let path = tools_dir.join(&asset.name);
-            download_asset_file(context, asset, &path, force)?;
+            download_asset_file(install, asset, &path, force)?;
             Ok(vec![destination("yaxunit", &release, path, "artifact")])
         }
     }
 }
 
 fn download_vanessa(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     tools_dir: &Path,
     channel: ToolReleaseChannel,
     force: bool,
 ) -> Result<Vec<ToolDownloadDestination>, AppError> {
     let release = match channel {
-        ToolReleaseChannel::Latest => fetch_latest_release(context, VANESSA_REPO)?,
+        ToolReleaseChannel::Latest => fetch_latest_release(install.context, VANESSA_REPO)?,
         ToolReleaseChannel::NewestIncludingPrerelease => {
-            fetch_newest_release_including_prerelease(context, VANESSA_REPO)?
+            fetch_newest_release_including_prerelease(install.context, VANESSA_REPO)?
         }
     };
     let asset = release.required_asset("vanessa-automation-single", ".zip")?;
     let path = tools_dir.join("vanessa-automation-single.epf");
     download_single_file_from_zip(
-        context,
+        install,
         asset,
         "vanessa-automation-single.epf",
         &path,
@@ -192,7 +292,7 @@ fn download_vanessa(
 }
 
 fn download_client_mcp(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     config: &AppConfig,
     tools_dir: &Path,
     mode: ToolExtensionInstallMode,
@@ -207,7 +307,7 @@ fn download_client_mcp(
         ));
     }
 
-    let release = fetch_latest_release(context, CLIENT_MCP_REPO)?;
+    let release = fetch_latest_release(install.context, CLIENT_MCP_REPO)?;
     match mode {
         ToolExtensionInstallMode::Sources => {
             let path = tools_dir
@@ -219,7 +319,7 @@ fn download_client_mcp(
                 legacy: None,
             };
             download_source_subdir(
-                context,
+                install,
                 &config.local_dir(),
                 &release,
                 CLIENT_MCP_SOURCE_PREFIX,
@@ -237,7 +337,7 @@ fn download_client_mcp(
         ToolExtensionInstallMode::Artifacts => {
             let asset = release.required_asset("client_mcp", ".cfe")?;
             let path = tools_dir.join(&asset.name);
-            download_asset_file(context, asset, &path, force)?;
+            download_asset_file(install, asset, &path, force)?;
             Ok(vec![destination(
                 "onec-client-mcp-devkit",
                 &release,
@@ -375,11 +475,12 @@ fn release_base_url() -> String {
 }
 
 fn download_asset_file(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     asset: &GitHubAsset,
     target_path: &Path,
     force: bool,
 ) -> Result<(), AppError> {
+    let expected = Destination::observe(target_path)?;
     if !should_download_file(target_path, force)? {
         return Ok(());
     }
@@ -389,7 +490,7 @@ fn download_asset_file(
         path = %target_path.display(),
         "downloading tool asset"
     );
-    let cancellation = context.cancellation();
+    let cancellation = install.context.cancellation();
     let bytes = download::get_bytes(
         &asset.browser_download_url,
         TRANSFER_IS_BOUNDED_BY_SILENCE,
@@ -406,16 +507,17 @@ fn download_asset_file(
             "release publishes no checksum for this asset; integrity is unverified"
         );
     }
-    publish_file_bytes_with_marker(context, &bytes, target_path)
+    publish_file_bytes_with_marker(install, &bytes, target_path, &expected, force)
 }
 
 fn download_single_file_from_zip(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     asset: &GitHubAsset,
     file_name: &str,
     target_path: &Path,
     force: bool,
 ) -> Result<(), AppError> {
+    let expected = Destination::observe(target_path)?;
     if !should_download_file(target_path, force)? {
         return Ok(());
     }
@@ -426,7 +528,7 @@ fn download_single_file_from_zip(
         path = %target_path.display(),
         "downloading tool archive asset"
     );
-    let cancellation = context.cancellation();
+    let cancellation = install.context.cancellation();
     let bytes = download::get_bytes(
         &asset.browser_download_url,
         TRANSFER_IS_BOUNDED_BY_SILENCE,
@@ -444,7 +546,7 @@ fn download_single_file_from_zip(
         );
     }
     let file = find_file_in_zip(&bytes, file_name)?;
-    publish_file_bytes_with_marker(context, &file, target_path)
+    publish_file_bytes_with_marker(install, &file, target_path, &expected, force)
 }
 
 /// Метка управляемого каталога исходников: где её писать и где признать метку прежних версий.
@@ -461,7 +563,7 @@ impl SourceMarker {
 }
 
 fn download_source_subdir(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     local: &crate::support::local_dir::LocalDir,
     release: &GitHubRelease,
     source_prefix: &str,
@@ -470,6 +572,7 @@ fn download_source_subdir(
     force: bool,
 ) -> Result<(), AppError> {
     let marker_path = marker.path.as_path();
+    let expected = Destination::observe(target_path)?;
     if !should_download_source_dir(target_path, marker, force)? {
         return Ok(());
     }
@@ -481,12 +584,13 @@ fn download_source_subdir(
         path = %target_path.display(),
         "downloading tool source archive"
     );
-    let cancellation = context.cancellation();
+    let cancellation = install.context.cancellation();
     let bytes = download::get_bytes(&archive_url, TRANSFER_IS_BOUNDED_BY_SILENCE, &cancellation)
         .map_err(|error| {
             AppError::from(error)
                 .with_context(format!("failed to download source archive '{archive_url}'"))
         })?;
+    expected.check(target_path)?;
     let staged = target_path.with_extension(format!(
         "download-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
@@ -499,13 +603,29 @@ fn download_source_subdir(
         let _ = fs::remove_dir_all(&staged);
     })?;
 
+    expected
+        .check(target_path)
+        .and_then(|()| should_download_source_dir(target_path, marker, force))
+        .and_then(|allowed| {
+            if allowed {
+                Ok(())
+            } else {
+                Err(AppError::Validation(format!(
+                    "download target already exists: {}",
+                    target_path.display()
+                )))
+            }
+        })
+        .inspect_err(|_| {
+            let _ = fs::remove_dir_all(&staged);
+        })?;
     let marker_existed = marker_path.exists();
     // Метка под `localPath` — первый писатель в него: каталог заводится со своим `.gitignore`.
     local.prepare_for(marker_path).map_err(io_error(
         "failed to prepare localPath for the download marker",
     ))?;
     write_source_download_marker(target_path, marker_path)?;
-    let publish_phase = context.run_no_process_critical_phase(|| {
+    let publish_phase = install.publish(&expected, target_path, || {
         replace_dir_atomically(
             &staged,
             target_path,
@@ -516,9 +636,10 @@ fn download_source_subdir(
             "tools-download",
             ".tools-download-backup",
         )
+        .map(|outcome| outcome.cleanup_warning)
     });
     match publish_phase {
-        Ok(_) => Ok(()),
+        Ok(()) => Ok(()),
         Err(error) => {
             let _ = fs::remove_dir_all(&staged);
             if !marker_existed {
@@ -620,22 +741,25 @@ fn zip_relative_path(name: &str, source_prefix: &str) -> Option<PathBuf> {
 }
 
 fn publish_bytes(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     bytes: &[u8],
     target_path: &Path,
+    expected: &Destination,
 ) -> Result<(), AppError> {
     if let Some(parent) = target_path.parent() {
         ensure_dir(parent).map_err(io_error("failed to create target parent dir"))?;
     }
+    expected.check(target_path)?;
     let staged = target_path.with_extension(format!(
         "download-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
     fs::write(&staged, bytes).map_err(io_error("failed to write staged file"))?;
-    let publish_phase =
-        context.run_no_process_critical_phase(|| publish_file_atomically(&staged, target_path));
+    let publish_phase = install.publish(expected, target_path, || {
+        publish_file_atomically(&staged, target_path)
+    });
     match publish_phase {
-        Ok(_) => Ok(()),
+        Ok(()) => Ok(()),
         Err(error) => {
             let _ = fs::remove_file(&staged);
             Err(AppError::Runtime(format!(
@@ -647,14 +771,23 @@ fn publish_bytes(
 }
 
 fn publish_file_bytes_with_marker(
-    context: &ExecutionContext,
+    install: &mut Installation<'_>,
     bytes: &[u8],
     target_path: &Path,
+    expected: &Destination,
+    force: bool,
 ) -> Result<(), AppError> {
+    expected.check(target_path)?;
+    if !should_download_file(target_path, force)? {
+        return Err(AppError::Validation(format!(
+            "download target already exists: {}",
+            target_path.display()
+        )));
+    }
     let marker_path = file_download_marker_path(target_path);
     let marker_existed = marker_path.exists();
     write_file_download_marker(target_path)?;
-    match publish_bytes(context, bytes, target_path) {
+    match publish_bytes(install, bytes, target_path, expected) {
         Ok(()) => Ok(()),
         Err(error) => {
             if !marker_existed {
@@ -823,33 +956,7 @@ fn normalized_components(path: &Path) -> Vec<OsString> {
     components
 }
 
-fn update_config_for_download(
-    context: &ExecutionContext,
-    config_path: &Path,
-    local_config_path: &Path,
-    target: ToolDownloadTarget,
-    mode: ToolExtensionInstallMode,
-    destinations: &[ToolDownloadDestination],
-) -> Result<(), AppError> {
-    match target {
-        ToolDownloadTarget::Yaxunit if mode == ToolExtensionInstallMode::Sources => {
-            add_yaxunit_source_set(context, config_path)?;
-        }
-        ToolDownloadTarget::Yaxunit => {}
-        ToolDownloadTarget::VanessaAutomationSingle => {
-            let local_overlay = render_vanessa_local_overlay(local_config_path, destinations)?;
-            publish_bytes(context, local_overlay.as_bytes(), local_config_path)?;
-        }
-        ToolDownloadTarget::ClientMcp => {
-            let local_overlay =
-                render_client_mcp_local_overlay(local_config_path, destinations, mode)?;
-            publish_bytes(context, local_overlay.as_bytes(), local_config_path)?;
-        }
-    }
-    Ok(())
-}
-
-fn add_yaxunit_source_set(context: &ExecutionContext, config_path: &Path) -> Result<(), AppError> {
+fn render_yaxunit_source_set(config_path: &Path) -> Result<Option<String>, AppError> {
     let content = fs::read_to_string(config_path).map_err(io_error("failed to read config"))?;
     let root: serde_yaml::Value = serde_yaml::from_str(&content)
         .map_err(|error| AppError::Runtime(format!("failed to parse config YAML: {error}")))?;
@@ -865,11 +972,11 @@ fn add_yaxunit_source_set(context: &ExecutionContext, config_path: &Path) -> Res
         .iter()
         .any(|item| yaml_field_eq(item, "name", "tests"))
     {
-        return Ok(());
+        return Ok(None);
     }
 
     let rendered = insert_yaxunit_source_set_text(&content)?;
-    publish_bytes(context, rendered.as_bytes(), config_path)
+    Ok(Some(rendered))
 }
 
 fn validate_yaxunit_source_set_config(config_path: &Path) -> Result<(), AppError> {
@@ -1242,6 +1349,48 @@ fn sha256(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{verify_asset_digest, DigestVerdict};
+    #[test]
+    fn installation_reports_cleanup_and_deferred_cancellation_once() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        let token = tokio_util::sync::CancellationToken::new();
+        let context =
+            ExecutionContext::cli(CommandName::ToolsDownload).with_cancellation(token.clone());
+        let mut install = super::Installation {
+            context: &context,
+            warnings: vec![],
+            deferred: None,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("tests");
+        let expected = super::Destination::observe(&dir).unwrap();
+        install
+            .publish(&expected, &dir, || {
+                std::fs::create_dir(&dir)?;
+                token.cancel();
+                Ok(Some("directory cleanup failed".to_owned()))
+            })
+            .unwrap();
+        let config = root.path().join("v8project.yaml");
+        let expected = super::Destination::observe(&config).unwrap();
+        super::publish_bytes(&mut install, b"updated", &config, &expected).unwrap();
+        assert_eq!(std::fs::read(config).unwrap(), b"updated");
+        let warnings = install.finish();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(warnings[0], "directory cleanup failed");
+        assert!(warnings[1].contains("tools download"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_replaced_yaml_is_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("v8project.yaml");
+        std::fs::write(&path, "old").unwrap();
+        let expected = super::Destination::observe(&path).unwrap();
+        std::fs::rename(&path, root.path().join("previous")).unwrap();
+        std::fs::write(&path, "new").unwrap();
+        assert!(expected.check(&path).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
+    }
 
     /// Отмена загрузки — отмена, а не отказ выполнения: род `cancelled`, и оборванной работы
     /// она не оставляет — файлы ложатся на место только после загрузки (#308).

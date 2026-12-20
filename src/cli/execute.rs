@@ -852,33 +852,31 @@ fn execute_tools_download(
         BaseAccess::Untouched,
         // превью у загрузки инструментов нет.
         false,
-        || match tools_download::execute(&context, config, &request) {
-            Ok(result) => {
-                if presenter.is_json() {
-                    presenter.print_envelope(&Envelope::ok(
-                        CommandName::ToolsDownload.as_str(),
-                        result.duration_ms,
-                        result,
-                    ));
-                } else {
-                    render_tools_download_text(&result, presenter);
+        || {
+            let (result, warnings) = tools_download::execute(&context, config, &request);
+            let command = CommandName::ToolsDownload.as_str();
+            presenter.note_leading_warnings(command, &warnings);
+            match result {
+                Ok(result) => {
+                    if presenter.is_json() {
+                        presenter.print_envelope(&Envelope::ok(
+                            command,
+                            result.duration_ms,
+                            result,
+                        ));
+                    } else {
+                        render_tools_download_text(&result, presenter);
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            Err(failure) => {
-                let error = failure.error;
-                if presenter.is_json() {
-                    print_failure(
-                        presenter,
-                        CommandName::ToolsDownload,
-                        failure.payload,
-                        |result| result.duration_ms,
-                        &error,
-                    );
-                } else {
-                    presenter.print_error(&error.to_string());
+                Err(error) => {
+                    if presenter.is_json() {
+                        presenter.print_envelope(&pre_dispatch_error_envelope(command, &error));
+                    } else {
+                        presenter.print_error(&error.to_string());
+                    }
+                    Err(error)
                 }
-                Err(error)
             }
         },
     )
