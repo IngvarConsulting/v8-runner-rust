@@ -2605,11 +2605,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn running_timeout_forces_lazy_restart_and_drains_queued_calls() {
+        // Тайм-аут разрешаем только после постановки cmd-2 в очередь.
+        // Сроки запросов лишь ограничивают ожидание при зависании теста.
+        let release = Arc::new(AtomicBool::new(false));
         let factory = FakeSessionFactory::new(vec![
-            SessionPlan::Session(vec![CommandBehavior::CompleteAfter {
-                delay: Duration::from_millis(300),
-                stdout: "late".to_owned(),
-                stderr: String::new(),
+            SessionPlan::Session(vec![CommandBehavior::TimeOutWhenReleased {
+                release: release.clone(),
             }]),
             SessionPlan::Session(vec![CommandBehavior::CompleteAfter {
                 delay: Duration::from_millis(5),
@@ -2626,7 +2627,7 @@ mod tests {
 
         let first = tokio::spawn({
             let manager = manager.clone();
-            async move { manager.execute(request("cmd-1", 100)).await }
+            async move { manager.execute(request("cmd-1", 10_000)).await }
         });
         wait_for_commands(&factory, 1).await;
 
@@ -2635,6 +2636,7 @@ mod tests {
             async move { manager.execute(request("cmd-2", 10_000)).await }
         });
         wait_until("cmd-2 to reach the queue", || queued_len(&manager) == 1).await;
+        release.store(true, Ordering::SeqCst);
 
         assert_eq!(
             first.await.expect("first join"),
