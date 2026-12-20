@@ -1402,7 +1402,7 @@ fn execute_build(
         config,
         presenter,
         CommandName::Build,
-        BaseAccess::Writes,
+        update_access(&context),
         dry_run,
         || match build_project::execute(&context, config, &request) {
             Ok(result) => {
@@ -1442,7 +1442,13 @@ fn execute_build(
     )
 }
 
-/// При применении берём замок workPath, затем замок файловой базы.
+fn update_access(context: &ExecutionContext) -> BaseAccess {
+    match context.sessions().policy() {
+        SessionsPolicy::Force { .. } => BaseAccess::ForcedUpdate,
+        SessionsPolicy::Disable => BaseAccess::Writes,
+    }
+}
+
 fn execute_apply(
     config: &AppConfig,
     args: &crate::cli::args::ApplyArgs,
@@ -1464,7 +1470,7 @@ fn execute_apply(
         config,
         presenter,
         CommandName::Apply,
-        BaseAccess::Writes,
+        update_access(&context),
         dry_run,
         || match crate::use_cases::apply::execute(&context, config, &request) {
             Ok(result) => {

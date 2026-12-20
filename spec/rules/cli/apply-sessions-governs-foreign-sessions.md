@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS
 check:
+  - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - src/use_cases/apply/act.rs::a_direct_standalone_uses_the_native_termination_key_once
   - src/use_cases/apply/sessions.rs::a_cleanup_failure_is_reported_after_the_successful_apply
   - src/use_cases/sessions/maintenance.rs::only_the_matching_automatic_attempt_is_cleared_after_a_refused_deny
@@ -137,7 +138,9 @@ SSH-шлюза автономного сервера, который отказ�
   Прямые клиенты закрываются самостоятельно. Для файловой веб-публикации с 8.5.4
   доступен ключ завершения HTTP-сеансов у агента и Конфигуратора. При сохранении
   занятости управляемый Apache можно остановить на время применения и вернуть
-  в прежнее состояние. Чужой Apache раннер не останавливает. Если после `force` файловая
+  в прежнее состояние. При `--sessions force` на файловой ИБ с управляемым Apache
+  `push` и `apply` держат замок стенда этой ИБ до конца команды.
+  Чужой Apache раннер не останавливает. Если после `force` файловая
   база остаётся занята, раннер предлагает закрыть сеансы и повторить без `force`.
 
 **Версии и результат.** Без `force` у `ibcmd config apply` действует

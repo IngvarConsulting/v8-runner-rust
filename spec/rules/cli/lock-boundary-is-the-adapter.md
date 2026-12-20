@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.LOCK-BOUNDARY-IS-THE-ADAPTER
 check:
+  - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - tests/cli_sessions.rs::session_changes_skip_the_workspace_but_keep_the_memory_lock
   - tests/cli_sessions.rs::sessions_list_skips_the_workspace_lock
   - tests/architecture_guardrails.rs::every_scenario_is_dispatched_under_the_workspace_lock
@@ -11,10 +12,10 @@ check:
 
 Публичная команда, работающая с состоянием проекта под `workPath`, захватывает блокировку на границе адаптера; вложенные шаги идут под ней.
 
-`dbms start|stop|restart`, `agent hold|release` и все команды `sessions` обходятся без замка `workPath`.
+`dbms start|stop|restart`, `web start|stop|restart`, `agent hold|release` и все команды `sessions` обходятся без замка `workPath`.
 У `status` отдельный захват для истории исходников и для опроса каждой ИБ
 (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`).
-Команды управления СУБД берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
+Команды управления СУБД и Apache берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
 
 `infobase check` использует только приватный каталог пробы.
 Команда не работает с общим состоянием под `workPath` и не берёт замок.

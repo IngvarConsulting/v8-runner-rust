@@ -69,6 +69,8 @@ pub enum StandChange {
     Always,
     /// Только у базы управляемого стенда: `infobase create`.
     WhenManaged,
+    /// Принудительное обновление файловой ИБ может остановить её Apache.
+    WhenForcedFileUpdate,
     Never,
 }
 
@@ -89,11 +91,10 @@ impl CommandName {
             | Self::WebStop
             | Self::WebRestart => StandChange::Always,
             Self::Init | Self::Publish => StandChange::WhenManaged,
+            Self::Build | Self::Apply => StandChange::WhenForcedFileUpdate,
             Self::Bootstrap
             | Self::ToolsDownload
             | Self::Extensions
-            | Self::Build
-            | Self::Apply
             | Self::Reset
             | Self::Diff
             | Self::Load

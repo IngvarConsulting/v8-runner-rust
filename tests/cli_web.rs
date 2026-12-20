@@ -1,6 +1,72 @@
 mod support;
 
 #[test]
+fn web_and_forced_file_updates_share_the_stand_lock() {
+    use std::fs;
+
+    let project = support::temp_workspace();
+    let root = project.path();
+    fs::write(
+        root.join("v8project.yaml"),
+        "format: DESIGNER\nworkPath: work\nsource-set:\n  - {name: main, type: CONFIGURATION, path: src}\n",
+    )
+    .unwrap();
+    let local = root.join("v8project.local.yaml");
+    fs::write(
+        &local,
+        "infobases:\n  origin:\n    connection: File=ib\n    web:\n      managed: true\n      wsdir: demo\n",
+    )
+    .unwrap();
+    let id = "12df0295-7d2c-4ed0-868e-2c9acb3e6980";
+    fs::create_dir(root.join("src")).unwrap();
+    fs::create_dir(root.join("ib")).unwrap();
+    fs::write(root.join("ib/DoNotCopy.txt"), id).unwrap();
+    let stand = root.join(format!(".local/infobases/@bsp-{id}"));
+    fs::create_dir_all(&stand).unwrap();
+    let run = |args: &[&str]| {
+        let output = support::v8_runner_command()
+            .current_dir(root)
+            .env_remove("V8TR_CONFIG")
+            .arg("--json-message")
+            .args(args)
+            .output()
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), reply["ok"], "{args:?} {reply}");
+        reply
+    };
+    let work = support::hold_workspace_lock(&root.join("work"));
+    assert_eq!(run(&["web", "stop"])["ok"], true);
+    drop(work);
+
+    let lock = fs::File::create(stand.join(".stand.lock")).unwrap();
+    lock.try_lock().unwrap();
+    for action in ["start", "stop", "restart"] {
+        let reply = run(&["web", action]);
+        assert_eq!(reply["error"]["code"], "workspace_busy", "{reply}");
+    }
+    assert_eq!(run(&["web", "status"])["ok"], true);
+    let base = fs::File::create(root.join(".ib.v8-runner.infobase.lock")).unwrap();
+    base.try_lock().unwrap();
+    for command in ["apply", "push"] {
+        let reply = run(&["--workdir", "other", command, "--sessions", "force"]);
+        assert_eq!(reply["error"]["code"], "workspace_busy", "{reply}");
+        assert!(reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("localPath"));
+        assert_eq!(run(&[command])["error"]["code"], "infobase_busy");
+    }
+    assert_eq!(run(&["push", "--force"])["error"]["code"], "infobase_busy");
+
+    fs::write(&local, "infobases:\n  origin:\n    connection: File=ib\n").unwrap();
+    for command in ["apply", "push"] {
+        let reply = run(&[command, "--sessions", "force"]);
+        assert_eq!(reply["error"]["code"], "infobase_busy", "{reply}");
+    }
+}
+
+#[test]
 fn web_status_of_a_declared_cluster_writes_nothing() {
     let project = support::temp_workspace();
     std::fs::write(

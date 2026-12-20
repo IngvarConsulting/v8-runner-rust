@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::config::loader::{load_declared_infobases, ConfigLoadError};
 use crate::config::model::{default_project_file, AppConfig, InfobaseConfig};
+use crate::domain::capability::TargetKind;
 use crate::domain::infobase_export::InfobaseTransferPhase;
 use crate::domain::warning::Warning;
 use crate::platform::connection::V8Connection;
@@ -192,13 +193,18 @@ pub(crate) struct CommandLocks {
 }
 
 /// Меняет ли команда стенд под `localPath` (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
-fn changes_the_stand(config: &AppConfig, command: CommandName) -> bool {
+fn changes_the_stand(config: &AppConfig, command: CommandName, base: BaseAccess) -> bool {
     if command == CommandName::Publish {
         return config.infobase.web.as_ref().is_some_and(|web| web.managed);
     }
     match command.stand_change() {
         StandChange::Always => true,
         StandChange::Never => false,
+        StandChange::WhenForcedFileUpdate => {
+            base == BaseAccess::ForcedUpdate
+                && config.target_kind() == TargetKind::File
+                && config.infobase.web.as_ref().is_some_and(|web| web.managed)
+        }
         StandChange::WhenManaged => {
             let infobase = &config.infobase;
             // Загрузчик помечает базу стенда памятью `managed:<имя>`, даже когда для создания
@@ -231,6 +237,9 @@ fn acquire(
         CommandName::DbmsStart
             | CommandName::DbmsStop
             | CommandName::DbmsRestart
+            | CommandName::WebStart
+            | CommandName::WebStop
+            | CommandName::WebRestart
             | CommandName::SessionsList
             | CommandName::SessionsTerminate
             | CommandName::SessionsDeny
@@ -250,7 +259,7 @@ fn acquire(
     let local_lock = config
         .infobase_name
         .as_deref()
-        .filter(|_| changes_the_stand(config, command))
+        .filter(|_| changes_the_stand(config, command, base))
         .map(|name| acquire_local_lock(config, command.as_str(), name))
         .transpose()
         .map_err(|error| BoundaryRefusal {
@@ -259,7 +268,10 @@ fn acquire(
         })?;
     let memory_lock = if matches!(
         base,
-        BaseAccess::Writes | BaseAccess::CreatesNewFile | BaseAccess::ReadsWithMemory
+        BaseAccess::Writes
+            | BaseAccess::ForcedUpdate
+            | BaseAccess::CreatesNewFile
+            | BaseAccess::ReadsWithMemory
     ) {
         acquire_memory_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
             phase: InfobaseTransferPhase::WorkspaceLock,
@@ -548,6 +560,9 @@ mod tests {
             CommandName::DbmsStart,
             CommandName::DbmsStop,
             CommandName::DbmsRestart,
+            CommandName::WebStart,
+            CommandName::WebStop,
+            CommandName::WebRestart,
         ] {
             dispatch_with_workspace_lock(&first, command, BaseAccess::Untouched, |_| {
                 assert!(first
@@ -555,7 +570,7 @@ mod tests {
                     .join("infobases/origin/.stand.lock")
                     .exists())
             })
-            .expect("dbms only locks the stand");
+            .expect("dbms and web only lock the stand");
         }
         drop(workspace);
 

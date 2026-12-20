@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK
 check:
+  - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - tests/cli_dbms.rs::dbms_stop_skips_the_workspace_lock_and_preserves_logs
   - tests/cli_dbms.rs::dbms_refuses_a_busy_stand
   - src/use_cases/transport.rs::a_stand_command_takes_the_local_lock_after_the_work_path_lock
@@ -14,7 +15,11 @@ check:
 `infobase create` для управляемого стенда и `publish` для управляемого веб-сервера
 берут замок `<localPath>/infobases/<ключ>/.stand.lock`.
 
-`dbms start|stop|restart` берут только замок стенда.
+Для файловой ИБ с управляемым Apache `apply --sessions force` и `push --sessions force`
+держат тот же замок на время всей команды, включая восстановление сервера.
+Обычный `push --force` сам по себе этого замка не требует.
+
+`start`, `stop` и `restart` у `dbms` и `web` берут только замок стенда.
 Остальные перечисленные команды сначала берут замок `workPath`.
 Если он занят, `localPath` не создаётся.
 
