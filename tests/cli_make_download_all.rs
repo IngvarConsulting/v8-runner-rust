@@ -228,9 +228,7 @@ fn make_without_a_set_builds_every_package_in_one_build_infobase() {
     assert!(!project.root.join("work/temp/throwaway-infobases").exists());
 }
 
-#[test]
-fn make_reuses_an_edt_build_infobase_until_forced() {
-    let project = Project::new(&[]);
+fn prepare_edt_project(project: &Project, external_sets: &str) -> PathBuf {
     let source = project.root.join("src/cf");
     let module = source.join("src/Configuration/Module.bsl");
     fs::create_dir_all(module.parent().expect("module parent")).expect("source");
@@ -253,7 +251,7 @@ fn make_reuses_an_edt_build_infobase_until_forced() {
     .expect("EDT metadata marker");
     fs::write(
         project.root.join("v8project.yaml"),
-        "workPath: work\nformat: EDT\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src/cf\ntools:\n  platform:\n    path: platform\n  edt_cli:\n    path: platform/bin/1cedtcli\n",
+        format!("workPath: work\nformat: EDT\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src/cf\n{external_sets}tools:\n  platform:\n    path: platform\n  edt_cli:\n    path: platform/bin/1cedtcli\n"),
     )
     .expect("project config");
     write_shell_script(
@@ -269,12 +267,27 @@ for argument in "$@"; do
 done
 test -n "$target" && test -n "$source" || exit 13
 printf '%s\n' "$*" >> "$root/edt-calls"
+if [ -f "$source/src/root.xml" ]; then
+  name=$(basename "$source")
+  printf '%s\n' "$name" >> "$root/external-calls"
+  mkdir -p "$target"
+  cp "$source/src/root.xml" "$target/$name.xml"
+  exit 0
+fi
 mkdir -p "$target/CommonModules/Demo/Ext"
 printf '<Configuration/>' > "$target/Configuration.xml"
 printf '<CommonModule/>' > "$target/CommonModules/Demo.xml"
 cp "$source/src/Configuration/Module.bsl" "$target/CommonModules/Demo/Ext/Module.bsl"
 "#,
     );
+    module
+}
+
+#[test]
+fn make_reuses_an_edt_build_infobase_until_forced() {
+    let project = Project::new(&[]);
+    let module = prepare_edt_project(&project, "");
+    let source = project.root.join("src/cf");
     let build_base = project.root.join("work/temp/build-infobase");
     let edt_log = project.root.join("platform/edt-calls");
     let run = |options: &[&str]| {
@@ -883,25 +896,16 @@ fn download_refuses_a_set_whose_sources_name_another_installed_extension() {
 #[test]
 fn nested_edt_sets_export_only_their_direct_projects() {
     let project = Project::new(&[]);
-    fs::write(
-        project.root.join("v8project.yaml"),
-        r#"workPath: work
-format: EDT
-source-set:
-  - name: processors
+    prepare_edt_project(
+        &project,
+        r#"  - name: processors
     type: EXTERNAL_DATA_PROCESSORS
     path: processors
   - name: nested
     type: EXTERNAL_REPORTS
     path: processors/nested
-tools:
-  platform:
-    path: platform
-  edt_cli:
-    path: platform/bin/1cedtcli
 "#,
-    )
-    .unwrap();
+    );
     for (path, kind) in [
         ("alpha", "ExternalDataProcessor"),
         ("beta", "ExternalDataProcessor"),
@@ -923,23 +927,7 @@ tools:
         )
         .unwrap();
     }
-    write_shell_script(
-        &project.root.join("platform/bin/1cedtcli"),
-        r#"previous=''
-for argument in "$@"; do
-  case "$previous" in
-    --configuration-files) target="$argument" ;;
-    --project) source="$argument" ;;
-  esac
-  previous="$argument"
-done
-name=$(basename "$source")
-printf '%s\n' "$name" >> "$(dirname "$0")/../edt-calls"
-mkdir -p "$target"
-cp "$source/src/root.xml" "$target/$name.xml"
-"#,
-    );
-    let log = project.root.join("platform/edt-calls");
+    let log = project.root.join("platform/external-calls");
     let run = |args: &[&str], expected: &[&str]| {
         fs::write(&log, "").unwrap();
         let output = project.run(args);
