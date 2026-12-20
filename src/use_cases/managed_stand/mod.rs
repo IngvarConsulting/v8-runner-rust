@@ -1690,7 +1690,6 @@ fn write_password(path: &Path) -> std::io::Result<()> {
     crate::support::fs::create_file_once(path, |file| file.write_all(text.as_bytes())).map(|_| ())
 }
 
-/// `standalone start|stop|restart`: команда записи, под замком `workPath`.
 pub(crate) fn create_standalone_base(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -1707,6 +1706,7 @@ pub(crate) fn create_standalone_base(
     )
 }
 
+/// `standalone start|stop|restart` берут замок стенда. Для `stop` и `restart` сначала нужен `workPath`.
 pub fn execute_standalone(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -1813,7 +1813,7 @@ fn locate_ibsrv(config: &AppConfig) -> Result<PathBuf, UseCaseError> {
     locate(config, crate::platform::locator::UtilityType::Ibsrv)
 }
 
-/// `cluster start|stop|restart`: команда записи, под замком `workPath`.
+/// `cluster start|stop|restart` берут замок стенда. Для `stop` и `restart` сначала нужен `workPath`.
 pub fn execute_cluster(
     context: &ExecutionContext,
     config: &AppConfig,

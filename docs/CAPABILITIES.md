@@ -864,7 +864,9 @@ v8-runner cluster restart [--dry-run] [--debug | --no-debug]
 - Реестр, записи и закреплённые порты лежат под `localPath/infobases/<база>/managed/{cluster,ras}/`: после удаления
   `workPath` `cluster start` поднимает тот же кластер над той же базой.
 - `start`, `stop` и `restart` берут замок `<localPath>/infobases/<ключ>/.stand.lock`.
-  У `dbms` и `web` достаточно этого замка. `cluster` и `standalone` сначала блокируют `workPath`.
+  У `dbms` и `web` достаточно этого замка. `cluster` и `standalone` блокируют `workPath`
+  только при остановке и перезапуске. На macOS запуск автономного сервера над файловой ИБ
+  также требует замка базы.
   Для файловой ИБ с управляемым Apache `push` и `apply` с `--sessions force` держат
   замок стенда до конца команды.
   При разных `--workdir` можно одновременно управлять стендами разных ИБ. Два имени одной
