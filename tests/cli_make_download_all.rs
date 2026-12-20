@@ -263,6 +263,13 @@ previous=''
 for argument in "$@"; do
   if [ "$previous" = --configuration-files ]; then target="$argument"; fi
   if [ "$previous" = --project ]; then source="$argument"; fi
+  if [ "$previous" = --project-name ]; then
+    case "$argument" in
+      alpha|beta) source="$root/../processors/$argument" ;;
+      gamma) source="$root/../processors/nested/$argument" ;;
+      *) exit 14 ;;
+    esac
+  fi
   previous="$argument"
 done
 test -n "$target" && test -n "$source" || exit 13
