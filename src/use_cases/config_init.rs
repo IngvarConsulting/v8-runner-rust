@@ -3076,7 +3076,7 @@ mod tests {
     }
 
     #[test]
-    fn does_not_append_gitignore_entry_when_git_already_ignores_local_config() {
+    fn init_keeps_a_broad_mask_and_writes_the_explicit_local_config_pattern() {
         let dir = tempdir().expect("tempdir");
         init_git_repo(dir.path());
         std::fs::write(dir.path().join("Configuration.xml"), "<Configuration/>").expect("main xml");
@@ -3092,7 +3092,10 @@ mod tests {
         .expect("init config");
 
         let gitignore = std::fs::read_to_string(dir.path().join(".gitignore")).expect("gitignore");
-        assert_eq!(gitignore, "*.local.yaml\n.dump-*.lock*\n");
+        assert_eq!(
+            gitignore,
+            "*.local.yaml\nv8project.local.yaml\n.dump-*.lock*\n"
+        );
     }
 
     #[test]
@@ -3123,7 +3126,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_config_writes_only_the_missing_patterns_into_the_root_gitignore() {
+    fn a_nested_config_keeps_the_specific_path_and_writes_project_wide_patterns() {
         let dir = tempdir().expect("tempdir");
         init_git_repo(dir.path());
         std::fs::write(dir.path().join("Configuration.xml"), "<Configuration/>").expect("main xml");
@@ -3149,11 +3152,13 @@ mod tests {
             .join("config")
             .join("v8project.local.yaml")
             .exists());
-        // Замок лежит в каталогах наборов, а не рядом с конфигом: шаблоны
-        // уходят в корневой `.gitignore`, местный слой там уже покрыт.
+        // Явные шаблоны в корне проекта действуют на любой глубине.
         assert!(!dir.path().join("config").join(".gitignore").exists());
         let gitignore = std::fs::read_to_string(dir.path().join(".gitignore")).expect("gitignore");
-        assert_eq!(gitignore, "config/v8project.local.yaml\n.dump-*.lock*\n");
+        assert_eq!(
+            gitignore,
+            "config/v8project.local.yaml\nv8project.local.yaml\n.dump-*.lock*\n"
+        );
         assert_eq!(
             result.gitignore_path,
             canonical(dir.path())
