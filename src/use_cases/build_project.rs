@@ -252,12 +252,27 @@ fn run_build_branch(
     let fallback = plan
         .first()
         .unwrap_or_else(|| config.selected_provider(Operation::Build));
-    let select = if purpose == BuildPurpose::TestPreparation && args.dry_run {
-        crate::use_cases::provider_selection::locate_from
+    let selection = if purpose == BuildPurpose::TestPreparation && args.dry_run {
+        crate::use_cases::provider_selection::locate_from(
+            config,
+            &mut utilities,
+            Operation::Build,
+            plan,
+        )
     } else {
-        crate::use_cases::provider_selection::select_from
+        let test = context.command() == crate::use_cases::context::CommandName::Test;
+        crate::use_cases::provider_selection::select_for_command(
+            (test && memory.is_ok()).then_some(context),
+            config,
+            &mut utilities,
+            Operation::Build,
+            plan,
+        )
     };
-    let (provider, receipt) = match select(config, &mut utilities, Operation::Build, plan) {
+    let (provider, receipt) = match selection {
+        Err((error, _)) if error.cancellation().is_some() => {
+            return Err(refused_before_work(error))
+        }
         Ok(selected) => (selected.provider, selected.receipt),
         Err((_error, receipt)) => (fallback, receipt),
     };

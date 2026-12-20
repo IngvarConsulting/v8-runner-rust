@@ -400,6 +400,9 @@ pub(crate) trait HistoryChannel: Send + Sync + std::fmt::Debug {
 /// Per-invocation metadata passed into transport-neutral use cases.
 #[derive(Debug, Clone)]
 pub struct ExecutionContext {
+    /// Inject cancellation after earlier command checks, before probing a candidate.
+    #[cfg(test)]
+    pub(crate) cancel_at_selection: bool,
     command: CommandName,
     edt_timeout: Option<Duration>,
     cancellation: CancellationToken,
@@ -440,6 +443,8 @@ impl ExecutionContext {
     /// ([`OperatorInsistence`]); без сторожа — свой, который никто не выставит.
     pub fn cli(command: CommandName) -> Self {
         Self {
+            #[cfg(test)]
+            cancel_at_selection: false,
             command,
             edt_timeout: None,
             cancellation: CancellationToken::new(),

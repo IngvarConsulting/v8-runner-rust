@@ -157,7 +157,10 @@ pub(super) fn run_tests(
                     // Отказ обмена с базой шаг называет сам, как отказала бы отправка: это не
                     // сбой сборки, а остановка до неё.
                     let summary = match failure.error.kind() {
-                        crate::use_cases::result::UseCaseErrorKind::UntrackedBase
+                        crate::use_cases::result::UseCaseErrorKind::Cancelled(
+                            crate::support::error::CancelledAt::Boundary,
+                        )
+                        | crate::use_cases::result::UseCaseErrorKind::UntrackedBase
                         | crate::use_cases::result::UseCaseErrorKind::NonFastForward => {
                             failure.error.message().to_owned()
                         }
@@ -373,6 +376,23 @@ pub(super) fn run_tests(
     let run_started = Instant::now();
     let enterprise_runner = crate::platform::process::ProcessExecutor;
     let platform_launch = build_platform_launch(&args.execution.launch, &prepared_run, &artifacts);
+    if let Some(cancel) = crate::use_cases::interruption::SafePointCancel::during_selection(context)
+    {
+        let outcome =
+            with_retained_artifacts(cancel.outcome(), Some(retain_run_artifacts(&artifacts)));
+        let result = make_test_result(
+            target,
+            mode,
+            outcome,
+            warnings,
+            steps,
+            started.elapsed().as_millis() as u64,
+        );
+        return Err(TestExecutionFailure::with_payload(
+            cancel.into_error(),
+            result,
+        ));
+    }
     let enterprise = match build_enterprise_dsl(
         context,
         config,

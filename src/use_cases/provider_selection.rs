@@ -9,6 +9,7 @@
 //! держит свой перебор, но утилиты исполнителя, причины пропуска и отказ берёт отсюда —
 //! квитанцию и род отказа отдаёт те же.
 
+use super::context::ExecutionContext;
 use crate::config::model::{AppConfig, DesignerAgentMode};
 use crate::domain::capability::{
     Operation, Provider, ProviderPlan, ProviderReceipt, SkippedProvider,
@@ -95,13 +96,33 @@ pub fn select_from(
     operation: Operation,
     plan: ProviderPlan,
 ) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
-    let selected = locate_from(config, utilities, operation, plan)?;
+    select_for_command(None, config, utilities, operation, plan)
+}
+
+pub(crate) fn select_for_command(
+    context: Option<&ExecutionContext>,
+    config: &AppConfig,
+    utilities: &mut PlatformUtilities,
+    operation: Operation,
+    plan: ProviderPlan,
+) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
+    let selected = locate_candidates(context, config, utilities, operation, plan)?;
     release_for_another_executor(config, operation, selected.provider);
     Ok(selected)
 }
 
 /// Locate an executor without disconnecting agents or opening the infobase.
 pub(crate) fn locate_from(
+    config: &AppConfig,
+    utilities: &mut PlatformUtilities,
+    operation: Operation,
+    plan: ProviderPlan,
+) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
+    locate_candidates(None, config, utilities, operation, plan)
+}
+
+fn locate_candidates(
+    context: Option<&ExecutionContext>,
     config: &AppConfig,
     utilities: &mut PlatformUtilities,
     operation: Operation,
@@ -117,6 +138,11 @@ pub(crate) fn locate_from(
     let mut refused = UtilityRefusal::default();
 
     for provider in plan.candidates() {
+        if let Some(cancel) =
+            context.and_then(super::interruption::SafePointCancel::during_selection)
+        {
+            return Err((cancel.into_error(), plan.receipt_for_nobody(skipped)));
+        }
         if let Some(skip) = without_a_way(config, operation, provider) {
             skipped.push(skip);
             continue;
