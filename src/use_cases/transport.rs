@@ -232,7 +232,12 @@ fn acquire(
     command: CommandName,
     base: BaseAccess,
 ) -> Result<(CommandLocks, InfobaseLock, Vec<BoundaryNote>), BoundaryRefusal> {
+    let stand = config
+        .infobase_name
+        .as_deref()
+        .filter(|_| changes_the_stand(config, command, base));
     let workspace_lock = if command.stand_change() == StandChange::Always
+        || (command == CommandName::Publish && stand.is_some())
         || matches!(
             command,
             CommandName::SessionsList
@@ -251,10 +256,7 @@ fn acquire(
             })?,
         )
     };
-    let local_lock = config
-        .infobase_name
-        .as_deref()
-        .filter(|_| changes_the_stand(config, command, base))
+    let local_lock = stand
         .map(|name| acquire_local_lock(config, command.as_str(), name))
         .transpose()
         .map_err(|error| BoundaryRefusal {

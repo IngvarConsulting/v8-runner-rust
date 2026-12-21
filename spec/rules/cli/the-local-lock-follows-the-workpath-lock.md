@@ -5,6 +5,7 @@ check:
   - tests/cli_standalone_managed.rs::standalone_commands_skip_a_busy_workdir_but_refuse_a_busy_stand
   - tests/cli_standalone_managed.rs::start_without_an_infobase_names_infobase_create
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
+  - tests/cli_web.rs::only_managed_web_publish_skips_the_workspace_and_takes_the_stand_lock
   - tests/cli_dbms.rs::dbms_stop_skips_the_workspace_lock_and_preserves_logs
   - tests/cli_dbms.rs::dbms_refuses_a_busy_stand
   - src/use_cases/transport.rs::a_stand_command_takes_the_local_lock_after_the_work_path_lock
@@ -15,7 +16,7 @@ check:
 # Если нужны оба замка, `workPath` берётся перед замком стенда
 
 Команды `start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`,
-`infobase create` для управляемого стенда и `publish` для управляемого веб-сервера
+`infobase create` для управляемого стенда и `web publish` для управляемого Apache
 берут замок `<localPath>/infobases/<ключ>/.stand.lock`.
 
 Для файловой ИБ с управляемым Apache `apply --sessions force` и `push --sessions force`
@@ -24,8 +25,12 @@ check:
 
 `start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`
 обходятся без замка `workPath`. На macOS `standalone start` и `standalone restart` дополнительно блокируют файловую ИБ.
-Остальные перечисленные команды сначала берут замок `workPath`.
-Если он занят, `localPath` не создаётся.
+Управляемый Apache при `web publish`, в том числе с `--delete` или `--prepare-debug`,
+требует только замок стенда. Для внешнего сервера публикация сохраняет замок `workPath`
+и обходится без замка стенда.
+
+При создании ИБ управляемого стенда и принудительном обновлении, которому нужен замок
+стенда, первым берётся замок `workPath`. Если он занят, `localPath` не создаётся.
 
 Для внешней СУБД с заданными `dbms.server` и `dbms.name` ключ вычисляется по этой паре.
 Адрес сравнивается без учёта регистра и лишних пробелов, имя БД — буквально
