@@ -3923,7 +3923,13 @@ pub(super) mod tests {
         setup.run(ServiceCommand::Start, &host).unwrap();
         setup.run(ServiceCommand::Stop, &host).unwrap();
         let old = setup.pins();
-        for first in super::super::port_offsets(setup.agent().root()) {
+        let dbms_port = super::super::port_offsets(setup.agent().root())
+            .find(|&first| !ClusterPorts::from_first(first).overlaps(old.ports))
+            .unwrap();
+        pin_the_postgres(&setup, dbms_port);
+        // Блок с портом PostgreSQL уже исключён из выбора. Чужой слушатель
+        // на самом порту помешал бы запустить СУБД до поиска нового блока.
+        for first in super::super::port_offsets(setup.agent().root()).filter(|&p| p != dbms_port) {
             host.listeners.borrow_mut().insert(first, 555);
         }
         let refused = setup.run(ServiceCommand::Start, &host).unwrap_err();
