@@ -501,16 +501,13 @@ fn dump_text_success_is_compact_and_keeps_output_visible() {
 }
 
 #[test]
-fn dump_text_warns_about_the_file_replaced_by_force() {
+fn designer_force_replaces_files_without_a_loss_warning() {
     let (_dir, config_path, _, _, base_path, _) = setup_project();
     let stdout = full_dump_text(&config_path);
 
-    assert!(
-        stdout.contains("▲ Dump completed with warnings"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("[warning]"), "{stdout}");
-    assert!(stdout.contains("old.txt"), "{stdout}");
+    assert!(stdout.contains("● Dump completed successfully"), "{stdout}");
+    assert!(!stdout.contains("[warning]"), "{stdout}");
+    assert!(!stdout.contains("old.txt"), "{stdout}");
     assert!(!base_path.join("main/old.txt").exists());
 }
 
@@ -1051,9 +1048,8 @@ fn a_partial_pull_preserves_unrelated_edits() {
     );
 }
 
-/// Полная замена называет все файлы прежнего каталога.
 #[test]
-fn force_names_what_it_destroyed() {
+fn designer_force_reports_previous_files_only_in_preview() {
     let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project();
     fs::write(
         base_path.join("main").join("hand-written.xml"),
@@ -1061,7 +1057,7 @@ fn force_names_what_it_destroyed() {
     )
     .expect("hand-written");
 
-    let (output, envelope, rendered) = pull_json(&config_path, &["--force"]);
+    let (output, envelope, rendered) = pull_json(&config_path, &["--force", "--dry-run"]);
     assert!(output.status.success(), "{rendered}");
     let losses = losses_of(&envelope);
     assert_eq!(losses.len(), 2, "{rendered}");
@@ -1071,20 +1067,13 @@ fn force_names_what_it_destroyed() {
     assert!(losses
         .iter()
         .any(|path| Path::new(path).ends_with("main/old.txt")));
-    assert!(!base_path.join("main").join("hand-written.xml").exists());
 
-    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project();
     let (output, envelope, rendered) = pull_json(&config_path, &["--force"]);
     assert!(output.status.success(), "{rendered}");
-    let losses = losses_of(&envelope);
-    assert_eq!(losses.len(), 1, "{rendered}");
-    assert!(
-        Path::new(&losses[0]).ends_with("main/old.txt"),
-        "{rendered}"
-    );
-    let message = envelope["data"]["message"].as_str().expect("message");
-    assert!(message.contains("old.txt"), "{message}");
-    assert!(!message.contains("version control"), "{message}");
+    assert!(envelope["data"].get("losses").is_none(), "{rendered}");
+    assert!(!rendered.contains("hand-written.xml"), "{rendered}");
+    assert!(!rendered.contains("old.txt"), "{rendered}");
+    assert!(!base_path.join("main").join("hand-written.xml").exists());
     assert!(!base_path.join("main").join("old.txt").exists());
 }
 
@@ -1125,7 +1114,7 @@ fn a_pull_counts_every_loss_across_the_sample_boundary_without_git() {
         for args in [&["--dry-run"][..], &["--force", "--dry-run"], &["--force"]] {
             let (output, envelope, rendered) = pull_json(&config, args);
             assert!(output.status.success(), "{rendered}");
-            if count == 0 {
+            if count == 0 || !args.contains(&"--dry-run") {
                 assert!(envelope["data"].get("losses").is_none(), "{rendered}");
             } else {
                 assert_eq!(envelope["data"]["losses"]["count"], count);
@@ -1145,9 +1134,7 @@ fn a_pull_counts_every_loss_across_the_sample_boundary_without_git() {
     }
 }
 
-/// Размер ответа не растёт с числом потерь: ответ называет счёт и первые двадцать имён —
-/// и у превью, и у замены, в том числе в каталоге вне системы контроля версий, где
-/// потеря — каждый файл.
+/// Превью ограничивает список двадцатью именами, замена не возвращает его вовсе.
 #[test]
 fn a_pull_answer_does_not_grow_with_the_losses() {
     let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project();
@@ -1166,8 +1153,12 @@ fn a_pull_answer_does_not_grow_with_the_losses() {
         assert!(output.status.success(), "{extra:?}: {rendered}");
         let data = envelope["data"].to_string();
         assert!(data.len() < 16 * 1024, "{extra:?}: {} bytes", data.len());
-        assert_eq!(envelope["data"]["losses"]["count"], 3001, "{extra:?}");
-        assert_eq!(losses_of(&envelope).len(), 20, "{extra:?}");
+        if extra.contains(&"--dry-run") {
+            assert_eq!(envelope["data"]["losses"]["count"], 3001, "{extra:?}");
+            assert_eq!(losses_of(&envelope).len(), 20, "{extra:?}");
+        } else {
+            assert!(envelope["data"].get("losses").is_none(), "{extra:?}");
+        }
     }
 }
 
@@ -1182,8 +1173,13 @@ fn an_edt_pull_replaces_the_entire_project() {
     ] {
         let (_dir, config_path, _platform, _edt, _work, base_path, designer_calls, edt_calls) =
             setup_edt_project();
-        let (output, _, rendered) = pull_json(&config_path, args);
+        let (output, envelope, rendered) = pull_json(&config_path, args);
         assert!(output.status.success(), "{args:?}: {rendered}");
+        if args.contains(&"--force") {
+            assert!(losses_of(&envelope)
+                .iter()
+                .any(|path| Path::new(path).ends_with("main/old.txt")));
+        }
         assert!(designer_calls.exists(), "{args:?}: {rendered}");
         assert!(edt_calls.exists(), "{args:?}: {rendered}");
         assert_native_edt_project(&base_path.join("main"));

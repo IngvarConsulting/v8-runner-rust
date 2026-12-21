@@ -3489,9 +3489,15 @@ fn a_full_pull_records_the_staged_tree_it_publishes() {
         .rfind("commit_full_snapshot(")
         .expect("native memory");
     let native_publication = tokens.find(".publish_dir(").expect("native publication");
+    // Полная встроенная замена работает только со стадией. Отчёт внешней
+    // публикации до её подтверждения не относится к этой ветке.
+    let native = &tokens[native_publication..native_memory];
     assert!(
-        tokens[native_publication..native_memory]
-            .contains("BackupRemoval::AfterMemory(&mutprevious_tree)"),
+        !native.contains("replacement_files::"),
+        "native full publication must not enumerate the old tree for losses"
+    );
+    assert!(
+        native.contains("BackupRemoval::AfterMemory(&mutprevious_tree)"),
         "native publication must defer the replaced tree's removal"
     );
     let backup_cleanup = tokens

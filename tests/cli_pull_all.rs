@@ -446,7 +446,7 @@ fn an_unrelated_file_does_not_stop_pull_all() {
 }
 
 #[test]
-fn pull_all_reports_exact_losses_for_the_main_set() {
+fn pull_all_reports_main_losses_only_in_preview() {
     for count in [0, 1, 20, 21, 3001] {
         let project = Project::new(&[]);
         let dir = project.root.join("src/cf");
@@ -464,7 +464,7 @@ fn pull_all_reports_exact_losses_for_the_main_set() {
             let (output, envelope) = project.pull(args);
             assert_succeeded(&output, &envelope);
             let set = &envelope["data"]["sets"][0];
-            if count == 0 {
+            if count == 0 || !args.contains(&"--dry-run") {
                 assert!(set.get("losses").is_none(), "{set}");
             } else {
                 assert_eq!(set["losses"]["count"], count);
@@ -731,7 +731,7 @@ fn a_set_holding_an_extension_under_another_name_gets_no_second_set() {
 }
 
 /// `--all --force` — `pull <SET> --force` для каждого набора: работа в каталоге набора
-/// проекта заменяется и называется в его `losses`, а расширение без набора объявляется.
+/// проекта заменяется без подсчёта потерь, а расширение без набора объявляется.
 #[test]
 fn pull_all_force_replaces_every_set() {
     let project = Project::new(&["Old", "Fresh"]);
@@ -751,7 +751,7 @@ fn pull_all_force_replaces_every_set() {
         "every set is replaced whole: {envelope}"
     );
     assert!(
-        sets[1]["losses"].to_string().contains("hand-written.xml"),
+        sets.iter().all(|set| set.get("losses").is_none()),
         "{envelope}"
     );
     assert!(!project.root.join("exts/old/hand-written.xml").exists());

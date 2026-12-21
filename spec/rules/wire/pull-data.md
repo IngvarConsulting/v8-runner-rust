@@ -5,6 +5,7 @@ artifact: docs/schemas/command-data/pull.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
+  - tests/cli_dump.rs::designer_force_reports_previous_files_only_in_preview
   - tests/cli_dump.rs::a_pull_answer_does_not_grow_with_the_losses
   - tests/cli_dump.rs::dump_ibcmd_incremental_json_success
   - tests/contract_receipt.rs::a_file_base_picks_the_executor_by_the_size_of_the_operation
@@ -17,6 +18,9 @@ check:
 селекторы — и запрошенный, и приведённый к каноническому виду, потому что раннер их
 нормализует и вызывающий обязан видеть результат нормализации.
 
+При встроенном выполнении `pull --force` в DESIGNER поле `losses` отсутствует,
+даже если раннер заменил непустой каталог. Для превью, внешней публикации
+и замены проекта EDT с `--force` действует [правило отчёта](../use-cases/force-names-what-it-destroyed.md).
 
 При обычной выгрузке `ibcmd` по описи успех `export --base` даёт `INCREMENTAL` без
 `mode_reason`. Если платформа потребовала полный экспорт, его успех даёт `FULL` с

@@ -47,7 +47,7 @@ pub struct DumpResult {
     pub duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Файлы прежнего каталога при замене или предварительном просмотре.
+    /// Файлы прежнего каталога в превью, при замене проекта EDT с --force или при внешней публикации.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub losses: Option<DumpLosses>,
 }

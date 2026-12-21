@@ -4,6 +4,8 @@ version: 6
 artifact: docs/schemas/command-data/pull-all.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
+  - tests/cli_pull_all.rs::pull_all_reports_main_losses_only_in_preview
+  - tests/cli_pull_all.rs::pull_all_force_replaces_every_set
   - tests/cli_pull_all.rs::an_extension_without_a_set_is_declared_and_pulled
   - tests/cli_pull_all.rs::a_pull_all_preview_reads_nothing_and_writes_nothing
 ---
@@ -16,7 +18,8 @@ check:
 `sets` — выгрузка каждого набора формой `pull <SET>` в порядке обхода; после первого отказа
 обход останавливается, и последняя запись — отказавший набор. Правила
 [режима выгрузки](pull-data.md) применяются к каждому набору, включая повтор полного
-экспорта по требованию `ibcmd`. У превью в `sets` только
+экспорта по требованию `ibcmd`. При выполнении `--all --force` в DESIGNER
+ни один набор не содержит `losses`. У превью в `sets` только
 набор основной конфигурации. `declared` — наборы, которые команда дописала в
 `v8project.yaml`, полями `name`, `type`, `path`, как их называет ответ `init`.
 `declared: null` — состав базы не читали: у превью, которое платформу не запускает, и у

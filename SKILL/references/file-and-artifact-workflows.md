@@ -28,7 +28,7 @@ v8-runner pull <NAME>
 v8-runner pull --extension <EXTENSION>
 ```
 
-No key is incremental, `--object` is partial, `--force` allows a full replacement (check `git status` first). An identical Designer dump can leave the directory in place. When `ibcmd` executes the pull, object-scoped partial degrades to incremental with a warning.
+No key is incremental, `--object` is partial, `--force` allows a full replacement (check `git status` first). Built-in Designer publication with `--force` replaces the directory even when the files match. When `ibcmd` executes the pull, object-scoped partial degrades to incremental with a warning.
 
 Use `TYPE:NAME` as the canonical partial selector form, for example `Catalog:Items`.
 The dotted `TYPE.NAME` form remains compatible. The Designer list and JSON

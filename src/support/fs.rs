@@ -166,30 +166,6 @@ impl SupersededBackup {
         std::fs::remove_file(sidecar)
     }
 
-    /// A duplicate stage must never be a recovery candidate, even if the
-    /// process stops at the rename. Install the final marker before moving it.
-    pub(crate) fn from_duplicate_stage(
-        stage: &Path,
-        prefix: &str,
-        mut marker: TempDirMetadata,
-    ) -> std::io::Result<Self> {
-        let parent = parent_dir(&marker.target_path)
-            .ok_or_else(|| std::io::Error::other("missing target parent"))?;
-        let dir = parent.join(format!("{prefix}-{}", marker.run_id));
-        for path in [&dir, &metadata_sidecar_path(&dir)] {
-            match std::fs::symlink_metadata(path) {
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-                Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
-            }
-        }
-        marker.kind = TempDirKind::Backup;
-        marker.superseded = true;
-        Self::write_ignore(stage, &marker)?;
-        publish_new_dir(stage, &dir)?;
-        Ok(Self { dir })
-    }
-
     fn write_ignore(dir: &Path, metadata: &TempDirMetadata) -> std::io::Result<()> {
         let mut ignore = tempfile::NamedTempFile::new_in(dir)?;
         ignore.write_all(BACKUP_IGNORE_HEADER)?;
