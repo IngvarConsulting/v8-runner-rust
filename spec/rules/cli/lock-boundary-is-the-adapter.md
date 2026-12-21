@@ -5,6 +5,7 @@ check:
   - tests/cli_standalone_managed.rs::standalone_commands_skip_a_busy_workdir_but_refuse_a_busy_stand
   - tests/cli_standalone_managed.rs::start_without_an_infobase_names_infobase_create
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
+  - tests/cli_web.rs::only_managed_web_publish_skips_the_workspace_and_takes_the_stand_lock
   - tests/cli_sessions.rs::session_changes_skip_the_workspace_but_keep_the_memory_lock
   - tests/cli_sessions.rs::sessions_list_skips_the_workspace_lock
   - tests/architecture_guardrails.rs::every_scenario_is_dispatched_under_the_workspace_lock
@@ -16,7 +17,8 @@ check:
 Публичная команда, работающая с состоянием проекта под `workPath`, захватывает блокировку на границе адаптера; вложенные шаги идут под ней.
 
 `start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`,
-`agent hold|release` и все команды `sessions` обходятся без замка `workPath`.
+`web publish` управляемого Apache, `agent hold|release` и все команды `sessions`
+обходятся без замка `workPath`.
 У `status` отдельный захват для истории исходников и для опроса каждой ИБ
 (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`).
 Команды управления СУБД, Apache, кластером и автономным сервером берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).

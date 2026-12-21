@@ -948,6 +948,9 @@ v8-runner web restart [--dry-run]
   перечня процессов; `environment_unavailable` — нет сборки Apache или модуля 1С, нет свободного порта, запуск от
   root на Linux, другая ОС, `sudo -n` не разрешён для `webinst`.
 - `status` работает без замка `workPath`.
+- Для управляемого Apache `web publish`, включая `--delete` и `--prepare-debug`,
+  берёт только `.stand.lock` выбранной ИБ. Занятый `workPath` не мешает публикации.
+  Перепубликация может прервать работу веб-клиента. Для внешнего сервера нужен замок `workPath`.
 
 Веб-клиент запускается в два шага. Выполните `web publish --prepare-debug <IDE_URL>`,
 подключите отладчик IDE по `data.debug.ide_url` и включите автоподключение `WEBClient`.
