@@ -9,7 +9,6 @@ use crate::domain::execution::{
     ExecutionError, ExecutionMetrics, ExecutionOutcome, ExecutionStatus, StepResult,
 };
 
-pub const TEST_ERROR_CODE_BUILD_FAILED: &str = "build_failed";
 pub const TEST_ERROR_CODE_INFOBASE_UNAVAILABLE: &str = "infobase_unavailable";
 pub const TEST_ERROR_CODE_TEST_SETUP_FAILED: &str = "test_setup_failed";
 pub const TEST_ERROR_CODE_ENTERPRISE_SPAWN_FAILED: &str = "enterprise_spawn_failed";
@@ -46,7 +45,6 @@ pub enum TestOutputMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TestErrorKind {
-    BuildFailed,
     InfobaseUnavailable,
     TestSetupFailed,
     EnterpriseSpawnFailed,
@@ -68,7 +66,6 @@ pub enum TestErrorKind {
 impl TestErrorKind {
     pub const fn code(self) -> &'static str {
         match self {
-            Self::BuildFailed => TEST_ERROR_CODE_BUILD_FAILED,
             Self::InfobaseUnavailable => TEST_ERROR_CODE_INFOBASE_UNAVAILABLE,
             Self::TestSetupFailed => TEST_ERROR_CODE_TEST_SETUP_FAILED,
             Self::EnterpriseSpawnFailed => TEST_ERROR_CODE_ENTERPRISE_SPAWN_FAILED,
@@ -89,7 +86,6 @@ impl TestErrorKind {
 
     pub fn from_code(code: &str) -> Option<Self> {
         Some(match code {
-            TEST_ERROR_CODE_BUILD_FAILED => Self::BuildFailed,
             TEST_ERROR_CODE_INFOBASE_UNAVAILABLE => Self::InfobaseUnavailable,
             TEST_ERROR_CODE_TEST_SETUP_FAILED => Self::TestSetupFailed,
             TEST_ERROR_CODE_ENTERPRISE_SPAWN_FAILED => Self::EnterpriseSpawnFailed,
@@ -331,8 +327,7 @@ pub fn test_execution_status(kind: Option<TestErrorKind>, ok: bool) -> Execution
             | TestErrorKind::JunitNotProduced,
         ) => ExecutionStatus::InvalidOutput,
         Some(
-            TestErrorKind::BuildFailed
-            | TestErrorKind::InfobaseUnavailable
+            TestErrorKind::InfobaseUnavailable
             | TestErrorKind::TestSetupFailed
             | TestErrorKind::EnterpriseSpawnFailed
             | TestErrorKind::EnterpriseStartupCheckFailed

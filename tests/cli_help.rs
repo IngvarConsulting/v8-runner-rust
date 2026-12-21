@@ -277,7 +277,7 @@ fn push_help_exposes_source_set_selector() {
 }
 
 #[test]
-fn test_help_exposes_no_build_option() {
+fn test_rejects_removed_preparation_flags() {
     let output = v8_runner_command()
         .args(["test", "--help"])
         .output()
@@ -285,7 +285,18 @@ fn test_help_exposes_no_build_option() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("--no-push"));
+    for flag in ["--no-push", "--no-build", "--source-history-stdio"] {
+        assert!(!stdout.contains(flag));
+        let refused = v8_runner_command()
+            .args(["test", flag, "yaxunit", "all"])
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{flag}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("unexpected argument"),
+            "{flag}"
+        );
+    }
 }
 
 #[test]

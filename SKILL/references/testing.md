@@ -1,6 +1,6 @@
 # Testing
 
-Use tests when behavior matters. Test commands run `push` first, so do not run a separate `push` unless the user specifically asked for a push-only diagnosis. For an already prepared, immutable infobase, use `test --no-push`; never infer this mode merely because a previous push appears successful.
+Run tests on a prepared infobase. To update it from sources, run `v8-runner push` separately and check the result before starting tests.
 
 ## YaXUnit
 
@@ -13,7 +13,6 @@ All tests:
 ```bash
 v8-runner test yaxunit all
 v8-runner test yaxunit --full all
-v8-runner test --no-push yaxunit all
 ```
 
 Target one module:
@@ -28,7 +27,8 @@ Use module-level runs for narrow code changes. Use all tests for confidence befo
 For a named file infobase and a test extension with declared source dependencies:
 
 ```bash
-v8-runner --infobase <IB> --json-message push --source-set <TEST_SET> --dry-run
+v8-runner --infobase <IB> --json-message push <TEST_SET> --dry-run
+v8-runner --infobase <IB> --json-message push <TEST_SET>
 v8-runner --infobase <IB> --json-message test yaxunit --source-set <TEST_SET> procedure <MODULE> <METHOD>
 v8-runner --infobase <IB> --json-message test yaxunit --source-set <TEST_SET> --debug <DBGS_URL> rerun --test <MODULE.METHOD>
 ```
@@ -41,7 +41,7 @@ is applied and the infobase is published. If the caller trusts YaXUnit, pass
 Repeat `--trust-extension <NAME>` for other trusted extensions in the selected closure.
 Then use the regular scoped test command.
 
-Scoped tests prepare the selected dependency chain and require generation and application proof before launching. Supply the current DBGS URL from the caller's debug session when debugging. Run the same command with `all` or `module <MODULE>` to change scope. For a rerun, take the method from the reported case's `class_name` and append the case's `context` when present, falling back to the suite's `context`. Suite and case `tags` preserve their respective JUnit tags. Repeated `--test` values select multiple methods. The full report is available on test failures and errors.
+Skip both push commands if the infobase is ready. The `--source-set` option filters the test run by extension. Supply the current DBGS URL from the caller's debug session when debugging. Run the same command with `all` or `module <MODULE>` to change scope. For a rerun, take the method from the reported case's `class_name` and append the case's `context` when present, falling back to the suite's `context`. Suite and case `tags` preserve their respective JUnit tags. Repeated `--test` values select multiple methods. The full report is available on test failures and errors.
 
 ## Vanessa Automation
 
@@ -49,14 +49,13 @@ Run the configured Vanessa Automation profile:
 
 ```bash
 v8-runner test va
-v8-runner test --no-push va
 ```
 
 If the user points to a specific feature or profile, inspect `tests.va` in `v8project.yaml` before changing the command.
 
 `test va` uses the configured `tests.va.profile`; do not invent ad hoc feature paths without updating config or using the repo's established wrapper.
 
-`--no-push` requires an existing `1Cv8.1CD` for file infobases. Server infobases are validated by the test-engine connection because a local filesystem preflight is not possible.
+`test` requires an existing `1Cv8.1CD` for file infobases. Server infobases are validated by the test-engine connection because a local filesystem preflight is not possible.
 This mode does not require project source-set directories or build tooling to be present; runner and platform inputs are still validated.
 
 `tests.va.fail_fast` defaults to `false`.

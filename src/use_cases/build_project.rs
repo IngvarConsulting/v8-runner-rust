@@ -10,7 +10,7 @@ use crate::change_detection::analyzer::AnalysisOutcome;
 use crate::change_detection::partial_load;
 use crate::config::model::{AppConfig, SourceFormat, SourceSetConfig};
 use crate::domain::build::{BuildMode, BuildResult};
-use crate::domain::capability::{Operation, OperationSize, Provider, ProviderPlan};
+use crate::domain::capability::{Operation, OperationSize, Provider};
 use crate::domain::progress::ProgressPhase;
 use crate::domain::source_set::SourceSetContext;
 use crate::platform::edt::EdtDsl;
@@ -68,97 +68,22 @@ pub fn execute(
     args: &BuildArgs,
 ) -> UseCaseResult<BuildResult> {
     stamp_dispatch(
-        stamp_session(
-            execute_build(context, config, args, BuildPurpose::Push),
-            context,
-        ),
+        stamp_session(execute_build(context, config, args), context),
         context.work(),
     )
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BuildPurpose {
-    Push,
-    TestPreparation,
-}
-
-/// Prepare only the selected test extension and its declared dependency closure.
-/// The caller owns both the workspace and infobase locks for the outer command.
-pub(crate) fn execute_for_test(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &BuildArgs,
-) -> UseCaseResult<BuildResult> {
-    stamp_dispatch(
-        stamp_session(run_test_preparation(context, config, args), context),
-        context.work(),
-    )
-}
-
-fn run_test_preparation(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    args: &BuildArgs,
-) -> UseCaseResult<BuildResult> {
-    if args.load == PushMode::Force || args.apply != ApplyPolicy::Apply {
-        return Err(refused_before_work(AppError::Validation(
-            "test preparation requires a protected push with apply".into(),
-        )));
-    }
-    let Some(selected) = args
-        .source_set
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    else {
-        return Err(refused_before_work(AppError::Validation(
-            "test preparation requires an explicit test source-set".into(),
-        )));
-    };
-    let inventory = SourceSetInventory::new(config);
-    let ordered = inventory
-        .test_preparation_source_sets(selected)
-        .map_err(refused_before_work)?;
-    let mut result = execute_build(context, config, args, BuildPurpose::TestPreparation)?;
-    if !args.dry_run {
-        for set in ordered {
-            let confirmed = result
-                .steps
-                .iter()
-                .rfind(|step| step.source_set == set.name)
-                .is_some_and(|step| step.ok && (step.applied || step.mode == BuildMode::Skipped));
-            if !confirmed {
-                result.ok = false;
-                return Err(BuildExecutionFailure::with_payload(
-                    test_preparation_refused(&set.name, "no confirmed applied or current step"),
-                    result,
-                ));
-            }
-        }
-    }
-    Ok(result)
-}
-
-fn test_preparation_refused(set: &str, reason: &str) -> AppError {
-    use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
-    AppError::Refused(Box::new(UseCaseError::new(
-        UseCaseErrorKind::NonFastForward,
-        format!("cannot confirm test preparation of source-set '{set}': {reason}"),
-    )))
 }
 
 fn execute_build(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &BuildArgs,
-    purpose: BuildPurpose,
 ) -> UseCaseResult<BuildResult> {
     debug!(
         command = context.command().as_str(),
         "executing build use case"
     );
     crate::use_cases::apply::sessions::stamp_sessions(
-        run_build_branch(context, config, args, purpose),
+        run_build_branch(context, config, args),
         context,
     )
 }
@@ -192,7 +117,6 @@ fn run_build_branch(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &BuildArgs,
-    purpose: BuildPurpose,
 ) -> UseCaseResult<BuildResult> {
     // Provider selection can release a managed agent. Refuse an invalid graph
     // before even picking a provider for this infobase.
@@ -228,8 +152,8 @@ fn run_build_branch(
     let memory = require_memory(context, config, args);
     // Живой агент поднимается и подключается к базе, пока идёт разбор (#574, #644), а работу
     // получает, только когда разбор её нашёл. Без памяти о базе платформа не запускается.
-    let mut early = match (&memory, purpose) {
-        (Ok(()), BuildPurpose::Push) => agent::start_early(context, config, args),
+    let mut early = match &memory {
+        Ok(()) => agent::start_early(context, config, args),
         _ => None,
     };
     // Объём отправки выбирает исполнителя (#559), поэтому разбор изменений идёт до выбора, а
@@ -248,28 +172,17 @@ fn run_build_branch(
     // здесь не прерывает команду — он остаётся в квитанции, а нужна ли платформа,
     // решают шаги.
     let mut utilities = PlatformUtilities::from_config(config);
-    let (plan, reason) = build_provider_plan(config, size, purpose);
+    let (plan, reason) = config.provider_plan_sized(Operation::Build, size);
     let fallback = plan
         .first()
         .unwrap_or_else(|| config.selected_provider(Operation::Build));
-    let selection = if purpose == BuildPurpose::TestPreparation && args.dry_run {
-        crate::use_cases::provider_selection::locate_from(
-            None,
-            config,
-            &mut utilities,
-            Operation::Build,
-            plan,
-        )
-    } else {
-        let test = context.command() == crate::use_cases::context::CommandName::Test;
-        crate::use_cases::provider_selection::select_from(
-            (test && memory.is_ok()).then_some(context),
-            config,
-            &mut utilities,
-            Operation::Build,
-            plan,
-        )
-    };
+    let selection = crate::use_cases::provider_selection::select_from(
+        None,
+        config,
+        &mut utilities,
+        Operation::Build,
+        plan,
+    );
     let (provider, receipt) = match selection {
         Err((error, _)) if error.cancellation().is_some() => {
             return Err(refused_before_work(error))
@@ -285,9 +198,7 @@ fn run_build_branch(
         }
     }
     let outcome = match memory {
-        Ok(()) => run_build_selected(
-            context, config, args, provider, analysis, &mut early, purpose,
-        ),
+        Ok(()) => run_build_selected(context, config, args, provider, analysis, &mut early),
         Err(error) => Err(BuildExecutionFailure::with_payload(
             error,
             BuildResult {
@@ -314,29 +225,6 @@ fn run_build_branch(
 /// Конфигуратора, у отправки по изменившемуся и у цепочки, которую раннер упорядочивает по
 /// объёму. Иначе `None`, и разбирает, как прежде, сам исполнитель. Неверно названный набор
 /// тоже даёт `None`: его отказ — дело исполнителя, а разбор до него был бы лишней работой.
-fn build_provider_plan(
-    config: &AppConfig,
-    size: OperationSize,
-    purpose: BuildPurpose,
-) -> (ProviderPlan, Option<OperationSize>) {
-    let (mut plan, reason) = config.provider_plan_sized(Operation::Build, size);
-    // Only reorder the existing default chain. In particular, do not try
-    // direct ibcmd against a file base held by an explicitly attached agent.
-    if purpose == BuildPurpose::TestPreparation && reason.is_some() {
-        if let ProviderPlan::Default { chain } = &mut plan {
-            if let Some(index) = chain
-                .iter()
-                .position(|provider| *provider == Provider::Ibcmd)
-            {
-                chain.remove(index);
-                chain.insert(0, Provider::Ibcmd);
-                return (plan, None);
-            }
-        }
-    }
-    (plan, reason)
-}
-
 fn analysis_before_selection(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -472,33 +360,23 @@ fn run_build_selected(
     provider: Provider,
     analysis: Option<AnalysisByName>,
     early: &mut Option<EarlyAgent>,
-    purpose: BuildPurpose,
 ) -> UseCaseResult<BuildResult> {
     let started = Instant::now();
     let mut build = context.clone();
     build.extension_targets = Default::default();
     let context = &build;
     let mut result = if config.format == SourceFormat::Edt {
-        coordinator::run_build_edt(context, config, args, provider, purpose)?
+        coordinator::run_build_edt(context, config, args, provider)?
     } else {
         if let Some(error) = validate_designer_supported_matrix(config, provider) {
             return Err(refused_before_work(error));
         }
         match provider {
-            Provider::Designer => {
-                coordinator::run_build_designer(context, config, args, analysis, purpose)?
+            Provider::Designer => coordinator::run_build_designer(context, config, args, analysis)?,
+            Provider::Ibcmd => coordinator::run_build_ibcmd(context, config, args, analysis)?,
+            Provider::Agent => {
+                coordinator::run_build_agent(context, config, args, analysis, early.take())?
             }
-            Provider::Ibcmd => {
-                coordinator::run_build_ibcmd(context, config, args, analysis, purpose)?
-            }
-            Provider::Agent => coordinator::run_build_agent(
-                context,
-                config,
-                args,
-                analysis,
-                early.take(),
-                purpose,
-            )?,
             other => {
                 return Err(refused_before_work(
                     crate::use_cases::unimplemented_provider(Operation::Build, other),
@@ -506,10 +384,7 @@ fn run_build_selected(
             }
         }
     };
-    // Optional Client MCP deployment is not part of the test source closure.
-    if purpose == BuildPurpose::Push {
-        append_client_mcp_extension_step(context, config, args, provider, started, &mut result)?;
-    }
+    append_client_mcp_extension_step(context, config, args, provider, started, &mut result)?;
     Ok(result)
 }
 

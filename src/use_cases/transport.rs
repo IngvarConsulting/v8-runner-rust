@@ -242,6 +242,7 @@ fn acquire(
         || matches!(
             command,
             CommandName::Launch
+                | CommandName::Test
                 | CommandName::SessionsList
                 | CommandName::SessionsTerminate
                 | CommandName::SessionsDeny
@@ -842,9 +843,12 @@ mod tests {
             CommandName::Build,
             BaseAccess::Writes,
             |_| {
-                dispatch_with_workspace_lock(&second, CommandName::Test, BaseAccess::Writes, |_| {
-                    ran.set(true)
-                })
+                dispatch_with_workspace_lock(
+                    &second,
+                    CommandName::Apply,
+                    BaseAccess::Writes,
+                    |_| ran.set(true),
+                )
             },
         )
         .expect("first command holds both locks")

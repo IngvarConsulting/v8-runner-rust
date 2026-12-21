@@ -1856,10 +1856,9 @@ fn a_standalone_target_refusal_names_the_next_step_as_a_field() {
     assert!(error_message(&payload).contains("thin client"), "{payload}");
 }
 
-/// Клиент тестов подчиняется той же границе режимов, и отказ приходит до сборки: в базу,
-/// которую клиент тестов не откроет, исходники не отправляются.
+/// Режим клиента тестов проверяется до запуска.
 #[test]
-fn a_thick_test_client_against_a_standalone_server_is_refused_before_the_build() {
+fn a_thick_test_client_against_a_standalone_server_is_refused_before_launch() {
     let harness = harness();
 
     for client_mode in ["thick", "ordinary"] {

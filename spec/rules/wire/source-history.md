@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.SOURCE-HISTORY
-version: 5
+version: 6
 artifact: docs/schemas/source-history.schema.json
 check:
   - src/cli/source_history.rs::generated_source_history_schema_is_current
@@ -27,7 +27,7 @@ check:
 **Что изменила версия 4.** Терминальный ответ использует общий конверт версии 14 без кода `unsupported_value`.
 
 `--source-history-stdio` без значения включает [JSONL v2](../../../docs/source-history.md)
-для `status`, `push` и подготовки `test`. С `test --no-push` запросов нет.
+для `status` и `push`. С версии 6 команда `test` не принимает ключ и возвращает обычный отчёт.
 Для каждой привязки раннер запрашивает состав однократно. Получатель возвращает
 `project` либо явно сообщает `unavailable`. Кадр занимает строку UTF-8 с LF.
 При чтении `project` за полями заголовка идут `entries` и последним `count`.

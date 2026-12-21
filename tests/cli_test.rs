@@ -3,7 +3,7 @@
 mod support;
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
@@ -70,14 +70,6 @@ fn write_build_script(path: &Path, calls_log: &Path, fail: bool) {
 exit 0"#,
     );
     write_script(path, &body);
-}
-
-fn remove_file_if_exists(path: &Path) {
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => panic!("failed to remove '{}': {error}", path.display()),
-    }
 }
 
 fn write_native_edt_project(
@@ -169,18 +161,9 @@ fn write_config(
     write_local_origin(path, "File=ib", Some("secret"));
 }
 
-/// Память о базе `origin` проекта, как после её создания раннером: сборка перед тестами идёт
-/// не с первого знакомства.
-fn remember_origin(project: &Path) {
-    support::memory::remember_base(
-        project,
-        "origin",
-        support::memory::Base::File(&project.join("ib")),
-        &[support::memory::Set::configuration(
-            "main",
-            &project.join("main"),
-        )],
-    );
+fn prepare_file_base(path: &Path) {
+    fs::create_dir_all(path).expect("infobase directory");
+    fs::write(path.join("1Cv8.1CD"), "prepared").expect("infobase marker");
 }
 
 /// Адрес базы живёт в местном слое рядом с проектным файлом.
@@ -219,12 +202,9 @@ enum FileInfobaseState {
 }
 
 fn configure_file_infobase(config_path: &Path, infobase_path: &Path, state: FileInfobaseState) {
-    fs::create_dir_all(infobase_path).expect("infobase directory");
     match state {
-        FileInfobaseState::Prepared => {
-            fs::write(infobase_path.join("1Cv8.1CD"), "prepared").expect("infobase marker");
-        }
-        FileInfobaseState::MissingMarker => {}
+        FileInfobaseState::Prepared => prepare_file_base(infobase_path),
+        FileInfobaseState::MissingMarker => fs::create_dir_all(infobase_path).unwrap(),
     }
     replace_origin_connection(config_path, &format!("File={}", infobase_path.display()));
 }
@@ -288,7 +268,7 @@ fn setup_project_with_additional_launch_keys(
         timeout_seconds,
         additional_launch_keys,
     );
-    remember_origin(&base_path);
+    prepare_file_base(&base_path.join("ib"));
 
     (dir, config_path, build_calls, test_calls, captured_config)
 }
@@ -363,7 +343,7 @@ fn setup_va_project_with_work_name(
 );
     fs::write(&config_path, config).expect("config");
     write_local_origin(&config_path, "File=ib", Some("secret"));
-    remember_origin(&base_path);
+    prepare_file_base(&base_path.join("ib"));
 
     (dir, config_path, build_calls, test_calls, captured_params)
 }
@@ -417,7 +397,7 @@ fn scrub_snapshot(value: &mut Value) {
 }
 
 #[test]
-fn test_all_full_json_runs_build_first_and_returns_report() {
+fn test_all_full_json_returns_report_without_loading_sources() {
     let (_dir, config_path, build_calls, test_calls, _captured_config) = setup_project(
         "work path",
         JUNIT_SMOKE_REPORT_FIXTURE,
@@ -448,9 +428,7 @@ fn test_all_full_json_runs_build_first_and_returns_report() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(fs::read_to_string(build_calls)
-        .expect("build calls")
-        .contains("/UpdateDBCfg"));
+    assert!(!build_calls.exists());
     assert!(fs::read_to_string(test_calls)
         .expect("test calls")
         .contains("RunUnitTests="));
@@ -471,55 +449,8 @@ fn test_all_full_json_runs_build_first_and_returns_report() {
     assert_eq!(payload["data"]["retained_paths"], Value::Null);
 }
 
-/// `test` на базе без памяти о ней отказывает так же, как `push`: род `untracked_base`, те же
-/// выходы, платформа не запускается, а шаг сборки называет отказ, а не «build failed».
 #[test]
-fn a_test_on_a_base_without_memory_is_refused_like_a_push() {
-    let (dir, config_path, build_calls, test_calls, _captured_config) = setup_project(
-        "work",
-        JUNIT_SMOKE_REPORT_FIXTURE,
-        "12:00:00.000 [INF] ok",
-        0,
-        false,
-        5,
-        None,
-    );
-    fs::remove_dir_all(dir.path().join("project").join(".local").join("infobases"))
-        .expect("forget the base");
-
-    let output = v8_runner_command()
-        .args([
-            "--config",
-            &config_path.display().to_string(),
-            "--json-message",
-            "test",
-            "yaxunit",
-            "all",
-        ])
-        .output()
-        .expect("run");
-
-    let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
-    assert_eq!(output.status.code(), Some(3), "{payload}");
-    assert_eq!(payload["error"]["code"], "untracked_base", "{payload}");
-    assert_eq!(payload["error"]["next"]["command"], "pull", "{payload}");
-    let message = payload["error"]["message"].as_str().expect("message");
-    assert!(message.contains("push --force`"), "{message}");
-    let build_step = payload["steps"]
-        .as_array()
-        .expect("steps")
-        .iter()
-        .find(|step| step["name"] == "build")
-        .expect("build step");
-    let step = build_step["message"].as_str().expect("step message");
-    assert!(step.contains("no memory of"), "{payload}");
-    assert!(!step.contains("build failed"), "{payload}");
-    assert!(!build_calls.exists(), "the platform does not start");
-    assert!(!test_calls.exists(), "no test runs");
-}
-
-#[test]
-fn test_yaxunit_no_build_skips_build_for_prepared_file_infobase() {
+fn yaxunit_runs_on_a_prepared_file_base_without_memory() {
     let (dir, config_path, build_calls, test_calls, _captured_config) = setup_project(
         "work",
         JUNIT_SMOKE_REPORT_FIXTURE,
@@ -543,7 +474,6 @@ fn test_yaxunit_no_build_skips_build_for_prepared_file_infobase() {
             &config_path.display().to_string(),
             "--json-message",
             "test",
-            "--no-push",
             "yaxunit",
             "all",
         ])
@@ -551,10 +481,7 @@ fn test_yaxunit_no_build_skips_build_for_prepared_file_infobase() {
         .expect("run");
 
     assert!(output.status.success());
-    assert!(
-        !build_calls.exists(),
-        "no-build must not invoke Designer build"
-    );
+    assert!(!build_calls.exists(), "test must not invoke Designer build");
     assert!(test_calls.exists(), "test engine must still run");
     assert_eq!(
         fs::read(&database_path).expect("database contents after test"),
@@ -567,17 +494,15 @@ fn test_yaxunit_no_build_skips_build_for_prepared_file_infobase() {
         modified_before
     );
     let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
-    let build_step = payload["steps"]
+    assert!(payload["steps"]
         .as_array()
         .expect("steps")
         .iter()
-        .find(|step| step["name"] == "build")
-        .expect("build step");
-    assert_eq!(build_step["status"], "skipped");
+        .all(|step| step["name"] != "build"));
 }
 
 #[test]
-fn test_no_build_does_not_require_edt_source_tree() {
+fn test_does_not_require_edt_source_tree() {
     let (dir, config_path, build_calls, test_calls, _captured_config) =
         setup_project("work", JUNIT_SMOKE_REPORT_FIXTURE, "", 0, false, 5, None);
     configure_file_infobase(
@@ -599,7 +524,6 @@ fn test_no_build_does_not_require_edt_source_tree() {
             &config_path.display().to_string(),
             "--json-message",
             "test",
-            "--no-push",
             "yaxunit",
             "all",
         ])
@@ -618,7 +542,7 @@ fn test_no_build_does_not_require_edt_source_tree() {
 }
 
 #[test]
-fn test_yaxunit_no_build_runs_for_server_infobase() {
+fn test_yaxunit_runs_for_server_infobase() {
     let (_dir, config_path, build_calls, test_calls, _captured_config) =
         setup_project("work", JUNIT_SMOKE_REPORT_FIXTURE, "", 0, false, 5, None);
     configure_server_infobase(&config_path);
@@ -629,7 +553,6 @@ fn test_yaxunit_no_build_runs_for_server_infobase() {
             &config_path.display().to_string(),
             "--json-message",
             "test",
-            "--no-push",
             "yaxunit",
             "all",
         ])
@@ -657,7 +580,6 @@ fn run_prepared_yaxunit(config_path: &Path) -> std::process::Output {
             &config_path.display().to_string(),
             "--json-message",
             "test",
-            "--no-push",
             "yaxunit",
             "all",
         ])
@@ -733,7 +655,7 @@ fn a_test_client_without_the_direct_gate_goes_by_the_web_address() {
 }
 
 #[test]
-fn test_no_build_rejects_missing_file_infobase_before_platform_launch() {
+fn test_rejects_missing_file_infobase_before_platform_launch() {
     let (dir, config_path, build_calls, test_calls, _captured_config) =
         setup_project("work", JUNIT_SMOKE_REPORT_FIXTURE, "", 0, false, 5, None);
     configure_file_infobase(
@@ -748,7 +670,6 @@ fn test_no_build_rejects_missing_file_infobase_before_platform_launch() {
             &config_path.display().to_string(),
             "--json-message",
             "test",
-            "--no-push",
             "yaxunit",
             "all",
         ])
@@ -833,7 +754,7 @@ fn test_text_output_splits_pipeline_into_timeline_stages() {
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(stdout.contains("● Tests completed successfully"));
-    assert!(stdout.contains("◌ test: build prerequisite"));
+    assert!(!stdout.contains("build prerequisite"));
     assert!(stdout.contains("◌ test: enterprise run"));
     assert!(!stdout.contains("started_at: "));
     assert!(stdout.contains("│   target: all"));
@@ -1104,9 +1025,7 @@ fn test_va_builds_vanessa_command_and_overlay() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(fs::read_to_string(build_calls)
-        .expect("build calls")
-        .contains("/UpdateDBCfg"));
+    assert!(!build_calls.exists());
 
     let calls = fs::read_to_string(test_calls).expect("test calls");
     assert!(calls.contains("/Execute"));
@@ -1245,7 +1164,7 @@ fn test_va_creates_the_nested_junit_directory_when_the_template_lacks_it() {
 }
 
 #[test]
-fn test_va_no_build_skips_build_for_prepared_file_infobase() {
+fn vanessa_runs_on_a_prepared_file_base_without_memory() {
     let (dir, config_path, build_calls, test_calls, _captured_params) =
         setup_va_project(JUNIT_SMOKE_REPORT_FIXTURE, &[]);
     let infobase_path = dir.path().join("prepared-va-ib");
@@ -1262,7 +1181,6 @@ fn test_va_no_build_skips_build_for_prepared_file_infobase() {
             &config_path.display().to_string(),
             "--json-message",
             "test",
-            "--no-push",
             "va",
         ])
         .output()
@@ -1275,10 +1193,7 @@ fn test_va_no_build_skips_build_for_prepared_file_infobase() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        !build_calls.exists(),
-        "no-build must not invoke Designer build"
-    );
+    assert!(!build_calls.exists(), "test must not invoke Designer build");
     assert!(test_calls.exists(), "Vanessa test engine must still run");
     assert_eq!(
         fs::read(&database_path).expect("database contents after test"),
@@ -1295,7 +1210,7 @@ fn test_va_no_build_skips_build_for_prepared_file_infobase() {
         .as_array()
         .expect("steps")
         .iter()
-        .any(|step| step["name"] == "build" && step["status"] == "skipped"));
+        .all(|step| step["name"] != "build"));
 }
 
 #[test]
@@ -1460,7 +1375,7 @@ fn test_va_adds_testmanager_when_raw_value_matches_name() {
 }
 
 #[test]
-fn test_module_build_failure_prevents_enterprise_launch() {
+fn test_module_does_not_invoke_a_failing_builder() {
     let (_dir, config_path, _build_calls, test_calls, _captured_config) =
         setup_project("work", JUNIT_SMOKE_REPORT_FIXTURE, "", 0, true, 5, None);
 
@@ -1477,17 +1392,13 @@ fn test_module_build_failure_prevents_enterprise_launch() {
         .output()
         .expect("run");
 
-    assert!(!output.status.success());
-    assert_eq!(output.status.code(), Some(4));
-    assert!(!test_calls.exists());
-
-    let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
-    assert_eq!(payload["ok"], false);
-    assert_eq!(payload["data"]["error_kind"], "build_failed");
+    assert!(output.status.success(), "{output:?}");
+    assert!(test_calls.exists());
+    assert!(!_build_calls.exists());
 }
 
 #[test]
-fn test_module_refuses_unforced_designer_extension_load_before_enterprise_launch() {
+fn test_module_leaves_changed_edt_extensions_alone() {
     let bases = support::temp_workspace();
     let tmp = bases.path().display().to_string();
     let dir = temp_workspace();
@@ -1560,24 +1471,12 @@ fn test_module_refuses_unforced_designer_extension_load_before_enterprise_launch
     fs::write(&config_path, config).expect("config");
     write_local_origin(&config_path, &format!("File={tmp}/ib"), None);
 
-    let first = v8_runner_command()
-        .args([
-            "--config",
-            &config_path.display().to_string(),
-            "build",
-            "--force",
-        ])
-        .output()
-        .expect("prime build");
-    assert!(first.status.success());
-
+    prepare_file_base(&bases.path().join("ib"));
     fs::write(
         base_path.join("exts").join("client-mcp").join("Module.bsl"),
         "procedure Test()\n  // changed after snapshot\nendprocedure",
     )
     .expect("modify extension");
-
-    fs::remove_file(&build_calls).expect("clear fixture build calls");
 
     let output = v8_runner_command()
         .args([
@@ -1592,12 +1491,10 @@ fn test_module_refuses_unforced_designer_extension_load_before_enterprise_launch
         .output()
         .expect("run");
 
-    assert!(!output.status.success());
-    let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
-    assert_eq!(payload["ok"], false, "{payload}");
-    assert_eq!(payload["data"]["error_kind"], "build_failed", "{payload}");
-    assert!(!build_calls.exists(), "no source-set loaded");
-    assert!(!test_calls.exists(), "test client was not started");
+    assert!(output.status.success(), "{output:?}");
+    assert!(!build_calls.exists());
+    assert!(!edt_calls.exists());
+    assert!(test_calls.exists());
 }
 
 #[test]
@@ -1651,16 +1548,7 @@ fn repeated_test_skips_unchanged_source_backed_tool_extension_build() {
     );
     fs::write(&config_path, config).expect("config");
     write_local_origin(&config_path, &format!("File={tmp}/ib"), None);
-    support::memory::remember_base(
-        &base_path,
-        "origin",
-        support::memory::Base::File(&bases.path().join("ib")),
-        &[support::memory::Set::configuration(
-            "configuration",
-            &base_path.join("configuration"),
-        )],
-    );
-
+    prepare_file_base(&bases.path().join("ib"));
     let first = v8_runner_command()
         .args([
             "--config",
@@ -1679,16 +1567,10 @@ fn repeated_test_skips_unchanged_source_backed_tool_extension_build() {
         String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr)
     );
-    assert!(fs::read_to_string(&edt_calls)
-        .expect("first edt calls")
-        .contains("export --project-name client-mcp-project"));
-    assert!(fs::read_to_string(&build_calls)
-        .expect("first build calls")
-        .contains("-Extension client_mcp"));
-
-    remove_file_if_exists(&build_calls);
-    remove_file_if_exists(&edt_calls);
-    remove_file_if_exists(&test_calls);
+    assert!(!edt_calls.exists());
+    assert!(!build_calls.exists());
+    assert!(test_calls.exists());
+    fs::remove_file(&test_calls).unwrap();
 
     let second = v8_runner_command()
         .args([
@@ -1709,13 +1591,10 @@ fn repeated_test_skips_unchanged_source_backed_tool_extension_build() {
         String::from_utf8_lossy(&second.stdout),
         String::from_utf8_lossy(&second.stderr)
     );
-    assert!(
-        !edt_calls.exists(),
-        "unchanged nested test build must not run EDT export"
-    );
+    assert!(!edt_calls.exists(), "test must not run EDT export");
     assert!(
         !build_calls.exists(),
-        "unchanged nested test build must not load/apply tool extension"
+        "test must not load/apply tool extension"
     );
     assert!(fs::read_to_string(&test_calls)
         .expect("second test calls")
@@ -1723,8 +1602,8 @@ fn repeated_test_skips_unchanged_source_backed_tool_extension_build() {
 }
 
 #[test]
-fn scoped_yaxunit_never_launches_without_confirmed_dependency_state() {
-    let (dir, config, _build_calls, test_calls, _) =
+fn scoped_yaxunit_filters_the_existing_extension_without_loading_dependencies() {
+    let (dir, config, build_calls, test_calls, captured_config) =
         setup_project("work", JUNIT_SMOKE_REPORT_FIXTURE, "", 0, false, 5, None);
     let ib = dir.path().join("test-ib");
     let sibling = dir.path().join("sibling");
@@ -1767,18 +1646,14 @@ fn scoped_yaxunit_never_launches_without_confirmed_dependency_state() {
         ])
         .output()
         .expect("run");
-    assert!(!output.status.success());
+    assert!(output.status.success(), "{output:?}");
     let receipt: Value = serde_json::from_slice(&output.stdout).expect("JSON receipt");
     assert_eq!(receipt["command"], "test", "{receipt}");
-    assert_eq!(receipt["ok"], false, "{receipt}");
-    assert!(
-        matches!(
-            receipt["error"]["code"].as_str(),
-            Some("untracked_base" | "non_fast_forward")
-        ),
-        "{receipt}"
-    );
-    assert!(!test_calls.exists(), "the client was not started");
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert!(!build_calls.exists());
+    assert!(test_calls.exists());
+    let filter: Value = serde_json::from_slice(&fs::read(captured_config).unwrap()).unwrap();
+    assert_eq!(filter["filter"]["extensions"], serde_json::json!(["Tests"]));
     assert_eq!(
         fs::read_to_string(&sibling_marker).expect("second IB"),
         "independent database"
@@ -1808,14 +1683,7 @@ fn yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run() {
     let output = v8_runner_command()
         .arg("--config")
         .arg(config)
-        .args([
-            "--json-message",
-            "test",
-            "--full",
-            "--no-push",
-            "yaxunit",
-            "all",
-        ])
+        .args(["--json-message", "test", "--full", "yaxunit", "all"])
         .output()
         .expect("run");
     assert!(!output.status.success());
@@ -2031,15 +1899,7 @@ fn vanessa_resolves_a_relative_epf_path_from_a_nested_config_directory() {
     )
     .expect("config");
     write_local_origin(&config_path, "File=./ib", None);
-    support::memory::remember_base(
-        &profile_dir,
-        "origin",
-        support::memory::Base::File(&profile_dir.join("ib")),
-        &[support::memory::Set::configuration(
-            "main",
-            &profile_dir.join("main"),
-        )],
-    );
+    prepare_file_base(&profile_dir.join("ib"));
     let run_test_va = || {
         v8_runner_command()
             .args([

@@ -9,11 +9,10 @@
 v8-runner --json-message --events - status --source-history-stdio
 v8-runner --json-message --events - push --source-history-stdio main --dry-run
 v8-runner --json-message --events - push --source-history-stdio main
-v8-runner --json-message --events - test --source-history-stdio yaxunit
 ```
 
 У ключа нет значения. [Схема](schemas/source-history.schema.json) описывает JSONL v2.
-Без ключа раннер сам читает файлы. У `test --no-push` запросов нет.
+Без ключа раннер сам читает файлы. Команда `test` принимает `--events -` без канала истории.
 `pull`, `apply` и `launch` не запрашивают состав.
 
 ## Запрос и ответ

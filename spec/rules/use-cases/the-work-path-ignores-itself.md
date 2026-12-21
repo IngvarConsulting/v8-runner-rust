@@ -6,6 +6,7 @@ check:
   - src/use_cases/workspace_lock.rs::the_workspace_lock_creates_the_work_path_with_its_gitignore
   - tests/cli_push_generation.rs::the_first_command_leaves_no_untracked_runner_files_for_git
   - tests/cli_infobase_cross_platform.rs::designer_check_keeps_platform_logs_ignored_in_an_existing_work_path
+  - tests/cli_infobase_cross_platform.rs::test_skips_workspace_and_memory_but_keeps_the_file_base_lock
 ---
 
 # Каталог `workPath` прячет себя от системы контроля версий

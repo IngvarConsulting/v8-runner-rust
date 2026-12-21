@@ -4,7 +4,7 @@ use crate::config::model::AppConfig;
 use crate::domain::artifact::ArtifactSet;
 use crate::domain::execution::{
     ExecutionError, ExecutionInterruptionPhase, ExecutionOutcome, ExecutionStatus,
-    ExecutionStepKind, ExecutionStepStatus, StepResult,
+    ExecutionStepKind, StepResult,
 };
 use crate::domain::runner::{
     launch_key_alias_matches, LaunchClientModeRequest, LaunchOptions, RunnerKind,
@@ -24,7 +24,6 @@ use crate::use_cases::interruption::{
 };
 use crate::use_cases::launch_keys::vanessa_enterprise_launch_keys;
 use crate::use_cases::request::{TestRequest as TestArgs, TestScopeRequest as TestScope};
-use crate::use_cases::result::UseCaseError;
 
 use super::{build_yaxunit_config, prepare_vanessa_run, PreparedRun, RunArtifacts};
 
@@ -46,15 +45,6 @@ pub(super) fn succeeded_step(
     message: impl Into<String>,
 ) -> StepResult {
     StepResult::succeeded(name, kind, duration_ms).with_message(message)
-}
-
-pub(super) fn skipped_step(
-    name: &str,
-    kind: ExecutionStepKind,
-    duration_ms: u64,
-    message: impl Into<String>,
-) -> StepResult {
-    StepResult::new(name, kind, ExecutionStepStatus::Skipped, duration_ms).with_message(message)
 }
 
 pub(super) fn failed_step(
@@ -117,35 +107,6 @@ pub(super) fn interrupted_test_failure(
     ))
 }
 
-/// Итог теста, чью сборку-предпосылку остановил отказ `error`. Сборку прервала отмена — тест
-/// отвечает прерыванием там, где она её застала, а не отказом сборки; прочий отказ —
-/// `build_failed`.
-pub(super) fn build_prerequisite_failure(
-    error: &UseCaseError,
-    step: StepResult,
-    summary: &str,
-) -> (StepResult, ExecutionOutcome<TestReport>) {
-    match error.cancellation() {
-        Some(at) => (
-            step,
-            cancelled_outcome(at, ExecutionInterruptionPhase::ProviderCommand, summary)
-                .with_diagnostics(vec![summary.to_owned()]),
-        ),
-        None => (
-            step.with_errors(vec![test_execution_error(
-                TestErrorKind::BuildFailed,
-                summary,
-            )]),
-            ExecutionOutcome::new(ExecutionStatus::Failed)
-                .with_diagnostics(vec![summary.to_owned()])
-                .with_errors(vec![test_execution_error(
-                    TestErrorKind::BuildFailed,
-                    summary,
-                )]),
-        ),
-    }
-}
-
 pub(super) fn validate_runner_profile_id(profile_id: &str) -> Result<&str, AppError> {
     if !is_safe_path_segment(profile_id) {
         return Err(AppError::Validation(format!(
@@ -153,25 +114,6 @@ pub(super) fn validate_runner_profile_id(profile_id: &str) -> Result<&str, AppEr
         )));
     }
     Ok(profile_id)
-}
-
-pub(super) fn build_summary(result: &crate::domain::build::BuildResult) -> String {
-    if result.ok {
-        "build completed".to_owned()
-    } else {
-        result
-            .steps
-            .iter()
-            .find(|step| !step.ok)
-            .map(|step| {
-                format!(
-                    "build failed at source-set '{}' ({})",
-                    step.source_set,
-                    step.message.as_deref().unwrap_or("unknown error")
-                )
-            })
-            .unwrap_or_else(|| "build failed".to_owned())
-    }
 }
 
 pub(super) fn prepared_run_summary(prepared_run: &PreparedRun) -> String {
@@ -304,8 +246,7 @@ pub(super) fn validate_scoped_launch_keys(
     };
     if config.target_kind() != crate::domain::capability::TargetKind::File {
         return Err(AppError::Validation(
-            "a scoped YAxUnit run requires a file infobase; the runner cannot confirm that a server's build and client addresses identify the same infobase"
-                .to_owned(),
+            "a scoped YAxUnit run requires a file infobase".to_owned(),
         ));
     }
     if !config.v8_connection().has_single_file_launch_target() {
@@ -332,7 +273,7 @@ pub(super) fn validate_scoped_launch_keys(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "адрес клиента выбран до сборки и приходит готовым; группировать параметры прогона ради счёта — отдельная правка"
+    reason = "адрес клиента уже выбран, группировать параметры прогона ради счёта — отдельная правка"
 )]
 pub(super) fn build_enterprise_dsl<'a>(
     context: &ExecutionContext,
@@ -684,59 +625,6 @@ mod tests {
             };
             assert_eq!(error.code, "cancelled", "delivered: {delivered}");
         }
-    }
-
-    /// Сборка-предпосылка, остановленная отменой, — прерывание теста там, где отмена её
-    /// застала: безопасная точка сборки — `command_boundary`, снятый исполнитель сборки —
-    /// `provider_command`. Прочий отказ сборки остаётся `build_failed` (#308).
-    #[test]
-    fn a_build_prerequisite_stopped_by_a_cancellation_is_an_interruption() {
-        use crate::domain::execution::{ExecutionStepKind, StepResult};
-        use crate::support::error::CancelledAt;
-        use crate::use_cases::result::UseCaseError;
-
-        for (at, phase) in [
-            (
-                CancelledAt::Boundary,
-                ExecutionInterruptionPhase::CommandBoundary,
-            ),
-            (
-                CancelledAt::Work,
-                ExecutionInterruptionPhase::ProviderCommand,
-            ),
-        ] {
-            let error = UseCaseError::from(AppError::Cancelled {
-                message: "build cancelled".to_owned(),
-                at,
-            });
-            let (step, outcome) = super::build_prerequisite_failure(
-                &error,
-                StepResult::failed("build", ExecutionStepKind::PlatformCommand, 0),
-                "build cancelled",
-            );
-
-            assert!(step.errors.is_empty(), "{at:?}: {step:?}");
-            assert_eq!(outcome.status, ExecutionStatus::Cancelled);
-            let [error] = outcome.errors.as_slice() else {
-                panic!("{at:?}: one error expected: {:?}", outcome.errors);
-            };
-            assert_eq!(error.code, "cancelled", "{at:?}");
-            let [interruption] = outcome.interruptions.as_slice() else {
-                panic!("one interruption expected: {:?}", outcome.interruptions);
-            };
-            assert_eq!(interruption.kind, ExecutionInterruptionKind::Cancelled);
-            assert_eq!(interruption.phase, Some(phase), "{at:?}");
-        }
-
-        let failed = UseCaseError::from(AppError::Platform("load failed".to_owned()));
-        let (step, outcome) = super::build_prerequisite_failure(
-            &failed,
-            StepResult::failed("build", ExecutionStepKind::PlatformCommand, 0),
-            "load failed",
-        );
-        assert_eq!(step.errors[0].code, TestErrorKind::BuildFailed.code());
-        assert_eq!(outcome.status, ExecutionStatus::Failed);
-        assert!(outcome.interruptions.is_empty());
     }
 
     #[test]

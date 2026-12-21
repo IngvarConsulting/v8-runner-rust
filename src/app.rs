@@ -82,7 +82,6 @@ fn source_history_requested(command: &Command) -> bool {
     match command {
         Command::Build(args) => args.source_history_stdio,
         Command::Status(args) => args.source_history_stdio,
-        Command::Test(args) => args.source_history_stdio,
         _ => false,
     }
 }
@@ -510,7 +509,7 @@ pub(crate) fn load_cli_config(
             &selector,
             crate::domain::capability::Operation::Diff,
         )
-    } else if matches!(&cli.command, Command::Test(args) if args.no_build) {
+    } else if matches!(&cli.command, Command::Test(_)) {
         load_config_for_prepared_test(config_path, workdir, &selector)
     } else if let Some(operation) = match &cli.command {
         Command::Artifacts(_) => Some(crate::domain::capability::Operation::Make),

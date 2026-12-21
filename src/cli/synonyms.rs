@@ -104,7 +104,6 @@ pub const SYNONYMS: &[Synonym] = &[
     // `incremental` и `partial` значат то же, что без ключа; `full` отказывает и называет
     // `pull --force`.
     key(&["pull"], "mode", "without the key"),
-    key(&["test"], "no-build", "--no-push"),
     key(&["upload"], "path", "<FILE>"),
     key(&["upload"], "extension", "--ref"),
     value(&["upload"], "mode", "merge", "combine"),

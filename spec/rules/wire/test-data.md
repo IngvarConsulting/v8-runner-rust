@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 9
+version: 10
 artifact: docs/schemas/command-data/test.schema.json
 check:
   - src/use_cases/run_tests.rs::junit_rejects_a_different_run_at_the_original_path
@@ -9,15 +9,16 @@ check:
   - tests/cli_infobase_cross_platform.rs::yaxunit_reports_owned_tags_and_reruns_the_exact_case_context
   - tests/cli_infobase_cross_platform.rs::yaxunit_retains_the_native_junit_only_when_requested_on_success
   - src/command_data.rs::generated_command_data_schemas_are_current
-  - tests/cli_test.rs::test_all_full_json_runs_build_first_and_returns_report
+  - tests/cli_test.rs::test_all_full_json_returns_report_without_loading_sources
   - tests/cli_test.rs::yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run
   - tests/cli_test.rs::yaxunit_distinguishes_an_empty_selection_from_unusable_junit
-  - src/use_cases/run_tests/helpers.rs::a_build_prerequisite_stopped_by_a_cancellation_is_an_interruption
   - src/use_cases/run_tests/helpers.rs::a_cancelled_run_is_classified_by_where_it_stopped
   - src/use_cases/run_tests.rs::run_tests_reports_cancelled_execution_before_first_safe_point
 ---
 
 # `data` команды `test`
+
+**Что изменила версия 10.** Команда запускает тесты на готовой ИБ. В ответе нет шага `build` и ошибки `build_failed`. Результат обновления ИБ возвращает отдельный `push`.
 
 Самая крупная форма раннера: она несёт и разобранный отчёт прогона, и исход исполнения,
 и пути удержанных артефактов. `error_kind` закрыт перечислением — по нему вызывающий
@@ -27,9 +28,7 @@ check:
 
 Отмена отвечает `status: cancelled`, записью о прерывании и ошибкой `cancelled` в
 `execution.errors[]` с тем же текстом; `error_kind` ответа пуст, потому что отмена не вид
-ошибки теста. Сборка-предпосылка, остановленная отменой, отвечает прерыванием, а не отказом
-сборки: без ошибки `build_failed`, с записью фазы `command_boundary`, если сборку остановила
-безопасная точка, или `provider_command`, если снят её исполнитель. Прогон, который отмена не
+ошибки теста. Прогон, который отмена не
 дала запустить, называется `command_boundary`, а не `run`: `run` — только прогон, снятый после
 запуска.
 
@@ -43,9 +42,7 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 **Что изменила версия 6.** У выбранного прогона YaXUnit `target` принимает также
 `{"procedure":{"module":"Модуль","name":"Процедура"}}` и
 `{"rerun":{"tests":["Модуль.Процедура"]}}`.
-После успешной подготовки выбранного набора `steps[]` содержит записи
-`prepare_source_set` в порядке зависимостей. `target` называет набор, `succeeded`
-означает применение, `skipped` — подтверждённую актуальность.
+`--source-set` ограничивает запуск выбранным расширением.
 Режим `--full` и запуск с `--source-set` передают все случаи в `report`, в том числе при красном результате.
 `report.suites[]` сохраняет имя, `package`, `class_name` из атрибута JUnit `classname`,
 нативный `context`, длительность в миллисекундах, случаи и ошибки набора в `problems`. Случаи различают

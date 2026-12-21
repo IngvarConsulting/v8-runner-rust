@@ -11,7 +11,7 @@ use crate::platform::extension_inventory::is_windows_device_name;
 use crate::support::error::AppError;
 use crate::use_cases::context::CommandName;
 use crate::use_cases::extension_identity::{
-    extension_name_key, platform_extension_name, resolved_extension_name, source_extension_name,
+    extension_name_key, platform_extension_name, source_extension_name,
 };
 use crate::use_cases::result::UseCaseError;
 
@@ -120,48 +120,6 @@ impl<'a> SourceSetInventory<'a> {
                 .map(|set| (set.name.as_str(), platform_extension_name(set))),
         )
         .map_err(|(_, error)| error)?;
-        Ok(ordered)
-    }
-
-    /// The test extension must explicitly depend on the installed YaXUnit identity.
-    pub(crate) fn test_preparation_source_sets(
-        &self,
-        selected: &str,
-    ) -> Result<Vec<&'a SourceSetConfig>, AppError> {
-        let test = self.named(selected)?;
-        if test.purpose != SourceSetPurpose::Extension || test.depends_on.is_empty() {
-            return Err(AppError::Validation(format!(
-                "test source-set '{selected}' must be an EXTENSION with declared dependencies"
-            )));
-        }
-        let ordered = self.exchange_source_sets(Some(selected))?;
-        if ordered
-            .iter()
-            .filter(|set| set.purpose == SourceSetPurpose::Configuration)
-            .count()
-            != 1
-        {
-            return Err(AppError::Validation(format!(
-                "test source-set '{selected}' must depend on exactly one configuration"
-            )));
-        }
-        let yaxunit = extension_name_key("YaXUnit");
-        let mut has_yaxunit = false;
-        for set in &ordered {
-            if let Some(name) = resolved_extension_name(self.config, set)? {
-                if extension_name_key(&name) == yaxunit {
-                    has_yaxunit = set.name != selected;
-                    if !has_yaxunit {
-                        break;
-                    }
-                }
-            }
-        }
-        if !has_yaxunit {
-            return Err(AppError::Validation(format!(
-                "test source-set '{selected}' must declare a dependency on the YaXUnit extension"
-            )));
-        }
         Ok(ordered)
     }
 
@@ -388,7 +346,7 @@ impl<'a> SourceSetInventory<'a> {
         }
     }
 
-    /// Name used by the native YaXUnit filter, checked against the push target.
+    /// Name used by the native YaXUnit filter, checked against the extension descriptor.
     pub(crate) fn test_extension_name(&self, name: &str) -> Result<String, AppError> {
         let (set, platform_name) = self.configuration_package(name, CommandName::Test)?;
         let platform_name = platform_name.ok_or_else(|| {
@@ -626,56 +584,6 @@ mod tests {
             .map(|set| set.name.as_str())
             .collect();
         assert_eq!(names, ["main", "ext"]);
-    }
-
-    #[test]
-    fn test_preparation_requires_the_declared_yaxunit_dependency() {
-        let root = tempfile::tempdir().unwrap();
-        let mut config = config(SourceFormat::Designer);
-        config.base_path = root.path().to_owned();
-        let descriptor = |folder: &str, name: &str| {
-            let dir = root.path().join("extensions").join(folder);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("Configuration.xml"),
-                format!(
-                    "<Configuration><Properties><Name>{name}</Name></Properties></Configuration>"
-                ),
-            )
-            .unwrap();
-        };
-        descriptor("ext", "ext");
-        descriptor("yaxunit", "YaXUnit");
-        config.source_sets.push(SourceSetConfig {
-            name: "YaXUnit".into(),
-            depends_on: vec!["main".into()],
-            purpose: SourceSetPurpose::Extension,
-            path: "extensions/yaxunit".into(),
-        });
-        config.source_sets[0].depends_on.push("main".into());
-        let inventory = SourceSetInventory::new(&config);
-        assert!(inventory.test_preparation_source_sets("ext").is_err());
-        assert!(inventory.test_preparation_source_sets("main").is_err());
-        assert!(inventory.test_preparation_source_sets("YaXUnit").is_err());
-
-        config.source_sets[0].depends_on = vec!["YaXUnit".into()];
-        let inventory = SourceSetInventory::new(&config);
-        let names: Vec<_> = inventory
-            .test_preparation_source_sets("ext")
-            .unwrap()
-            .into_iter()
-            .map(|set| set.name.as_str())
-            .collect();
-        assert_eq!(names, ["main", "YaXUnit", "ext"]);
-
-        descriptor("yaxunit", "Other");
-        assert!(inventory.test_preparation_source_sets("ext").is_err());
-        descriptor("yaxunit", "YAXUNIT");
-        config.source_sets.last_mut().unwrap().name = "framework".into();
-        config.source_sets[0].depends_on = vec!["framework".into()];
-        assert!(SourceSetInventory::new(&config)
-            .test_preparation_source_sets("ext")
-            .is_ok());
     }
 
     #[test]

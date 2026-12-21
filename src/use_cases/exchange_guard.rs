@@ -556,7 +556,6 @@ pub(crate) struct GenerationGate<'a> {
     context: &'a ExecutionContext,
     config: &'a AppConfig,
     mode: PushMode,
-    require_match: bool,
     /// Сверки, сделанные заранее, до первой загрузки команды: по имени набора.
     checked: RefCell<HashMap<String, BeforeLoad>>,
     /// Что неудачная загрузка оставила для ответа о поколении.
@@ -573,38 +572,9 @@ impl<'a> GenerationGate<'a> {
             context,
             config,
             mode,
-            require_match: false,
             checked: RefCell::new(HashMap::new()),
             failed_load: RefCell::new(None),
         }
-    }
-
-    pub(crate) fn require_confirmed_match(mut self) -> Self {
-        self.require_match = true;
-        self
-    }
-
-    fn confirm_if_required(
-        &self,
-        set: &SourceSetContext,
-        before: &BeforeLoad,
-    ) -> Result<(), AppError> {
-        if !self.require_match || *before == BeforeLoad::Matched {
-            return Ok(());
-        }
-        if let Some(error) = crate::use_cases::interruption::pending_interruption_error(
-            self.context,
-            "the configuration generation",
-        ) {
-            return Err(error);
-        }
-        Err(AppError::Refused(Box::new(UseCaseError::new(
-            UseCaseErrorKind::NonFastForward,
-            format!(
-                "cannot prepare test source-set '{}': the infobase generation was not confirmed",
-                set.name()
-            ),
-        ))))
     }
 
     /// Сверка заранее всех наборов, которые команда загрузит, до первой загрузки
@@ -619,19 +589,16 @@ impl<'a> GenerationGate<'a> {
         tool: Provider,
         mut read: impl FnMut(&SourceSetContext) -> Result<Option<String>, AppError>,
     ) -> Result<(), (String, AppError)> {
-        if sets.len() < 2 && !self.require_match {
+        if sets.len() < 2 {
             return Ok(());
         }
         for set in sets {
             // Набор, сверенный первым проходом инструментом записи, не спрашивается снова.
-            if let Some(before) = self.checked.borrow().get(set.name()) {
-                self.confirm_if_required(set, before)
-                    .map_err(|error| (set.name().to_owned(), error))?;
+            if self.checked.borrow().contains_key(set.name()) {
                 continue;
             }
             let before = self
                 .compare(set, tool, || read(set))
-                .and_then(|before| self.confirm_if_required(set, &before).map(|()| before))
                 .map_err(|error| (set.name().to_owned(), error))?;
             self.checked
                 .borrow_mut()
@@ -651,12 +618,10 @@ impl<'a> GenerationGate<'a> {
         read: impl FnOnce() -> Result<Option<String>, AppError>,
     ) -> Result<BeforeLoad, AppError> {
         let checked = self.checked.borrow_mut().remove(set.name());
-        let before = match checked {
-            Some(before) => before,
-            None => self.compare(set, tool, read)?,
-        };
-        self.confirm_if_required(set, &before)?;
-        Ok(before)
+        match checked {
+            Some(before) => Ok(before),
+            None => self.compare(set, tool, read),
+        }
     }
 
     pub(crate) fn require_partial_load(
@@ -1525,49 +1490,6 @@ mod tests {
         assert!(!GenerationGate::generation_after_load_decides(
             &unremembered
         ));
-    }
-
-    #[test]
-    fn test_preparation_requires_a_confirmed_generation_even_for_one_load() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let config = project(root.path());
-        let contexts = SourceSetsService::new(&config).designer_contexts();
-        let main = &contexts[0];
-        let ledger = GenerationLedger::of(main).expect("ledger");
-        let token = "1".repeat(40);
-        ledger
-            .record(Provider::Ibcmd, &token, GenerationAfter::Dump)
-            .expect("record generation baseline");
-        let context = ExecutionContext::cli(CommandName::Build);
-        let ordinary = GenerationGate::new(&context, &config, PushMode::Changes);
-        let strict =
-            GenerationGate::new(&context, &config, PushMode::Changes).require_confirmed_match();
-
-        assert_eq!(
-            ordinary
-                .before_load(main, Provider::Ibcmd, || Ok(None))
-                .expect("legacy push tolerates no answer on main"),
-            BeforeLoad::Unchecked
-        );
-        let (name, refusal) = strict
-            .check_early(&[main], Provider::Ibcmd, |_| Ok(None))
-            .expect_err("test preparation must preflight even one write");
-        assert_eq!(name, "main");
-        assert_eq!(
-            UseCaseError::from(refusal).kind(),
-            UseCaseErrorKind::NonFastForward
-        );
-        strict
-            .check_early(&[main], Provider::Ibcmd, |_| Ok(Some(token.clone())))
-            .expect("live generation matches");
-        assert_eq!(
-            strict
-                .before_load(main, Provider::Ibcmd, || panic!(
-                    "generation already checked"
-                ))
-                .expect("cached confirmation"),
-            BeforeLoad::Matched
-        );
     }
 
     /// Поколение расширения, записанное `ibcmd`, у отправки агентом спрашивает `ibcmd` своим

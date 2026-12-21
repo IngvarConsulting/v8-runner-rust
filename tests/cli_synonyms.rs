@@ -328,10 +328,6 @@ fn cases(project: &Project) -> Vec<(Vec<String>, Vec<String>)> {
             vec!["pull", "--object", "Catalog:Items", "--dry-run"],
         ),
         (
-            vec!["test", "--no-build", "yaxunit", "all"],
-            vec!["test", "--no-push", "yaxunit", "all"],
-        ),
-        (
             vec!["upload", "--path", &cf, "--dry-run"],
             vec!["upload", &cf, "--dry-run"],
         ),
