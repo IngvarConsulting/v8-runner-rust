@@ -190,7 +190,7 @@ fn first_full_pull_establishes_the_baseline_for_all_exporters() {
 }
 
 #[test]
-fn a_repeated_full_pull_keeps_the_files_and_reports_no_losses() {
+fn a_repeated_full_pull_replaces_the_tree_without_losses_and_push_skips() {
     use std::os::unix::fs::MetadataExt;
     for provider in ["designer", "ibcmd", "agent"] {
         let project = project(provider, false);
@@ -200,19 +200,17 @@ fn a_repeated_full_pull_keeps_the_files_and_reports_no_losses() {
         let root = fs::metadata(&project.sources).unwrap();
         let response = succeeded(run(&project, &["pull", "main", "--force"]));
         assert!(
-            response["data"]["losses"].is_null(),
+            response["data"].get("losses").is_none(),
             "{provider}: {response}"
         );
-        assert_eq!(
+        assert_ne!(
             fs::metadata(&project.sources).unwrap().ino(),
             root.ino(),
             "{provider}"
         );
-        let after = fs::metadata(&file).unwrap();
-        assert_eq!(after.ino(), before.ino(), "{provider}");
-        assert_eq!(
-            after.modified().unwrap(),
-            before.modified().unwrap(),
+        assert_ne!(
+            fs::metadata(&file).unwrap().ino(),
+            before.ino(),
             "{provider}"
         );
         assert_push_skips(&project);

@@ -404,7 +404,6 @@ impl ProjectIndex {
     pub fn snapshot(&self) -> Option<FullSnapshot> {
         Some(FullSnapshot {
             has_untracked_links: false,
-            complete_dump: false,
             snapshot: self
                 .all()?
                 .iter()
@@ -643,7 +642,6 @@ impl ProjectIndex {
         }
         let mut current = FullSnapshot {
             has_untracked_links: false,
-            complete_dump: false,
             snapshot: Default::default(),
             scan_started_at: 0,
             hash_kind: HashKind::RawBlob,
