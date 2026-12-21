@@ -107,9 +107,12 @@ source-set:
   - name: my-ext                    # локальное имя набора для навигации
     type: EXTENSION                 # расширение конфигурации
     path: src/ext
+    dependsOn: [main]
   - name: tools
     type: EXTERNAL_DATA_PROCESSORS  # внешние обработки
-    path: src/epf</code></pre>
+    path: src/epf
+    dependsOn: [my-ext]</code></pre>
+<p>Расширения, внешние обработки и отчёты могут указывать в <code>dependsOn</code> имена наборов конфигурации и расширений. Если список непустой, среди прямых и транзитивных зависимостей должна быть ровно одна конфигурация. В этом примере <a href="cli-push.html#op-push"><code>push tools</code></a> сначала обработает <code>main</code> и <code>my-ext</code>, затем проверит внешние обработки.</p>
 <p>Состав и виды исходников подробнее описаны на странице <a href="sources.html">Исходники</a>.</p>
 <h2 id="infobases">Информационные базы</h2>
 <p>Объявите базы в <code>infobases</code> локального файла. По умолчанию раннер выбирает <code>origin</code>. Команда <code>status</code> показывает все объявленные базы.</p>

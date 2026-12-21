@@ -839,7 +839,7 @@ struct SourceSetSchema {
     purpose: SourceSetPurposeSchema,
     /// Source path relative to the primary config directory or an EDT project path.
     path: PathBuf,
-    /// Names of the configuration and extensions required before this extension.
+    /// Names of the configuration and extensions required by this extension or external source set.
     #[serde(rename = "dependsOn", default, skip_serializing_if = "Vec::is_empty")]
     depends_on: Vec<String>,
 }

@@ -83,12 +83,13 @@
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-push">push main <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push main</code></pre>
-<p>Загружает выбранный набор конфигурации или расширения и применяет изменения. Объявленные зависимости набора включаются в эту же отправку.</p>
+<p>Загружает выбранную конфигурацию или расширение и применяет изменения. Перед выбранным набором обрабатывает все его зависимости из <a href="project.html#source-sets"><code>dependsOn</code></a>, каждую один раз. План с зависимостями требует применения изменений.</p>
+<p>Если выбрать набор внешних обработок или отчётов проекта DESIGNER, <code>push</code> может обновить в базе его зависимости. Сам набор после проверки получает <code>mode: skipped</code>, <code>ok: true</code> и <code>applied: false</code>. Для сборки внешних файлов используйте <a href="cli-make.html"><code>make</code></a>.</p>
 <p>Для <code>push sales</code> раннер берёт имя расширения из <code>Configuration.xml</code> набора <code>sales</code>. Если такого расширения в базе нет, отправка останавливается до записи. Сначала выполните <a href="cli-extensions.html#extensions-create"><code>extensions create --source-set sales</code></a>. Для удаления служит отдельная команда <a href="cli-extensions.html#extensions-delete"><code>extensions delete</code></a>.</p>
 <p class="hint">Результат: <a href="#push-variant-1-outcome">Исходники загружены</a>. Отказы и сбои — в <a href="#refusals">разделе ошибок</a>.</p>
 <h2 class="command-variant" id="push-all">push <img class="unica-usage" src="assets/unica-mark-blue.svg" width="24" height="24" alt="Используется в Unica 0.17.0" title="Используется в Unica 0.17.0"></h2>
 <pre data-output-command><code>v8-runner push</code></pre>
-<p>Загружает и применяет наборы конфигурации и расширений. При объявленных зависимостях соблюдает их порядок.</p>
+<p>Загружает и применяет наборы конфигурации и расширений в порядке зависимостей. Для внешних наборов DESIGNER действует тот же пропуск, что и при выборе одного набора.</p>
 <p class="hint">Результаты: <a href="#push-variant-1-outcome">исходники загружены</a> или <a href="#push-partial-failure">часть наборов не загружена</a>. Остальные отказы — в <a href="#refusals">разделе ошибок</a>.</p>
 <h2 class="command-variant" id="push-variant-2">push --no-apply</h2>
 <pre data-output-command><code>v8-runner push --no-apply</code></pre>
@@ -171,8 +172,8 @@ main: отправлен</code></pre>
 <p>Для <a href="#op-push">загрузки</a> и <a href="#push-preview">превью</a>, если набор отсутствует или настройки не прошли проверку. <code>invalid_argument</code>, выход CLI 2. Работа не начата; исправьте настройку, указанную в сообщении.</p>
 <pre data-output-example="push-invalid-settings" data-output-schema="refusal"><code>ERROR: validation error: source-set not found: main</code></pre>
 <h4 id="push-target-refused" data-response-class="refusal">Выбран неподходящий предмет или способ исполнения</h4>
-<p>Для <a href="#op-push">загрузки</a>, если предмет или исполнитель не поддерживает вариант. <code>subject</code>, <code>target</code> или <code>capability_unavailable</code>, выход CLI 2. База не изменена. Пример для внешней обработки вместо конфигурации:</p>
-<pre data-output-example="push-target-refused" data-output-schema="refusal"><code>ERROR: capability unavailable: push requires a configuration or extension source-set</code></pre>
+<p>Для <a href="#op-push">загрузки</a>, если предмет или исполнитель не поддерживает вариант, возможны <code>subject</code>, <code>target</code> или <code>capability_unavailable</code>. Если у набора есть зависимости, <code>--no-apply</code> приводит к <code>invalid_argument</code>. В этих случаях код выхода CLI 2, база не изменена.</p>
+<pre data-output-example="push-target-refused" data-output-schema="push"><code>ERROR: validation error: push --no-apply is unavailable for a plan with source-set dependencies; use push without --no-apply</code></pre>
 <h4 id="push-environment" data-response-class="refusal">Не найдена нужная утилита</h4>
 <p>Для <a href="#op-push">загрузки</a> и <a href="#push-preview">превью</a>. <code>environment_unavailable</code>, выход CLI 2. Подготовка остановлена до изменения базы; настройте доступный исполнитель.</p>
 <pre data-output-example="push-environment" data-output-schema="refusal"><code>ERROR: environment unavailable: Designer executable not found</code></pre>
@@ -441,14 +442,17 @@ ERROR: timed out: configuration load timed out</code></pre>
     "command": "push",
     "duration_ms": 1,
     "data": {
-      "message": "push requires a configuration or extension source-set"
+      "ok": false,
+      "provider_dispatched": false,
+      "steps": [],
+      "duration_ms": 1
     },
     "warnings": [],
     "steps": [],
     "error": {
-      "code": "subject",
-      "kind": "capability",
-      "message": "push requires a configuration or extension source-set"
+      "code": "invalid_argument",
+      "kind": "validation",
+      "message": "push --no-apply is unavailable for a plan with source-set dependencies; use push without --no-apply"
     }
   },
   "push-environment": {

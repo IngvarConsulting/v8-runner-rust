@@ -1,15 +1,21 @@
 ---
 id: CTR.CONFIG.V8PROJECT-SCHEMA
-version: 17
+version: 18
 artifact: docs/schemas/v8project.schema.json
 check:
   - src/config/schema.rs::schemas_and_loader_reject_removed_server_settings
   - src/config/loader.rs::load_config_rejects_the_removed_mcp_section
   - src/config/schema.rs::generated_schema_artifacts_are_current
   - src/config/loader.rs::source_set_dependency_names_are_read_from_the_project_and_validated
+  - src/config/source_dependencies.rs::configurations_cannot_declare_dependencies
+  - src/config/source_dependencies.rs::external_sets_select_their_own_dependencies_once
 ---
 
 # Опубликованные схемы конфигурации
+
+**Что изменила версия 18.** Список `dependsOn` доступен расширениям, внешним обработкам
+и внешним отчётам. Он ссылается на конфигурацию и расширения. У набора с зависимостями
+ровно одна корневая конфигурация. Сама конфигурация зависимостей не объявляет.
 
 **Что изменила версия 17.** Проектный и локальный файлы отклоняют секцию `mcp` и ключ `tools.edt_cli.auto-start`. Настройки `tools.client_mcp` сохранены.
 

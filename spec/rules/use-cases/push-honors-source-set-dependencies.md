@@ -3,6 +3,8 @@ id: INV.USE-CASES.PUSH-HONORS-SOURCE-SET-DEPENDENCIES
 check:
   - tests/cli_push_extensions.rs::a_dependency_plan_rejects_two_aliases_of_one_extension_before_any_import
   - src/config/source_dependencies.rs::scoped_build_expands_reversed_declarations_and_leaves_unrelated_extensions_out
+  - src/config/source_dependencies.rs::external_sets_select_their_own_dependencies_once
+  - tests/cli_project_exchange.rs::push_includes_external_dependencies_and_skips_the_external_artifact
   - src/config/source_dependencies.rs::a_diamond_builds_the_shared_base_once_in_stable_order
   - src/config/source_dependencies.rs::reports_the_closed_cycle_instead_of_a_dependent_branch
   - src/config/source_dependencies.rs::rejects_invalid_edges_and_ambiguous_roots_before_resolving_any_plan
@@ -22,8 +24,14 @@ check:
 набор и объявленные зависимости. Общая зависимость нескольких наборов входит
 один раз. Среди готовых к обработке наборов сохраняется порядок инвентаря.
 
-Граф с циклом, неизвестной ссылкой или несколькими корневыми конфигурациями у одного
-расширения отклоняется до вызова платформы. Если в проекте с зависимостями несколько
+`EXTENSION`, `EXTERNAL_DATA_PROCESSORS` и `EXTERNAL_REPORTS` могут ссылаться на
+`CONFIGURATION` и `EXTENSION`. При непустом `dependsOn` среди прямых и транзитивных
+зависимостей должна быть ровно одна конфигурация. Цикл, неизвестная или повторная ссылка,
+ссылка на себя и нарушение этих условий отклоняются до вызова платформы.
+При выборе внешнего набора DESIGNER `push` обрабатывает его зависимости,
+а сам набор [пропускает](a-push-never-loads-an-external-set.md).
+
+Если в проекте с зависимостями несколько
 конфигураций, для отправки в ИБ требуется явно выбрать набор. Если план с объявленными
 зависимостями называет одно расширение ИБ через несколько наборов, отправка отклоняется. Для этого сравниваются имена расширений из исходников без учёта
 регистра по всему выбранному плану, включая неизменённые зависимости.

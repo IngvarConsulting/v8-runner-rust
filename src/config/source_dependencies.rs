@@ -38,9 +38,9 @@ pub(crate) fn dependency_order<'a>(
     let mut dependencies = vec![Vec::new(); sets.len()];
     let mut dependents = vec![Vec::new(); sets.len()];
     for (index, set) in sets.iter().enumerate() {
-        if !set.depends_on.is_empty() && set.purpose != SourceSetPurpose::Extension {
+        if !set.depends_on.is_empty() && set.purpose == SourceSetPurpose::Configuration {
             return Err(format!(
-                "source-set '{}' uses dependsOn but is not an EXTENSION",
+                "CONFIGURATION source-set '{}' cannot declare dependsOn",
                 set.name
             ));
         }
@@ -168,7 +168,9 @@ fn validate_roots(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::model::SourceSetPurpose::{Configuration, Extension, ExternalReports};
+    use crate::config::model::SourceSetPurpose::{
+        Configuration, Extension, ExternalDataProcessors, ExternalReports,
+    };
     use std::path::PathBuf;
 
     fn set(name: &str, purpose: SourceSetPurpose, depends_on: &[&str]) -> SourceSetConfig {
@@ -207,6 +209,33 @@ mod tests {
             names(resolve(&sets, Some("unrelated")).unwrap()),
             ["unrelated"]
         );
+    }
+
+    #[test]
+    fn external_sets_select_their_own_dependencies_once() {
+        let sets = [
+            set("reports", ExternalReports, &["main", "sales"]),
+            set("tools", ExternalDataProcessors, &["main"]),
+            set("sales", Extension, &["main"]),
+            set("main", Configuration, &[]),
+        ];
+        assert_eq!(
+            names(resolve(&sets, Some("reports")).unwrap()),
+            ["main", "sales", "reports"]
+        );
+        assert_eq!(
+            names(resolve(&sets, Some("tools")).unwrap()),
+            ["main", "tools"]
+        );
+    }
+
+    #[test]
+    fn configurations_cannot_declare_dependencies() {
+        let sets = [
+            set("main", Configuration, &["other"]),
+            set("other", Configuration, &[]),
+        ];
+        assert!(resolve(&sets, None).is_err());
     }
 
     #[test]
@@ -262,23 +291,27 @@ mod tests {
             (&["tests"][..], "cannot depend on itself"),
             (&["main", "main"][..], "repeats dependency 'main'"),
             (&["report"][..], "not a configuration or extension"),
+            (&["tools"][..], "not a configuration or extension"),
             (&["unbound"][..], "no CONFIGURATION"),
             (&["other_config", "yaxunit"][..], "multiple CONFIGURATION"),
         ] {
-            let sets = [
-                set("main", Configuration, &[]),
-                set("other_config", Configuration, &[]),
-                set("report", ExternalReports, &[]),
-                set("unbound", Extension, &[]),
-                set("yaxunit", Extension, &["main"]),
-                set("tests", Extension, dependencies),
-            ];
-            assert!(
-                resolve(&sets, Some("other_config"))
-                    .unwrap_err()
-                    .contains(reason),
-                "{reason}"
-            );
+            for purpose in [Extension, ExternalDataProcessors, ExternalReports] {
+                let sets = [
+                    set("main", Configuration, &[]),
+                    set("other_config", Configuration, &[]),
+                    set("report", ExternalReports, &[]),
+                    set("tools", ExternalDataProcessors, &[]),
+                    set("unbound", Extension, &[]),
+                    set("yaxunit", Extension, &["main"]),
+                    set("tests", purpose, dependencies),
+                ];
+                assert!(
+                    resolve(&sets, Some("other_config"))
+                        .unwrap_err()
+                        .contains(reason),
+                    "{purpose:?}: {reason}"
+                );
+            }
         }
     }
 
