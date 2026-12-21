@@ -1,6 +1,9 @@
 ---
 id: INV.USE-CASES.A-LOAD-IS-PARTIAL-UNLESS-NOTHING-TO-COMPARE
 check:
+  - src/change_detection/partial_load.rs::changed_configuration_support_requires_a_full_load
+  - src/change_detection/partial_load.rs::an_object_payload_named_like_configuration_support_stays_partial
+  - tests/cli_build_agent.rs::a_support_change_uses_a_protected_full_push
   - src/change_detection/partial_load.rs::decide_loads_changed_configuration_xml_partially
   - src/change_detection/partial_load.rs::decide_includes_existing_payloads_of_an_added_object
   - src/change_detection/partial_load.rs::agent_root_dependencies_include_declared_payloads_only
@@ -38,6 +41,10 @@ check:
 сохраняет вложенное дерево выбранных файлов. На всех уровнях действует отбор области
 `ProjectRootPush`, включая исключение ссылок и служебных каталогов.
 [Замеры](../../../references/1c/confirmed-runtime-measurements.md#частичная-загрузка-структурных-изменений).
+
+При изменении `Ext/ParentConfigurations.bin` или файлов в `Ext/ParentConfigurations/`
+от корня набора `push` загружает набор целиком с обычной проверкой поколения ИБ.
+Одноимённые файлы внутри объектов на выбор режима не влияют.
 
 Полная загрузка остаётся при пустом снимке файлов, по `push --full` и `push --force`,
 при первой отправке после создания базы в кластере

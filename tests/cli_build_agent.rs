@@ -684,6 +684,44 @@ fn a_second_push_does_not_connect_the_live_agent_again() {
     );
 }
 
+#[test]
+fn a_support_change_uses_a_protected_full_push() {
+    let harness = harness();
+    let config = fs::read_to_string(&harness.config_path).expect("config");
+    fs::write(&harness.config_path, config.replace("  build: agent\n", "")).expect("default push");
+    let (code, payload) = run(&harness, &["push", "--force"]);
+    assert_eq!(code, 0, "{payload}");
+
+    let ext = harness.sources.join("Ext");
+    fs::create_dir_all(ext.join("ParentConfigurations")).expect("vendor directory");
+    let settings = ext.join("ParentConfigurations.bin");
+    fs::write(&settings, "support").expect("settings");
+    fs::write(ext.join("ParentConfigurations/Vendor.cf"), "vendor").expect("vendor");
+    let before = commands(&harness);
+    for args in [&["push", "--dry-run"][..], &["push"][..]] {
+        let (code, payload) = run(&harness, args);
+        assert_eq!(code, 0, "{payload}");
+        let data = &payload["data"];
+        assert_eq!(data["provider"]["selected"], "agent", "{payload}");
+        assert_eq!(data["provider"]["reason"], "whole", "{payload}");
+        assert_eq!(data["steps"][0]["mode"], "full", "{payload}");
+        if args.contains(&"--dry-run") {
+            assert_eq!(commands(&harness), before);
+        } else {
+            assert_eq!(data["steps"][0]["applied"], true, "{payload}");
+        }
+    }
+    let lines = commands(&harness);
+    let load = lines[before.len()..]
+        .iter()
+        .find(|line| line.starts_with("config load-config-from-files"))
+        .expect("agent load");
+    assert!(!load.contains("--partial"), "{load}");
+
+    fs::write(settings, "updated support").expect("change settings");
+    assert_generation_conflict_before_load(&harness);
+}
+
 /// Изменённый файл грузится частично, со списком путей относительно каталога загрузки.
 #[test]
 fn a_changed_file_loads_partially_with_a_list_file() {
@@ -925,6 +963,15 @@ fn an_agent_push_into_a_base_that_moved_ahead_is_refused_before_the_load() {
     let harness = harness();
     let (code, payload) = run(&harness, &["push", "--force"]);
     assert_eq!(code, 0, "{payload}");
+    fs::write(
+        harness.sources.join("Catalogs").join("Items.xml"),
+        "<Catalog edited=\"1\"/>",
+    )
+    .expect("edit");
+    assert_generation_conflict_before_load(&harness);
+}
+
+fn assert_generation_conflict_before_load(harness: &Harness) {
     let ledger_path = harness
         .dir
         .path()
@@ -939,17 +986,12 @@ fn an_agent_push_into_a_base_that_moved_ahead_is_refused_before_the_load() {
     // Память помнит другое поколение — как если бы базу правили после прошлой отправки.
     ledger["main"]["token"] = Value::String("f".repeat(40));
     fs::write(&ledger_path, ledger.to_string()).expect("ledger");
-    fs::write(
-        harness.sources.join("Catalogs").join("Items.xml"),
-        "<Catalog edited=\"1\"/>",
-    )
-    .expect("edit");
-    let loads_before = commands(&harness)
+    let loads_before = commands(harness)
         .iter()
         .filter(|line| line.starts_with("config load-config-from-files"))
         .count();
 
-    let (code, payload) = run(&harness, &["push"]);
+    let (code, payload) = run(harness, &["push"]);
 
     assert_eq!(code, 3, "{payload}");
     assert_eq!(payload["error"]["code"], "non_fast_forward", "{payload}");
@@ -959,7 +1001,7 @@ fn an_agent_push_into_a_base_that_moved_ahead_is_refused_before_the_load() {
         "{payload}"
     );
     assert_eq!(
-        commands(&harness)
+        commands(harness)
             .iter()
             .filter(|line| line.starts_with("config load-config-from-files"))
             .count(),
