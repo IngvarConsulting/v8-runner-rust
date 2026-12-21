@@ -128,6 +128,63 @@ impl Project {
     }
 }
 
+#[test]
+fn push_includes_external_dependencies_and_skips_the_external_artifact() {
+    let project = Project::new();
+    let root = project.0.path();
+    let file = root.join("v8project.yaml");
+    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    config["source-set"] = json!([
+        {"name":"ext", "path":"ext", "type":"EXTENSION", "dependsOn":["main"]},
+        {"name":"main", "path":"main", "type":"CONFIGURATION"},
+        {"name":"tools", "path":"tools", "type":"EXTERNAL_DATA_PROCESSORS", "dependsOn":["main"]},
+        {"name":"reports", "path":"reports", "type":"EXTERNAL_REPORTS", "dependsOn":["ext"]}
+    ]);
+    fs::write(file, config.to_string()).unwrap();
+    for (dir, name, kind) in [
+        ("ext", "Configuration", "Configuration"),
+        ("tools", "One", "ExternalDataProcessor"),
+        ("reports", "One", "ExternalReport"),
+    ] {
+        fs::create_dir(root.join(dir)).unwrap();
+        fs::write(
+            root.join(dir).join(format!("{name}.xml")),
+            format!("<{kind}><Properties><Name>One</Name></Properties></{kind}>"),
+        )
+        .unwrap();
+    }
+
+    for (args, expected) in [
+        (
+            &["push", "--force", "--dry-run"][..],
+            &["main", "ext", "tools", "reports"][..],
+        ),
+        (
+            &["push", "reports", "--force", "--dry-run"],
+            &["main", "ext", "reports"],
+        ),
+        (&["push", "tools", "--force"], &["main", "tools"]),
+    ] {
+        let result = project.run("dev", args);
+        assert_eq!(result["ok"], true, "{result}");
+        let steps = result["data"]["steps"].as_array().unwrap();
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| step["source_set"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected,
+        );
+        for step in steps {
+            assert_eq!(step["ok"], true, "{step}");
+            if matches!(step["source_set"].as_str(), Some("tools" | "reports")) {
+                assert_eq!(step["mode"], "skipped", "{step}");
+                assert_eq!(step["applied"], false, "{step}");
+            }
+        }
+    }
+}
+
 const LAUNCH_TARGETS: [&str; 6] = ["thin", "thick", "ordinary", "designer", "mcp", "web"];
 
 fn check_launch_targets(project: &Project) {

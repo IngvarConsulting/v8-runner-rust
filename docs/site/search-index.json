@@ -237,7 +237,7 @@
     "url": "project.html#source-sets",
     "page": "v8project.yaml",
     "section": "Наборы исходников",
-    "text": "Наборы исходников workPath: .build format: DESIGNER source-set: - name: main type: CONFIGURATION # основная конфигурация path: src/cf - name: my-ext # локальное имя набора для навигации type: EXTENSION # расширение конфигурации path: src/ext - name: tools type: EXTERNAL_DATA_PROCESSORS # внешние обработки path: src/epf Состав и виды исходников подробнее описаны на странице Исходники ."
+    "text": "Наборы исходников workPath: .build format: DESIGNER source-set: - name: main type: CONFIGURATION # основная конфигурация path: src/cf - name: my-ext # локальное имя набора для навигации type: EXTENSION # расширение конфигурации path: src/ext dependsOn: [main] - name: tools type: EXTERNAL_DATA_PROCESSORS # внешние обработки path: src/epf dependsOn: [my-ext] Расширения, внешние обработки и отчёты могут указывать в dependsOn имена наборов конфигурации и расширений. Если список непустой, среди прямых и транзитивных зависимостей должна быть ровно одна конфигурация. В этом примере push tools сначала обработает main и my-ext , затем проверит внешние обработки. Состав и виды исходников подробнее описаны на странице Исходники ."
   },
   {
     "url": "project.html#infobases",
@@ -1659,13 +1659,13 @@
     "url": "cli-push.html#op-push",
     "page": "push",
     "section": "push main",
-    "text": "push main v8-runner push main Загружает выбранный набор конфигурации или расширения и применяет изменения. Объявленные зависимости набора включаются в эту же отправку. Для push sales раннер берёт имя расширения из Configuration.xml набора sales . Если такого расширения в базе нет, отправка останавливается до записи. Сначала выполните extensions create --source-set sales . Для удаления служит отдельная команда extensions delete . Результат: Исходники загружены . Отказы и сбои — в разделе ошибок ."
+    "text": "push main v8-runner push main Загружает выбранную конфигурацию или расширение и применяет изменения. Перед выбранным набором обрабатывает все его зависимости из dependsOn , каждую один раз. План с зависимостями требует применения изменений. Если выбрать набор внешних обработок или отчётов проекта DESIGNER, push может обновить в базе его зависимости. Сам набор после проверки получает mode: skipped , ok: true и applied: false . Для сборки внешних файлов используйте make . Для push sales раннер берёт имя расширения из Configuration.xml набора sales . Если такого расширения в базе нет, отправка останавливается до записи. Сначала выполните extensions create --source-set sales . Для удаления служит отдельная команда extensions delete . Результат: Исходники загружены . Отказы и сбои — в разделе ошибок ."
   },
   {
     "url": "cli-push.html#push-all",
     "page": "push",
     "section": "push",
-    "text": "push v8-runner push Загружает и применяет наборы конфигурации и расширений. При объявленных зависимостях соблюдает их порядок. Результаты: исходники загружены или часть наборов не загружена . Остальные отказы — в разделе ошибок ."
+    "text": "push v8-runner push Загружает и применяет наборы конфигурации и расширений в порядке зависимостей. Для внешних наборов DESIGNER действует тот же пропуск, что и при выборе одного набора. Результаты: исходники загружены или часть наборов не загружена . Остальные отказы — в разделе ошибок ."
   },
   {
     "url": "cli-push.html#push-variant-2",
@@ -1773,7 +1773,7 @@
     "url": "cli-push.html#push-target-refused",
     "page": "push",
     "section": "Выбран неподходящий предмет или способ исполнения",
-    "text": "Выбран неподходящий предмет или способ исполнения Для загрузки , если предмет или исполнитель не поддерживает вариант. subject , target или capability_unavailable , выход CLI 2. База не изменена. Пример для внешней обработки вместо конфигурации: ERROR: capability unavailable: push requires a configuration or extension source-set"
+    "text": "Выбран неподходящий предмет или способ исполнения Для загрузки , если предмет или исполнитель не поддерживает вариант, возможны subject , target или capability_unavailable . Если у набора есть зависимости, --no-apply приводит к invalid_argument . В этих случаях код выхода CLI 2, база не изменена. ERROR: validation error: push --no-apply is unavailable for a plan with source-set dependencies; use push without --no-apply"
   },
   {
     "url": "cli-push.html#push-environment",

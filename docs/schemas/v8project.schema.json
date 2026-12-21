@@ -844,7 +844,7 @@
       "additionalProperties": false,
       "properties": {
         "dependsOn": {
-          "description": "Names of the configuration and extensions required before this extension.",
+          "description": "Names of the configuration and extensions required by this extension or external source set.",
           "items": {
             "type": "string"
           },

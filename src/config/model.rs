@@ -1087,7 +1087,7 @@ pub struct SourceSetConfig {
     /// Path relative to the project base path (for DESIGNER) or EDT project path.
     pub path: PathBuf,
 
-    /// Names of the configuration and extensions required before this extension.
+    /// Names of the configuration and extensions required by this extension or external source set.
     #[serde(rename = "dependsOn", default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
 }
