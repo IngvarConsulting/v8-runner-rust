@@ -1799,6 +1799,8 @@ fn check_early_attach(order: AttachScenario) {
         let (_, list) = bench.run(&["sessions", "list"]);
         assert_eq!(list["error"]["code"], "target", "{list}");
         let _workspace = support::hold_workspace_lock(&root.join("work"));
+        let (_, check) = bench.run(&["check"]);
+        assert_eq!(check["error"]["code"], "infobase_busy", "{check}");
         let busy = launch();
         assert_eq!(busy["ok"], false, "{busy}");
         assert!(!log.exists());

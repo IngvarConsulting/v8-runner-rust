@@ -238,6 +238,7 @@ fn acquire(
         .filter(|_| changes_the_stand(config, command, base));
     let workspace_lock = if command.stand_change() == StandChange::Always
         || (command == CommandName::Publish && stand.is_some())
+        || (command == CommandName::Syntax && base == BaseAccess::FileLockOnly)
         || matches!(
             command,
             CommandName::Launch

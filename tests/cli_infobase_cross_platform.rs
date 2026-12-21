@@ -1550,17 +1550,18 @@ fn extensions_delete_asks_before_locks_and_takes_them_only_after_yes() {
 }
 
 #[test]
-fn designer_check_skips_memory_but_keeps_workspace_and_file_base_locks() {
+fn designer_check_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let config = write_config(root, &compile_fake_designer(&root.join("platform")));
     with_main_set(&config);
     let calls = root.join("calls");
-    let check = || {
+    let check = |args: &[&str]| {
         let output = support::v8_runner_command()
             .arg("--config")
             .arg(&config)
             .args(["--infobase", "dev", "--json-message", "check"])
+            .args(args)
             .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &calls)
             .output()
             .unwrap();
@@ -1573,37 +1574,91 @@ fn designer_check_skips_memory_but_keeps_workspace_and_file_base_locks() {
     fs::create_dir_all(&memory).unwrap();
     let lock = fs::File::create(memory.join(".lock")).unwrap();
     lock.try_lock().unwrap();
+    let _work = support::hold_workspace_lock(&root.join("work"));
     for connection in ["Srvr=test;Ref=sample", "File=./ib"] {
         fs::write(
             root.join("v8project.local.yaml"),
             format!("infobases:\n  dev:\n    connection: '{connection}'\n"),
         )
         .unwrap();
-        let result = check();
+        let result = check(&[]);
         assert_eq!(result["ok"], true, "{connection}: {result}");
+    }
+    for args in [
+        &["designer-config"][..],
+        &["designer-modules", "--thin-client"],
+    ] {
+        let result = check(args);
+        assert_eq!(result["ok"], true, "{args:?}: {result}");
     }
     drop(lock);
 
     let path = root.join(".ib.v8-runner.infobase.lock");
     let base = fs::File::create(&path).unwrap();
     base.try_lock().unwrap();
-    assert_eq!(check()["error"]["code"], "infobase_busy");
+    assert_eq!(check(&[])["error"]["code"], "infobase_busy");
     drop(base);
 
     // A lock that cannot be opened must also stop the check.
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    assert_eq!(check()["error"]["code"], "runtime_failure");
-
-    let _work = support::hold_workspace_lock(&root.join("work"));
-    assert_eq!(check()["error"]["code"], "workspace_busy");
+    assert_eq!(check(&[])["error"]["code"], "runtime_failure");
     assert_eq!(
         fs::read_to_string(calls)
             .unwrap()
             .matches("/CheckConfig")
             .count(),
-        2
+        4
     );
+}
+
+#[test]
+fn designer_check_keeps_platform_logs_ignored_in_an_existing_work_path() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = write_config(root, &compile_fake_designer(&root.join("platform")));
+    with_main_set(&config);
+    let work = root.join("work");
+    let output = support::v8_runner_command()
+        .arg("--config")
+        .arg(config)
+        .arg("check")
+        .env_remove("V8TR_ACTION_LOG_FILE")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(work.join("logs/platform").is_dir());
+    assert_eq!(fs::read_to_string(work.join(".gitignore")).unwrap(), "*\n");
+}
+
+#[test]
+fn edt_check_still_requires_the_workspace_lock() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/edt/configuration");
+    fs::write(
+        root.join("v8project.yaml"),
+        format!(
+            "format: EDT\nworkPath: work\ninfobase: {{connection: File=ib}}\nsource-set:\n  - name: configuration\n    type: CONFIGURATION\n    path: '{}'\n",
+            project.display()
+        ),
+    )
+    .unwrap();
+    let _work = support::hold_workspace_lock(&root.join("work"));
+    for args in [&["check"][..], &["check", "edt"]] {
+        let output = support::v8_runner_command()
+            .current_dir(root)
+            .env_remove("V8TR_CONFIG")
+            .arg("--json-message")
+            .args(args)
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["error"]["code"], "workspace_busy",
+            "{args:?}: {result}"
+        );
+    }
 }
 
 fn use_standalone_restore_defaults(config: &Path) {
