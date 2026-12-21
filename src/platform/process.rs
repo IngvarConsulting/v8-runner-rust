@@ -991,7 +991,8 @@ impl ChildHandle {
         }
     }
 
-    pub(super) fn start_kill(&mut self) -> std::io::Result<()> {
+    #[cfg(not(unix))]
+    fn start_kill(&mut self) -> std::io::Result<()> {
         match self {
             Self::Standard(child) => child.kill(),
             #[cfg(windows)]

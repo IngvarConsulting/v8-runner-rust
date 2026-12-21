@@ -731,7 +731,7 @@ fn an_incremental_dump_after_a_build_with_an_unchanged_generation_dumps_nothing(
         &support::memory::Set::configuration("main", &harness.sources),
         "<ConfigDumpInfo version=\"2.20\"/>",
     );
-    // Выгрузка поверх каталога вне системы контроля версий отказывает: каталог зафиксирован.
+    // Проверяем выгрузку в проект с зафиксированными исходниками.
     let project = harness.sources.parent().expect("project dir");
     support::commit_sources(project);
 

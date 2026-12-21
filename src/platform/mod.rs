@@ -23,7 +23,6 @@ pub mod extension_inventory;
 pub mod file_base_hold;
 /// Ответ платформы о поколении конфигурации.
 pub mod generation;
-pub mod git;
 pub mod ibcmd;
 /// `ibsrv` the runner starts itself.
 pub mod ibsrv;

@@ -83,8 +83,6 @@ fn a_platform_spawn_leaves_the_runner_process_group() {
     const SPAWNS: &[(&str, usize, Option<&str>)] = &[
         // `build_command` и `taskkill`.
         ("src/platform/process.rs", 2, None),
-        // Единый `git()`.
-        ("src/platform/git.rs", 1, None),
         // Интерактивные сеансы EDT.
         ("src/platform/interactive.rs", 1, None),
         // Опрос процессов через `powershell` и мягкий `taskkill`; служба на Unix — в своём
@@ -3421,7 +3419,7 @@ fn every_staged_publication_rechecks_its_target_first() {
             let after_guard = body
                 .module
                 .starts_with(&convert)
-                .then_some(&"guard_replacement(");
+                .then_some(&"output.check(");
             let executed = EXECUTOR_OUTCOME
                 .iter()
                 .chain(after_guard)

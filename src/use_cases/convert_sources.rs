@@ -22,13 +22,9 @@ use crate::support::fs::{
     write_temp_dir_metadata, TempDirKind,
 };
 use crate::support::path::{
-    is_filesystem_root, nearest_existing_canonical_path, stable_path_identity,
+    is_filesystem_root, nearest_existing_canonical_path, stable_path_identity, PublicationTarget,
 };
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
-use crate::use_cases::destruction_guard::{
-    discard_note, guard_replacement, losses_in, preview_note, Destruction, DestructionConsent,
-    GuardStop, WaysOut,
-};
 use crate::use_cases::external_artifacts::{
     discover_designer_external_artifacts, parse_external_descriptor,
 };
@@ -69,7 +65,7 @@ struct ResolvedConvertItem {
     purpose: SourceSetPurpose,
     source_path: PathBuf,
     target_path: PathBuf,
-    canonical_target_path: PathBuf,
+    destination: PublicationTarget,
     target_identity: String,
     stable_project_dir_name: String,
     import_options: ConvertImportOptions,
@@ -82,8 +78,7 @@ struct ResolvedConvertRequest {
     source_set: Option<String>,
     workspace_path: PathBuf,
     items: Vec<ResolvedConvertItem>,
-    /// Разрешено ли уничтожить незафиксированную работу в каталоге цели.
-    consent: DestructionConsent,
+    output: OutputDirectory,
 }
 
 pub fn execute(
@@ -276,40 +271,29 @@ fn run_convert_with_context(
                 dump: None,
             })
             .collect();
-        // Сторож спрашивается о каждом каталоге вывода так же, как перед заменой, но
-        // ничего не трогает: превью называет потери поимённо.
         let mut message = format!(
             "previewed conversion via {}; EDT CLI not dispatched",
             location.path.display()
         );
-        // Каталог раннера спрашивать не о чем — и превью гита не зовёт.
-        if !matches!(resolved.consent, DestructionConsent::RunnerOwned) {
-            for item in &resolved.items {
-                let losses = losses_in(&item.target_path, &[]);
-                if let Some(note) = preview_note(
-                    context,
-                    &item.target_path,
-                    &resolved.consent,
-                    &losses,
-                    Destruction::Replace,
-                    GuardStop::BeforeThePlatform,
-                ) {
-                    message.push_str("; ");
-                    message.push_str(&note);
-                }
-            }
-        }
+        let checked = resolved.items.iter().try_for_each(|item| {
+            resolved
+                .output
+                .preview(context, &item.target_path, &mut message)
+        });
         let preview = result_snapshot(
-            true,
+            checked.is_ok(),
             resolved.direction,
             resolved.scope,
             resolved.source_set.clone(),
             Some(resolved.workspace_path.clone()),
             outputs,
             started,
-            Some(message),
+            Some(checked.as_ref().err().map_or(message, ToString::to_string)),
         );
-        return Ok(preview);
+        return match checked {
+            Ok(()) => Ok(preview),
+            Err(error) => Err(ConvertExecutionFailure::with_payload(error, preview)),
+        };
     }
 
     let edt_started = Instant::now();
@@ -403,233 +387,129 @@ fn execute_with_dsl(
                 ),
             )
         })?;
-        let target_parent = item.target_path.parent().ok_or_else(|| {
+        let fail = |error: AppError, path: &Path| {
+            let message = error.to_string();
             ConvertExecutionFailure::with_payload(
+                error,
+                result_snapshot(
+                    false,
+                    resolved.direction,
+                    resolved.scope,
+                    resolved.source_set.clone(),
+                    Some(path.to_path_buf()),
+                    outputs.clone(),
+                    started,
+                    Some(message),
+                ),
+            )
+        };
+        let target_parent = item.target_path.parent().ok_or_else(|| {
+            fail(
                 AppError::Validation(format!(
                     "convert output path has no parent: {}",
                     item.target_path.display()
                 )),
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(format!(
-                        "convert output path has no parent: {}",
-                        item.target_path.display()
-                    )),
-                ),
+                workspace.last_path(),
             )
         })?;
-        let stage_parent = ensure_dir(target_parent)
-            .and_then(|()| std::fs::canonicalize(target_parent))
-            .map_err(|error| {
-                ConvertExecutionFailure::with_payload(
-                    AppError::Runtime(format!(
-                        "failed to prepare convert output parent '{}': {error}",
-                        target_parent.display()
-                    )),
-                    result_snapshot(
-                        false,
-                        resolved.direction,
-                        resolved.scope,
-                        resolved.source_set.clone(),
-                        Some(workspace.last_path().to_path_buf()),
-                        outputs.clone(),
-                        started,
-                        Some(format!(
-                            "failed to prepare convert output parent '{}': {error}",
-                            target_parent.display()
-                        )),
-                    ),
-                )
-            })?;
-
+        validate_publish_target(item).map_err(|error| fail(error, workspace.last_path()))?;
         let run_id = make_run_id();
-        let staging_root = stage_parent.join(format!(".convert-stage-{run_id}"));
+        let staging_root = target_parent.join(format!(".convert-stage-{run_id}"));
         let staging_publish_dir = staging_publication_dir(resolved.direction, item, &staging_root);
-        // После перенаправления родителя одноимённый каталог может оказаться чужим.
-        let discard_stage = || {
-            if !std::fs::canonicalize(&staging_root).is_ok_and(|path| path == staging_root) {
-                return;
-            }
-            if remove_path_if_exists(&staging_root).is_ok() && staging_publish_dir == staging_root {
-                let _ = std::fs::remove_file(metadata_sidecar_path(&staging_root));
-            }
-        };
-        ensure_dir(&staging_root).map_err(|error| {
-            ConvertExecutionFailure::with_payload(
-                AppError::Runtime(format!(
-                    "failed to create convert staging directory '{}': {error}",
-                    staging_root.display()
-                )),
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(format!(
+        let sidecar = metadata_sidecar_path(&staging_publish_dir);
+        ensure_dir(target_parent)
+            .and_then(|()| std::fs::create_dir(&staging_root))
+            .map_err(|error| {
+                fail(
+                    AppError::Runtime(format!(
                         "failed to create convert staging directory '{}': {error}",
                         staging_root.display()
                     )),
-                ),
-            )
-        })?;
-        ensure_dir(&staging_publish_dir).map_err(|error| {
-            discard_stage();
-            ConvertExecutionFailure::with_payload(
-                AppError::Runtime(format!(
-                    "failed to create convert staging directory '{}': {error}",
-                    staging_publish_dir.display()
-                )),
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(format!(
+                    workspace.last_path(),
+                )
+            })?;
+        let mut owned = vec![(
+            staging_root.clone(),
+            observe_convert_path(&staging_root)
+                .map_err(|error| fail(error, workspace.last_path()))?,
+        )];
+        let wrapper = staging_publish_dir != staging_root;
+        let prepare = (|| {
+            if wrapper {
+                std::fs::create_dir(&staging_publish_dir).map_err(|error| {
+                    AppError::Runtime(format!(
                         "failed to create convert staging directory '{}': {error}",
                         staging_publish_dir.display()
-                    )),
-                ),
+                    ))
+                })?;
+                owned.push((
+                    staging_publish_dir.clone(),
+                    observe_convert_path(&staging_publish_dir)?,
+                ));
+            }
+            write_temp_dir_metadata(
+                &staging_publish_dir,
+                TempDirKind::Stage,
+                &run_id,
+                &item.target_path,
+                &item.target_identity,
             )
-        })?;
-        write_temp_dir_metadata(
-            &staging_publish_dir,
-            TempDirKind::Stage,
-            &run_id,
-            &item.target_path,
-            &item.target_identity,
-        )
-        .map_err(|error| {
-            discard_stage();
-            ConvertExecutionFailure::with_payload(
+            .map_err(|error| {
                 AppError::Runtime(format!(
                     "failed to write convert staging metadata '{}': {error}",
                     staging_publish_dir.display()
-                )),
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(format!(
-                        "failed to write convert staging metadata '{}': {error}",
-                        staging_publish_dir.display()
-                    )),
-                ),
-            )
-        })?;
-
-        run_platform_conversion(
-            workspace,
-            resolved.direction,
-            item,
-            &import_options,
-            &staging_publish_dir,
-        )
-        .and_then(|()| validate_publish_target(&item.target_path, &item.canonical_target_path))
-        .map_err(|error| {
-            discard_stage();
-            let message = error.to_string();
-            ConvertExecutionFailure::with_payload(
-                error,
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(message),
-                ),
-            )
-        })?;
-
-        validate_staging_output(
-            resolved.direction,
-            item,
-            &import_options,
-            &staging_publish_dir,
-        )
-        .map_err(|error| {
-            discard_stage();
-            let message = error.to_string();
-            ConvertExecutionFailure::with_payload(
-                error,
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(message),
-                ),
-            )
-        })?;
-
-        if let Some(error) =
-            interruption::interruption_before_safe_point(context, "convert publication")
-        {
-            discard_stage();
-            let message = error.to_string();
-            return Err(ConvertExecutionFailure::with_payload(
-                error,
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs,
-                    started,
-                    Some(message),
-                ),
-            ));
-        }
-
-        // Преобразование заменяет каталог исходников так же, как выгрузка.
-        let discarded = guard_replacement(
-            context,
-            &item.target_path,
-            &resolved.consent,
-            &[],
-            Destruction::Replace,
-        )
-        .map_err(|error| {
-            let message = error.to_string();
-            ConvertExecutionFailure::with_payload(
-                error,
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(message),
-                ),
-            )
+                ))
+            })?;
+            owned.push((sidecar.clone(), observe_convert_path(&sidecar)?));
+            run_platform_conversion(
+                workspace,
+                resolved.direction,
+                item,
+                &import_options,
+                &staging_publish_dir,
+                &mut owned,
+            )?;
+            validate_publish_target(item)?;
+            check_stage(&owned)?;
+            validate_staging_output(
+                resolved.direction,
+                item,
+                &import_options,
+                &staging_publish_dir,
+            )?;
+            if let Some(error) =
+                interruption::interruption_before_safe_point(context, "convert publication")
+            {
+                return Err(error);
+            }
+            resolved.output.check(context, &item.target_path, None)
+        })();
+        let discarded = prepare.map_err(|mut error| {
+            if let Err(changed) = check_stage(&owned) {
+                error = error.with_context(changed.to_string());
+            } else if let Err(cleanup) = remove_path_if_exists(&staging_root) {
+                error = error.with_context(format!(
+                    "failed to remove convert staging directory '{}': {cleanup}",
+                    staging_root.display()
+                ));
+            } else if !wrapper
+                && owned.iter().any(|(path, id)| {
+                    path == &sidecar
+                        && (!id.matches(path).unwrap_or(false)
+                            || std::fs::remove_file(path).is_err())
+                })
+            {
+                error = error.with_context(format!(
+                    "convert staging metadata left at '{}'",
+                    sidecar.display()
+                ));
+            }
+            fail(error, workspace.last_path())
         })?;
         let publish_phase = context
             .run_no_process_critical_phase(|| {
-                validate_publish_target(&item.target_path, &item.canonical_target_path)?;
+                check_stage(&owned)?;
+                validate_publish_target(item)?;
                 replace_dir_atomically(
                     &staging_publish_dir,
                     &item.target_path,
@@ -641,32 +521,19 @@ fn execute_with_dsl(
                     AppError::Runtime(format!("failed to publish convert output: {error}"))
                 })
             })
-            .map_err(|error| {
-                let message = error.to_string();
-                ConvertExecutionFailure::with_payload(
-                    error,
-                    result_snapshot(
-                        false,
-                        resolved.direction,
-                        resolved.scope,
-                        resolved.source_set.clone(),
-                        Some(workspace.last_path().to_path_buf()),
-                        outputs.clone(),
-                        started,
-                        Some(message),
-                    ),
-                )
-            })?;
-        if staging_root.exists() {
-            if let Err(error) = remove_path_if_exists(&staging_root) {
-                messages.push(format!(
-                    "failed to remove convert staging wrapper '{}': {error}",
-                    staging_root.display()
-                ));
-            }
+            .map_err(|error| fail(error, workspace.last_path()))?;
+        // Only the empty wrapper remains after a successful rename.
+        if wrapper
+            && (!owned[0].1.matches(&staging_root).unwrap_or(false)
+                || std::fs::remove_dir(&staging_root).is_err())
+        {
+            messages.push(format!(
+                "failed to remove convert staging wrapper '{}'",
+                staging_root.display()
+            ));
         }
 
-        if let Some(message) = discard_note(&item.target_path, &discarded) {
+        if let Some(message) = discarded {
             messages.push(message);
         }
         if let Some(message) = publish_phase.value.cleanup_warning {
@@ -738,6 +605,10 @@ fn resolve_request(
                 "convert output target must not equal filesystem root".to_owned(),
             ));
         }
+        let destination = observe_convert_path(&target_path)?;
+        if destination.resolved != canonical_target_path {
+            return Err(changed_output(&target_path));
+        }
         let target_identity = stable_path_identity(&canonical_target_path);
 
         items.push(ResolvedConvertItem {
@@ -745,7 +616,7 @@ fn resolve_request(
             purpose: selected_source_set.purpose,
             source_path,
             target_path,
-            canonical_target_path,
+            destination,
             target_identity,
             stable_project_dir_name: stable_project_dir_name(config, selected_source_set),
             import_options: infer_import_options(
@@ -764,17 +635,7 @@ fn resolve_request(
         source_set,
         workspace_path: convert_workspace_path(config),
         items,
-        // Вывод по умолчанию лежит под `workPath` — это место раннера для порождённого, и
-        // спрашивать о нём систему контроля версий не о чем. Каталог, названный `--output`,
-        // принадлежит человеку. Преобразование есть только в командной строке, а `--force`
-        // у него ни с чем не спорит: совет — тот же вызов с ключом, со всеми его аргументами.
-        consent: if explicit_output_root.is_none() {
-            DestructionConsent::RunnerOwned
-        } else if request.discard_uncommitted {
-            DestructionConsent::Granted
-        } else {
-            DestructionConsent::AskFirst(WaysOut::SameCallWithForce)
-        },
+        output: OutputDirectory::new(explicit_output_root.is_some(), request.discard_uncommitted),
     })
 }
 
@@ -923,18 +784,25 @@ fn validate_selected_source(
     }
 }
 
-fn validate_publish_target(target: &Path, expected: &Path) -> Result<(), AppError> {
-    let current = nearest_existing_canonical_path(target).map_err(|error| {
+fn observe_convert_path(path: &Path) -> Result<PublicationTarget, AppError> {
+    PublicationTarget::observe(path).map_err(|error| {
         AppError::Runtime(format!(
-            "failed to re-canonicalize convert output '{}': {error}",
-            target.display()
+            "failed to inspect convert path '{}': {error}",
+            path.display()
         ))
-    })?;
-    if current != expected {
-        return Err(AppError::Validation(format!(
-            "convert output path changed since the target was resolved: {}",
-            target.display()
-        )));
+    })
+}
+
+fn changed_output(target: &Path) -> AppError {
+    AppError::Validation(format!(
+        "convert output path changed since the target was resolved: {}",
+        target.display()
+    ))
+}
+
+fn validate_publish_target(item: &ResolvedConvertItem) -> Result<(), AppError> {
+    if !item.destination.matches(&item.target_path).unwrap_or(false) {
+        return Err(changed_output(&item.target_path));
     }
     Ok(())
 }
@@ -1377,12 +1245,27 @@ fn read_edt_project_name(path: &Path, label: &str) -> Result<String, AppError> {
     })
 }
 
+// A failed export can leave its own subdirectory behind. Check every entry
+// created by this conversion before touching the tree, including on rollback.
+fn check_stage(owned: &[(PathBuf, PublicationTarget)]) -> Result<(), AppError> {
+    for (path, entry) in owned {
+        if !entry.matches(path).unwrap_or(false) {
+            return Err(AppError::Validation(format!(
+                "convert staging path changed, leaving '{}' untouched",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn run_platform_conversion(
     workspace: &mut workspace::ConvertWorkspace<'_>,
     direction: ConvertDirection,
     item: &ResolvedConvertItem,
     import_options: &ConvertImportOptions,
     staging_dir: &Path,
+    owned: &mut Vec<(PathBuf, PublicationTarget)>,
 ) -> Result<(), AppError> {
     match direction {
         ConvertDirection::EdtToDesigner => {
@@ -1400,13 +1283,8 @@ fn run_platform_conversion(
                 })?;
                 for (index, project_path) in project_paths.iter().enumerate() {
                     let export_target = staging_dir.join(format!(".external-export-{index}"));
-                    remove_path_if_exists(&export_target).map_err(|error| {
-                        AppError::Runtime(format!(
-                            "failed to clean convert external export target '{}': {error}",
-                            export_target.display()
-                        ))
-                    })?;
-                    ensure_dir(&export_target).map_err(|error| {
+                    check_stage(owned)?;
+                    std::fs::create_dir(&export_target).map_err(|error| {
                         AppError::Runtime(format!(
                             "failed to create convert external export target '{}': {error}",
                             export_target.display()
@@ -1418,7 +1296,10 @@ fn run_platform_conversion(
                         "convert: edt export",
                         "[EDT] exporting external project to Designer files",
                     );
+                    owned.push((export_target.clone(), observe_convert_path(&export_target)?));
                     workspace.export(&item.source_set_name, project_path, &export_target)?;
+                    validate_publish_target(item)?;
+                    check_stage(owned)?;
                     let discovered = discover_designer_external_artifacts(
                         &item.source_set_name,
                         &export_target,
@@ -1430,13 +1311,16 @@ fn run_platform_conversion(
                             item.source_set_name
                         )));
                     }
+                    check_stage(owned)?;
                     merge_directory_contents(&export_target, staging_dir)?;
+                    check_stage(owned)?;
                     remove_path_if_exists(&export_target).map_err(|error| {
                         AppError::Runtime(format!(
                             "failed to cleanup convert external export target '{}': {error}",
                             export_target.display()
                         ))
                     })?;
+                    owned.pop();
                 }
                 let exported = discover_designer_external_artifacts(
                     &item.source_set_name,
@@ -1715,7 +1599,7 @@ fn stable_project_dir_name(config: &AppConfig, source_set: &SourceSetConfig) -> 
 fn validate_convert_targets_do_not_overlap(items: &[ResolvedConvertItem]) -> Result<(), AppError> {
     for (index, left) in items.iter().enumerate() {
         for right in items.iter().skip(index + 1) {
-            if paths_overlap(&left.canonical_target_path, &right.canonical_target_path) {
+            if paths_overlap(&left.destination.resolved, &right.destination.resolved) {
                 return Err(AppError::Validation(format!(
                     "convert output targets overlap: source-set '{}' -> {}, source-set '{}' -> {}",
                     left.source_set_name,
@@ -1801,6 +1685,71 @@ fn make_run_id() -> String {
     format!("{}-{timestamp:x}", std::process::id())
 }
 
+#[derive(Debug, Clone, Copy)]
+enum OutputDirectory {
+    RunnerOwned,
+    User,
+    Replace,
+}
+
+impl OutputDirectory {
+    fn new(explicit: bool, force: bool) -> Self {
+        match (explicit, force) {
+            (false, _) => Self::RunnerOwned,
+            (true, false) => Self::User,
+            (true, true) => Self::Replace,
+        }
+    }
+
+    fn preview(
+        self,
+        context: &ExecutionContext,
+        target: &Path,
+        message: &mut String,
+    ) -> Result<(), AppError> {
+        if matches!(self, Self::RunnerOwned) {
+            return Ok(());
+        }
+        if let Some(report) = super::replacement_files::files_in(context, target, &[], None)? {
+            let action = if matches!(self, Self::User) {
+                "would stop before replacing"
+            } else {
+                "would discard"
+            };
+            message.push_str(&format!(
+                "; {action} '{}': {}",
+                target.display(),
+                super::replacement_files::describe(&report)
+            ));
+        }
+        Ok(())
+    }
+
+    fn check(
+        self,
+        context: &ExecutionContext,
+        target: &Path,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<String>, AppError> {
+        if matches!(self, Self::RunnerOwned) {
+            return Ok(None);
+        }
+        let Some(report) = super::replacement_files::files_in(context, target, &[], deadline)?
+        else {
+            return Ok(None);
+        };
+        if matches!(self, Self::User) {
+            return Err(AppError::Validation(format!(
+                "refusing to replace '{}': {}. Save the files and repeat the same command with `--force` added",
+                target.display(), super::replacement_files::describe(&report)
+            )));
+        }
+        Ok(Some(super::replacement_files::discard_note(
+            target, &report,
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1810,6 +1759,20 @@ mod tests {
     use super::{convert_session_host_options, convert_workspace_path, execute};
     use crate::use_cases::context::{CommandName, ExecutionContext};
     use crate::use_cases::request::{ConvertRequest, ConvertScopeRequest};
+
+    #[test]
+    fn cancellation_while_previewing_an_output_directory_is_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("file.xml"), "original").unwrap();
+        let context = ExecutionContext::cli(CommandName::Convert);
+        context.cancellation().cancel();
+        let mut message = String::new();
+        let error = super::OutputDirectory::User
+            .preview(&context, directory.path(), &mut message)
+            .unwrap_err();
+        assert!(error.cancellation().is_some());
+        assert!(message.is_empty());
+    }
 
     fn sample_config() -> AppConfig {
         AppConfig {

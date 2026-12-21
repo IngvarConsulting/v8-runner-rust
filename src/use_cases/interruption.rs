@@ -28,6 +28,14 @@ pub(crate) struct SafePointCancel {
 }
 
 impl SafePointCancel {
+    pub(crate) fn during_selection(context: &ExecutionContext) -> Option<Self> {
+        #[cfg(test)]
+        if context.cancel_at_selection {
+            context.cancellation().cancel();
+        }
+        Self::noticed(context, SafePoint::Named("during provider selection"))
+    }
+
     /// Отмена на безопасной точке `point`, если она пришла.
     #[must_use]
     pub(crate) fn noticed(context: &ExecutionContext, point: SafePoint<'_>) -> Option<Self> {

@@ -1,7 +1,8 @@
 ---
 id: INV.PLATFORM.ANOTHER-LAUNCH-MODE-WAITS-ONLY-FOR-A-BUSY-AGENT
-check: []
-gap: https://github.com/IngvarConsulting/v8-runner-rust/issues/590
+check:
+  - tests/cli_live_agent_portable.rs::infobase_recreate_stops_the_idle_agent_before_creation
+  - tests/cli_live_agent_portable.rs::infobase_recreate_names_the_busy_agent_command
 ---
 
 # Другой режим запуска ждёт только занятого агента

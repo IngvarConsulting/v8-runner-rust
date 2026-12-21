@@ -88,6 +88,7 @@
   <div class="mode-row"><dt><a class="mode-label mode-edt" href="glossary.html#format-edt"><span class="mode-icon" aria-hidden="true"></span>EDT</a></dt><dd>Экспортирует проект EDT в XML-исходники платформы.</dd></div>
 </dl>
 <p><code>convert main --to package --output build/main.cf</code> собирает пакет конфигурации. Для расширения результатом будет <code>.cfe</code>. <code>convert ./main.cf --to xml --output ../exported/main</code> выгружает пакет в каталог XML. Для сборки внешних обработок и отчётов из наборов используйте <a href="cli-make.html#op-make"><code>make</code></a>.</p>
+<p>При преобразовании набора в XML или EDT и распаковке CF/CFE раннер заменяет каталог результата целиком. Если вы задали <code>--output</code> и в каталоге результата есть файлы, сохраните их отдельно и добавьте <code>--force</code>. Без этого ключа команда откажет. Результаты по умолчанию под <code>workPath</code> обновляются без подтверждения.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
@@ -95,7 +96,7 @@
 <tbody><tr data-response-class="success"><td>Исходники преобразованы</td><td><code>outputs</code> перечисляет созданные результаты.</td></tr>
 <tr data-response-class="warning"><td>Результаты созданы с предупреждением</td><td>Сбой уборки или отложенное прерывание после публикации описаны в <code>message</code>. Возможная замена ссылочных типов при выгрузке внешнего файла указана в <code>warning_details</code>.</td></tr>
 <tr data-response-class="preview"><td>План подготовлен</td><td>В <code>outputs</code> будущие пути; <code>provider_dispatched: false</code>.</td></tr>
-<tr data-response-class="refusal"><td>Преобразование не разрешено</td><td>Нет подходящего набора, входные данные не прошли проверку, цель занята, есть риск потери файлов или исполнитель недоступен.</td></tr>
+<tr data-response-class="refusal"><td>Преобразование не разрешено</td><td>Нет подходящего набора, входные данные не прошли проверку, цель занята, не подтверждена замена каталога или исполнитель недоступен.</td></tr>
 <tr data-response-class="partial"><td>Не все наборы преобразованы</td><td><code>ok: false</code>. В <code>outputs</code> могут остаться результаты наборов, завершённых до ошибки.</td></tr>
 <tr data-response-class="interruption"><td>Выполнение прервано</td><td>Отмена или таймаут; проверьте outputs и message.</td></tr></tbody>
 </table></div>

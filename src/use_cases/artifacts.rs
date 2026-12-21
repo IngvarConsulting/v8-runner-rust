@@ -206,6 +206,7 @@ fn run_artifacts(
         config.provider_plan(Operation::Make)
     };
     let selected = match crate::use_cases::provider_selection::select_from(
+        Some(context),
         config,
         &mut session.utilities,
         Operation::Make,
@@ -213,15 +214,22 @@ fn run_artifacts(
     ) {
         Ok(selected) => selected,
         Err((error, receipt)) => {
-            let message = error.to_string();
             let mut result = empty_result(
                 resolved.mode,
                 started,
                 Some(resolved.source_set_name.clone()),
                 resolved.extension.clone(),
                 resolved.output_path.clone(),
-                Some(message),
+                error.cancellation().is_none().then(|| error.to_string()),
             );
+            if let Some(at) = error.cancellation() {
+                record_cancellation(
+                    &mut result.execution,
+                    at,
+                    ExecutionInterruptionPhase::CommandBoundary,
+                    error.to_string(),
+                );
+            }
             result.provider = Some(receipt);
             return Err(ArtifactsExecutionFailure::with_payload(error, result));
         }
@@ -885,9 +893,7 @@ fn build_external_in(
             context,
             ARTIFACTS_BACKUP_PREFIX,
             "failed to publish staged external directory",
-            // Путь вывода — место для порождённого, а не для чьей-то работы.
-            &crate::use_cases::destruction_guard::DestructionConsent::RunnerOwned,
-            &[],
+            |_| Ok(()),
             crate::use_cases::staged_publication::BackupRemoval::Inline,
         )
         .map_err(|error| {
@@ -1326,8 +1332,6 @@ fn publication_message(
 ) -> PublicationOutcome {
     let StagedPublicationOutcome {
         cleanup_warning,
-        // Выход `make` — каталог раннера: сторож его не спрашивает, уничтоженного нет.
-        discarded: _,
         deferred_interruption,
         previous_target_present: _,
     } = published;
@@ -1848,8 +1852,24 @@ fi"#;
         cancellation.cancel();
         let context = ExecutionContext::cli(CommandName::Artifacts).with_cancellation(cancellation);
 
-        let failure = run_artifacts(&context, &config, &request, &mut MakeSession::new(&config))
-            .expect_err("failure");
+        // Выбор уже завершён. Проверяем следующую точку перед экспортом.
+        let mut session = MakeSession::new(&config);
+        let selected = crate::use_cases::provider_selection::select(
+            &config,
+            &mut session.utilities,
+            crate::domain::capability::Operation::Make,
+        )
+        .expect("provider");
+        let failure = super::run_artifacts_selected(
+            &context,
+            &config,
+            &request,
+            std::time::Instant::now(),
+            resolve_target(&config, &request).expect("target"),
+            &mut session,
+            selected,
+        )
+        .expect_err("failure");
         let error_text = failure.error.to_string();
         let kind = failure.error.kind();
         let payload = failure.payload.expect("payload");
@@ -3394,7 +3414,6 @@ fi"#;
             &context,
             StagedPublicationOutcome {
                 cleanup_warning: Some("cleanup warning".to_owned()),
-                discarded: Default::default(),
                 deferred_interruption: Some(
                     crate::use_cases::context::ExecutionInterruption::Cancelled,
                 ),
@@ -3827,5 +3846,30 @@ fi"#;
 
         assert!(foreign.exists());
         assert!(meta_path.exists());
+    }
+
+    #[test]
+    fn make_stops_at_provider_selection() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("configuration")).expect("config dir");
+        let script = dir.path().join("1cv8");
+        let base = dir.path().join("base");
+        let work = dir.path().join("work");
+        fs::create_dir_all(base.join("configuration")).expect("base config");
+        fs::create_dir_all(&work).expect("work");
+        let config = sample_config(&base, &work, &script, SourceFormat::Designer);
+        let request = cf_request(&dir.path().join("dist/release.cf").display().to_string());
+        let mut context = ExecutionContext::cli(CommandName::Artifacts);
+        context.cancel_at_selection = true;
+
+        let failure = run_artifacts(&context, &config, &request, &mut MakeSession::new(&config))
+            .expect_err("failure");
+        let payload = failure.payload.expect("payload");
+        crate::use_cases::interruption::assert_stopped_at_a_safe_point(&payload.execution);
+        assert!(payload.execution.errors[0]
+            .message
+            .contains("during provider selection"));
+        assert!(!payload.provider_dispatched);
+        assert!(payload.provider.expect("receipt").selected.is_none());
     }
 }

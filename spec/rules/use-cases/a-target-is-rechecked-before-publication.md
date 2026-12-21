@@ -8,6 +8,7 @@ check:
   - src/use_cases/dump_config.rs::finalize_edt_dump_revalidates_publish_target_after_import
   - src/use_cases/infobase_export.rs::publication_rejects_target_identity_change_after_provider_execution
   - src/use_cases/convert_sources/package.rs::a_package_target_is_rechecked_before_publication
+  - tests/cli_convert.rs::convert_leaves_a_replaced_external_export_directory_alone
   - tests/cli_convert.rs::convert_rechecks_the_xml_destination_after_edt_export
   - tests/cli_convert.rs::convert_rechecks_the_edt_destination_after_xml_import
   - tests/architecture_guardrails.rs::every_staged_publication_rechecks_its_target_first

@@ -721,7 +721,7 @@ fn publication_url(address: &str, wsdir: &str) -> String {
     format!("{address}/{wsdir}/")
 }
 
-/// `web start|stop|restart`: команда записи, под замком `workPath`.
+/// `web start|stop|restart`: под замком стенда выбранной ИБ.
 pub fn execute_web(
     context: &ExecutionContext,
     config: &AppConfig,

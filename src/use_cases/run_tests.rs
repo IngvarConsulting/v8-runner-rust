@@ -1264,25 +1264,7 @@ mod tests {
         let cancellation = CancellationToken::new();
         cancellation.cancel();
         let context = ExecutionContext::cli(CommandName::Test).with_cancellation(cancellation);
-        let args = TestRequest {
-            full: false,
-            build_policy: crate::use_cases::request::TestBuildPolicy::BuildFirst,
-            source_set: None,
-            scope: TestScopeRequest::All,
-            execution: ScenarioExecutionRequest {
-                profile: RunnerProfile {
-                    id: "yaxunit".to_owned(),
-                    kind: RunnerKind::YaXUnit,
-                    output_formats: vec![],
-                    backend_hint: Some("enterprise".to_owned()),
-                },
-                client_mode: Some(LaunchClientModeRequest::Thin),
-                timeouts: ExecutionTimeouts::default(),
-                policy: ExecutionPolicy::default(),
-                launch: LaunchOptions::default(),
-            },
-        };
-
+        let args = selection_request();
         let failure = run_tests(&context, &config, &args).expect_err("cancelled");
         assert_eq!(
             failure.error.kind(),
@@ -1299,6 +1281,76 @@ mod tests {
             Some(crate::domain::execution::ExecutionInterruptionPhase::CommandBoundary)
         );
         crate::use_cases::interruption::assert_stopped_at_a_safe_point(&payload.execution);
+    }
+
+    fn selection_request() -> TestRequest {
+        TestRequest {
+            full: false,
+            build_policy: crate::use_cases::request::TestBuildPolicy::BuildFirst,
+            source_set: None,
+            scope: TestScopeRequest::All,
+            execution: ScenarioExecutionRequest {
+                profile: RunnerProfile {
+                    id: "yaxunit".to_owned(),
+                    kind: RunnerKind::YaXUnit,
+                    output_formats: vec![],
+                    backend_hint: Some("enterprise".to_owned()),
+                },
+                client_mode: Some(LaunchClientModeRequest::Thin),
+                timeouts: ExecutionTimeouts::default(),
+                policy: ExecutionPolicy::default(),
+                launch: LaunchOptions::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn test_stops_at_provider_selection() {
+        check_test_selection(selection_request());
+    }
+
+    #[test]
+    fn test_without_push_stops_at_provider_selection() {
+        let mut args = selection_request();
+        args.build_policy = crate::use_cases::request::TestBuildPolicy::Skip;
+        check_test_selection(args);
+    }
+
+    fn check_test_selection(args: TestRequest) {
+        let dir = tempdir().expect("tempdir");
+        let mut config = config(dir.path());
+        config.source_sets.clear();
+        std::fs::write(dir.path().join("1Cv8.1CD"), []).expect("prepared base");
+        config.infobase =
+            crate::config::model::InfobaseConfig::file(format!("File={}", dir.path().display()));
+        let mut context = ExecutionContext::cli(CommandName::Test);
+        context.cancel_at_selection = true;
+        let failure = run_tests(&context, &config, &args).expect_err("cancelled");
+        assert_eq!(
+            failure.error.kind(),
+            crate::use_cases::result::UseCaseErrorKind::Cancelled(
+                crate::support::error::CancelledAt::Boundary
+            )
+        );
+        let payload = failure.payload.expect("payload");
+        use crate::domain::execution::ExecutionStepStatus::{Failed, Skipped, Succeeded};
+        use crate::use_cases::request::TestBuildPolicy;
+        let steps: Vec<_> = payload
+            .steps
+            .iter()
+            .map(|step| (step.name.as_str(), step.status))
+            .collect();
+        match args.build_policy {
+            TestBuildPolicy::BuildFirst => assert_eq!(steps, [("build", Failed)]),
+            TestBuildPolicy::Skip => {
+                assert_eq!(steps.first(), Some(&("build", Skipped)));
+                assert_eq!(steps.last(), Some(&("prepare_runner", Succeeded)));
+            }
+        }
+        crate::use_cases::interruption::assert_stopped_at_a_safe_point(&payload.execution);
+        assert!(payload.execution.errors[0]
+            .message
+            .contains("during provider selection"));
     }
 
     fn create_artifacts(root: &std::path::Path) -> RunArtifacts {

@@ -27,7 +27,7 @@ check:
   - src/change_detection/source_sets.rs::an_ad_hoc_base_is_remembered_by_its_address_and_empty_sources_skip
   - src/change_detection/scanner.rs::service_and_generated_paths_are_never_scanned
   - src/use_cases/source_changes.rs::disk_names_an_edit_an_addition_a_removal_and_a_rename
-  - src/use_cases/source_changes.rs::an_edit_of_the_same_size_and_time_is_read_again_when_git_cannot_trust_the_time
+  - src/use_cases/source_changes.rs::an_edit_of_the_same_size_and_time_is_detected
   - src/use_cases/source_changes.rs::a_line_ending_only_edit_is_a_change
   - src/use_cases/source_changes.rs::assume_unchanged_and_skip_worktree_files_are_read_directly
   - tests/cli_infobase_cross_platform.rs::a_root_designers_push_skips_project_files_and_old_rows_but_keeps_dump_resources
