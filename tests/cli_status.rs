@@ -452,6 +452,7 @@ fn status_reads_designer_generation_on_server_targets() {
             let status = succeeded(&project.run(&["status"]));
             let main = set(&status["data"]["infobases"][0], "main");
             assert_eq!(main["base"]["tool"], "designer", "{status}");
+            assert!(project.calls().contains("status-generation-"));
             assert_eq!(main["base"]["token"], token, "{status}");
             assert_eq!(main["base"]["comparison"], comparison, "{status}");
             let calls = project.calls();
@@ -464,10 +465,9 @@ fn status_reads_designer_generation_on_server_targets() {
     }
 }
 
-/// `status`, которому `push` назначил `ibcmd`, спрашивает базу с каталогом данных
-/// проекта: умолчательный один на пользователя, и чтение отказало бы команде другого проекта.
+/// У поколения и состава одной ИБ отдельный каталог ibcmd на время опроса.
 #[test]
-fn an_ibcmd_status_holds_the_data_directory_of_the_project() {
+fn an_ibcmd_status_uses_private_data_for_the_query() {
     let project = Project::new();
     project.base_generation(FIRST);
     let config = fs::read_to_string(&project.config).expect("config");
@@ -488,7 +488,11 @@ fn an_ibcmd_status_holds_the_data_directory_of_the_project() {
             .split_once("--data ")
             .and_then(|(_, rest)| rest.split(' ').next())
             .unwrap_or_else(|| panic!("no --data in: {call}"));
-        assert!(data.ends_with("/work/ibcmd-data"), "{call}");
+        assert!(
+            data.contains("/work/temp/status-") && data.ends_with("/ibcmd-data"),
+            "{call}"
+        );
+        assert!(!Path::new(data).exists(), "{call}");
     }
 }
 

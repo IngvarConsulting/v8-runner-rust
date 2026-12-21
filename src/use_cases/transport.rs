@@ -227,10 +227,12 @@ fn changes_the_stand(config: &AppConfig, command: CommandName, base: BaseAccess)
 }
 
 /// Внешний агент, шлюз ibsrv и фиксированный порт дают одну точку входа.
-fn shares_extension_agent(config: &AppConfig) -> bool {
+fn shares_read_agent(config: &AppConfig, command: CommandName) -> bool {
     let agent = &config.tools.designer_agent;
     (config.infobase.standalone.is_some() || agent.attach.is_some() || agent.port.is_some())
-        && config.default_provider(Operation::Extensions) == Some(Provider::Agent)
+        && (config.default_provider(Operation::Extensions) == Some(Provider::Agent)
+            || (command == CommandName::Status
+                && config.default_provider(Operation::Build) == Some(Provider::Agent)))
 }
 
 /// Проверки памяти и поколения идут в сценарии под замками команды.
@@ -247,9 +249,9 @@ fn acquire(
         || (command == CommandName::Publish && stand.is_some())
         || (command == CommandName::Syntax && base == BaseAccess::FileLockOnly)
         || (command == CommandName::Diff && base == BaseAccess::Reads)
-        || (command == CommandName::Extensions
-            && base == BaseAccess::Reads
-            && !shares_extension_agent(config))
+        || (base == BaseAccess::Reads
+            && matches!(command, CommandName::Extensions | CommandName::Status)
+            && !shares_read_agent(config, command))
         || matches!(
             command,
             CommandName::Launch
@@ -511,15 +513,22 @@ mod tests {
         let mut config = sample_config(&work);
         let _lock =
             acquire_advisory_lock(&workspace_lock_path(&fs::canonicalize(&work).unwrap())).unwrap();
-        let dispatch = |config: &AppConfig, access| {
-            dispatch_with_workspace_lock(config, CommandName::Extensions, access, |_| ())
+        let dispatch = |config: &AppConfig, command, access| {
+            dispatch_with_workspace_lock(config, command, access, |_| ())
                 .map_err(|refusal| refusal.error.kind())
         };
         let busy = Err(UseCaseErrorKind::WorkspaceBusy);
-        assert_eq!(dispatch(&config, BaseAccess::Reads), Ok(()));
-        assert_eq!(dispatch(&config, BaseAccess::Writes), busy);
+        for command in [CommandName::Extensions, CommandName::Status] {
+            assert_eq!(dispatch(&config, command, BaseAccess::Reads), Ok(()));
+        }
+        assert_eq!(
+            dispatch(&config, CommandName::Extensions, BaseAccess::Writes),
+            busy
+        );
         config.tools.designer_agent.attach = Some("localhost:1543".into());
-        assert_eq!(dispatch(&config, BaseAccess::Reads), busy);
+        for command in [CommandName::Extensions, CommandName::Status] {
+            assert_eq!(dispatch(&config, command, BaseAccess::Reads), busy);
+        }
         config.tools.designer_agent.attach = None;
         config.infobase.standalone = Some(crate::config::model::StandaloneConfig {
             managed: None,
@@ -527,7 +536,9 @@ mod tests {
             host_fingerprint: None,
             exchange: None,
         });
-        assert_eq!(dispatch(&config, BaseAccess::Reads), busy);
+        for command in [CommandName::Extensions, CommandName::Status] {
+            assert_eq!(dispatch(&config, command, BaseAccess::Reads), busy);
+        }
     }
 
     #[test]

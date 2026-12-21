@@ -43,7 +43,7 @@ impl ExtensionAgent {
         v8: Option<&Path>,
     ) -> Result<Self, AppError> {
         let wait = wait_policy(context);
-        let log = if context.extension_read_dir.is_some() {
+        let log = if context.read_dir.is_some() {
             transcript_log(config, &format!("extensions-{}", uuid::Uuid::new_v4()))?
         } else {
             transcript_log(config, "extensions")?

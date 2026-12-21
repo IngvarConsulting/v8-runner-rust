@@ -88,7 +88,7 @@ fn read_with_selected_tool(
 ) -> Result<Vec<String>, AppError> {
     match (provider, binary) {
         (Provider::Designer, Some(binary)) => {
-            let action = if context.extension_read_dir.is_some() {
+            let action = if context.read_dir.is_some() {
                 format!("list-{}", uuid::Uuid::new_v4())
             } else {
                 "list".to_owned()

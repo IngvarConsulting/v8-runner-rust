@@ -597,12 +597,7 @@ pub(crate) fn build_ibcmd_dsl<'a>(
     safety: InterruptionSafetyClass,
 ) -> Result<IbcmdDsl<'a>, AppError> {
     let connection = IbcmdConnection::from_infobase(&config.infobase).map_err(map_ibcmd_error)?;
-    let data_path = ibcmd_data_path(
-        context
-            .extension_read_dir
-            .as_deref()
-            .unwrap_or(&config.work_path),
-    )?;
+    let data_path = ibcmd_data_path(context.read_dir.as_deref().unwrap_or(&config.work_path))?;
 
     Ok(IbcmdDsl::new(
         binary.to_path_buf(),
@@ -613,7 +608,7 @@ pub(crate) fn build_ibcmd_dsl<'a>(
     .with_data_path(data_path))
 }
 
-/// Платформа блокирует весь `--data`. У list/info свой каталог на вызов,
+/// Платформа блокирует весь `--data`. У опроса ИБ и list/info свой каталог,
 /// остальные команды к базе проекта делят каталог под замком `workPath`.
 fn ibcmd_data_path(root: &Path) -> Result<PathBuf, AppError> {
     let data_path = root.join("ibcmd-data");

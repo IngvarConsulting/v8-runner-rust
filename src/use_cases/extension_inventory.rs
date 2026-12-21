@@ -28,7 +28,7 @@ use crate::platform::result::PlatformCommandResult;
 use crate::platform::utilities::PlatformUtilities;
 use crate::support::error::AppError;
 use crate::use_cases::agent_session::AgentHandle;
-use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
+use crate::use_cases::context::{CommandName, ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::dump_config::helpers::build_ibcmd_dsl;
 use crate::use_cases::extension_agent::ExtensionAgent;
 use crate::use_cases::generation_reader::LocatedTool;
@@ -102,29 +102,12 @@ fn run_read(
     // Открытие сессии и отказ до запуска `ibcmd` работы не дают и отвечают общей формой
     // отказа; всё, что случилось после, отвечает формой чтения: вызывающий узнаёт из неё,
     // что платформа запрос получила.
-    let temp = crate::support::local_dir::prepare_work_dir(&config.work_path)
-        .and_then(|()| crate::support::temp::private_temp_dir(&config.work_path, "extensions-"))
-        .map_err(|error| {
-            UseCaseFailure::without_payload(AppError::Runtime(format!(
-                "cannot create inventory temp: {error}"
-            )))
-        })?;
-    let mut read = context.clone();
-    read.extension_read_dir = Some(temp.path().to_owned());
-    let outcome = read_extensions(&read, config, request, executor, &utilities);
-    // Windows может ещё держать рабочий каталог снятого одноразового агента.
-    let cleanup = temp.close_waiting_for_windows_sharing(std::time::Duration::from_secs(1));
-    let (extensions, failure) = match (outcome, cleanup) {
-        (Ok(extensions), Ok(())) => (extensions, None),
-        (Err(error), Ok(())) => (Vec::new(), Some(error)),
-        (outcome, Err(cleanup)) => {
-            let message = format!("clean up the extension inventory: {cleanup}");
-            let error = match outcome {
-                Ok(_) => AppError::Runtime(message),
-                Err(error) => error.with_context(message),
-            };
-            (Vec::new(), Some(error))
-        }
+    let outcome = context.with_private_read(&config.work_path, |read| {
+        read_extensions(read, config, request, executor, &utilities)
+    });
+    let (extensions, failure) = match outcome {
+        Ok(extensions) => (extensions, None),
+        Err(error) => (Vec::new(), Some(error)),
     };
     let result = ExtensionInventoryResult {
         provider: Some(receipt),
@@ -269,7 +252,7 @@ fn read_extensions(
             }
             let mut extensions = read_inventory(&platform_result, request)?;
             // Только list/info запрашивают префиксы применённых расширений.
-            if let Some(dir) = &context.extension_read_dir {
+            if let (CommandName::Extensions, Some(dir)) = (context.command(), &context.read_dir) {
                 attest_applied_prefixes(context, dir, request, &dsl, &mut extensions)?;
             }
             extensions
