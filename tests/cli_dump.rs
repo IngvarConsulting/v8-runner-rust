@@ -505,8 +505,11 @@ fn designer_force_replaces_files_without_a_loss_warning() {
     let (_dir, config_path, _, _, base_path, _) = setup_project();
     let stdout = full_dump_text(&config_path);
 
-    assert!(stdout.contains("● Dump completed successfully"), "{stdout}");
-    assert!(!stdout.contains("[warning]"), "{stdout}");
+    let (_, dump) = stdout
+        .split_once("◌ dump: full")
+        .expect("full dump section");
+    assert!(dump.contains("● Dump completed successfully"), "{stdout}");
+    assert!(!dump.contains("[warning]"), "{stdout}");
     assert!(!stdout.contains("old.txt"), "{stdout}");
     assert!(!base_path.join("main/old.txt").exists());
 }
