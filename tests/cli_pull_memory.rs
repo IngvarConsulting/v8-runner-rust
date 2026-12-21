@@ -1343,7 +1343,11 @@ fn an_agent_object_pull_remembers_the_selected_bytes_without_confirming_the_set(
     let project = remembering_project("agent");
     pull(&project);
     let config = project.sources.join("Configuration.xml");
-    fs::write(&config, "<Configuration/>\n<!-- local -->\n").unwrap();
+    fs::write(
+        &config,
+        "<MetaDataObject><Configuration><ChildObjects/></Configuration></MetaDataObject>",
+    )
+    .unwrap();
     assert!(push_loads(&project));
     let ledger = project.local().join("infobases/origin/generation.json");
     let before = fs::read(&ledger).unwrap();
