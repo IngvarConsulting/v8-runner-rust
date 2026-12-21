@@ -1073,6 +1073,8 @@ Validation rules:
   каталог с `.project`, правильным nature, `DT-INF/PROJECT.PMF` и project-local native markers;
 - для `format=EDT` external path должен быть каталогом direct child projects, и все найденные
   child projects должны совпадать с declared external `type`.
+  Корни внешних наборов EDT можно вкладывать друг в друга. Каждый набор включает только
+  проекты из прямых подкаталогов. Один проект не может входить в два набора.
 
 Расширение может объявлять зависимости от конфигурации и других расширений. Например,
 YAxUnit зависит от `main`, а расширение `tests` — от `yaxunit`.

@@ -1,5 +1,5 @@
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::config::model::{
@@ -984,6 +984,7 @@ fn validate_source_sets(
 
     let mut names = HashSet::<String>::new();
     let mut resolved_paths = HashSet::<String>::new();
+    let mut external_owners = HashMap::new();
     let mut edt_source_paths = Vec::new();
     for ss in &config.source_sets {
         validate_source_set_name(&ss.name)?;
@@ -1020,7 +1021,7 @@ fn validate_source_sets(
         }
 
         if !pending {
-            validate_source_set_layout(config.format, ss, &full_path)?;
+            validate_source_set_layout(config.format, ss, &full_path, &mut external_owners)?;
         }
 
         // Каталога может ещё не быть: канонический путь ближайшего существующего предка с
@@ -1048,17 +1049,18 @@ fn validate_source_sets(
     Ok(())
 }
 
-fn validate_source_set_layout(
+fn validate_source_set_layout<'a>(
     format: SourceFormat,
-    source_set: &SourceSetConfig,
+    source_set: &'a SourceSetConfig,
     full_path: &Path,
+    external_owners: &mut HashMap<PathBuf, &'a str>,
 ) -> Result<(), ConfigValidationError> {
     match format {
         SourceFormat::Designer if source_set.purpose.is_external() => {
             validate_designer_external_source_set_layout(source_set, full_path)
         }
         SourceFormat::Edt if source_set.purpose.is_external() => {
-            validate_edt_external_source_set_layout(source_set, full_path)
+            validate_edt_external_source_set_layout(source_set, full_path, external_owners)
         }
         SourceFormat::Edt => validate_ordinary_edt_source_set_layout(source_set, full_path),
         SourceFormat::Designer => Ok(()),
@@ -1144,9 +1146,10 @@ fn validate_ordinary_edt_source_set_layout(
     Ok(())
 }
 
-fn validate_edt_external_source_set_layout(
-    source_set: &SourceSetConfig,
+fn validate_edt_external_source_set_layout<'a>(
+    source_set: &'a SourceSetConfig,
     path: &Path,
+    external_owners: &mut HashMap<PathBuf, &'a str>,
 ) -> Result<(), ConfigValidationError> {
     let entries = source_descriptor::scan_edt_external_root(path).map_err(|error| {
         source_set_layout_error(&source_set.name, root_scan_error_message(error))
@@ -1160,6 +1163,21 @@ fn validate_edt_external_source_set_layout(
 
     for entry in entries {
         let child = entry.path;
+        let project = child.canonicalize().map_err(|error| {
+            source_set_layout_error(
+                &source_set.name,
+                format!("cannot resolve EDT project '{}': {error}", child.display()),
+            )
+        })?;
+        if let Some(owner) = external_owners.insert(project, &source_set.name) {
+            return Err(source_set_layout_error(
+                &source_set.name,
+                format!(
+                    "EDT project '{}' already belongs to source-set '{owner}'",
+                    child.display()
+                ),
+            ));
+        }
         let detected = entry.purpose.map(map_source_descriptor_purpose);
         match detected {
             Some(detected) if detected == source_set.purpose => {}
@@ -3020,6 +3038,37 @@ mod tests {
             ConfigValidationError::SourceSetLayoutInvalid { name, details }
                 if name == "external" && details.contains("EXTERNAL_REPORTS")
         ));
+    }
+
+    #[test]
+    fn the_same_edt_project_cannot_be_built_by_two_sets() {
+        let base = tempdir().expect("base");
+        let work = tempdir().expect("work");
+        let root = base.path().join("external");
+        write_native_edt_external_project(
+            &root.join("gamma"),
+            "Gamma",
+            "<ExternalReport><Properties><Name>Gamma</Name></Properties></ExternalReport>",
+        );
+        let mut config = single_source_set_config(
+            base.path(),
+            work.path(),
+            SourceFormat::Edt,
+            Default::default(),
+            SourceSetPurpose::ExternalReports,
+            "first",
+            &root,
+        );
+        let mut duplicate = config.source_sets[0].clone();
+        duplicate.name = "second".into();
+        duplicate.path = root.join(".");
+        config.source_sets.push(duplicate);
+        let error = validate(&config)
+            .expect_err("duplicate project")
+            .to_string();
+        for detail in ["first", "second", "gamma"] {
+            assert!(error.contains(detail), "{error}");
+        }
     }
 
     #[test]
