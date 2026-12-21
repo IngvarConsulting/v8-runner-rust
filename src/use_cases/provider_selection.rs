@@ -79,8 +79,20 @@ pub fn select_sized(
     operation: Operation,
     size: crate::domain::capability::OperationSize,
 ) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
+    let selected = locate_sized(config, utilities, operation, size)?;
+    release_for_another_executor(config, operation, selected.provider);
+    Ok(selected)
+}
+
+/// Выбор по объёму без отключения агента. Выгрузка сначала может спросить у него поколение.
+pub(crate) fn locate_sized(
+    config: &AppConfig,
+    utilities: &mut PlatformUtilities,
+    operation: Operation,
+    size: crate::domain::capability::OperationSize,
+) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
     let (plan, reason) = config.provider_plan_sized(operation, size);
-    match select_from(None, config, utilities, operation, plan) {
+    match locate_from(None, config, utilities, operation, plan) {
         Ok(mut selected) => {
             selected.receipt = selected.receipt.with_reason(reason);
             Ok(selected)

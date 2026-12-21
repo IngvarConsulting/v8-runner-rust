@@ -145,9 +145,15 @@ struct State {
     ever_connected: bool,
 }
 
+enum SessionStart {
+    ConnectIfNeeded,
+    AttachedOnly,
+}
+
 /// Работа потоку агента.
 enum Job {
     Begin {
+        start: SessionStart,
         session: String,
         reply: oneshot::Sender<Result<Vec<AgentMessage>, KeeperError>>,
     },
@@ -456,8 +462,12 @@ fn work(shared: &Shared, start: KeeperStart, queue: &std::sync::mpsc::Receiver<J
     for job in queue {
         match job {
             Job::Close => break,
-            Job::Begin { session, reply } => {
-                let _ = reply.send(begin_session(shared, &mut agent, session));
+            Job::Begin {
+                session,
+                start,
+                reply,
+            } => {
+                let _ = reply.send(begin_session(shared, &mut agent, session, start));
             }
             Job::Run {
                 session,
@@ -509,6 +519,7 @@ fn begin_session(
     shared: &Shared,
     agent: &mut ManagedAgent,
     session: String,
+    start: SessionStart,
 ) -> Result<Vec<AgentMessage>, KeeperError> {
     let connection = {
         let mut state = shared.lock();
@@ -519,6 +530,10 @@ fn begin_session(
             return Err(KeeperError::Busy {
                 command: open.last.clone(),
             });
+        }
+        // Между status и begin базу мог освободить agent release.
+        if matches!(start, SessionStart::AttachedOnly) && (!state.attached || state.reconnect) {
+            return Err(KeeperError::NoSession);
         }
         // Сессия открыта с этой минуты: простой её не снимет и пока агент подключается.
         state.fresh_until = None;
@@ -1041,7 +1056,25 @@ async fn handle(shared: Arc<Shared>, stream: Stream) {
             }
         },
         Request::Begin { credentials } => {
-            begin(&shared, &mut reader, &mut write, credentials).await;
+            begin(
+                &shared,
+                &mut reader,
+                &mut write,
+                credentials,
+                SessionStart::ConnectIfNeeded,
+            )
+            .await;
+            return;
+        }
+        Request::BeginAttached { credentials } => {
+            begin(
+                &shared,
+                &mut reader,
+                &mut write,
+                credentials,
+                SessionStart::AttachedOnly,
+            )
+            .await;
             return;
         }
         Request::Attach { credentials } => attach_request(&shared, &credentials).await,
@@ -1181,8 +1214,13 @@ async fn disconnect_request(shared: &Shared) -> Frame {
 
 /// `begin`: сессия команды живёт, пока открыто её подключение. `end` по нему закрывает её с
 /// ответом; разрыв или чужая строка закрывают её без ответа — команда ушла.
-async fn begin<R, W>(shared: &Shared, reader: &mut R, write: &mut W, credentials: String)
-where
+async fn begin<R, W>(
+    shared: &Shared,
+    reader: &mut R,
+    write: &mut W,
+    credentials: String,
+    start: SessionStart,
+) where
     R: tokio::io::AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -1193,6 +1231,7 @@ where
     let session = uuid::Uuid::new_v4().simple().to_string();
     let (reply, answer) = oneshot::channel();
     let outcome = if shared.send(Job::Begin {
+        start,
         session: session.clone(),
         reply,
     }) {

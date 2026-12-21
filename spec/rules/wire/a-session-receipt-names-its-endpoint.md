@@ -1,6 +1,7 @@
 ---
 id: INV.WIRE.A-SESSION-RECEIPT-NAMES-ITS-ENDPOINT
 check:
+  - tests/cli_live_agent_portable.rs::full_ibcmd_pull_uses_only_an_already_connected_generation_agent
   - tests/architecture_guardrails.rs::every_agent_receipt_passes_through_the_session_stamp
   - tests/architecture_guardrails.rs::the_session_stamp_guard_sees_indirection_and_return_bypasses
   - tests/architecture_guardrails.rs::the_session_stamp_guard_rejects_each_real_entry_without_its_stamp

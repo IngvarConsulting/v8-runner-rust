@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.A-BASE-CHANGED-DURING-A-DUMP-IS-NAMED-AND-NOT-REMEMBERED
 check:
+  - tests/cli_live_agent_portable.rs::full_ibcmd_pull_uses_only_an_already_connected_generation_agent
+  - tests/cli_live_agent_portable.rs::full_ibcmd_pull_restores_the_agent_after_failure_and_never_mixes_readers
   - tests/cli_push_generation.rs::a_base_changed_during_a_pull_is_named_and_not_remembered
   - tests/cli_push_generation.rs::a_first_pull_that_saw_the_base_change_leaves_the_next_push_refused
   - tests/cli_push_generation.rs::a_pull_records_the_generation_it_saw_before_and_after
@@ -15,6 +17,14 @@ check:
 ответ это называет, а в память ложится поколение, которое было до выгрузки, и следующая
 отправка видит расхождение и отказывает `non_fast_forward` — в том числе после первой
 выгрузки, когда памяти о базе до неё не было. Без ответа до или после запись не меняется.
+
+При встроенном полном `pull` основной конфигурации файловой базы в формате DESIGNER
+экспорт выполняет выбранный `ibcmd`. Если свободный живой агент своего ключа уже подключён
+и набор ведёт журнал, оба чтения может выполнить агент. В журнал попадает инструмент
+чтения. Если до экспорта взять агента, прочитать поколение или освободить базу не удалось,
+оба чтения выполняет `ibcmd`. Если после экспорта агент не ответил, повторного чтения через
+`ibcmd` нет.
+
 Выборка объектов поколения не пишет: каталог с базой она не сводит. Набору без журнала
 поколений, чью выгрузку не стерегут для хеш-памяти, ответ после выгрузки ничего не решает, и
 он не спрашивается.

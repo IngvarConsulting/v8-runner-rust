@@ -12,7 +12,7 @@ use super::*;
 use crate::domain::capability::Provider;
 use crate::domain::capability::{Operation, OperationSize};
 use crate::domain::progress::ProgressPhase;
-use crate::platform::agent::WaitPolicy;
+use crate::platform::agent::{WaitPolicy, CONNECT_COMMAND, DISCONNECT_COMMAND};
 use crate::platform::locator::UtilityLocation;
 use crate::platform::locator::UtilityType;
 use crate::platform::process::ProcessResult;
@@ -24,6 +24,57 @@ use crate::use_cases::agent_session::{
     GenerationLedger, Recorded,
 };
 use crate::use_cases::version_file::RunnerVersionFile;
+
+/// Одна сессия на оба чтения. На время экспорта сторож сохраняет её за командой,
+/// а монопольное подключение к базе освобождает.
+pub(super) fn before_export(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    utilities: &mut PlatformUtilities,
+) -> Result<Option<(AgentHandle, String)>, AppError> {
+    use crate::use_cases::agent_session::{run_command, take_attached};
+    if crate::use_cases::interruption::interruption_pending(context) {
+        return Ok(None);
+    }
+    let Some(mut handle) = take_attached(context, config, utilities)? else {
+        return Ok(None);
+    };
+    let wait = wait_policy(context);
+    match generation_id(&mut handle, None, &wait).and_then(|before| {
+        run_command(&mut handle, DISCONNECT_COMMAND, &wait)?;
+        Ok(before)
+    }) {
+        Ok(before) => Ok(Some((handle, before))),
+        Err(error) => {
+            handle.finish(context, &wait);
+            Err(error)
+        }
+    }
+}
+
+/// Восстанавливаем подключение и при отказе экспорта. В таком случае читать
+/// поколение незачем, а ошибка восстановления не должна подменить исходную.
+pub(super) fn after_export(
+    context: &ExecutionContext,
+    mut handle: AgentHandle,
+    exported: bool,
+) -> Option<String> {
+    let wait = wait_policy(context);
+    let result = (|| -> Result<Option<String>, AppError> {
+        if crate::use_cases::interruption::interruption_pending(context) {
+            return Ok(None);
+        }
+        crate::use_cases::agent_session::run_command(&mut handle, CONNECT_COMMAND, &wait)?;
+        exported
+            .then(|| generation_id(&mut handle, None, &wait))
+            .transpose()
+    })();
+    handle.finish(context, &wait);
+    result.unwrap_or_else(|error| {
+        tracing::debug!(%error, "no generation from the agent after ibcmd export");
+        None
+    })
+}
 
 /// Живой агент, которого `pull` поднимает в начале команды, пока сам готовится (#574): только
 /// если агент, судя по дешёвому прогнозу, и станет исполнителем. Прогноз — цепочка по объёму,

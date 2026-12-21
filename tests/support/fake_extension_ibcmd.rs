@@ -3,7 +3,8 @@
 //! записью расширения `Зонд` — той же, что двойник агента (`support::fake_agent`) по
 //! умолчанию отдаёт на `config extensions properties get --all-extensions`. Подтверждение
 //! префикса раннером тоже проходит: `config save` пишет файл, а `config export --file=…` —
-//! `Configuration.xml` применённого расширения с префиксом `Зо_`. Прочие команды отказывают
+//! `Configuration.xml` применённого расширения с префиксом `Зо_`. Для полного pull
+//! отдаёт поколение и выгружает основную конфигурацию. Прочие команды отказывают
 //! кодом 1.
 
 use std::io::Write;
@@ -23,6 +24,18 @@ fn main() {
             .any(|pair| pair[0] == first && pair[1] == second)
     };
     let last = args.last().cloned().unwrap_or_default();
+    if has("config", "generation-id") {
+        println!("0123456789abcdef0123456789abcdef01234567");
+        return;
+    }
+    if has("config", "export") && !args.iter().any(|arg| arg.starts_with("--file=")) {
+        if dir.join("fail-export").exists() {
+            std::process::exit(1);
+        }
+        std::fs::create_dir_all(&last).expect("export dir");
+        std::fs::write(PathBuf::from(&last).join("Configuration.xml"), "<Configuration/>").unwrap();
+        return;
+    }
     if has("config", "save") {
         std::fs::write(&last, "cfe").expect("saved extension");
         return;

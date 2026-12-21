@@ -1537,6 +1537,99 @@ fn agent_release_skips_the_workspace_lock() {
     assert_eq!(bench.launches(), 0);
 }
 
+#[test]
+fn full_ibcmd_pull_uses_only_an_already_connected_generation_agent() {
+    let bench = Bench::new("");
+    bench.with_ibcmd();
+    bench.assign("dump", "ibcmd");
+    let pull = || bench.run(&["pull", "main", "--force"]);
+    let ledger = || {
+        let path = bench
+            .dir
+            .path()
+            .join(".local/infobases/origin/generation.json");
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()
+    };
+    let (code, payload) = pull();
+    assert_eq!(code, 0, "{payload}");
+    assert_eq!(bench.launches(), 0);
+    assert!(payload["data"]["provider"].get("endpoint").is_none());
+    assert_eq!(ledger()["main"]["tool"], "ibcmd");
+    assert_eq!(bench.ibcmd_calls().len(), 3);
+
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
+    if in_a_closed_job(&payload) {
+        return;
+    }
+    let commands = bench.agent_commands().len();
+    let (code, payload) = pull();
+    assert_eq!(code, 0, "{payload}");
+    assert_eq!(payload["data"]["provider"]["selected"], "ibcmd");
+    assert_eq!(ledger()["main"]["tool"], "agent");
+    assert_eq!(live(&payload)["reused"], true, "{payload}");
+    assert_eq!(live(&payload)["kept"], true, "{payload}");
+    assert_eq!(
+        &bench.agent_commands()[commands..],
+        &[
+            "config generation-id",
+            "common disconnect-ib",
+            "common connect-ib",
+            "config generation-id"
+        ]
+    );
+    let calls = bench.ibcmd_calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[3].contains("export"));
+    assert_eq!(bench.launches(), 1);
+
+    let (_, released) = bench.run(&["agent", "release"]);
+    assert_eq!(released["data"]["disconnected"], true, "{released}");
+    let commands = bench.agent_commands();
+    let (code, payload) = pull();
+    assert_eq!(code, 0, "{payload}");
+    assert_eq!(bench.agent_commands(), commands);
+    assert_eq!(ledger()["main"]["tool"], "ibcmd");
+    assert_eq!(bench.ibcmd_calls().len(), 7);
+    assert_eq!(bench.launches(), 1);
+}
+
+#[test]
+fn full_ibcmd_pull_restores_the_agent_after_failure_and_never_mixes_readers() {
+    let bench = Bench::new("");
+    bench.with_ibcmd();
+    bench.assign("dump", "ibcmd");
+    let pull = || bench.run(&["pull", "main", "--force"]);
+    let (code, payload) = pull();
+    assert_eq!(code, 0, "{payload}");
+    let ledger = bench
+        .dir
+        .path()
+        .join(".local/infobases/origin/generation.json");
+    let previous = fs::read(&ledger).unwrap();
+    let calls = bench.ibcmd_calls().len();
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
+    if in_a_closed_job(&payload) {
+        return;
+    }
+    let fail = bench.marks.join("fail-export");
+    fs::write(&fail, "").unwrap();
+    let (code, payload) = pull();
+    assert_ne!(code, 0, "{payload}");
+    let (_, status) = bench.run(&["agent", "status"]);
+    assert_eq!(status["data"]["agents"][0]["attached"], true, "{status}");
+    assert_eq!(bench.sent("config generation-id"), 1);
+    fs::remove_file(fail).unwrap();
+
+    bench.fail_connect.store(true, Ordering::SeqCst);
+    let (code, payload) = pull();
+    assert_eq!(code, 0, "{payload}");
+    assert_eq!(bench.sent("config generation-id"), 2);
+    assert_eq!(bench.ibcmd_calls().len(), calls + 2, "only exports");
+    assert_eq!(fs::read(ledger).unwrap(), previous);
+}
+
 /// `agent release` отключает живого агента от базы — так её отпускают чужому Конфигуратору или
 /// чужой монопольной операции, — а сам агент остаётся; следующая команда подключает его заново
 /// (`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`, `CTR.WIRE.AGENT-RELEASE-DATA`).

@@ -1123,6 +1123,11 @@ fn a_disconnect_spares_a_session_and_releases_an_idle_agent() {
     let again = keeper.last(json!({"op": "disconnect"}));
     assert_eq!(again, json!({"frame": "disconnected", "was": false}));
 
+    // Между проверкой статуса клиентом и захватом сессии базу освободили.
+    let refused = keeper.last(json!({"op": "begin_attached", "credentials": keeper.credentials()}));
+    assert_eq!(refused["error"]["error"], "no_session", "{refused}");
+    assert_eq!(ready(&keeper)["attached"], false);
+
     let frames = keeper.once("config generation-id");
     assert_eq!(frames.last().unwrap()["frame"], "done", "{frames:?}");
     let log = fs::read_to_string(&bench.commands_log).unwrap();
