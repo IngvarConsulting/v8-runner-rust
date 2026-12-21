@@ -310,6 +310,24 @@ pub(crate) fn root_dependencies(
     Ok(paths)
 }
 
+/// 1С загружает настройки поддержки вместе с поставкой целиком. Одноимённые
+/// файлы внутри объектов не относятся к поддержке конфигурации.
+pub(crate) fn configuration_support_changed(changes: &[FileChange], source_root: &Path) -> bool {
+    changes.iter().any(|change| {
+        let Ok(relative) = change.path.strip_prefix(source_root) else {
+            return false;
+        };
+        let mut parts = relative.iter();
+        let (Some(dir), Some(name)) = (parts.next(), parts.next()) else {
+            return false;
+        };
+        dir.eq_ignore_ascii_case("Ext")
+            && (name.eq_ignore_ascii_case("ParentConfigurations")
+                || (name.eq_ignore_ascii_case("ParentConfigurations.bin")
+                    && parts.next().is_none()))
+    })
+}
+
 fn expand_files(
     changes: &[FileChange],
     source_root: &Path,
@@ -317,6 +335,9 @@ fn expand_files(
     scope: ScanScope,
     files: Option<&BTreeMap<String, String>>,
 ) -> Option<Vec<PathBuf>> {
+    if configuration_support_changed(changes, source_root) {
+        return None;
+    }
     let root_real = canonicalize_existing(source_root)?;
     let relative_changes = changes
         .iter()
@@ -1765,6 +1786,49 @@ mod tests {
         );
 
         assert_eq!(decision, LoadDecision::Partial(vec![configuration]));
+    }
+
+    #[test]
+    fn changed_configuration_support_requires_a_full_load() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        for path in [
+            "Ext/ParentConfigurations.bin",
+            "Ext/ParentConfigurations/Vendor.cf",
+            "ext/parentconfigurations.bin",
+        ] {
+            let file = write_source(root, path, "support");
+            for kind in [ChangeKind::Added, ChangeKind::Modified, ChangeKind::Deleted] {
+                if kind == ChangeKind::Deleted {
+                    std::fs::remove_file(&file).expect("remove support file");
+                }
+                let change = FileChange {
+                    path: file.clone(),
+                    kind,
+                };
+                assert_eq!(
+                    decide(&[change], root),
+                    LoadDecision::Full,
+                    "{path} {kind:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_object_payload_named_like_configuration_support_stays_partial() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        let file = write_source(
+            root,
+            "Catalogs/Items/Ext/ParentConfigurations.bin",
+            "payload",
+        );
+        let change = FileChange {
+            path: file.clone(),
+            kind: ChangeKind::Modified,
+        };
+        assert_eq!(decide(&[change], root), LoadDecision::Partial(vec![file]));
     }
 
     /// Признаки полной выгрузки из документации платформы (8.5.1, 2.17.4) — по тому же списку

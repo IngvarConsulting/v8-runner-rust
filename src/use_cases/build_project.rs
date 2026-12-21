@@ -263,7 +263,7 @@ fn refused_before_work(error: AppError) -> BuildExecutionFailure {
 }
 
 /// Объём отправки (#559): целиком, если каждый набор, который она загрузит, идёт целиком —
-/// `--force`, `--full`, полная отправка копии базы или разбор изменений без памяти о каталоге
+/// `--force`, `--full`, полная отправка копии базы, изменение поддержки или пустой снимок
 /// (`helpers::loads_whole`). Набор без изменений не загружается и объёма не меняет; отправка,
 /// которой грузить нечего, идёт по изменившемуся. Набор с частичной загрузкой, неразобранный
 /// или с отказом разбора делает отправку частичной.
@@ -290,7 +290,11 @@ fn push_size(
     {
         match analysis.get(&source_set.name) {
             Some(Ok(AnalysisOutcome::NoChanges)) => {}
-            Some(Ok(outcome)) if loads_whole(outcome) => loads = true,
+            Some(Ok(outcome))
+                if loads_whole(outcome, inventory.designer_context(&source_set.name)) =>
+            {
+                loads = true
+            }
             Some(Ok(_) | Err(_)) | None => return OperationSize::ByChanges,
         }
     }

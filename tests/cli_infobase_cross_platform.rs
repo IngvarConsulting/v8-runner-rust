@@ -663,7 +663,7 @@ fn a_root_designers_push_skips_project_files_and_old_rows_but_keeps_dump_resourc
     let platform = compile_fake_designer(&stand.path().join("platform"));
     let payloads = [
         "Ext/ManagedApplicationModule.bsl",
-        "Ext/ParentConfigurations.bin",
+        "Ext/ClientApplicationInterface.xml",
         "CommonTemplates/Help/Ext/Template.txt",
         "CommonTemplates/Layout/Ext/Template.xml",
     ];
@@ -724,6 +724,8 @@ tools:
             fs::create_dir_all(file.parent().expect("payload directory")).expect("directory");
             fs::write(file, b"initial").expect("dump payload");
         }
+        let support_settings = sources.join("Ext/ParentConfigurations.bin");
+        fs::write(&support_settings, b"initial").expect("initial support settings");
         if git {
             support::commit_sources(&project);
         }
@@ -888,6 +890,23 @@ tools:
             .collect::<Vec<_>>();
         delivered.sort_unstable();
         assert_eq!(delivered, expected, "{case}: exact load list");
+
+        // Support settings belong to the dump too, but require the whole source set.
+        fs::write(&support_settings, b"edited support").expect("edit support settings");
+        let preview = run(&["--dry-run"]);
+        assert_eq!(
+            preview["data"]["steps"][0]["mode"], "full",
+            "{case}: {preview}"
+        );
+        let actual = run(&[]);
+        assert_eq!(
+            actual["data"]["steps"][0]["mode"], "full",
+            "{case}: {actual}"
+        );
+        assert_eq!(
+            actual["data"]["steps"][0]["applied"], true,
+            "{case}: {actual}"
+        );
     }
 }
 
