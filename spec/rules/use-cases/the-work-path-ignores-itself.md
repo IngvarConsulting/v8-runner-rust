@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.THE-WORK-PATH-IGNORES-ITSELF
 check:
+  - tests/cli_diff.rs::concurrent_comparisons_keep_separate_reports_logs_and_file_locks
   - src/support/local_dir.rs::the_work_path_and_a_build_parent_it_creates_ignore_themselves
   - src/support/local_dir.rs::an_existing_build_parent_is_left_alone
   - src/use_cases/workspace_lock.rs::the_workspace_lock_creates_the_work_path_with_its_gitignore

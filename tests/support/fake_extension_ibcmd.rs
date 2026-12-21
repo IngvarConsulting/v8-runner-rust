@@ -1,5 +1,5 @@
 //! Поддельный `ibcmd` для всех ОС: собирается `rustc` в тесте. Пишет свои ключи в
-//! `ibcmd-args.log` каталога `V8R_FAKE_DESIGNER_DIR` и на `config extension list` отвечает
+//! `ibcmd-args.log` каталога `V8R_FAKE_DESIGNER_DIR` и на `config extension list` и `info` отвечает
 //! записью расширения `Зонд` — той же, что двойник агента (`support::fake_agent`) по
 //! умолчанию отдаёт на `config extensions properties get --all-extensions`. Подтверждение
 //! префикса раннером тоже проходит: `config save` пишет файл, а `config export --file=…` —
@@ -36,7 +36,7 @@ fn main() {
         .expect("descriptor");
         return;
     }
-    if !has("extension", "list") {
+    if !has("extension", "list") && !has("extension", "info") {
         std::process::exit(1);
     }
     print!(

@@ -88,13 +88,18 @@ fn read_with_selected_tool(
 ) -> Result<Vec<String>, AppError> {
     match (provider, binary) {
         (Provider::Designer, Some(binary)) => {
+            let action = if context.extension_read_dir.is_some() {
+                format!("list-{}", uuid::Uuid::new_v4())
+            } else {
+                "list".to_owned()
+            };
             let dsl = build_designer_dsl(
                 context,
                 config,
                 binary,
                 utilities.runner_for(UtilityType::V8),
                 "extensions",
-                "list",
+                &action,
             )?;
             let listed = dsl
                 .dump_db_cfg_list_all_extensions()

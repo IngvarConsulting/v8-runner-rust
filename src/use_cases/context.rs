@@ -418,6 +418,9 @@ pub struct ExecutionContext {
     gate_probes: GateProbes,
     /// Installed names verified before the first load of this build.
     pub(super) extension_targets: std::sync::OnceLock<std::collections::HashMap<String, String>>,
+    /// Каталог отдельного вызова `extensions list/info`. Вложенное чтение других команд
+    /// использует их обычные каталоги под замком проекта.
+    pub(super) extension_read_dir: Option<PathBuf>,
     /// Точка входа сессии агента, которую открыла эта команда; отмечает подключение,
     /// читает квитанция исполнителя. Клоны контекста делят этот слот, как и `work`:
     /// клон для другой команды унаследовал бы отметку.
@@ -454,6 +457,7 @@ impl ExecutionContext {
             work: WorkGiven::for_command(),
             gate_probes: GateProbes::for_command(),
             extension_targets: Default::default(),
+            extension_read_dir: None,
             session: std::sync::Arc::default(),
             command_line: CommandLineTarget::default(),
             history: None,

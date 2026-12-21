@@ -45,7 +45,7 @@
 | `source-<binding>.redb` | Индекс исходников DESIGNER и позиция поставщика |
 | `designer/` | Копия формата Конфигуратора для внешних обработок и отчётов EDT |
 | `edt-workspace/`, `convert/` | Рабочие области EDT; выход `convert` по умолчанию |
-| `ibcmd-data/`, `load-probe/` | Данные `ibcmd` для команд к базе проекта; отчёт пробы `upload` |
+| `ibcmd-data/`, `load-probe/` | Данные `ibcmd` для команд к базе проекта (у `extensions list` и `info` свой каталог в `temp/`). отчёт пробы `upload` |
 | `agent/` | Базовый каталог своего агента, временный обмен, ключи узла |
 
 Память о базе — в `localPath/infobases/<база>/` (`localPath` по умолчанию `.local`) рядом со

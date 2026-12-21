@@ -26,7 +26,7 @@ use crate::use_cases::source_inventory::SourceSetInventory;
 use crate::use_cases::version_file::RunnerVersionFile;
 use crate::use_cases::version_file::VERSION_FILE_NAME;
 
-/// Caller holds the workspace lock.
+/// Only the version-file comparison runs under the workspace lock.
 pub(crate) fn execute(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -197,9 +197,17 @@ fn run_provider(
             metadata_changes(parse_export_status(&read_list(&list)?))
         }
         (Provider::Designer, _) => {
+            let log = match input {
+                DiffInput::Against(_) => {
+                    crate::support::local_dir::prepare_work_dir(&config.work_path)
+                        .map_err(io_error)?;
+                    format!("diff-{}.log", uuid::Uuid::new_v4())
+                }
+                DiffInput::VersionFile(_) => "diff.log".to_owned(),
+            };
             let log = platform_logs_dir(&config.work_path)
                 .map_err(io_error)?
-                .join("diff.log");
+                .join(log);
             let designer =
                 DesignerDsl::new(binary, config.v8_connection(), &runner, Some(log), policy);
             match input {

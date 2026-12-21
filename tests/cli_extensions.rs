@@ -149,6 +149,7 @@ fn use_cluster_designer(config_path: &Path, platform: &Path) {
 fn cluster_designer_lists_only_names_with_batch_argv() {
     let (dir, config_path, calls_log, _) = setup_extensions_project();
     let platform = dir.path().join("1cv8");
+    let _work = support::hold_workspace_lock(&dir.path().join("work"));
     use_cluster_designer(&config_path, &platform);
     write_script(
         &platform,
@@ -183,7 +184,8 @@ fn cluster_designer_lists_only_names_with_batch_argv() {
             .any(|args| args == ["/DumpDBCfgList", "-AllExtensions"]),
         "{args:?}"
     );
-    assert!(args.contains(&"/Out"), "{args:?}");
+    let log = args.windows(2).find(|pair| pair[0] == "/Out").unwrap()[1];
+    assert!(log.contains("dump-extensions-list-"), "{log}");
 }
 
 #[test]
@@ -520,7 +522,15 @@ fn extensions_list_reports_the_installed_composition() {
     let calls = calls.lines().collect::<Vec<_>>();
     assert_eq!(calls.len(), 4, "{calls:?}");
     assert!(calls[0].contains("extension list"), "{calls:?}");
-    let data = format!("--data {}", dir.path().join("work/ibcmd-data").display());
+    let data = calls[0]
+        .split_once("--data ")
+        .unwrap()
+        .1
+        .split_once(" --db-path")
+        .unwrap()
+        .0;
+    assert!(std::path::Path::new(data).starts_with(dir.path().join("work/temp")));
+    let data = format!("--data {data}");
     assert!(calls.iter().all(|call| call.contains(&data)), "{calls:?}");
     assert!(
         calls[1].contains(" save --db --extension Проба"),

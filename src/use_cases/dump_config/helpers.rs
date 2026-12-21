@@ -597,7 +597,12 @@ pub(crate) fn build_ibcmd_dsl<'a>(
     safety: InterruptionSafetyClass,
 ) -> Result<IbcmdDsl<'a>, AppError> {
     let connection = IbcmdConnection::from_infobase(&config.infobase).map_err(map_ibcmd_error)?;
-    let data_path = ibcmd_data_path(config)?;
+    let data_path = ibcmd_data_path(
+        context
+            .extension_read_dir
+            .as_deref()
+            .unwrap_or(&config.work_path),
+    )?;
 
     Ok(IbcmdDsl::new(
         binary.to_path_buf(),
@@ -608,12 +613,10 @@ pub(crate) fn build_ibcmd_dsl<'a>(
     .with_data_path(data_path))
 }
 
-/// Каталог данных автономного сервера `ibcmd` в `workPath` проекта. Блокируется он, а не база,
-/// и умолчательный — один на пользователя: без своего каталога запуски в разных проектах
-/// отказывают друг другу (`rc=254`). Команды к базе проекта идут под блокировкой `workPath`,
-/// поэтому внутри проекта каталог никто не оспаривает.
-fn ibcmd_data_path(config: &AppConfig) -> Result<PathBuf, AppError> {
-    let data_path = config.work_path.join("ibcmd-data");
+/// Платформа блокирует весь `--data`. У list/info свой каталог на вызов,
+/// остальные команды к базе проекта делят каталог под замком `workPath`.
+fn ibcmd_data_path(root: &Path) -> Result<PathBuf, AppError> {
+    let data_path = root.join("ibcmd-data");
     std::fs::create_dir_all(&data_path).map_err(|error| {
         AppError::Runtime(format!(
             "failed to create IBCMD standalone-server data directory '{}': {error}",

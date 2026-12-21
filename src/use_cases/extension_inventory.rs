@@ -6,7 +6,7 @@
 use crate::use_cases::provider_selection::stamp_session;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::config::model::AppConfig;
@@ -102,16 +102,29 @@ fn run_read(
     // Открытие сессии и отказ до запуска `ibcmd` работы не дают и отвечают общей формой
     // отказа; всё, что случилось после, отвечает формой чтения: вызывающий узнаёт из неё,
     // что платформа запрос получила.
-    let (extensions, failure) = match read_extensions(
-        context,
-        config,
-        request,
-        executor,
-        &utilities,
-        Prefixes::Attest,
-    ) {
-        Ok(extensions) => (extensions, None),
-        Err(error) => (Vec::new(), Some(error)),
+    let temp = crate::support::local_dir::prepare_work_dir(&config.work_path)
+        .and_then(|()| crate::support::temp::private_temp_dir(&config.work_path, "extensions-"))
+        .map_err(|error| {
+            UseCaseFailure::without_payload(AppError::Runtime(format!(
+                "cannot create inventory temp: {error}"
+            )))
+        })?;
+    let mut read = context.clone();
+    read.extension_read_dir = Some(temp.path().to_owned());
+    let outcome = read_extensions(&read, config, request, executor, &utilities);
+    // Windows может ещё держать рабочий каталог снятого одноразового агента.
+    let cleanup = temp.close_waiting_for_windows_sharing(std::time::Duration::from_secs(1));
+    let (extensions, failure) = match (outcome, cleanup) {
+        (Ok(extensions), Ok(())) => (extensions, None),
+        (Err(error), Ok(())) => (Vec::new(), Some(error)),
+        (outcome, Err(cleanup)) => {
+            let message = format!("clean up the extension inventory: {cleanup}");
+            let error = match outcome {
+                Ok(_) => AppError::Runtime(message),
+                Err(error) => error.with_context(message),
+            };
+            (Vec::new(), Some(error))
+        }
     };
     let result = ExtensionInventoryResult {
         provider: Some(receipt),
@@ -158,7 +171,6 @@ pub(crate) fn read_installed(
             },
             executor,
             &utilities,
-            Prefixes::Skip,
         )
     });
     (Some(selected.receipt), read)
@@ -196,14 +208,6 @@ pub(crate) fn read_in_agent_session(
     })
 }
 
-/// Подтверждать ли префиксы имён снимками применённых расширений (`ibcmd`): `extensions
-/// list` подтверждает, статусу они не нужны.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Prefixes {
-    Attest,
-    Skip,
-}
-
 /// Состав расширений у исполнителя. Ошибка — какой бы она ни была — возвращается как есть:
 /// какой формой на неё ответить, решает отметка работы у вызывающего.
 fn read_extensions(
@@ -212,7 +216,6 @@ fn read_extensions(
     request: &ExtensionInventoryRequest,
     executor: Executor,
     utilities: &PlatformUtilities,
-    prefixes: Prefixes,
 ) -> Result<Vec<ExtensionInventoryEntry>, AppError> {
     let extensions = match executor {
         Executor::Designer { binary } => {
@@ -265,8 +268,9 @@ fn read_extensions(
                 return Err(error);
             }
             let mut extensions = read_inventory(&platform_result, request)?;
-            if prefixes == Prefixes::Attest {
-                attest_applied_prefixes(context, config, request, &dsl, &mut extensions)?;
+            // Только list/info запрашивают префиксы применённых расширений.
+            if let Some(dir) = &context.extension_read_dir {
+                attest_applied_prefixes(context, dir, request, &dsl, &mut extensions)?;
             }
             extensions
         }
@@ -283,7 +287,7 @@ fn read_extensions(
 /// configuration export: upload without apply makes that a different state.
 fn attest_applied_prefixes(
     context: &ExecutionContext,
-    config: &AppConfig,
+    dir: &Path,
     request: &ExtensionInventoryRequest,
     dsl: &IbcmdDsl<'_>,
     extensions: &mut [InstalledExtension],
@@ -291,81 +295,67 @@ fn attest_applied_prefixes(
     if extensions.is_empty() {
         return Ok(());
     }
-    let temp =
-        crate::support::temp::private_temp_dir(&config.work_path, "applied-extension-inventory-")
-            .map_err(|error| AppError::Runtime(format!("cannot create inventory temp: {error}")))?;
-
-    let result = (|| -> Result<(), AppError> {
-        for (index, extension) in extensions.iter_mut().enumerate() {
-            let subject = format!("extension '{}'", extension.name);
-            if let Some(error) = inventory_interrupted(context) {
-                return Err(error);
-            }
-            let entry = temp.path().join(index.to_string());
-            let xml = entry.join("xml");
-            fs::create_dir_all(&xml).map_err(|error| {
-                AppError::Runtime(format!("cannot prepare extension snapshot: {error}"))
-            })?;
-            let saved = entry.join("applied.cfe");
-            let save = dsl
-                .config_save(&saved, true, Some(&extension.name))
-                .map_err(|error| snapshot_dispatch_error(error, "save", &subject))?;
-            validate_snapshot_step(&save, "save", &subject)?;
-            if let Some(error) = inventory_interrupted(context) {
-                return Err(error);
-            }
-            let exported = dsl
-                .config_export_file(&saved, &xml)
-                .map_err(|error| snapshot_dispatch_error(error, "export", &subject))?;
-            validate_snapshot_step(&exported, "export", &subject)?;
-            if let Some(error) = inventory_interrupted(context) {
-                return Err(error);
-            }
-            let descriptor = read_applied_extension_descriptor(&xml.join("Configuration.xml"))
-                .map_err(|error| {
-                    AppError::InvalidOutput(format!(
-                        "invalid applied extension descriptor for '{}': {error}",
-                        extension.name
-                    ))
-                })?;
-            if !descriptor.name.eq_ignore_ascii_case(&extension.name)
-                || descriptor.version != extension.version
-                || descriptor.purpose != extension.purpose
-            {
-                return Err(AppError::InvalidOutput(format!(
-                    "applied extension '{}' does not agree with the platform inventory",
-                    extension.name
-                )));
-            }
-            extension.name_prefix = Some(descriptor.name_prefix);
-        }
-
-        let subject = inventory_subject(&request.scope);
-        let verified = match &request.scope {
-            ExtensionInventoryScope::All => dsl.infobase_extension_list(),
-            ExtensionInventoryScope::Named { name } => dsl.infobase_extension_info(name),
-        }
-        .map_err(|error| snapshot_dispatch_error(error, "re-read inventory", &subject))?;
-        validate_snapshot_step(&verified, "re-read inventory", &subject)?;
+    for (index, extension) in extensions.iter_mut().enumerate() {
+        let subject = format!("extension '{}'", extension.name);
         if let Some(error) = inventory_interrupted(context) {
             return Err(error);
         }
-        let verified = read_inventory(&verified, request)?;
-        if inventory_identity(extensions)? != inventory_identity(&verified)? {
-            return Err(AppError::InvalidOutput(
-                "extension inventory changed while reading applied prefixes".to_owned(),
-            ));
+        let entry = dir.join(index.to_string());
+        let xml = entry.join("xml");
+        fs::create_dir_all(&xml).map_err(|error| {
+            AppError::Runtime(format!("cannot prepare extension snapshot: {error}"))
+        })?;
+        let saved = entry.join("applied.cfe");
+        let save = dsl
+            .config_save(&saved, true, Some(&extension.name))
+            .map_err(|error| snapshot_dispatch_error(error, "save", &subject))?;
+        validate_snapshot_step(&save, "save", &subject)?;
+        if let Some(error) = inventory_interrupted(context) {
+            return Err(error);
         }
-        Ok(())
-    })();
-    let cleanup = temp.close().map_err(|_| {
-        AppError::Runtime("could not remove the private database extension snapshot".to_owned())
-    });
-    match (result, cleanup) {
-        (_, Err(error)) => Err(error),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(()), Ok(())) => Ok(()),
+        let exported = dsl
+            .config_export_file(&saved, &xml)
+            .map_err(|error| snapshot_dispatch_error(error, "export", &subject))?;
+        validate_snapshot_step(&exported, "export", &subject)?;
+        if let Some(error) = inventory_interrupted(context) {
+            return Err(error);
+        }
+        let descriptor = read_applied_extension_descriptor(&xml.join("Configuration.xml"))
+            .map_err(|error| {
+                AppError::InvalidOutput(format!(
+                    "invalid applied extension descriptor for '{}': {error}",
+                    extension.name
+                ))
+            })?;
+        if !descriptor.name.eq_ignore_ascii_case(&extension.name)
+            || descriptor.version != extension.version
+            || descriptor.purpose != extension.purpose
+        {
+            return Err(AppError::InvalidOutput(format!(
+                "applied extension '{}' does not agree with the platform inventory",
+                extension.name
+            )));
+        }
+        extension.name_prefix = Some(descriptor.name_prefix);
     }
+
+    let subject = inventory_subject(&request.scope);
+    let verified = match &request.scope {
+        ExtensionInventoryScope::All => dsl.infobase_extension_list(),
+        ExtensionInventoryScope::Named { name } => dsl.infobase_extension_info(name),
+    }
+    .map_err(|error| snapshot_dispatch_error(error, "re-read inventory", &subject))?;
+    validate_snapshot_step(&verified, "re-read inventory", &subject)?;
+    if let Some(error) = inventory_interrupted(context) {
+        return Err(error);
+    }
+    let verified = read_inventory(&verified, request)?;
+    if inventory_identity(extensions)? != inventory_identity(&verified)? {
+        return Err(AppError::InvalidOutput(
+            "extension inventory changed while reading applied prefixes".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn inventory_subject(scope: &ExtensionInventoryScope) -> String {

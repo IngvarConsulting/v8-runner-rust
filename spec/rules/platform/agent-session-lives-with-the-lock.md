@@ -1,6 +1,9 @@
 ---
 id: INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK
 check:
+  - tests/cli_live_agent_portable.rs::extension_reads_remove_the_private_one_shot_agent_directory
+  - src/use_cases/transport.rs::extension_reads_only_lock_the_workspace_for_a_shared_agent_endpoint
+  - tests/cli_live_agent_portable.rs::extensions_list_takes_the_live_agent_and_reports_no_prefix
   - tests/cli_live_agent_portable.rs::full_push_reconnects_before_apply_and_keeps_the_new_connection
   - tests/cli_live_agent_portable.rs::failed_disconnect_stops_before_connect_and_apply
   - tests/cli_live_agent_portable.rs::failed_reconnect_neither_applies_nor_repeats_the_load
@@ -14,9 +17,13 @@ check:
 
 # Агентская сессия не живёт дольше замка
 
-Исполнитель `agent` открывает сессию под блокировкой рабочего каталога и только когда агенту
-есть что поручить — сборка без изменений сессии не открывает, — и закрывает её раньше, чем
-блокировка освобождается. `pull` с живым агентом открывает сессию в начале команды, пока
+Исполнитель `agent` открывает сессию, когда ему есть что поручить. Сборка без изменений
+сессии не открывает. Сессия начинается и завершается под замком рабочего каталога.
+Исключение — `extensions list` и `extensions info` с управляемым агентом на автоматически
+выбранном порту. Сессия живого агента по-прежнему принадлежит одной команде,
+а разовый агент получает отдельный каталог внутри `workPath/temp`.
+
+`pull` с живым агентом открывает сессию в начале команды, пока
 готовится (`INV.PLATFORM.A-LIVE-AGENT-STARTS-WHILE-THE-COMMAND-PREPARES`): отказ подготовки
 закрывает её, не дав агенту работы; `push` подключает агента, только когда разбор нашёл
 работу, а подключает его к базе, пока идёт разбор, — кроме отправки, у набора которой

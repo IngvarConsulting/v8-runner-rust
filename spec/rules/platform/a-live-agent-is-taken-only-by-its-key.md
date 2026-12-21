@@ -1,6 +1,7 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY
 check:
+  - tests/cli_live_agent_portable.rs::extensions_list_takes_the_live_agent_and_reports_no_prefix
   - tests/agent_keeper.rs::other_credentials_remove_the_agent
   - tests/agent_keeper.rs::a_hold_with_other_credentials_removes_the_agent
   - tests/agent_keeper.rs::an_attach_with_other_credentials_removes_the_agent
@@ -37,5 +38,6 @@ check:
 (`INV.PLATFORM.A-MANAGED-AGENT-RUNS-IN-ITS-OWN-DIRECTORY`). Запись хранит путь базы в
 каноническом виде. Живых агентов одной базы из разных рабочих копий находят по каналам их
 сторожей: каждый сторож называет свой дом, и там читается его запись.
-Команду и агента связывает блокировка рабочего каталога, под которой команда держит агента
+При чтении расширений без замка рабочего каталога в ключ входит исходный `workPath`.
+Сессию по-прежнему занимает одна команда
 (`INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK`).

@@ -1,6 +1,10 @@
 ---
 id: INV.CLI.LOCK-BOUNDARY-IS-THE-ADAPTER
 check:
+  - src/use_cases/transport.rs::extension_reads_only_lock_the_workspace_for_a_shared_agent_endpoint
+  - tests/cli_live_agent_portable.rs::extension_reads_isolate_ibcmd_and_keep_the_file_and_shared_agent_locks
+  - tests/cli_diff.rs::against_keeps_opaque_report_and_uses_typed_designer_arguments
+  - tests/cli_diff.rs::concurrent_comparisons_keep_separate_reports_logs_and_file_locks
   - tests/cli_cluster_managed.rs::cluster_commands_skip_a_busy_workspace_but_refuse_a_busy_stand
   - tests/cli_standalone_managed.rs::standalone_commands_skip_a_busy_workdir_but_refuse_a_busy_stand
   - tests/cli_standalone_managed.rs::start_without_an_infobase_names_infobase_create
@@ -30,6 +34,14 @@ check:
 `check` через Конфигуратор и `test` тоже обходятся без замка
 `workPath`. Как и `launch`, они проверяют занятость агента и берут замок файловой ИБ.
 Для проверки проекта EDT нужен замок `workPath`.
+`diff --against` работает без замка `workPath`. Каждое сравнение получает
+отдельный отчёт и журнал Конфигуратора. Проверка занятости агента и замок
+файловой ИБ сохраняются. Обычный `diff` берёт замок `workPath`.
+`extensions list` и `extensions info` берут замок `workPath` только если первым
+в плане стоит агент с общей точкой подключения (внешний агент, шлюз автономного сервера
+или заданный порт). Решение принимается до проверки доступности исполнителей. Каждый вызов получает свои журналы исполнителя и временные
+файлы. Замок файловой базы и проверка занятости агента сохраняются.
+Изменения расширений и чтение в составе других команд идут под замками этих команд.
 У `status` отдельный захват для истории исходников и для опроса каждой ИБ
 (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`).
 Команды управления СУБД, Apache, кластером и автономным сервером берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
