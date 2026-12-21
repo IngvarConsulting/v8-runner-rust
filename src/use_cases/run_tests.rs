@@ -21,9 +21,8 @@ use crate::parsers::junit;
 use crate::parsers::vanessa_log;
 use crate::parsers::yaxunit_log;
 use crate::support::error::AppError;
-use crate::use_cases::build_project;
 use crate::use_cases::context::ExecutionContext;
-use crate::use_cases::request::{BuildRequest as BuildArgs, PushMode, TestRequest as TestArgs};
+use crate::use_cases::request::TestRequest as TestArgs;
 use crate::use_cases::result::{UseCaseFailure, UseCaseResult};
 use crate::use_cases::vanessa::{self, VanessaTestArtifacts};
 use tracing::debug;
@@ -34,10 +33,10 @@ mod coordinator;
 mod helpers;
 
 use self::helpers::{
-    build_enterprise_dsl, build_platform_launch, build_summary, collect_diagnostics, degraded_step,
+    build_enterprise_dsl, build_platform_launch, collect_diagnostics, degraded_step,
     enterprise_failure, failed_step, interrupted_test_failure, make_test_result,
-    prepare_runner_artifacts, prepared_run_summary, skipped_step, succeeded_step,
-    validate_runner_profile_id, validate_target, with_retained_artifacts,
+    prepare_runner_artifacts, prepared_run_summary, succeeded_step, validate_runner_profile_id,
+    validate_target, with_retained_artifacts,
 };
 
 pub fn execute(
@@ -152,6 +151,7 @@ fn test_runs_root(config: &AppConfig, runner_id: &str) -> PathBuf {
 }
 
 fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<RunArtifacts> {
+    crate::support::local_dir::prepare_work_dir(&config.work_path)?;
     let run_id = format!(
         "{}-{}-{}",
         chrono::Utc::now().timestamp_millis(),
@@ -1233,7 +1233,6 @@ mod tests {
 
         let args = crate::use_cases::request::TestRequest {
             full: false,
-            build_policy: crate::use_cases::request::TestBuildPolicy::BuildFirst,
             source_set: None,
             scope: crate::use_cases::request::TestScopeRequest::All,
             execution: crate::domain::runner::ScenarioExecutionRequest {
@@ -1286,7 +1285,6 @@ mod tests {
     fn selection_request() -> TestRequest {
         TestRequest {
             full: false,
-            build_policy: crate::use_cases::request::TestBuildPolicy::BuildFirst,
             source_set: None,
             scope: TestScopeRequest::All,
             execution: ScenarioExecutionRequest {
@@ -1306,17 +1304,7 @@ mod tests {
 
     #[test]
     fn test_stops_at_provider_selection() {
-        check_test_selection(selection_request());
-    }
-
-    #[test]
-    fn test_without_push_stops_at_provider_selection() {
-        let mut args = selection_request();
-        args.build_policy = crate::use_cases::request::TestBuildPolicy::Skip;
-        check_test_selection(args);
-    }
-
-    fn check_test_selection(args: TestRequest) {
+        let args = selection_request();
         let dir = tempdir().expect("tempdir");
         let mut config = config(dir.path());
         config.source_sets.clear();
@@ -1333,20 +1321,13 @@ mod tests {
             )
         );
         let payload = failure.payload.expect("payload");
-        use crate::domain::execution::ExecutionStepStatus::{Failed, Skipped, Succeeded};
-        use crate::use_cases::request::TestBuildPolicy;
+        use crate::domain::execution::ExecutionStepStatus::Succeeded;
         let steps: Vec<_> = payload
             .steps
             .iter()
             .map(|step| (step.name.as_str(), step.status))
             .collect();
-        match args.build_policy {
-            TestBuildPolicy::BuildFirst => assert_eq!(steps, [("build", Failed)]),
-            TestBuildPolicy::Skip => {
-                assert_eq!(steps.first(), Some(&("build", Skipped)));
-                assert_eq!(steps.last(), Some(&("prepare_runner", Succeeded)));
-            }
-        }
+        assert_eq!(steps.last(), Some(&("prepare_runner", Succeeded)));
         crate::use_cases::interruption::assert_stopped_at_a_safe_point(&payload.execution);
         assert!(payload.execution.errors[0]
             .message

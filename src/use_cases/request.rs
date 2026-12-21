@@ -111,21 +111,13 @@ pub struct LoadRequest {
 }
 
 /// Transport-neutral request for the `test` use case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TestBuildPolicy {
-    BuildFirst,
-    Skip,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestRequest {
     /// Shared runner execution block reused by future test/package scenarios.
     pub execution: ScenarioExecutionRequest,
-    /// When `true`, the use case may request a full build before test execution.
+    /// Include successful test cases in the report.
     pub full: bool,
-    /// Whether the test coordinator prepares the infobase from configured sources.
-    pub build_policy: TestBuildPolicy,
-    /// The test extension whose declared dependencies must be prepared.
+    /// The selected YaXUnit extension.
     pub source_set: Option<String>,
     /// Selected test scope.
     pub scope: TestScopeRequest,

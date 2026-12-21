@@ -573,7 +573,7 @@ fn yaxunit_retains_the_native_junit_only_when_requested_on_success() {
             command.args(["--events", "-"]);
         }
         let output = command
-            .args(["test", "--no-push", "--full", "yaxunit"])
+            .args(["test", "--full", "yaxunit"])
             .args(args)
             .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &fixture)
             .output()
@@ -609,14 +609,7 @@ fn yaxunit_retains_the_native_junit_only_when_requested_on_success() {
         .arg(&config)
         .arg("--workdir")
         .arg(outside.path())
-        .args([
-            "--json-message",
-            "test",
-            "--no-push",
-            "yaxunit",
-            "--retain-junit",
-            "all",
-        ])
+        .args(["--json-message", "test", "yaxunit", "--retain-junit", "all"])
         .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &fixture)
         .output()
         .expect("reject a run directory outside the project");
@@ -1404,7 +1397,7 @@ fn designer_configuration_and_dt_exports_publish_through_native_cli() {
 }
 
 #[test]
-fn test_without_push_skips_memory_but_keeps_workspace_and_file_base_locks() {
+fn test_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let platform = compile_fake_designer(&root.join("platform"));
@@ -1447,6 +1440,7 @@ tools:
             .arg(&config)
             .args(["--infobase", "dev", "--json-message", "test"])
             .args(args)
+            .env("V8TR_ACTION_LOG_FILE", root.join("actions.log"))
             .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", &report)
             .output()
             .unwrap();
@@ -1457,33 +1451,29 @@ tools:
 
     let memory = root.join(".local/infobases/dev");
     fs::create_dir_all(&memory).unwrap();
-    let lock = fs::File::create(memory.join(".lock")).unwrap();
-    lock.try_lock().unwrap();
-    let cases = [&["--no-build", "yaxunit", "all"][..], &["--no-push", "va"]];
+    let work = root.join("work");
+    let cases = [&["yaxunit", "all"][..], &["va"]];
     for connection in ["Srvr=test;Ref=sample", "File=./ib"] {
         fs::write(
             root.join("v8project.local.yaml"),
             format!("infobases:\n  dev:\n    connection: '{connection}'\n"),
         )
         .unwrap();
+        let _workspace = support::hold_workspace_lock(&work);
+        let lock = fs::File::create(memory.join(".lock")).unwrap();
+        lock.try_lock().unwrap();
         for args in cases {
-            let build = run(&args[1..]);
-            assert_eq!(build["error"]["code"], "workspace_busy", "{build}");
             let result = run(args);
             assert_eq!(result["ok"], true, "{connection} {args:?}: {result}");
+            assert_eq!(fs::read_to_string(work.join(".gitignore")).unwrap(), "*\n");
         }
     }
-    drop(lock);
 
+    let _work = support::hold_workspace_lock(&work);
     let base = fs::File::create(root.join(".ib.v8-runner.infobase.lock")).unwrap();
     base.try_lock().unwrap();
     for args in cases {
         assert_eq!(run(args)["error"]["code"], "infobase_busy");
-    }
-    drop(base);
-    let _work = support::hold_workspace_lock(&root.join("work"));
-    for args in cases {
-        assert_eq!(run(args)["error"]["code"], "workspace_busy");
     }
 }
 

@@ -2434,7 +2434,7 @@ fi"#;
         assert!(after(&calls[2], "/DumpCfg").is_some(), "{calls:?}");
         assert!(resolved.output_path.is_file());
 
-        assert!(work.join("temp/build-infobase/ib/1Cv8.1CD").is_file());
+        assert!(work.join("build/ib/1Cv8.1CD").is_file());
     }
 
     #[test]
@@ -2465,7 +2465,12 @@ fi"#;
             .expect("built");
             runner.calls()
         };
+        let old_cache = work.join("temp/build-infobase");
+        fs::create_dir_all(&old_cache).expect("old cache");
+        fs::write(old_cache.join("marker"), "old").expect("old marker");
         assert_eq!(run().len(), 3);
+        assert!(old_cache.join("marker").is_file());
+        fs::remove_dir_all(work.join("temp")).expect("clear scratch files");
         let second = run();
         assert_eq!(second.len(), 1, "{second:?}");
         assert!(after(&second[0], "/DumpCfg").is_some());
@@ -2476,7 +2481,7 @@ fi"#;
         assert!(after(&modified[0], "-listFile").is_some());
         assert!(!modified[0].iter().any(|arg| arg == "-updateConfigDumpInfo"));
         assert!(after(&modified[1], "/DumpCfg").is_some());
-        assert!(work.join("temp/build-infobase/ib/1Cv8.1CD").is_file());
+        assert!(work.join("build/ib/1Cv8.1CD").is_file());
 
         fs::remove_file(&module).expect("remove module");
         let unknown = run();

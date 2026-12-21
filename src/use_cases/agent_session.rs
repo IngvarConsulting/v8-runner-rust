@@ -713,14 +713,19 @@ fn open_handle(
                 LiveAgentReason::LiveAgentOff
             };
             connection.use_file_arg_for_spaced_path();
+            let agent_dir = context
+                .extension_read_dir
+                .as_deref()
+                .unwrap_or(&config.work_path)
+                .join("agent");
             let launch = AgentLaunch {
                 v8: v8.to_path_buf(),
                 infobase_args: connection.infobase_args(),
                 port,
                 host_key: declared_launch_host_key(agent.host_key.clone())?,
-                host_key_dir: config.work_path.join("agent").join("host-keys"),
-                base_dir: config.work_path.join("agent").join("base"),
-                workdir: config.work_path.join("agent").join("workdir"),
+                host_key_dir: agent_dir.join("host-keys"),
+                base_dir: agent_dir.join("base"),
+                workdir: agent_dir.join("workdir"),
                 process_log: transcript_log.with_extension("process"),
                 user,
                 password,

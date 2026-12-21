@@ -201,6 +201,9 @@ fn full_dump_and_empty_list_are_distinct_for_both_providers() {
 fn against_keeps_opaque_report_and_uses_typed_designer_arguments() {
     let dir = tempfile::tempdir().unwrap();
     let project = Project::new(dir.path(), "project", None);
+    let _workspace = support::hold_workspace_lock(&project.root.join("рабочая папка"));
+    let plain = envelope(project.run(&[], "unused"), false);
+    assert_eq!(plain["error"]["code"], "workspace_busy");
     let file = "Пакет поставки.cf";
     fs::write(project.root.join(file), b"package").unwrap();
     for (target, expected_type, parameter) in [
@@ -258,6 +261,70 @@ fn against_keeps_opaque_report_and_uses_typed_designer_arguments() {
         !project.marker().exists(),
         "comparison is read-only at the owner boundary"
     );
+}
+
+#[test]
+fn concurrent_comparisons_keep_separate_reports_logs_and_file_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::new(dir.path(), "project", Some("designer"));
+    let other = dir.path().join("bases/other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("1Cv8.1CD"), b"second database").unwrap();
+    let connection = format!("File={}", other.display());
+    let first_args = project.root.join("first.txt");
+    let release = project.root.join("release");
+    let first = support::v8_runner_command()
+        .current_dir(&project.root)
+        .args(["diff", "--against", "db"])
+        .env("DIFF_ARGV", &first_args)
+        .env("DIFF_OUTPUT", "first")
+        .env("DIFF_RELEASE", &release)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(support::wait_for_file(
+        &first_args,
+        std::time::Duration::from_secs(15)
+    ));
+
+    let ignore = fs::read_to_string(project.root.join("рабочая папка/.gitignore"));
+    let busy = project.run(&["--against", "db"], "same");
+    let args = ["--infobase", &connection, "--against", "db"];
+    let failed = project.run(&args, "partial");
+    let second = project.run(&args, "second");
+    fs::write(release, []).unwrap();
+    assert!(first.wait_with_output().unwrap().status.success());
+
+    assert_eq!(ignore.unwrap().trim(), "*");
+    assert_eq!(envelope(busy, false)["error"]["code"], "infobase_busy");
+    assert_eq!(envelope(failed, false)["error"]["kind"], "platform");
+    let response = envelope(second, true);
+    let first = fs::read_to_string(first_args).unwrap();
+    let first: Vec<_> = first.lines().map(str::to_owned).collect();
+    let second = project.argv();
+    let path = |args: &[String], flag: &str| {
+        PathBuf::from(&args.windows(2).find(|pair| pair[0] == flag).unwrap()[1])
+    };
+    for flag in ["-ReportFile", "/Out"] {
+        let a = path(&first, flag);
+        let b = path(&second, flag);
+        assert_ne!(a, b);
+        assert_eq!(
+            fs::read_to_string(a)
+                .unwrap()
+                .trim_start_matches('\u{feff}'),
+            "first"
+        );
+        assert_eq!(
+            fs::read_to_string(&b)
+                .unwrap()
+                .trim_start_matches('\u{feff}'),
+            "second"
+        );
+        if flag == "-ReportFile" {
+            assert_eq!(response["data"]["report"], b.to_str().unwrap());
+        }
+    }
 }
 
 #[test]

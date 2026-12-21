@@ -36,11 +36,12 @@ use crate::use_cases::throwaway_infobase::{
     edt_sources_to_xml, Builder, EdtConversion, FileInfobase,
 };
 
+const BUILD_DIR: &str = "build";
 const CACHE_LAYOUT: &str = "v8-runner build infobase v1\n";
 const READY: &str = "ready.json";
 
 pub(super) fn root(work_path: &Path) -> PathBuf {
-    work_path.join("temp").join("build-infobase")
+    work_path.join(BUILD_DIR)
 }
 
 /// This check also runs in preview and before publication, with no writes.
@@ -587,12 +588,11 @@ fn open_root(env: &BuildEnvironment<'_>) -> Result<PathBuf, AppError> {
     if let Some(error) = interruption_before_safe_point(env.context, "build infobase creation") {
         return Err(error);
     }
-    let temp = child(&env.config.work_path, "temp")?;
-    let root = child(&temp, "build-infobase")?;
+    let root = child(&env.config.work_path, BUILD_DIR)?;
     validate_project(env.config)?;
     let layout = child(&root, ".build-cache")?;
     let ignore = child(&root, ".gitignore")?;
-    mkdir(&temp)?;
+    mkdir(&env.config.work_path)?;
     match std::fs::create_dir(&root) {
         Ok(()) => {
             write_file_atomically(&ignore, |file| file.write_all(b"*\n"))
@@ -606,7 +606,7 @@ fn open_root(env: &BuildEnvironment<'_>) -> Result<PathBuf, AppError> {
                     .map_err(|error| io_failure("read build infobase directory", &root, error))?
                 {
                     return Err(AppError::Validation(format!(
-                        "build infobase directory '{}' has no recognized cache layout; it holds only a rebuildable cache, so remove the directory and repeat the command",
+                        "build infobase directory '{}' has no recognized cache layout; check its contents before removing the directory and repeating the command",
                         root.display()
                     )));
                 }

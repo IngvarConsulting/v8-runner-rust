@@ -756,6 +756,67 @@ fn extensions_list_takes_the_live_agent_and_reports_no_prefix() {
     assert_eq!(entries[0], by_ibcmd, "the other fields agree");
 }
 
+#[test]
+fn extension_reads_remove_the_private_one_shot_agent_directory() {
+    let bench = Bench::new("    live: false\n");
+    let (code, result) = bench.run(&["extensions", "list"]);
+    assert_eq!(code, 0, "{result}");
+    let base = PathBuf::from(read_or_empty(&bench.marks.join("base-dir.txt")));
+    assert!(
+        base.starts_with(bench.dir.path().join("work/temp")),
+        "{base:?}"
+    );
+    assert!(!base.exists());
+}
+
+#[test]
+fn extension_reads_isolate_ibcmd_and_keep_the_file_and_shared_agent_locks() {
+    let bench = Bench::new("    live: true\n");
+    let root = bench.dir.path();
+    let work = root.join("work");
+    let _workspace = support::hold_workspace_lock(&work);
+    let list = &["extensions", "list"][..];
+    let info = &["extensions", "info", "--name", "Зонд"][..];
+
+    // The fixture uses one fixed agent port. Both reads still need the workspace.
+    for args in [list, info] {
+        let (_, refused) = bench.run(args);
+        assert_eq!(refused["error"]["code"], "workspace_busy", "{refused}");
+    }
+
+    bench.with_ibcmd();
+    bench.assign("extensions", "ibcmd");
+    let mut dirs = Vec::new();
+    for args in [list, info] {
+        let (code, result) = bench.run(args);
+        assert_eq!(code, 0, "{result}");
+        assert_eq!(result["data"]["extensions"][0]["name_prefix"], "Зо_");
+        let calls = bench.ibcmd_calls();
+        let batch = &calls[dirs.len() * 4..];
+        assert_eq!(batch.len(), 4);
+        let data = batch[0]
+            .split_once("--data ")
+            .unwrap()
+            .1
+            .split_once(" --db-path")
+            .unwrap()
+            .0;
+        let dir = PathBuf::from(data);
+        assert!(dir.starts_with(work.join("temp")), "{dir:?}");
+        assert!(batch.iter().all(|args| args.contains(data)));
+        assert!(!dir.exists());
+        dirs.push(dir);
+    }
+    assert_ne!(dirs[0], dirs[1]);
+    let base = fs::File::create(root.join(".dev.v8-runner.infobase.lock")).unwrap();
+    base.try_lock().unwrap();
+    for args in [list, info] {
+        let (_, refused) = bench.run(args);
+        assert_eq!(refused["error"]["code"], "infobase_busy", "{refused}");
+    }
+    assert_eq!(bench.ibcmd_calls().len(), 8);
+}
+
 /// `pull --all` читает состав расширений своим исполнителем — агентом (#631).
 /// Даже с установленным ibcmd команда не запускает его для чтения состава.
 #[test]
@@ -1801,6 +1862,10 @@ fn check_early_attach(order: AttachScenario) {
         let _workspace = support::hold_workspace_lock(&root.join("work"));
         let (_, check) = bench.run(&["check"]);
         assert_eq!(check["error"]["code"], "infobase_busy", "{check}");
+        let (_, diff) = bench.run(&["diff", "--against", "db"]);
+        assert_eq!(diff["error"]["code"], "infobase_busy", "{diff}");
+        let (_, test) = bench.run(&["test", "yaxunit", "all"]);
+        assert_eq!(test["error"]["code"], "infobase_busy", "{test}");
         let busy = launch();
         assert_eq!(busy["ok"], false, "{busy}");
         assert!(!log.exists());

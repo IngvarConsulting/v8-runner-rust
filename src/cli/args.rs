@@ -113,7 +113,7 @@ pub enum Command {
     /// Upload a configuration package into the infobase
     #[command(name = "upload", alias = "load")]
     Load(LoadArgs),
-    /// Run YaXUnit or Vanessa Automation tests, building first by default
+    /// Run YaXUnit or Vanessa Automation tests on a prepared infobase
     Test(TestArgs),
     /// Pull infobase state back into project files
     #[command(name = "pull", alias = "dump")]
@@ -900,15 +900,8 @@ pub struct ExtensionActivateArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct TestArgs {
-    /// Request project versions during test preparation and return a JSONL v2 result
-    #[arg(long)]
-    pub source_history_stdio: bool,
     #[arg(long, global = true)]
     pub full: bool,
-
-    /// Run tests against the configured prepared infobase without sending sources first
-    #[arg(long = "no-push", alias = "no-build", global = true)]
-    pub no_build: bool,
 
     /// Client mode used for enterprise launch during test execution
     #[arg(long = "client-mode", value_parser = ["designer", "thin", "thick", "ordinary"])]
@@ -943,7 +936,7 @@ pub enum TestRunner {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct TestYaxunitArgs {
-    /// Prepare only this test extension and its declared source-set dependencies
+    /// Limit YaXUnit to the selected extension on the prepared infobase
     #[arg(long, global = true, value_name = "SET")]
     pub source_set: Option<String>,
 

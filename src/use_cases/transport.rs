@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::config::loader::{load_declared_infobases, ConfigLoadError};
 use crate::config::model::{default_project_file, AppConfig, InfobaseConfig};
-use crate::domain::capability::TargetKind;
+use crate::domain::capability::{Operation, Provider, TargetKind};
 use crate::domain::infobase_export::InfobaseTransferPhase;
 use crate::domain::warning::Warning;
 use crate::platform::connection::V8Connection;
@@ -226,6 +226,13 @@ fn changes_the_stand(config: &AppConfig, command: CommandName, base: BaseAccess)
     }
 }
 
+/// Внешний агент, шлюз ibsrv и фиксированный порт дают одну точку входа.
+fn shares_extension_agent(config: &AppConfig) -> bool {
+    let agent = &config.tools.designer_agent;
+    (config.infobase.standalone.is_some() || agent.attach.is_some() || agent.port.is_some())
+        && config.default_provider(Operation::Extensions) == Some(Provider::Agent)
+}
+
 /// Проверки памяти и поколения идут в сценарии под замками команды.
 fn acquire(
     config: &AppConfig,
@@ -239,9 +246,14 @@ fn acquire(
     let workspace_lock = if command.stand_change() == StandChange::Always
         || (command == CommandName::Publish && stand.is_some())
         || (command == CommandName::Syntax && base == BaseAccess::FileLockOnly)
+        || (command == CommandName::Diff && base == BaseAccess::Reads)
+        || (command == CommandName::Extensions
+            && base == BaseAccess::Reads
+            && !shares_extension_agent(config))
         || matches!(
             command,
             CommandName::Launch
+                | CommandName::Test
                 | CommandName::SessionsList
                 | CommandName::SessionsTerminate
                 | CommandName::SessionsDeny
@@ -489,6 +501,33 @@ mod tests {
         assert_eq!(error.kind(), UseCaseErrorKind::Runtime);
         assert_eq!(error.message(), "boom");
         assert_eq!(response, 42);
+    }
+
+    #[test]
+    fn extension_reads_only_lock_the_workspace_for_a_shared_agent_endpoint() {
+        let dir = tempdir().unwrap();
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let mut config = sample_config(&work);
+        let _lock =
+            acquire_advisory_lock(&workspace_lock_path(&fs::canonicalize(&work).unwrap())).unwrap();
+        let dispatch = |config: &AppConfig, access| {
+            dispatch_with_workspace_lock(config, CommandName::Extensions, access, |_| ())
+                .map_err(|refusal| refusal.error.kind())
+        };
+        let busy = Err(UseCaseErrorKind::WorkspaceBusy);
+        assert_eq!(dispatch(&config, BaseAccess::Reads), Ok(()));
+        assert_eq!(dispatch(&config, BaseAccess::Writes), busy);
+        config.tools.designer_agent.attach = Some("localhost:1543".into());
+        assert_eq!(dispatch(&config, BaseAccess::Reads), busy);
+        config.tools.designer_agent.attach = None;
+        config.infobase.standalone = Some(crate::config::model::StandaloneConfig {
+            managed: None,
+            gate: Some("localhost:1543".into()),
+            host_fingerprint: None,
+            exchange: None,
+        });
+        assert_eq!(dispatch(&config, BaseAccess::Reads), busy);
     }
 
     #[test]
@@ -842,9 +881,12 @@ mod tests {
             CommandName::Build,
             BaseAccess::Writes,
             |_| {
-                dispatch_with_workspace_lock(&second, CommandName::Test, BaseAccess::Writes, |_| {
-                    ran.set(true)
-                })
+                dispatch_with_workspace_lock(
+                    &second,
+                    CommandName::Apply,
+                    BaseAccess::Writes,
+                    |_| ran.set(true),
+                )
             },
         )
         .expect("first command holds both locks")

@@ -796,11 +796,7 @@ fn project_accepts_empty_snapshot_zero_length_and_eviction() {
 #[test]
 fn source_history_rejects_a_value_on_the_flag() {
     let invalid = "--source-history-stdio=project";
-    for command in [
-        &["status", invalid][..],
-        &["push", invalid, "main"],
-        &["test", invalid, "yaxunit", "all"],
-    ] {
+    for command in [&["status", invalid][..], &["push", invalid, "main"]] {
         let output = support::v8_runner_command().args(command).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
@@ -874,7 +870,7 @@ fn combined_project_push_rejects_a_foreign_nonce_before_import() {
 }
 
 #[test]
-fn combined_test_without_push_has_progress_but_no_history_exchange() {
+fn test_emits_progress_and_a_plain_report_without_source_history() {
     let project = Project::new(&["main"]);
     let report = project.root.path().join("fixture.xml");
     fs::write(
@@ -882,21 +878,34 @@ fn combined_test_without_push_has_progress_but_no_history_exchange() {
         r#"<testsuite name="Spec"><testcase name="pass"/></testsuite>"#,
     )
     .unwrap();
-    let (terminal, events) = Project::stream(
-        project
-            .command()
-            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", report)
-            .args(EVENTS)
-            .args(["test", PROJECT, "--no-push", "yaxunit", "all"]),
-        0,
-        true,
-        |_| panic!("--no-push must not ask for history"),
-    );
-    assert_eq!(terminal["analyses"], json!([]));
+    let output = project
+        .command()
+        .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", report)
+        .args(EVENTS)
+        .args(["test", "yaxunit", "all"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut events: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let terminal = events.pop().expect("plain report");
+    assert_eq!(terminal["command"], "test");
     assert_eq!(
-        terminal["result"]["data"]["report"]["summary"]["passed"], 1,
+        terminal["data"]["report"]["summary"]["passed"], 1,
         "{terminal}"
     );
+    for event in &events {
+        support::command_data::assert_progress_event_contract(event);
+        assert_ne!(event["phase"], "build");
+    }
+    assert!(terminal["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|step| step["name"] != "build"));
     assert!(
         events
             .iter()
@@ -1021,16 +1030,13 @@ fn large_reply_can_cross_utf8_and_the_total_idle_interval() {
 }
 
 #[test]
-fn test_preparation_uses_one_project_and_validates_the_whole_group_before_import() {
+fn push_validates_the_whole_project_group_before_import() {
     let project = Project::new(&["main", "ext"]);
     project.edit();
     let baseline = project.snapshot(".local/infobases/origin");
     let mut seen = std::collections::BTreeSet::new();
     let (failure, events) = Project::stream(
-        project
-            .command()
-            .args(EVENTS)
-            .args(["test", PROJECT, "yaxunit", "all"]),
+        project.command().args(EVENTS).args(["push", PROJECT]),
         2,
         false,
         |request| {
@@ -1050,9 +1056,7 @@ fn test_preparation_uses_one_project_and_validates_the_whole_group_before_import
         failure["result"]["error"]["code"], "invalid_argument",
         "{failure}"
     );
-    assert!(events
-        .iter()
-        .all(|event| event["phase"] != "load" && event["phase"] != "test"));
+    assert!(events.iter().all(|event| event["phase"] != "load"));
     assert!(!fs::read_to_string(project.root.path().join("calls.log"))
         .unwrap()
         .contains("\"import\""));

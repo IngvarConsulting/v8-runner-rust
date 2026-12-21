@@ -39,7 +39,7 @@ Recover after branch switches, rebases, large object moves, or suspicious increm
 v8-runner push --full
 ```
 
-Use `test` directly when behavior matters; test commands perform `push` first.
+Run `test` on the prepared infobase. If you need to load changes, run `push` separately first.
 
 ## Syntax Checks
 

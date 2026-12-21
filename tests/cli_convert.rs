@@ -1703,7 +1703,7 @@ impl PackageProject {
     }
 
     fn build_base(&self) -> PathBuf {
-        self.root.join("work/temp/build-infobase")
+        self.root.join("work/build")
     }
 
     fn throwaway_root(&self) -> PathBuf {
@@ -2048,8 +2048,7 @@ fn convert_a_package_direction_without_ibcmd_answers_an_environment_failure() {
     assert_eq!(envelope["data"]["provider_dispatched"], false, "{envelope}");
 }
 
-/// Превью направления с пакетом находит `ibcmd` и называет цели, но ничего не запускает и
-/// временной базы не создаёт.
+/// Превью находит `ibcmd` и называет цели. Платформу не запускает, базу сборки не создаёт.
 #[test]
 fn convert_a_package_preview_dispatches_nothing() {
     let project = PackageProject::new();
@@ -2062,6 +2061,7 @@ fn convert_a_package_preview_dispatches_nothing() {
     assert_eq!(data["provider"]["selected"], "ibcmd", "{envelope}");
     assert_eq!(data["outputs"].as_array().expect("outputs").len(), 2);
     assert!(project.calls().is_empty());
+    assert!(!project.build_base().exists());
     assert!(!project.root.join("work/temp").exists());
     assert!(!project.root.join("work/convert").exists());
 }
@@ -2091,6 +2091,7 @@ fn convert_refuses_a_direction_that_is_not_a_conversion() {
         );
     }
     assert!(project.calls().is_empty());
+    assert!(!project.build_base().exists());
     assert!(!project.root.join("work/temp").exists());
     assert!(!project.root.join("work/convert").exists());
 }
@@ -2165,7 +2166,7 @@ fn convert_an_edt_set_to_a_package_goes_through_xml_in_the_build_infobase() {
         .lines()
         .find(|call| call.contains(" config import "))
         .expect("import call");
-    let xml = fs::canonicalize(work_path.join("temp/build-infobase/xml")).expect("XML cache");
+    let xml = fs::canonicalize(work_path.join("build/xml")).expect("XML cache");
     let imported = import.split_whitespace().last().expect("imported XML");
     let stage = fs::canonicalize(work_path.join("stage")).expect("load stage");
     assert_eq!(

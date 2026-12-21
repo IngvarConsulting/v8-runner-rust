@@ -862,8 +862,7 @@ fn validate_tools_download_settings(config: &AppConfig) -> Result<(), ConfigVali
 
 /// Validate only the configuration required to run tests against a prepared infobase.
 ///
-/// Source trees and build tooling are intentionally excluded because `test --no-build`
-/// is a consumer of an immutable infobase and must remain independent of build inputs.
+/// Running tests on a prepared infobase does not require build tools or source trees.
 pub fn validate_prepared_test(config: &AppConfig) -> Result<(), ConfigValidationError> {
     validate_base_path(&config.base_path)?;
     validate_work_path(&config.work_path)?;

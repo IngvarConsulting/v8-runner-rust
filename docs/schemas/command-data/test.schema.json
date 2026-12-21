@@ -404,7 +404,6 @@
       "oneOf": [
         {
           "enum": [
-            "build_failed",
             "infobase_unavailable",
             "test_setup_failed",
             "enterprise_spawn_failed",

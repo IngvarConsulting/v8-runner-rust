@@ -85,8 +85,8 @@ use crate::use_cases::request::{
     DesignerConfigCheck, DesignerConfigChecks, DesignerConfigSyntaxRequest, DownloadAllRequest,
     DumpModeRequest, DumpRequest, ExtensionInventoryRequest, ExtensionInventoryScope, ForceWayOut,
     LaunchRequest, LaunchTargetRequest, LoadRequest, MakeAllRequest, PullAllRequest, PushMode,
-    SyntaxExtensionScope, SyntaxRequest, SyntaxTargetRequest, TestBuildPolicy, TestRequest,
-    TestScopeRequest, ToolsDownloadRequest,
+    SyntaxExtensionScope, SyntaxRequest, SyntaxTargetRequest, TestRequest, TestScopeRequest,
+    ToolsDownloadRequest,
 };
 use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 use crate::use_cases::run_tests;
@@ -136,7 +136,7 @@ pub fn execute_command(
         }
         Command::Diff(args) => execute_diff(config, args, presenter, cancellation),
         Command::Load(args) => execute_load(config, args, presenter, dry_run, cancellation),
-        Command::Test(args) => execute_test(config, args, command_line, presenter, cancellation),
+        Command::Test(args) => execute_test(config, args, presenter, cancellation),
         Command::Dump(args) => {
             execute_dump(config, args, command_line, presenter, dry_run, cancellation)
         }
@@ -2698,7 +2698,6 @@ fn render_diff_text(result: &crate::domain::diff::DiffResult, presenter: &Presen
 fn execute_test(
     config: &AppConfig,
     args: &TestArgs,
-    command_line: &CommandLineTarget,
     presenter: &Presenter,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
@@ -2722,18 +2721,12 @@ fn execute_test(
     }
     let effective_config = effective_test_config(config, args)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Test, error))?;
-    // При подготовке базы совет об отказе сборки несёт глобальные ключи этого вызова.
-    let context = cli_context(&effective_config, CommandName::Test, cancellation)
-        .with_command_line(command_line.clone());
-    let context = super::source_history::attach(context, presenter);
+    let context = cli_context(&effective_config, CommandName::Test, cancellation);
     with_cli_workspace_lock(
         &effective_config,
         presenter,
         CommandName::Test,
-        match request.build_policy {
-            TestBuildPolicy::BuildFirst => BaseAccess::Writes,
-            TestBuildPolicy::Skip => BaseAccess::FileLockOnly,
-        },
+        BaseAccess::FileLockOnly,
         // превью у прогона тестов нет.
         false,
         || match run_tests::execute(&context, &effective_config, &request) {
@@ -2752,8 +2745,6 @@ fn execute_test(
                     if let Some(result) = failure.payload {
                         let envelope = with_cli_error(test_envelope(&result), &error);
                         presenter.print_envelope(&envelope);
-                    } else if presenter.source_history().is_some() {
-                        print_command_use_case_error(presenter, CommandName::Test, &error);
                     }
                 } else {
                     if let Some(result) = failure.payload.as_ref() {
@@ -4555,14 +4546,9 @@ fn map_tools_download_release(args: &ToolsDownloadArgs) -> ToolReleaseChannel {
 
 fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, UseCaseError> {
     let client_mode = map_test_client_mode(args.client_mode.as_deref())?;
-    let build_policy = if args.no_build {
-        TestBuildPolicy::Skip
-    } else {
-        TestBuildPolicy::BuildFirst
-    };
     match &args.runner {
         TestRunner::Yaxunit(yaxunit) => {
-            validate_yaxunit_options(yaxunit, args.no_build)?;
+            validate_yaxunit_options(yaxunit)?;
             let scope = map_yaxunit_scope(&yaxunit.scope)?;
             let mut execution = build_yaxunit_execution(config, &args.launch, client_mode)?;
             execution.policy.retain_artifacts_on_success = yaxunit.retain_junit;
@@ -4574,7 +4560,6 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
             Ok(TestRequest {
                 execution,
                 full: args.full,
-                build_policy,
                 source_set: yaxunit.source_set.clone(),
                 scope,
             })
@@ -4582,7 +4567,6 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
         TestRunner::Va(_) => Ok(TestRequest {
             execution: build_vanessa_execution(config, &args.launch, client_mode)?,
             full: args.full,
-            build_policy,
             source_set: None,
             scope: TestScopeRequest::All,
         }),
@@ -4596,7 +4580,7 @@ pub(crate) fn validate_test_infobase_selection(
     let TestRunner::Yaxunit(yaxunit) = &args.runner else {
         return Ok(());
     };
-    validate_yaxunit_options(yaxunit, args.no_build)?;
+    validate_yaxunit_options(yaxunit)?;
     if yaxunit.source_set.is_some()
         && !matches!(selector, crate::config::model::InfobaseSelector::Name(_))
     {
@@ -4608,7 +4592,7 @@ pub(crate) fn validate_test_infobase_selection(
     Ok(())
 }
 
-fn validate_yaxunit_options(args: &TestYaxunitArgs, no_build: bool) -> Result<(), UseCaseError> {
+fn validate_yaxunit_options(args: &TestYaxunitArgs) -> Result<(), UseCaseError> {
     let validate = |message| Err(UseCaseError::new(UseCaseErrorKind::Validation, message));
     if args
         .source_set
@@ -4625,9 +4609,6 @@ fn validate_yaxunit_options(args: &TestYaxunitArgs, no_build: bool) -> Result<()
             ))
     {
         return validate("test yaxunit --debug, procedure and rerun require --source-set");
-    }
-    if args.source_set.is_some() && no_build {
-        return validate("test yaxunit --source-set cannot be combined with --no-push");
     }
     Ok(())
 }
@@ -6678,7 +6659,6 @@ fn render_test_target(target: &TestTarget) -> String {
 
 fn render_test_step_label(name: &str) -> String {
     match name {
-        "build" => "build prerequisite".to_owned(),
         "prepare_artifacts" => "prepare artifacts".to_owned(),
         "prepare_runner" => "prepare runner".to_owned(),
         "run" => "enterprise run".to_owned(),
@@ -6779,7 +6759,7 @@ mod tests {
     use crate::use_cases::request::{
         ArtifactsModeRequest, ClientMcpAddonRequest, ClientMcpMode, ClientMcpOptionsRequest,
         DesignerClientScope, DesignerConfigCheck, DumpModeRequest, LaunchRequest,
-        LaunchTargetRequest, SyntaxTargetRequest, TestBuildPolicy, TestScopeRequest,
+        LaunchTargetRequest, SyntaxTargetRequest, TestScopeRequest,
     };
     use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
     use crate::use_cases::workspace_lock::workspace_lock_path;
@@ -6832,9 +6812,7 @@ mod tests {
         let request = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: false,
                 full: true,
-                no_build: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
@@ -6850,7 +6828,6 @@ mod tests {
         .expect("request");
 
         assert!(request.full);
-        assert_eq!(request.build_policy, TestBuildPolicy::BuildFirst);
         assert_eq!(
             request.scope,
             TestScopeRequest::Module {
@@ -6860,40 +6837,13 @@ mod tests {
     }
 
     #[test]
-    fn maps_no_build_yaxunit_request() {
-        let work = tempdir().expect("tempdir");
-        let config = sample_config(work.path());
-        let request = map_test_request(
-            &config,
-            &TestArgs {
-                source_history_stdio: false,
-                full: false,
-                no_build: true,
-                client_mode: None,
-                launch: TestLaunchOptionsArgs::default(),
-                runner: TestRunner::Yaxunit(TestYaxunitArgs {
-                    source_set: None,
-                    debug: None,
-                    retain_junit: false,
-                    scope: TestScope::All,
-                }),
-            },
-        )
-        .expect("request");
-
-        assert_eq!(request.build_policy, TestBuildPolicy::Skip);
-    }
-
-    #[test]
-    fn scoped_yaxunit_requires_a_named_infobase_and_cannot_skip_preparation() {
+    fn scoped_yaxunit_requires_a_named_infobase() {
         use crate::config::model::InfobaseSelector;
 
         let work = tempdir().expect("tempdir");
         let config = sample_config(work.path());
-        let mut args = TestArgs {
-            source_history_stdio: false,
+        let args = TestArgs {
             full: false,
-            no_build: false,
             client_mode: Some("thin".into()),
             launch: TestLaunchOptionsArgs::default(),
             runner: TestRunner::Yaxunit(TestYaxunitArgs {
@@ -6935,9 +6885,6 @@ mod tests {
                 name: "Успех".into()
             }
         );
-        args.no_build = true;
-        let refusal = map_test_request(&config, &args).expect_err("prepare is mandatory");
-        assert_eq!(refusal.kind(), UseCaseErrorKind::Validation);
     }
 
     #[test]
@@ -6947,9 +6894,7 @@ mod tests {
         let error = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: false,
                 full: false,
-                no_build: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
@@ -6999,9 +6944,7 @@ mod tests {
         let request = map_test_request(
             &config,
             &TestArgs {
-                source_history_stdio: false,
                 full: false,
-                no_build: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Va(TestVaArgs::default()),
@@ -7011,24 +6954,8 @@ mod tests {
 
         assert_eq!(request.execution.profile.kind, RunnerKind::Vanessa);
         assert_eq!(request.execution.profile.id, "smoke");
-        assert_eq!(request.build_policy, TestBuildPolicy::BuildFirst);
         assert_eq!(request.scope, TestScopeRequest::All);
         assert_eq!(request.execution.timeouts.total_ms, Some(300_000));
-
-        let no_build_request = map_test_request(
-            &config,
-            &TestArgs {
-                source_history_stdio: false,
-                full: false,
-                no_build: true,
-                client_mode: None,
-                launch: TestLaunchOptionsArgs::default(),
-                runner: TestRunner::Va(TestVaArgs::default()),
-            },
-        )
-        .expect("no-build request");
-
-        assert_eq!(no_build_request.build_policy, TestBuildPolicy::Skip);
     }
 
     /// Формат проекта выбирает ветку и без подкоманды: у EDT это проверка проекта, и
@@ -7685,11 +7612,15 @@ mod tests {
     }
 
     #[test]
-    fn execute_command_reports_workspace_lock_conflict_for_test_command() {
+    fn test_checks_file_base_even_when_workspace_is_busy() {
         let dir = tempdir().expect("tempdir");
         let work = dir.path().join("work");
         fs::create_dir_all(&work).expect("work dir");
-        let config = sample_config(&work);
+        let mut config = sample_config(&work);
+        let ib = dir.path().join("ib");
+        fs::create_dir(&ib).unwrap();
+        config.infobase =
+            crate::config::model::InfobaseConfig::file(format!("File={}", ib.display()));
         let canonical_work = fs::canonicalize(&config.work_path).expect("canonical work");
         let lock_path = workspace_lock_path(&canonical_work);
         let _guard = acquire_advisory_lock(&lock_path).expect("workspace lock");
@@ -7698,9 +7629,7 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Test(TestArgs {
-                source_history_stdio: false,
                 full: false,
-                no_build: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {
@@ -7714,11 +7643,10 @@ mod tests {
             &presenter,
             false,
         )
-        .expect_err("busy workspace");
+        .expect_err("missing file infobase");
 
-        assert_eq!(error.kind(), UseCaseErrorKind::WorkspaceBusy);
-        assert!(error.to_string().contains("workspace"));
-        assert!(error.to_string().contains("already"));
+        assert_eq!(error.kind(), UseCaseErrorKind::Runtime);
+        assert!(error.to_string().contains("1Cv8.1CD"));
     }
 
     #[test]
@@ -7834,9 +7762,7 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Test(TestArgs {
-                source_history_stdio: false,
                 full: false,
-                no_build: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
                 runner: TestRunner::Yaxunit(TestYaxunitArgs {

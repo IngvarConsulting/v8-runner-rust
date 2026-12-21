@@ -419,7 +419,7 @@ Reintroduction guard: три режима описывают доступ и о�
 | convert | Направление XML → EDT / EDT → XML. Пакет собирает make. | src/use_cases/convert_sources.rs:94, 1553–1554 |
 | check | Проверка конфигурации базы / проектов EDT; у EDT другие допустимые ключи. | src/cli/execute.rs:2823; src/use_cases/check_syntax.rs:453–469 |
 | make | Строки только для внешних EPF/ERF: XML / предварительный экспорт EDT. Не распространять на CF/CFE. | src/use_cases/artifacts.rs:1185–1207 |
-| test | Косвенное различие через предварительный push; ссылка на его строки, без дублирования. С --no-push отсутствует. | [Выполнение test](../../.specify/memory/arc42/06-runtime-view.md#65-test) |
+| test | Прогон на готовой базе не зависит от формата исходников. Для обновления — ссылка на отдельный push. | [Выполнение test](../../.specify/memory/arc42/06-runtime-view.md#65-test) |
 | infobase create | Только короткое примечание о рабочей области EDT; отдельного форматного блока нет. | src/use_cases/init_project.rs:437–627; указание пользователя |
 | clone | Создаёт DESIGNER-проект; парные строки обещали бы отсутствующий выбор формата. | src/use_cases/bootstrap_project.rs:266 |
 | upload, download, infobase dump, infobase restore, extensions, launch, publish, tools download, version | Различие действия по format не установлено; форматный блок не добавляется. Выбор --sources в tools download — другой параметр. | соответствующие use cases и CLI request mapping |

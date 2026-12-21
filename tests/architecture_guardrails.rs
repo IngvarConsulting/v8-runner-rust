@@ -2027,11 +2027,11 @@ fn nested_orchestration_never_acquires_the_workspace_lock_inside_use_cases() {
         relocks.join("\n")
     );
 
-    // `test` строит перед прогоном тем же сценарием сборки, не выходя на границу адаптера.
+    // Запуск тестов не должен снова получить неявную загрузку.
     let run_tests = read("src/use_cases/run_tests/coordinator.rs");
     assert!(
-        run_tests.contains("build_project::execute("),
-        "run_tests must reuse the build use case directly, under the lock already held by the caller"
+        !run_tests.contains("build_project::"),
+        "run push explicitly before test"
     );
 }
 
@@ -6673,7 +6673,7 @@ fn the_session_stamp_guard_rejects_each_real_entry_without_its_stamp() {
         .any(|entry| entry == "crate::use_cases::build_project::execute"));
     assert_eq!(
         checked.len(),
-        15,
+        14,
         "the stamped entry surface changed: {checked:?}"
     );
 }

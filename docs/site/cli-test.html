@@ -80,11 +80,12 @@
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <p class="hint">Примеры ответов; пути и длительность зависят от запуска.</p>
 <h2 class="command-variant" id="op-test">test yaxunit / va</h2>
-<pre data-output-command><code>v8-runner test --no-push yaxunit all</code></pre>
-<p>Раннер запускает тесты в клиенте 1С <span class="ref">(<a href="platform.html#t83">83</a>, <a href="platform.html#t84">84</a>)</span>. Для Vanessa Automation используйте <code>test va</code>. Обычно перед тестами раннер отправляет исходники так же, как <a href="cli-push.html#push-source-format">push</a>. В примере <code>--no-push</code> запускает только тесты на уже подготовленной ИБ.</p>
+<pre data-output-command><code>v8-runner test yaxunit all</code></pre>
+<p>Раннер запускает тесты в клиенте 1С <span class="ref">(<a href="platform.html#t83">83</a>, <a href="platform.html#t84">84</a>)</span>. Для Vanessa Automation используйте <code>test va</code>. Команда использует готовую ИБ. Если нужно загрузить исходники, сначала выполните <a href="cli-push.html#push-source-format">push</a> и убедитесь в успехе.</p>
 <h3 id="yaxunit-source-set">YaXUnit для выбранного набора</h3>
-<p>Укажите именованную файловую ИБ и набор тестового расширения. Через <code>dependsOn</code> набор включает основную конфигурацию и YaXUnit. План показывает порядок подготовки. Клиент запускается после применения или подтверждения актуальности каждого набора. Если подготовка отклонена или отменена, клиент не запускается.</p>
+<p>Укажите именованную файловую ИБ. Ключ <code>--source-set</code> выбирает тесты расширения. Если базу нужно обновить, проверьте план, выполните загрузку и дождитесь успеха. На готовой базе сразу запускайте тесты.</p>
 <pre><code>v8-runner --infobase dev push Tests --dry-run
+v8-runner --infobase dev push Tests
 v8-runner --infobase dev --json-message test yaxunit --source-set Tests all
 v8-runner --infobase dev --json-message test yaxunit --source-set Tests module ПроверкаСтрок
 v8-runner --infobase dev --json-message test yaxunit --source-set Tests procedure ПроверкаСтрок ПроверяетДлину</code></pre>
@@ -97,7 +98,7 @@ v8-runner --infobase dev --json-message test yaxunit --source-set Tests procedur
 <tbody><tr data-response-class="success"><td>Тесты пройдены</td><td>report содержит итоговые счётчики и результаты PASSED.</td></tr>
 <tr data-response-class="skipped"><td>Некоторые тесты пропущены</td><td>SKIPPED отмечает отдельный пропущенный тест. Для YaXUnit корректный отчёт с пустой выборкой возвращает <code>no_tests_selected</code>.</td></tr>
 <tr data-response-class="test_failed"><td>Проверки не прошли</td><td><code>test_failures</code> и отчёт с результатами. <code>FAILED</code> означает провал проверки, <code>ERROR</code> — ошибку выполнения. Полный отчёт сохраняет также диагностику уровня набора.</td></tr>
-<tr data-response-class="setup_failed"><td>Подготовка сорвалась</td><td>build_failed, infobase_unavailable или test_setup_failed: тесты ещё не выполнялись.</td></tr>
+<tr data-response-class="setup_failed"><td>Подготовка сорвалась</td><td>При infobase_unavailable или test_setup_failed тесты ещё не выполнялись.</td></tr>
 <tr data-response-class="client_failed"><td>Клиент не выполнил прогон</td><td>enterprise_spawn_failed, enterprise_startup_check_failed, enterprise_exited_early, enterprise_stdout_log_io, enterprise_stderr_log_io, enterprise_timed_out или enterprise_exited_non_zero.</td></tr>
 <tr data-response-class="invalid_output"><td>Отчёт не получен или не разобран</td><td>junit_not_produced, junit_empty, junit_malformed. Это неизвестный результат прогона, а не «все тесты прошли».</td></tr>
 <tr data-response-class="refusal"><td>Запрос отклонён</td><td>Несовместимые ключи/наборы, настройки или недоступный исполнитель/workPath.</td></tr>

@@ -6,6 +6,7 @@ check:
   - tests/cli_external_full_pull.rs::a_named_cluster_snapshot_uses_designer_and_leaves_published_memory_alone
   - tests/cli_external_full_pull.rs::a_cluster_merge_baseline_is_refused_before_source_resolution_or_platform
   - tests/cli_external_full_pull.rs::a_pruned_accepted_merge_is_confirmed_without_rewriting_its_memory
+  - tests/cli_external_full_pull.rs::a_merge_receipt_in_the_old_temp_location_is_ignored
   - tests/cli_external_full_pull.rs::a_pruned_unaccepted_merge_requires_a_new_fetch_before_platform
   - tests/cli_external_full_pull.rs::rejecting_the_ready_tree_keeps_every_baseline_and_the_existing_sources
   - tests/cli_external_full_pull.rs::accepted_external_full_pull_remembers_the_original_source_for_the_next_push
@@ -34,7 +35,9 @@ check:
 
 
 Снимок для рабочего слияния предоставляет отдельный путь подтверждения.
-Подготовка хранит хеши исходного XML-снимка и опись в закрытом каталоге раннера.
+Подготовка сохраняет квитанцию с хешами исходного XML-снимка и опись
+в закрытом каталоге `workPath/working-merge-<uuid>/`. Проверка и принятие
+ищут подготовленную квитанцию только там.
 До принятия файлы исходников и активная память обмена
 сохраняются. Подготовка возможна для объявленной файловой ИБ в формате Designer.
 Исполнитель должен подтвердить одно поколение рабочей конфигурации до и после

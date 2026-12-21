@@ -7,8 +7,21 @@ fn main() {
             .find(|pair| pair[0] == key)
             .map(|pair| pair[1].as_str())
     };
-    fs::write(env::var_os("DIFF_ARGV").unwrap(), args.join("\n")).unwrap();
     let output = env::var("DIFF_OUTPUT").unwrap();
+    if value("-ReportFile").is_some() {
+        fs::write(value("/Out").unwrap(), &output).unwrap();
+    }
+    fs::write(env::var_os("DIFF_ARGV").unwrap(), args.join("\n")).unwrap();
+    if let Some(release) = env::var_os("DIFF_RELEASE") {
+        let started = std::time::Instant::now();
+        while !Path::new(&release).exists() {
+            assert!(
+                started.elapsed().as_secs() < 30,
+                "comparison was not released"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     if output == "echo_password" {
         println!("platform refused {}", value("/P").unwrap());
         process::exit(7);

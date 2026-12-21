@@ -24,6 +24,13 @@ include!(concat!(
 
 /// Листья, которые замка `workPath` не берут, и почему.
 const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
+    ("extensions list", "чтение со своими файлами"),
+    ("extensions info", "чтение со своими файлами"),
+    ("test yaxunit all", "тесты на готовой базе"),
+    ("test yaxunit module", "тесты на готовой базе"),
+    ("test yaxunit procedure", "тесты на готовой базе"),
+    ("test yaxunit rerun", "тесты на готовой базе"),
+    ("test va", "тесты на готовой базе"),
     ("check", "проект DESIGNER, ветка EDT проверяется отдельно"),
     ("check designer-config", "проверка через Конфигуратор"),
     ("check designer-modules", "проверка через Конфигуратор"),
@@ -128,43 +135,6 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             vec!["tools", "download", "client-mcp"],
             "tools download",
         ),
-        ("test yaxunit all", vec!["test", "yaxunit", "all"], "test"),
-        (
-            "test yaxunit module",
-            vec!["test", "yaxunit", "module", "Demo"],
-            "test",
-        ),
-        (
-            "test yaxunit procedure",
-            vec![
-                "--infobase",
-                "scoped-tests",
-                "test",
-                "yaxunit",
-                "--source-set",
-                "Tests",
-                "procedure",
-                "Demo",
-                "Method",
-            ],
-            "test",
-        ),
-        (
-            "test yaxunit rerun",
-            vec![
-                "--infobase",
-                "scoped-tests",
-                "test",
-                "yaxunit",
-                "--source-set",
-                "Tests",
-                "rerun",
-                "--test",
-                "Demo.Method",
-            ],
-            "test",
-        ),
-        ("test va", vec!["test", "va"], "test"),
         ("diff", vec!["diff"], "diff"),
     ]
 }
@@ -237,45 +207,6 @@ fn every_leaf_taking_the_lock_is_exercised_here() {
     }
 }
 
-/// Профиль Vanessa и названные им файлы: без них `test va` отказывает проверкой настроек
-/// раньше замка. Файл образца кончается разделом `tools`, поэтому строка обработки
-/// дописывается в него.
-fn declare_vanessa(config_path: &Path) {
-    let mut config = fs::read_to_string(config_path).expect("read config");
-    config.push_str(
-        "  va:\n    epf_path: ./vanessa.epf\ntests:\n  va:\n    params_path: ./va.json\n    profile: smoke\n    profiles:\n      smoke:\n        feature_path: ./features\n",
-    );
-    fs::write(config_path, config).expect("write config");
-    let root = config_path.parent().expect("project root");
-    fs::write(root.join("vanessa.epf"), "epf").expect("vanessa processor");
-    fs::write(root.join("va.json"), "{}").expect("vanessa params");
-    fs::create_dir_all(root.join("features")).expect("features");
-}
-
-fn declare_scoped_yaxunit(config_path: &Path) {
-    let root = config_path.parent().expect("project root");
-    let local = config_path.with_file_name("v8project.local.yaml");
-    let mut infobases = fs::read_to_string(&local).expect("read named infobases");
-    infobases.push_str("  scoped-tests:\n    connection: 'File=ib'\n");
-    fs::write(local, infobases).expect("declare test infobase");
-
-    let config = fs::read_to_string(config_path).expect("read config");
-    let config = config.replace(
-        "source-set:\n",
-        "source-set:\n  - { name: Tests, type: EXTENSION, path: tests-extension, dependsOn: [YaXUnit] }\n  - { name: YaXUnit, type: EXTENSION, path: yaxunit, dependsOn: [main] }\n",
-    );
-    fs::write(config_path, config).expect("declare test dependencies");
-    for (path, name) in [("tests-extension", "Tests"), ("yaxunit", "YaXUnit")] {
-        let source = root.join(path);
-        fs::create_dir_all(&source).expect("extension source root");
-        fs::write(
-            source.join("Configuration.xml"),
-            format!("<Configuration><Properties><Name>{name}</Name></Properties></Configuration>"),
-        )
-        .expect("extension descriptor");
-    }
-}
-
 /// Код выхода и все конверты, напечатанные в stdout, по порядку. Настройки берутся из
 /// текущего каталога, как у таблицы превью: `clone` глобальный ключ отвергает.
 fn run(dir: &Path, arguments: &[String]) -> (i32, Vec<Value>) {
@@ -304,9 +235,7 @@ fn run(dir: &Path, arguments: &[String]) -> (i32, Vec<Value>) {
 #[test]
 fn every_leaf_taking_the_lock_answers_workspace_busy_on_a_busy_work_path() {
     let dir = temp_workspace();
-    let config_path = write_project(dir.path(), true);
-    declare_vanessa(&config_path);
-    declare_scoped_yaxunit(&config_path);
+    write_project(dir.path(), true);
     fs::write(dir.path().join("main.cf"), "cf").expect("artifact");
     fs::write(dir.path().join("main.dt"), "dt").expect("snapshot");
     // Файловая база существует: выбор исполнителя у переноса проверяет её до замка.

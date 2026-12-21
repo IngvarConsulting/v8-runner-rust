@@ -1,8 +1,7 @@
-use super::helpers::{build_prerequisite_failure, EnterpriseFailure};
+use super::helpers::EnterpriseFailure;
 use super::*;
 use crate::domain::progress::ProgressPhase;
 use crate::use_cases::progress::log_live_stage;
-use crate::use_cases::request::TestBuildPolicy;
 use crate::use_cases::source_inventory::SourceSetInventory;
 
 fn selected_test_extension(
@@ -14,11 +13,9 @@ fn selected_test_extension(
         return Ok(None);
     };
     let invalid = |message| AppError::Validation(message);
-    if args.execution.profile.kind != crate::domain::runner::RunnerKind::YaXUnit
-        || args.build_policy != TestBuildPolicy::BuildFirst
-    {
+    if args.execution.profile.kind != crate::domain::runner::RunnerKind::YaXUnit {
         return Err(invalid(
-            "a selected test source-set requires YaXUnit with preparation enabled".to_owned(),
+            "a selected test source-set requires YaXUnit".to_owned(),
         ));
     }
     super::helpers::validate_prepared_debug(config, &args.execution.launch, client_mode)?;
@@ -92,8 +89,6 @@ pub(super) fn run_tests(
         }
     };
 
-    // Адрес клиента и его режим проверяются до сборки: отправлять исходники в базу, которую
-    // клиент тестов не откроет, незачем.
     let client_mode = args
         .execution
         .client_mode
@@ -128,133 +123,35 @@ pub(super) fn run_tests(
         }
     };
 
-    let build_started = Instant::now();
-    match args.build_policy {
-        TestBuildPolicy::BuildFirst => {
-            debug!("running build prerequisite for tests");
-            log_live_stage(
-                ProgressPhase::Infobase,
-                None,
-                "test: build prerequisite",
-                "[Build] preparing test infobase",
-            );
-            let build_args = BuildArgs {
-                dry_run: false,
-                load: PushMode::Changes,
-                source_set: args.source_set.clone(),
-                // Клиент тестов работает с конфигурацией базы данных: сборка перед ним
-                // применяет всегда.
-                apply: crate::use_cases::request::ApplyPolicy::Apply,
-            };
-            let preparation = if extension.is_some() {
-                build_project::execute_for_test(context, config, &build_args)
-            } else {
-                build_project::execute(context, config, &build_args)
-            };
-            let build_result = match preparation {
-                Ok(result) => result,
-                Err(failure) => {
-                    // Отказ обмена с базой шаг называет сам, как отказала бы отправка: это не
-                    // сбой сборки, а остановка до неё.
-                    let summary = match failure.error.kind() {
-                        crate::use_cases::result::UseCaseErrorKind::Cancelled(
-                            crate::support::error::CancelledAt::Boundary,
-                        )
-                        | crate::use_cases::result::UseCaseErrorKind::UntrackedBase
-                        | crate::use_cases::result::UseCaseErrorKind::NonFastForward => {
-                            failure.error.message().to_owned()
-                        }
-                        _ => failure
-                            .payload
-                            .as_ref()
-                            .map(build_summary)
-                            .unwrap_or_else(|| failure.error.to_string()),
-                    };
-                    let step = failed_step(
-                        "build",
-                        ExecutionStepKind::PlatformCommand,
-                        build_started.elapsed().as_millis() as u64,
-                        summary.clone(),
-                    );
-                    let (step, outcome) =
-                        build_prerequisite_failure(&failure.error, step, &summary);
-                    steps.push(step);
-                    let result = make_test_result(
-                        target,
-                        mode,
-                        outcome,
-                        warnings,
-                        steps,
-                        started.elapsed().as_millis() as u64,
-                    );
-                    return Err(TestExecutionFailure::with_payload(failure.error, result));
-                }
-            };
-            steps.push(succeeded_step(
-                "build",
-                ExecutionStepKind::PlatformCommand,
-                build_started.elapsed().as_millis() as u64,
-                build_summary(&build_result),
-            ));
-            if extension.is_some() {
-                steps.extend(build_result.steps.into_iter().filter_map(|step| {
-                    let status = if step.applied {
-                        crate::domain::execution::ExecutionStepStatus::Succeeded
-                    } else if step.mode == crate::domain::build::BuildMode::Skipped {
-                        crate::domain::execution::ExecutionStepStatus::Skipped
-                    } else {
-                        return None;
-                    };
-                    Some(
-                        StepResult::new(
-                            "prepare_source_set",
-                            ExecutionStepKind::PlatformCommand,
-                            status,
-                            step.duration_ms,
-                        )
-                        .with_target(step.source_set),
-                    )
-                }));
-            }
-        }
-        TestBuildPolicy::Skip => {
-            steps.push(skipped_step(
-                "build",
-                ExecutionStepKind::PlatformCommand,
-                build_started.elapsed().as_millis() as u64,
-                "build prerequisite explicitly skipped by --no-push",
-            ));
-            if let Err(error) = validate_prepared_infobase(config) {
-                let message = error.to_string();
-                steps.push(
-                    failed_step(
-                        "preflight_infobase",
-                        ExecutionStepKind::Validation,
-                        0,
-                        message.clone(),
-                    )
-                    .with_errors(vec![test_execution_error(
-                        TestErrorKind::InfobaseUnavailable,
-                        message.clone(),
-                    )]),
-                );
-                let outcome = ExecutionOutcome::new(ExecutionStatus::Failed)
-                    .with_diagnostics(vec![message.clone()])
-                    .with_errors(vec![test_execution_error(
-                        TestErrorKind::InfobaseUnavailable,
-                        message,
-                    )]);
-                let result = make_test_result(
-                    target,
-                    mode,
-                    outcome,
-                    warnings,
-                    steps,
-                    started.elapsed().as_millis() as u64,
-                );
-                return Err(TestExecutionFailure::with_payload(error, result));
-            }
-        }
+    if let Err(error) = validate_prepared_infobase(config) {
+        let message = error.to_string();
+        steps.push(
+            failed_step(
+                "preflight_infobase",
+                ExecutionStepKind::Validation,
+                0,
+                message.clone(),
+            )
+            .with_errors(vec![test_execution_error(
+                TestErrorKind::InfobaseUnavailable,
+                message.clone(),
+            )]),
+        );
+        let outcome = ExecutionOutcome::new(ExecutionStatus::Failed)
+            .with_diagnostics(vec![message.clone()])
+            .with_errors(vec![test_execution_error(
+                TestErrorKind::InfobaseUnavailable,
+                message,
+            )]);
+        let result = make_test_result(
+            target,
+            mode,
+            outcome,
+            warnings,
+            steps,
+            started.elapsed().as_millis() as u64,
+        );
+        return Err(TestExecutionFailure::with_payload(error, result));
     }
 
     debug!("preparing test run artifacts");

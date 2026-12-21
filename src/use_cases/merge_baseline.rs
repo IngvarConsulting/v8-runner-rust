@@ -156,9 +156,8 @@ pub(super) fn prepare(
         binding,
         snapshot,
     };
-    let root = crate::support::temp::temp_root(&config.work_path).map_err(storage_error)?;
-    prune_prepared(&root).map_err(storage_error)?;
-    let path = receipt_path(&root, id);
+    prune_prepared(&config.work_path).map_err(storage_error)?;
+    let path = receipt_path(&config.work_path, id);
     crate::support::temp::create_private_dir(&path).map_err(storage_error)?;
     let result = write_prepared(&path, &prepared, version);
     if result.is_err() {
@@ -191,6 +190,24 @@ fn receipt_path(root: &Path, id: Uuid) -> PathBuf {
     root.join(format!("{STORAGE_PREFIX}{id}"))
 }
 
+fn read_prepared(path: &Path) -> Result<PreparedBaseline, AppError> {
+    let file = File::open(path.join(RECEIPT_FILE)).map_err(receipt_lookup_error)?;
+    serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|error| AppError::Runtime(format!("cannot read working merge baseline: {error}")))
+}
+
+fn owns_prepared(path: &Path) -> bool {
+    if !fs::symlink_metadata(path.join(RECEIPT_FILE)).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    read_prepared(path).is_ok_and(|prepared| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(STORAGE_PREFIX))
+            == Some(prepared.receipt.id.as_str())
+    })
+}
+
 fn prune_prepared(root: &Path) -> std::io::Result<()> {
     let mut fresh = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -204,11 +221,18 @@ fn prune_prepared(root: &Path) -> std::io::Result<()> {
         }
         let modified = entry.metadata()?.modified()?;
         if modified.elapsed().is_ok_and(|age| age > RETENTION) {
-            remove_prepared(&entry.path())?;
+            if owns_prepared(&entry.path()) {
+                remove_prepared(&entry.path())?;
+            }
         } else {
             fresh.push((modified, entry.path()));
         }
     }
+    // Не читаем снимки свежих выгрузок, пока все они помещаются в лимит.
+    if fresh.len() < MAX_PREPARED {
+        return Ok(());
+    }
+    fresh.retain(|(_, path)| owns_prepared(path));
     let to_remove = (fresh.len() + 1).saturating_sub(MAX_PREPARED);
     fresh.sort_unstable();
     for (_, path) in fresh.into_iter().take(to_remove) {
@@ -267,8 +291,7 @@ pub(crate) fn accept(
         });
     }
 
-    let root = crate::support::temp::temp_root_path(&config.work_path);
-    let path = receipt_path(&root, id);
+    let path = receipt_path(&config.work_path, id);
     let metadata = fs::symlink_metadata(&path).map_err(receipt_lookup_error)?;
     if !metadata.is_dir()
         || metadata.file_type().is_symlink()
@@ -280,11 +303,7 @@ pub(crate) fn accept(
     {
         return Err(receipt_unavailable());
     }
-    let file = File::open(path.join(RECEIPT_FILE)).map_err(receipt_lookup_error)?;
-    let prepared: PreparedBaseline = serde_json::from_reader(std::io::BufReader::new(file))
-        .map_err(|error| {
-            AppError::Runtime(format!("cannot read working merge baseline: {error}"))
-        })?;
+    let prepared = read_prepared(&path)?;
     let receipt = prepared.receipt;
     if receipt.id != requested_id || prepared.binding != Binding::of(config, set)? {
         return Err(binding_changed());
