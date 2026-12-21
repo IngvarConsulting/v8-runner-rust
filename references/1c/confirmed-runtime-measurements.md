@@ -90,7 +90,7 @@ extension list` отвечает ключами и значениями на а�
 без псевдотерминала после входа администратора ИБ выполнены четыре команды.
 
 ```text
-ibsrv --data=<srv> --db-path=<копия> --name=probe189 --disable-http-gate --disable-direct-gate --enable-ssh-gate --ssh-address=127.0.0.1 --ssh-port=29189 --ssh-host-key=<ключ> --schedule-jobs=deny
+ibsrv --data=<srv> --db-path=<копия> --name=probe189 --disable-http-gate --disable-direct-gate --enable-ssh-gate --ssh-address=<адрес> --ssh-port=<порт> --ssh-host-key=<ключ> --schedule-jobs=deny
 
 common connect-ib
 config generation-id
