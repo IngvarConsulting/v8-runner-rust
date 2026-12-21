@@ -71,6 +71,14 @@ impl FixtureServer {
     }
 
     fn start_with_mode(root: Option<PathBuf>, response_delay: Duration) -> (Self, u16) {
+        Self::start_with_hook(root, response_delay, |_| {})
+    }
+
+    fn start_with_hook(
+        root: Option<PathBuf>,
+        response_delay: Duration,
+        hook: impl Fn(&str) + Send + 'static,
+    ) -> (Self, u16) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind fixture server");
         let address = listener.local_addr().expect("fixture server address");
         listener
@@ -96,7 +104,7 @@ impl FixtureServer {
                                 eprintln!("sleeping fixture response failed: {error}");
                             }
                         } else if let Some(root) = root.as_deref() {
-                            if let Err(error) = serve_fixture_request(&mut stream, root) {
+                            if let Err(error) = serve_fixture_request(&mut stream, root, &hook) {
                                 eprintln!("fixture response failed: {error}");
                             }
                         }
@@ -130,7 +138,11 @@ impl Drop for FixtureServer {
     }
 }
 
-fn serve_fixture_request(stream: &mut TcpStream, root: &Path) -> std::io::Result<()> {
+fn serve_fixture_request(
+    stream: &mut TcpStream,
+    root: &Path,
+    hook: &impl Fn(&str),
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut request = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
@@ -156,6 +168,7 @@ fn serve_fixture_request(stream: &mut TcpStream, root: &Path) -> std::io::Result
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or("/");
+    hook(path);
     for (prefix, status) in [
         ("/redirect302/", "302 Found"),
         ("/redirect/", "301 Moved Permanently"),
@@ -1974,4 +1987,91 @@ fn tools_download_client_mcp_artifact_follows_the_push_chain_shaped_by_the_tool_
             );
         }
     }
+}
+
+fn assert_late_target_preserved(asset: &'static str, user_path: &str, marker: &str, args: &[&str]) {
+    let dir = temp_workspace();
+    let config = write_minimal_config(dir.path());
+    let server_root = dir.path().join("server");
+    let user_file = dir.path().join(user_path);
+    let late_file = user_file.clone();
+    let (_server, port) =
+        FixtureServer::start_with_hook(Some(server_root.clone()), Duration::ZERO, move |path| {
+            if path == asset {
+                fs::create_dir_all(late_file.parent().unwrap()).expect("create user directory");
+                fs::write(&late_file, "user content").expect("create user file");
+            }
+        });
+    write_http_fixture(&server_root, port);
+    let output = v8_runner_command()
+        .env(
+            "V8TR_GITHUB_API_BASE_URL",
+            format!("http://127.0.0.1:{port}"),
+        )
+        .arg("--config")
+        .arg(config)
+        .args(["tools", "download", "yaxunit", "--force"])
+        .args(args)
+        .output()
+        .expect("run command");
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(user_file).expect("preserved file"),
+        "user content"
+    );
+    assert!(!dir.path().join(marker).exists());
+}
+
+#[test]
+fn tools_download_force_preserves_late_file() {
+    assert_late_target_preserved(
+        "/assets/YAxUnit-25.12.cfe",
+        "work/tools/YAxUnit-25.12.cfe",
+        "work/tools/.YAxUnit-25.12.cfe.v8-runner-tools-download.json",
+        &[],
+    );
+}
+
+#[test]
+fn tools_download_force_preserves_late_directory() {
+    assert_late_target_preserved(
+        "/archives/yaxunit.zip",
+        "tests/custom.feature",
+        ".local/tools/.tests.v8-runner-tools-download.json",
+        &["--sources"],
+    );
+}
+
+#[test]
+fn tools_download_preserves_project_replaced_during_transfer() {
+    let dir = temp_workspace();
+    let config = write_minimal_config(dir.path());
+    let replacement = fs::read_to_string(&config).unwrap() + "\n# another project\n";
+    let contents = replacement.clone();
+    let path = config.clone();
+    let server_root = dir.path().join("server");
+    let (_server, port) =
+        FixtureServer::start_with_hook(Some(server_root.clone()), Duration::ZERO, move |asset| {
+            if asset == "/archives/yaxunit.zip" {
+                fs::rename(&path, path.with_extension("old")).unwrap();
+                fs::write(&path, &contents).unwrap();
+            }
+        });
+    write_http_fixture(&server_root, port);
+    let output = v8_runner_command()
+        .env(
+            "V8TR_GITHUB_API_BASE_URL",
+            format!("http://127.0.0.1:{port}"),
+        )
+        .arg("--config")
+        .arg(&config)
+        .args(["tools", "download", "yaxunit", "--sources"])
+        .output()
+        .unwrap();
+    assert_eq!(fs::read_to_string(config).unwrap(), replacement);
+    assert!(!output.status.success());
 }

@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.CLEANUP-TOUCHES-ONLY-ITS-OWN-ARTEFACTS
 check:
+  - src/support/fs.rs::directory_publication_keeps_foreign_stage_metadata
   - src/use_cases/dump_config.rs::cleanup_orphan_dirs_removes_old_valid_metadata
   - src/use_cases/dump_config.rs::cleanup_orphan_dirs_ignores_recent_metadata
   - src/use_cases/dump_config.rs::cleanup_orphan_dirs_returns_the_backup_when_the_target_is_gone

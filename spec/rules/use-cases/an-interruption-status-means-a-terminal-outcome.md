@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.AN-INTERRUPTION-STATUS-MEANS-A-TERMINAL-OUTCOME
 check:
+  - src/use_cases/tools_download.rs::a_standalone_file_reports_deferred_cancellation_without_a_settings_write
+  - src/use_cases/tools_download.rs::installation_reports_cleanup_and_deferred_cancellation_once
   - src/use_cases/infobase_export.rs::cancelled_process_is_not_collapsed_into_generic_failure
   - src/use_cases/infobase_export.rs::unrelated_failure_is_not_reclassified_by_an_interrupted_context
   - src/use_cases/artifacts.rs::an_unrelated_failure_while_an_interruption_is_pending_stays_a_failure
@@ -28,7 +30,7 @@ check:
 Статусы отмены и истечения предела ставятся только при фактическом терминальном исходе: то,
 что запустил шаг, уже не выполняется — завершилось само, остановлено или снято, — а одного
 сигнала или истёкшего срока для статуса мало. Критическая фаза, успешно завершившаяся после
-сигнала или истечения предела, остаётся успехом с предупреждением об отложенном прерывании;
-`tools download` такого предупреждения пока не даёт ([#301](https://github.com/IngvarConsulting/v8-runner-rust/issues/301)).
+сигнала или истечения предела, остаётся успехом с предупреждением об отложенном прерывании.
+Установка инструмента и запись его настроек сообщают об одном сигнале один раз.
 Отмена команды у агента, к которому раннер подключился, и у шлюза SSH — предмет
 [INV.USE-CASES.AN-ATTACHED-AGENT-ANSWERS-CANCELLED-AFTER-ITS-COMMAND-ENDS](an-attached-agent-answers-cancelled-after-its-command-ends.md).

@@ -151,6 +151,7 @@ v8-runner infobase create
   local layer is pointed there; an old `build/tools` is left alone. Tools come from the GitHub `releases/latest`;
   `tools download vanessa --prerelease` takes the highest version including pre-releases.
   `tools download vanessa` also works without `origin` and with a stopped managed cluster.
+  Check `warnings` for deferred cancellation or a leftover backup. If the target changed during download, inspect it before retrying even with `--force`.
   For an exact release in a standalone cache, use
   `v8-runner --workdir <absolute-cache-root> --json-message tools download <vanessa|yaxunit|client-mcp> --cache-only --tag <tag> --sha256 <asset-sha256>`.
   Add `--offline` to verify only the local entry. A missing or corrupt entry fails without a network request.

@@ -78,6 +78,15 @@ pub struct TempDirMetadata {
 }
 
 impl TempDirMetadata {
+    pub(crate) fn identifies_stage(&self, run_id: &str, target: &Path, identity: &str) -> bool {
+        is_known_tool_name(&self.tool)
+            && self.kind == TempDirKind::Stage
+            && !self.superseded
+            && self.target_path == target
+            && self.target_identity == identity
+            && self.run_id == run_id
+    }
+
     /// The previous tree of a finished replacement: marked once the new tree took its place.
     pub fn is_superseded_backup(&self) -> bool {
         matches!(self.kind, TempDirKind::Backup) && self.superseded
@@ -844,7 +853,14 @@ fn new_file_permissions() -> Option<std::fs::Permissions> {
     }
 }
 
-pub fn publish_file_atomically(temp_path: &Path, destination_path: &Path) -> std::io::Result<()> {
+fn backup_file_cleanup_warning(path: &Path, error: &std::io::Error) -> String {
+    format!("failed to remove backup file '{}': {error}", path.display())
+}
+
+pub fn publish_file_atomically(
+    temp_path: &Path,
+    destination_path: &Path,
+) -> std::io::Result<Option<String>> {
     publish_file_atomically_impl(
         temp_path,
         destination_path,
@@ -858,9 +874,9 @@ fn publish_file_atomically_impl(
     destination_path: &Path,
     rename: &dyn for<'a, 'b> Fn(&'a Path, &'b Path) -> std::io::Result<()>,
     cleanup: &dyn Fn(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     if !destination_path.exists() {
-        return rename(temp_path, destination_path);
+        return rename(temp_path, destination_path).map(|()| None);
     }
 
     let parent = parent_dir(destination_path).ok_or_else(|| {
@@ -884,10 +900,9 @@ fn publish_file_atomically_impl(
     rename(destination_path, &backup_path)?;
     let publish_result = rename(temp_path, destination_path);
     match publish_result {
-        Ok(()) => {
-            let _ = cleanup(&backup_path);
-            Ok(())
-        }
+        Ok(()) => Ok(cleanup(&backup_path)
+            .err()
+            .map(|error| backup_file_cleanup_warning(&backup_path, &error))),
         Err(error) => {
             let rollback_result = rename(&backup_path, destination_path);
             match rollback_result {
@@ -1341,7 +1356,28 @@ pub fn swap_dir_with_recheck<E>(
         )
     })?;
     let backup_dir = parent.join(format!("{backup_prefix}-{run_id}"));
-    let stage_metadata_path = metadata_sidecar_path(staging_dir);
+    // Some callers (tools download) do not create a stage marker. A matching
+    // filename alone never authorizes deleting a neighbouring file or tree.
+    let marker = metadata_sidecar_path(staging_dir);
+    let cleanup_marker = || {
+        let keep = || format!("leaving unverified stage metadata '{}'", marker.display());
+        match std::fs::symlink_metadata(&marker) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return None,
+            Ok(meta) if meta.is_file() && is_plain_filesystem_entry(&meta) => {}
+            _ => return Some(keep()),
+        }
+        if !read_temp_dir_metadata(staging_dir)
+            .is_ok_and(|data| data.identifies_stage(run_id, target_dir, target_identity))
+        {
+            return Some(keep());
+        }
+        std::fs::remove_file(&marker).err().map(|error| {
+            format!(
+                "failed to remove stage metadata '{}': {error}",
+                marker.display()
+            )
+        })
+    };
     // Both forward moves share their time limit. A rollback gets its own, even if the stage
     // could not be installed before that limit expired.
     let forward_deadline = Instant::now() + wait;
@@ -1359,10 +1395,9 @@ pub fn swap_dir_with_recheck<E>(
             )
             .into());
         }
-        let _ = remove_path_if_exists(&stage_metadata_path);
         return Ok(SwappedDir {
             backup: None,
-            cleanup_warning: None,
+            cleanup_warning: cleanup_marker(),
         });
     }
 
@@ -1420,8 +1455,6 @@ pub fn swap_dir_with_recheck<E>(
         .into());
     }
 
-    let _ = remove_path_if_exists(&stage_metadata_path);
-
     // Removing a large tree can stop halfway. What it leaves must not pass for the only copy.
     if let Err(error) = mark_backup_superseded(&backup_dir) {
         // Unmarked, the backup would be taken for the only copy by a later command: it goes now.
@@ -1429,6 +1462,7 @@ pub fn swap_dir_with_recheck<E>(
             "failed to mark backup dir '{}' as superseded: {error}",
             backup_dir.display()
         )];
+        warnings.extend(cleanup_marker());
         warnings.extend(remove_backup_tree(&backup_dir));
         return Ok(SwappedDir {
             backup: None,
@@ -1438,7 +1472,7 @@ pub fn swap_dir_with_recheck<E>(
 
     Ok(SwappedDir {
         backup: Some(SupersededBackup { dir: backup_dir }),
-        cleanup_warning: None,
+        cleanup_warning: cleanup_marker(),
     })
 }
 
@@ -1645,7 +1679,7 @@ pub fn replace_file_atomically(
     {
         let rollback_result = run_replace_file_test_hook(ReplaceFileTestPoint::RestoreBackup)
             .and_then(|()| publish_file_atomically(&backup_file, target_file))
-            .and_then(|()| best_effort_fsync_dir(parent));
+            .and_then(|_| best_effort_fsync_dir(parent));
         return Err(replace_file_rollback_error(
             error,
             rollback_result,
@@ -1657,7 +1691,7 @@ pub fn replace_file_atomically(
     if let Err(error) = best_effort_fsync_dir(parent) {
         let rollback_result = std::fs::rename(target_file, staging_file)
             .and_then(|()| publish_file_atomically(&backup_file, target_file))
-            .and_then(|()| best_effort_fsync_dir(parent));
+            .and_then(|_| best_effort_fsync_dir(parent));
         return Err(replace_file_rollback_error(
             error,
             rollback_result,
@@ -1670,10 +1704,7 @@ pub fn replace_file_atomically(
 
     let mut warnings = Vec::new();
     if let Err(error) = remove_path_if_exists(&backup_file) {
-        warnings.push(format!(
-            "failed to remove backup file '{}': {error}",
-            backup_file.display()
-        ));
+        warnings.push(backup_file_cleanup_warning(&backup_file, &error));
     } else if let Err(error) = remove_path_if_exists(&backup_metadata_path) {
         warnings.push(format!(
             "failed to remove backup metadata '{}': {error}",
@@ -2289,22 +2320,16 @@ mod tests {
     }
 
     #[test]
-    fn publish_file_atomically_ignores_backup_cleanup_failure() {
+    fn publish_file_atomically_reports_backup_cleanup_failure_after_success() {
         let dir = tempdir().expect("tempdir");
         let temp = dir.path().join("temp.json");
         let destination = dir.path().join("dest.json");
-        let backup_path = dir.path().join(format!(
-            ".{}.backup-test",
-            destination
-                .file_name()
-                .map(|value| value.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "artifact".to_owned())
-        ));
         fs::write(&temp, "new").expect("temp");
         fs::write(&destination, "old").expect("dest");
-        fs::write(&backup_path, "stale backup").expect("backup");
+        let backup_path = std::cell::OnceCell::new();
 
-        let cleanup = |_path: &Path| {
+        let cleanup = |path: &Path| {
+            backup_path.set(path.to_owned()).expect("one cleanup");
             Err(std::io::Error::new(
                 ErrorKind::PermissionDenied,
                 "cleanup failed",
@@ -2317,8 +2342,55 @@ mod tests {
             &cleanup,
         );
 
-        assert!(result.is_ok());
+        let warning = result
+            .expect("successful publication")
+            .expect("cleanup warning");
+        let backup = backup_path.get().expect("attempted cleanup");
+        assert!(warning.contains(&backup.display().to_string()), "{warning}");
+        assert!(warning.contains("cleanup failed"), "{warning}");
+        assert_eq!(fs::read_to_string(backup).expect("backup"), "old");
         assert_eq!(fs::read_to_string(&destination).expect("dest"), "new");
+    }
+
+    #[test]
+    fn directory_publication_keeps_foreign_stage_metadata() {
+        for existing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let stage = dir.path().join("stage");
+            let target = dir.path().join("target");
+            std::fs::create_dir(&stage).unwrap();
+            let marker = super::metadata_sidecar_path(&stage);
+            if existing {
+                std::fs::create_dir(&target).unwrap();
+                super::write_temp_dir_metadata(
+                    &stage,
+                    super::TempDirKind::Stage,
+                    "other",
+                    &target,
+                    "identity",
+                )
+                .unwrap();
+            } else {
+                std::fs::create_dir(&marker).unwrap();
+                std::fs::write(marker.join("keep"), "original").unwrap();
+            }
+            let outcome =
+                super::replace_dir_atomically(&stage, &target, "run", "identity", ".backup")
+                    .unwrap();
+            assert!(target.is_dir());
+            assert!(outcome.cleanup_warning.unwrap().contains("stage metadata"));
+            if existing {
+                assert_eq!(
+                    super::read_temp_dir_metadata(&stage).unwrap().run_id,
+                    "other"
+                );
+            } else {
+                assert_eq!(
+                    std::fs::read_to_string(marker.join("keep")).unwrap(),
+                    "original"
+                );
+            }
+        }
     }
 
     #[test]

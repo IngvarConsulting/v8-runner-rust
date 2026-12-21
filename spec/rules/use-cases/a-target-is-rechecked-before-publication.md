@@ -1,6 +1,11 @@
 ---
 id: INV.USE-CASES.A-TARGET-IS-RECHECKED-BEFORE-PUBLICATION
 check:
+  - src/use_cases/tools_download.rs::a_replaced_download_parent_preserves_foreign_stages_and_markers
+  - src/use_cases/tools_download.rs::a_download_allows_new_parents_and_cleans_only_its_own_entries
+  - tests/cli_tools_download.rs::tools_download_force_preserves_late_file
+  - tests/cli_tools_download.rs::tools_download_force_preserves_late_directory
+  - src/use_cases/tools_download.rs::a_replaced_yaml_is_not_overwritten
   - tests/cli_convert.rs::external_output_checks_and_reports_the_resolved_destination
   - tests/cli_convert.rs::convert_external_failures_leave_input_and_publication_target_intact
   - src/support/fs.rs::new_directory_publication_preserves_a_late_empty_target
@@ -13,7 +18,7 @@ check:
 
 # Цель перепроверяется перед публикацией
 
-Публикация через промежуточную копию у `make`, `convert` с пакетом, `pull`, `download` и
+Публикация через промежуточную копию у `make`, `convert` с пакетом, `pull`, `download`, `tools download` при установке и
 `infobase dump` после
 работы исполнителя, перед заменой, перепроверяет цель: путь, который за это время стал
 указывать в другое место, публикацию останавливает, и цель не трогается.

@@ -208,12 +208,8 @@ impl StagedPublication {
             return None;
         }
         let marker = read_temp_dir_metadata(stage).ok()?;
-        (is_known_tool_name(&marker.tool)
-            && marker.kind == TempDirKind::Stage
-            && !marker.superseded
-            && marker.target_path == self.target_path
-            && marker.target_identity == self.target_identity
-            && marker.run_id == self.run_id)
+        marker
+            .identifies_stage(&self.run_id, &self.target_path, &self.target_identity)
             .then_some(marker)
     }
 

@@ -323,6 +323,59 @@ pub fn is_safe_path_segment(value: &str) -> bool {
     })
 }
 
+/// A publication may create missing parents. Keep the identity of the original
+/// existing ancestor, even after a closer parent becomes available.
+#[derive(Clone, Debug)]
+pub(crate) struct PublicationTarget {
+    pub(crate) resolved: PathBuf,
+    object: Option<FilesystemObjectIdentity>,
+    ancestor: PathBuf,
+    ancestor_id: FilesystemObjectIdentity,
+}
+
+impl PublicationTarget {
+    pub(crate) fn observe(path: &Path) -> std::io::Result<Self> {
+        let resolved = nearest_existing_canonical_path(path)?;
+        let mut ancestor = std::path::absolute(path)?;
+        while ancestor.pop() {
+            if let Some(ancestor_id) = Self::identity(&ancestor)? {
+                return Ok(Self {
+                    resolved,
+                    object: Self::identity(path)?,
+                    ancestor,
+                    ancestor_id,
+                });
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "publication target has no existing parent",
+        ))
+    }
+
+    pub(crate) fn matches(&self, path: &Path) -> std::io::Result<bool> {
+        Ok(nearest_existing_canonical_path(path)? == self.resolved
+            && Self::identity(&self.ancestor)?.as_ref() == Some(&self.ancestor_id)
+            && Self::identity(path)? == self.object)
+    }
+
+    fn identity(path: &Path) -> std::io::Result<Option<FilesystemObjectIdentity>> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+        let id = filesystem_object_identity(path)?;
+        if !id.reliable() {
+            return Err(std::io::Error::other(format!(
+                "cannot verify filesystem identity of '{}'",
+                path.display()
+            )));
+        }
+        Ok(Some(id))
+    }
+}
+
 pub fn nearest_existing_canonical_path(path: &Path) -> std::io::Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
