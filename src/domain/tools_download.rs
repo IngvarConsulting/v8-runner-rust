@@ -74,6 +74,8 @@ pub enum PinnedDownloadMode {
 pub enum PinnedTool {
     Vanessa,
     Yaxunit,
+    #[serde(rename = "client-mcp")]
+    ClientMcp,
 }
 
 impl PinnedTool {
@@ -81,6 +83,7 @@ impl PinnedTool {
         match self {
             Self::Vanessa => "vanessa",
             Self::Yaxunit => "yaxunit",
+            Self::ClientMcp => "client-mcp",
         }
     }
 }

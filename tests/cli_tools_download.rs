@@ -1397,6 +1397,165 @@ fn tools_download_cache_only_verifies_vanessa_zip_before_extracting_and_reuses_i
 }
 
 #[test]
+fn tools_download_offline_checks_the_exact_pin_without_any_network_requests() {
+    for (tool, repo, tag, name) in [
+        (
+            "client-mcp",
+            "1c-neurofish/onec-client-mcp-devkit",
+            "v0.6.4",
+            "client_mcp.cfe",
+        ),
+        (
+            "yaxunit",
+            "bia-technologies/yaxunit",
+            "25.12",
+            "YAxUnit-25.12.cfe",
+        ),
+        (
+            "vanessa",
+            "Pr-Mex/vanessa-automation-single",
+            "1.2.043.1",
+            "vanessa-automation-single.1.2.043.1.zip",
+        ),
+    ] {
+        let dir = temp_workspace();
+        let cache = dir.path().join("external cache");
+        let root = dir.path().join("server");
+        let asset = root.join("assets").join(name);
+        fs::create_dir_all(root.join("assets")).expect("assets");
+        let contents = "expected tool bytes";
+        if tool == "vanessa" {
+            make_zip(&asset, &[("vanessa-automation-single.epf", contents)]);
+        } else {
+            fs::write(&asset, contents).expect("fixture CFE");
+        }
+        let digest = pinned_sha256(&fs::read(&asset).expect("asset"));
+        let (server, port) = FixtureServer::start(&root);
+        write_pinned_release(&root, port, repo, tag, name, 123, &digest);
+        let connections = || server.connections.load(Ordering::Relaxed);
+        let offline = |version: &str, sha: &str| {
+            let before = connections();
+            let output = pinned_download_command(dir.path(), &cache, port, tool, version, sha)
+                .arg("--offline")
+                .output()
+                .expect("offline verification");
+            assert_eq!(connections(), before, "{tool} contacted the network");
+            output
+        };
+        assert_pinned_download_failure(&offline(tag, &digest), None);
+        let fetch = |sha: &str| {
+            pinned_download_command(dir.path(), &cache, port, tool, tag, sha)
+                .output()
+                .expect("online download")
+        };
+        let first = pinned_download_receipt(&fetch(&digest));
+        assert_eq!(connections(), 2, "only exact release and asset for {tool}");
+        assert_eq!(first["tool"], tool);
+        assert_eq!(first["tag"], tag);
+        assert_eq!(first["reused"], false);
+        assert_eq!(first["asset"]["sha256"], digest);
+        assert_eq!(
+            first["artifact"]["sha256"],
+            pinned_sha256(contents.as_bytes())
+        );
+        let artifact = receipt_artifact_path(&first, &cache);
+        for _ in 0..2 {
+            let hit = pinned_download_receipt(&offline(tag, &digest));
+            assert_eq!(hit["reused"], true);
+            for key in ["tool", "tag", "asset", "artifact"] {
+                assert_eq!(hit[key], first[key]);
+            }
+            assert_eq!(
+                fs::read(&artifact).expect("unchanged artifact"),
+                contents.as_bytes()
+            );
+        }
+        assert_pinned_download_failure(&offline("another-version", &digest), None);
+        let wrong = pinned_sha256(b"wrong");
+        assert_pinned_download_failure(&offline(tag, &wrong), None);
+        assert_pinned_download_failure(&fetch(&wrong), Some("checksum_mismatch"));
+        let entries = fs::read_dir(cache.join("tools/pinned-v1"))
+            .expect("cache entries")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .path()
+                    .canonicalize()
+                    .expect("cache path")
+            })
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entries,
+            vec![artifact
+                .parent()
+                .expect("pin directory")
+                .canonicalize()
+                .expect("pin path")],
+            "a failed pin must leave only the successful entry"
+        );
+        assert_pinned_download_failure(&offline(tag, &wrong), None);
+        let private_bytes = "private-artifact-marker-27";
+        fs::write(&artifact, private_bytes).expect("corrupt artifact");
+        let failure = offline(tag, &digest);
+        for stream in [&failure.stdout, &failure.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains(private_bytes));
+        }
+        if tool == "vanessa" {
+            assert_pinned_download_failure(&failure, None);
+            fs::write(&artifact, contents).expect("restore EPF");
+            fs::write(artifact.with_file_name("published.zip"), b"tampered").expect("corrupt ZIP");
+            assert_pinned_download_failure(&offline(tag, &digest), Some("checksum_mismatch"));
+        } else {
+            assert_pinned_download_failure(&failure, Some("checksum_mismatch"));
+        }
+    }
+}
+
+#[test]
+fn tools_download_offline_requires_cache_only_tag_and_sha_before_network() {
+    let dir = temp_workspace();
+    let (server, port) = FixtureServer::start(dir.path());
+    let digest = pinned_sha256(b"fixture");
+    for tool in ["yaxunit", "vanessa", "client-mcp"] {
+        let cache = dir.path().join("cache");
+        let full = vec!["--cache-only", "--tag", "v1", "--sha256", &digest];
+        for (workdir, args) in [
+            (None, full.clone()),
+            (Some(Path::new("relative")), full),
+            (
+                Some(cache.as_path()),
+                vec!["--tag", "v1", "--sha256", &digest],
+            ),
+            (Some(cache.as_path()), vec!["--cache-only", "--tag", "v1"]),
+            (
+                Some(cache.as_path()),
+                vec!["--cache-only", "--sha256", &digest],
+            ),
+            (Some(cache.as_path()), vec![]),
+        ] {
+            let mut command = v8_runner_command();
+            if let Some(path) = workdir {
+                command.arg("--workdir").arg(path);
+            }
+            let output = command
+                .current_dir(dir.path())
+                .env_remove("V8TR_CONFIG")
+                .env(
+                    "V8TR_GITHUB_API_BASE_URL",
+                    format!("http://127.0.0.1:{port}"),
+                )
+                .args(["--json-message", "tools", "download", tool, "--offline"])
+                .args(&args)
+                .output()
+                .expect("invalid offline options");
+            assert!(!output.status.success(), "{tool} {args:?}");
+            assert_eq!(server.connections.load(Ordering::Relaxed), 0);
+        }
+    }
+}
+
+#[test]
 fn tools_download_cache_only_rejects_missing_or_invalid_pin_before_creating_cache() {
     let dir = temp_workspace();
     let cache = dir.path().join("unused cache");

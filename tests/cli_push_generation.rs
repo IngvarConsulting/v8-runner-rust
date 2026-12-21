@@ -1247,8 +1247,7 @@ fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-/// Выгрузка `pull <SET> --force`, не закоммиченная, и поверх неё правка человека, которой нет
-/// нигде больше: сторож незакоммиченной работы на этом каталоге отказал бы.
+/// Локальная правка поверх результата полной выгрузки.
 fn pulled_and_edited_without_a_commit() -> Project {
     let project = Project::new("File=ib");
     project.ignore_version_files();
@@ -1262,7 +1261,7 @@ fn pulled_and_edited_without_a_commit() -> Project {
 }
 
 /// Второй `pull` без коммита первого при неизменном поколении отвечает «всё актуально»:
-/// поколение проверяется раньше сторожа, а выгрузка, которой нет, дерево не трогает (#683).
+/// проверка поколения позволяет оставить рабочее дерево на месте (#683).
 #[test]
 fn a_second_pull_before_a_commit_with_an_unchanged_generation_is_up_to_date() {
     let project = pulled_and_edited_without_a_commit();
@@ -1279,21 +1278,16 @@ fn a_second_pull_before_a_commit_with_an_unchanged_generation_is_up_to_date() {
     assert_eq!(tree(&project.sources), before, "the tree is left as it was");
 }
 
-/// Поколение изменилось: сначала получаем состав выгрузки в стадию. Правка
-/// затронутого файла останавливает перенос до изменения рабочего дерева.
+/// При смене поколения выгрузка перезаписывает затронутую местную правку.
 #[test]
-fn an_uncommitted_edit_with_a_changed_generation_is_refused_by_the_guard() {
+fn a_changed_generation_overwrites_the_edited_destination() {
     let project = pulled_and_edited_without_a_commit();
     fs::write(project.sources.join("Configuration.xml"), "local edit").expect("conflict");
     project.base_generation(SECOND);
-    let before = tree(&project.sources);
-
     let output = project.run(&["pull", "main"]);
+    let payload = succeeded(&output);
+    assert_ne!(payload["data"]["up_to_date"], true);
 
-    let payload = envelope(&output);
-    assert!(!output.status.success(), "{payload}");
-    let message = payload["error"]["message"].as_str().expect("message");
-    assert!(message.contains("refusing to overwrite"), "{message}");
     assert!(
         project.calls().contains("/GetConfigGenerationID"),
         "the generation is asked first: {}",
@@ -1304,7 +1298,10 @@ fn an_uncommitted_edit_with_a_changed_generation_is_refused_by_the_guard() {
         "{}",
         project.calls()
     );
-    assert_eq!(tree(&project.sources), before, "the tree is left as it was");
+    assert_ne!(
+        fs::read(project.sources.join("Configuration.xml")).unwrap(),
+        b"local edit"
+    );
 }
 
 /// Загрузка упала, успев сдвинуть поколение: ответ говорит, что поколение не записано, а

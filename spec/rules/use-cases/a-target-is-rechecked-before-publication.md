@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.A-TARGET-IS-RECHECKED-BEFORE-PUBLICATION
 check:
+  - src/use_cases/tools_download.rs::a_replaced_download_parent_preserves_foreign_stages_and_markers
+  - src/use_cases/tools_download.rs::a_download_allows_new_parents_and_cleans_only_its_own_entries
   - tests/cli_tools_download.rs::tools_download_force_preserves_late_file
   - tests/cli_tools_download.rs::tools_download_force_preserves_late_directory
   - src/use_cases/tools_download.rs::a_replaced_yaml_is_not_overwritten

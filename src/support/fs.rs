@@ -78,6 +78,15 @@ pub struct TempDirMetadata {
 }
 
 impl TempDirMetadata {
+    pub(crate) fn identifies_stage(&self, run_id: &str, target: &Path, identity: &str) -> bool {
+        is_known_tool_name(&self.tool)
+            && self.kind == TempDirKind::Stage
+            && !self.superseded
+            && self.target_path == target
+            && self.target_identity == identity
+            && self.run_id == run_id
+    }
+
     /// The previous tree of a finished replacement: marked once the new tree took its place.
     pub fn is_superseded_backup(&self) -> bool {
         matches!(self.kind, TempDirKind::Backup) && self.superseded
@@ -1347,7 +1356,28 @@ pub fn swap_dir_with_recheck<E>(
         )
     })?;
     let backup_dir = parent.join(format!("{backup_prefix}-{run_id}"));
-    let stage_metadata_path = metadata_sidecar_path(staging_dir);
+    // Some callers (tools download) do not create a stage marker. A matching
+    // filename alone never authorizes deleting a neighbouring file or tree.
+    let marker = metadata_sidecar_path(staging_dir);
+    let cleanup_marker = || {
+        let keep = || format!("leaving unverified stage metadata '{}'", marker.display());
+        match std::fs::symlink_metadata(&marker) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return None,
+            Ok(meta) if meta.is_file() && is_plain_filesystem_entry(&meta) => {}
+            _ => return Some(keep()),
+        }
+        if !read_temp_dir_metadata(staging_dir)
+            .is_ok_and(|data| data.identifies_stage(run_id, target_dir, target_identity))
+        {
+            return Some(keep());
+        }
+        std::fs::remove_file(&marker).err().map(|error| {
+            format!(
+                "failed to remove stage metadata '{}': {error}",
+                marker.display()
+            )
+        })
+    };
     // Both forward moves share their time limit. A rollback gets its own, even if the stage
     // could not be installed before that limit expired.
     let forward_deadline = Instant::now() + wait;
@@ -1365,10 +1395,9 @@ pub fn swap_dir_with_recheck<E>(
             )
             .into());
         }
-        let _ = remove_path_if_exists(&stage_metadata_path);
         return Ok(SwappedDir {
             backup: None,
-            cleanup_warning: None,
+            cleanup_warning: cleanup_marker(),
         });
     }
 
@@ -1426,8 +1455,6 @@ pub fn swap_dir_with_recheck<E>(
         .into());
     }
 
-    let _ = remove_path_if_exists(&stage_metadata_path);
-
     // Removing a large tree can stop halfway. What it leaves must not pass for the only copy.
     if let Err(error) = mark_backup_superseded(&backup_dir) {
         // Unmarked, the backup would be taken for the only copy by a later command: it goes now.
@@ -1435,6 +1462,7 @@ pub fn swap_dir_with_recheck<E>(
             "failed to mark backup dir '{}' as superseded: {error}",
             backup_dir.display()
         )];
+        warnings.extend(cleanup_marker());
         warnings.extend(remove_backup_tree(&backup_dir));
         return Ok(SwappedDir {
             backup: None,
@@ -1444,7 +1472,7 @@ pub fn swap_dir_with_recheck<E>(
 
     Ok(SwappedDir {
         backup: Some(SupersededBackup { dir: backup_dir }),
-        cleanup_warning: None,
+        cleanup_warning: cleanup_marker(),
     })
 }
 
@@ -2322,6 +2350,47 @@ mod tests {
         assert!(warning.contains("cleanup failed"), "{warning}");
         assert_eq!(fs::read_to_string(backup).expect("backup"), "old");
         assert_eq!(fs::read_to_string(&destination).expect("dest"), "new");
+    }
+
+    #[test]
+    fn directory_publication_keeps_foreign_stage_metadata() {
+        for existing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let stage = dir.path().join("stage");
+            let target = dir.path().join("target");
+            std::fs::create_dir(&stage).unwrap();
+            let marker = super::metadata_sidecar_path(&stage);
+            if existing {
+                std::fs::create_dir(&target).unwrap();
+                super::write_temp_dir_metadata(
+                    &stage,
+                    super::TempDirKind::Stage,
+                    "other",
+                    &target,
+                    "identity",
+                )
+                .unwrap();
+            } else {
+                std::fs::create_dir(&marker).unwrap();
+                std::fs::write(marker.join("keep"), "original").unwrap();
+            }
+            let outcome =
+                super::replace_dir_atomically(&stage, &target, "run", "identity", ".backup")
+                    .unwrap();
+            assert!(target.is_dir());
+            assert!(outcome.cleanup_warning.unwrap().contains("stage metadata"));
+            if existing {
+                assert_eq!(
+                    super::read_temp_dir_metadata(&stage).unwrap().run_id,
+                    "other"
+                );
+            } else {
+                assert_eq!(
+                    std::fs::read_to_string(marker.join("keep")).unwrap(),
+                    "original"
+                );
+            }
+        }
     }
 
     #[test]

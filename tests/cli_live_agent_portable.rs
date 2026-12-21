@@ -1839,3 +1839,105 @@ fn check_early_attach(order: AttachScenario) {
     assert_eq!(bench.designer_pid(), pid);
     assert!(alive(pid));
 }
+
+fn recreate_from(other: &Bench, owner: &Bench) -> Command {
+    static CREATOR: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    let creator = compiled(&CREATOR, "fake_create_platform.rs", "1cv8");
+    fs::copy(
+        creator,
+        other
+            .dir
+            .path()
+            .join("platform/8.3.27.2074/bin")
+            .join(creator.file_name().unwrap()),
+    )
+    .unwrap();
+    let base = format!("File={}", owner.dir.path().join("dev").display());
+    let mut command = other.command(&["--infobase", &base, "infobase", "create", "--recreate"]);
+    command.env(
+        "V8_RUNNER_FAKE_PLATFORM_CALLS",
+        other.marks.join("create.log"),
+    );
+    command
+}
+
+#[test]
+fn infobase_recreate_stops_the_idle_agent_before_creation() {
+    let owner = Bench::new("");
+    let other = owner.beside("");
+    let (code, payload) = owner.download();
+    assert_eq!(code, 0, "{payload}");
+    if in_a_closed_job(&payload) {
+        return;
+    }
+    let pid = owner.designer_pid();
+    assert!(alive(pid));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut child = recreate_from(&other, &owner)
+        .env(
+            "V8_RUNNER_FAKE_CREATE_RENDEZVOUS",
+            listener.local_addr().unwrap().to_string(),
+        )
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stopped = false;
+    let reached = wait_until(Duration::from_secs(30), || {
+        if let Ok((mut socket, _)) = listener.accept() {
+            stopped = !alive(pid);
+            socket.write_all(b"1").unwrap();
+            return true;
+        }
+        child.try_wait().unwrap().is_some()
+    });
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(reached && stopped, "agent still alive at CREATEINFOBASE");
+    assert_eq!(
+        fs::read(owner.dir.path().join("dev/1Cv8.1CD")).unwrap(),
+        b"new"
+    );
+}
+
+#[test]
+fn infobase_recreate_names_the_busy_agent_command() {
+    let owner = Bench::held("");
+    let other = owner.beside("");
+    let mut create = recreate_from(&other, &owner);
+    let running = owner
+        .download_command()
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let reached = wait_until(Duration::from_secs(30), || owner.held_started().exists());
+    let out = create.output();
+    owner.release_held();
+    let download = running.wait_with_output().unwrap();
+    assert!(download.status.success());
+    let receipt: Value = serde_json::from_slice(&download.stdout).unwrap();
+    if in_a_closed_job(&receipt) {
+        return;
+    }
+    assert!(reached);
+    let out = out.unwrap();
+    let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!out.status.success(), "{payload}");
+    assert_eq!(payload["error"]["code"], "infobase_busy", "{payload}");
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("config dump-cfg"),
+        "{payload}"
+    );
+    assert!(!other.marks.join("create.log").exists());
+    assert_eq!(
+        fs::read(owner.dir.path().join("dev/1Cv8.1CD")).unwrap(),
+        b"db"
+    );
+}

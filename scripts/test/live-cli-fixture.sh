@@ -701,12 +701,6 @@ if [[ "$SMOKE_BACKEND" == "DESIGNER" ]]; then
 else
     print_stage "pull --force (full replacement)"
     run_cli pull --force
-    # Subsequent pulls require the fresh dump to be recoverable from Git.
-    (
-        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-        git -C "$WORK_BASE_PATH" init --quiet
-        git -C "$WORK_BASE_PATH" add --force -- "$CONFIGURATION_SOURCE_SET_PATH"
-    )
     print_stage "pull (incremental)"
     run_cli pull
     print_stage "pull --object"

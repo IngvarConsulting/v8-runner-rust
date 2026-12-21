@@ -185,19 +185,21 @@ fn run_load(
     }
 
     let mut utilities = PlatformUtilities::from_config(config);
-    let selected = match crate::use_cases::provider_selection::select(
+    let selected = match crate::use_cases::provider_selection::select_from(
+        Some(context),
         config,
         &mut utilities,
         crate::domain::capability::Operation::Load,
+        config.provider_plan(crate::domain::capability::Operation::Load),
     ) {
         Ok(selected) => selected,
         Err((error, receipt)) => {
-            let message = error.to_string();
-            let mut result = empty_result_from_resolved(
+            let mut result = failed_result_from_resolved(
                 &resolved,
                 CompatibilityState::NotProbed,
                 started,
-                Some(message),
+                &error,
+                ExecutionInterruptionPhase::CommandBoundary,
                 None,
                 false,
             );
@@ -2961,5 +2963,38 @@ done
         assert_eq!(load_payload(&payload).target_kind, LoadTargetKind::Unknown);
         assert_eq!(payload.extension.as_deref(), None);
         assert!(load_message(&payload).contains("only .cf and .cfe"));
+    }
+
+    #[test]
+    fn upload_stops_at_provider_selection() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("work")).expect("work");
+        let binary = root.join("1cv8");
+        fs::write(root.join("main.cf"), "cf").expect("artifact");
+        let config = sample_config(root, &binary);
+        let request = LoadRequest {
+            vendor_name: None,
+            dry_run: false,
+            mode: LoadMode::Load,
+            artifact_path: "main.cf".to_owned(),
+            settings_path: None,
+            extension: None,
+        };
+        let mut context = ExecutionContext::cli(CommandName::Load);
+        context.cancel_at_selection = true;
+
+        let failure = execute(&context, &config, &request).expect_err("cancelled");
+        assert_eq!(
+            failure.error.kind(),
+            UseCaseErrorKind::Cancelled(crate::support::error::CancelledAt::Boundary)
+        );
+        let payload = failure.payload.expect("payload");
+        crate::use_cases::interruption::assert_stopped_at_a_safe_point(&payload.execution);
+        assert!(payload.execution.errors[0]
+            .message
+            .contains("during provider selection"));
+        assert!(!payload.provider_dispatched);
+        assert!(payload.provider.expect("receipt").selected.is_none());
     }
 }

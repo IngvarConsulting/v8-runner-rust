@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ use crate::support::fs::{
     ensure_dir, publish_file_atomically, remove_path_if_exists, replace_dir_atomically,
 };
 use crate::support::path::{
-    filesystem_object_identity, nearest_existing_canonical_path, FilesystemObjectIdentity,
+    filesystem_object_identity, is_indirect_entry, open_file_identity, PublicationTarget,
 };
 use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::request::ToolsDownloadRequest;
@@ -66,14 +66,37 @@ struct Installation<'a> {
 impl Installation<'_> {
     fn publish(
         &mut self,
-        expected: &Destination,
-        path: &Path,
+        target: &DownloadPath<'_>,
+        stage: &DownloadPath<'_>,
+        marker: Option<&DownloadPath<'_>>,
         replace: impl FnOnce() -> io::Result<Option<String>>,
-    ) -> io::Result<()> {
-        let phase = self.context.run_no_process_critical_phase(|| {
-            expected.check(path).map_err(io::Error::other)?;
-            replace()
-        })?;
+    ) -> Result<(), AppError> {
+        target.check()?;
+        stage.check()?;
+        let created = match marker {
+            Some(marker) => marker.prepare_marker(target.path, &mut self.warnings)?,
+            None => None,
+        };
+        let phase = self
+            .context
+            .run_no_process_critical_phase(|| {
+                if let Some(marker) = created.as_ref().or(marker) {
+                    marker.check()?;
+                }
+                stage.check()?;
+                target.check()?;
+                replace().map_err(|error| {
+                    AppError::Runtime(format!(
+                        "failed to publish download '{}': {error}",
+                        target.path.display()
+                    ))
+                })
+            })
+            .inspect_err(|_| {
+                if let Some(marker) = created {
+                    marker.cleanup(&mut self.warnings);
+                }
+            })?;
         self.warnings.extend(phase.value);
         self.deferred = self.deferred.or(phase.deferred_interruption);
         Ok(())
@@ -92,33 +115,93 @@ impl Installation<'_> {
     }
 }
 
-#[derive(PartialEq)]
-struct Destination {
-    resolved: PathBuf,
-    object: Option<FilesystemObjectIdentity>,
+struct DownloadPath<'a> {
+    path: &'a Path,
+    expected: PublicationTarget,
 }
 
-impl Destination {
-    fn observe(path: &Path) -> Result<Self, AppError> {
-        let inspect =
-            |error| AppError::Runtime(format!("failed to inspect '{}': {error}", path.display()));
-        let resolved = nearest_existing_canonical_path(path).map_err(inspect)?;
-        let object = match fs::symlink_metadata(path) {
-            Ok(_) => Some(filesystem_object_identity(path).map_err(inspect)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(inspect(error)),
-        };
-        Ok(Self { resolved, object })
+impl<'a> DownloadPath<'a> {
+    fn observe(path: &'a Path) -> Result<Self, AppError> {
+        let expected = PublicationTarget::observe(path).map_err(|error| {
+            AppError::Runtime(format!("failed to inspect '{}': {error}", path.display()))
+        })?;
+        Ok(Self { path, expected })
     }
 
-    fn check(&self, path: &Path) -> Result<(), AppError> {
-        if self != &Self::observe(path)? {
+    fn check(&self) -> Result<(), AppError> {
+        let path = self.path.display();
+        match self.expected.matches(self.path) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(AppError::Validation(format!(
+                "download target changed before publication: {path}"
+            ))),
+            Err(error) => Err(AppError::Runtime(format!(
+                "failed to recheck download target '{path}': {error}"
+            ))),
+        }
+    }
+
+    fn cleanup(&self, warnings: &mut Vec<String>) {
+        if let Err(error) = self.check().and_then(|()| {
+            remove_path_if_exists(self.path).map_err(io_error("failed to remove temporary entry"))
+        }) {
+            warnings.push(format!(
+                "download cleanup skipped or incomplete for '{}': {error}",
+                self.path.display()
+            ));
+        }
+    }
+
+    fn write_new(
+        path: &'a Path,
+        bytes: &[u8],
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, AppError> {
+        let mut file =
+            File::create_new(path).map_err(io_error("failed to create download file"))?;
+        let entry = Self::observe(path)?;
+        if open_file_identity(&file).map_err(io_error("failed to inspect open download file"))?
+            != filesystem_object_identity(path)
+                .map_err(io_error("failed to inspect download file"))?
+        {
             return Err(AppError::Validation(format!(
-                "download target changed before publication: {}",
+                "new download file was replaced, leaving '{}' untouched",
                 path.display()
             )));
         }
-        Ok(())
+        file.write_all(bytes)
+            .map_err(io_error("failed to write download file"))
+            .inspect_err(|_| entry.cleanup(warnings))?;
+        Ok(entry)
+    }
+
+    /// Чужую или существовавшую до загрузки метку нельзя удалять при откате.
+    fn prepare_marker(
+        &self,
+        target: &Path,
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<Self>, AppError> {
+        self.check()?;
+        match fs::symlink_metadata(self.path) {
+            Ok(meta) if meta.is_file() && !is_indirect_entry(&meta) => return Ok(None),
+            Ok(_) => {
+                return Err(AppError::Validation(format!(
+                    "download marker is not a regular file: {}",
+                    self.path.display()
+                )))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("failed to inspect download marker")(error)),
+        }
+        if let Some(parent) = self.path.parent() {
+            ensure_dir(parent).map_err(io_error("failed to create download marker parent"))?;
+        }
+        self.check()?;
+        let contents = format!(
+            "{{\n  \"tool\": \"v8-runner\",\n  \"target\": \"{}\"\n}}\n",
+            target.display()
+        );
+        Self::write_new(self.path, contents.as_bytes(), warnings).map(Some)
     }
 }
 
@@ -156,7 +239,7 @@ fn tools_download(
             Some(&local_config_path)
         }
     }
-    .map(|path| Destination::observe(path).map(|expected| (path, expected)))
+    .map(|path| DownloadPath::observe(path))
     .transpose()?;
     let destinations = match request.target {
         ToolDownloadTarget::Yaxunit => download_yaxunit(
@@ -179,8 +262,9 @@ fn tools_download(
         )?,
     };
 
-    if let Some((path, expected)) = settings {
-        expected.check(path)?;
+    if let Some(expected) = settings {
+        expected.check()?;
+        let path = expected.path;
         let rendered = match request.target {
             ToolDownloadTarget::Yaxunit => render_yaxunit_source_set(path)?,
             ToolDownloadTarget::VanessaAutomationSingle => {
@@ -193,7 +277,7 @@ fn tools_download(
             )?),
         };
         if let Some(text) = rendered {
-            publish_bytes(install, text.as_bytes(), path, &expected)?;
+            publish_bytes(install, text.as_bytes(), &expected, None)?;
         }
     }
 
@@ -480,7 +564,9 @@ fn download_asset_file(
     target_path: &Path,
     force: bool,
 ) -> Result<(), AppError> {
-    let expected = Destination::observe(target_path)?;
+    let expected = DownloadPath::observe(target_path)?;
+    let marker_path = file_download_marker_path(target_path);
+    let marker = DownloadPath::observe(&marker_path)?;
     if !should_download_file(target_path, force)? {
         return Ok(());
     }
@@ -507,7 +593,7 @@ fn download_asset_file(
             "release publishes no checksum for this asset; integrity is unverified"
         );
     }
-    publish_file_bytes_with_marker(install, &bytes, target_path, &expected, force)
+    publish_file_bytes_with_marker(install, &bytes, &expected, &marker, force)
 }
 
 fn download_single_file_from_zip(
@@ -517,7 +603,9 @@ fn download_single_file_from_zip(
     target_path: &Path,
     force: bool,
 ) -> Result<(), AppError> {
-    let expected = Destination::observe(target_path)?;
+    let expected = DownloadPath::observe(target_path)?;
+    let marker_path = file_download_marker_path(target_path);
+    let marker = DownloadPath::observe(&marker_path)?;
     if !should_download_file(target_path, force)? {
         return Ok(());
     }
@@ -546,7 +634,7 @@ fn download_single_file_from_zip(
         );
     }
     let file = find_file_in_zip(&bytes, file_name)?;
-    publish_file_bytes_with_marker(install, &file, target_path, &expected, force)
+    publish_file_bytes_with_marker(install, &file, &expected, &marker, force)
 }
 
 /// Метка управляемого каталога исходников: где её писать и где признать метку прежних версий.
@@ -572,7 +660,8 @@ fn download_source_subdir(
     force: bool,
 ) -> Result<(), AppError> {
     let marker_path = marker.path.as_path();
-    let expected = Destination::observe(target_path)?;
+    let expected = DownloadPath::observe(target_path)?;
+    let expected_marker = DownloadPath::observe(marker_path)?;
     if !should_download_source_dir(target_path, marker, force)? {
         return Ok(());
     }
@@ -590,67 +679,39 @@ fn download_source_subdir(
             AppError::from(error)
                 .with_context(format!("failed to download source archive '{archive_url}'"))
         })?;
-    expected.check(target_path)?;
-    let staged = target_path.with_extension(format!(
-        "download-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    if staged.exists() {
-        fs::remove_dir_all(&staged).map_err(io_error("failed to cleanup stale staged dir"))?;
+    expected.check()?;
+    if let Some(parent) = target_path.parent() {
+        ensure_dir(parent).map_err(io_error("failed to create target parent dir"))?;
     }
-    ensure_dir(&staged).map_err(io_error("failed to create staged source dir"))?;
-    extract_zip_subdir(&bytes, source_prefix, &staged).inspect_err(|_| {
-        let _ = fs::remove_dir_all(&staged);
-    })?;
-
-    expected
-        .check(target_path)
-        .and_then(|()| should_download_source_dir(target_path, marker, force))
-        .and_then(|allowed| {
-            if allowed {
-                Ok(())
-            } else {
-                Err(AppError::Validation(format!(
-                    "download target already exists: {}",
-                    target_path.display()
-                )))
-            }
-        })
-        .inspect_err(|_| {
-            let _ = fs::remove_dir_all(&staged);
-        })?;
-    let marker_existed = marker_path.exists();
-    // Метка под `localPath` — первый писатель в него: каталог заводится со своим `.gitignore`.
-    local.prepare_for(marker_path).map_err(io_error(
-        "failed to prepare localPath for the download marker",
-    ))?;
-    write_source_download_marker(target_path, marker_path)?;
-    let publish_phase = install.publish(&expected, target_path, || {
-        replace_dir_atomically(
-            &staged,
-            target_path,
-            &chrono::Utc::now()
-                .timestamp_nanos_opt()
-                .unwrap_or_default()
-                .to_string(),
-            "tools-download",
-            ".tools-download-backup",
-        )
-        .map(|outcome| outcome.cleanup_warning)
-    });
-    match publish_phase {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staged);
-            if !marker_existed {
-                let _ = remove_path_if_exists(marker_path);
-            }
-            Err(AppError::Runtime(format!(
-                "failed to publish source directory '{}': {error}",
+    let staged = target_path.with_extension(format!("download-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&staged).map_err(io_error("failed to create staged source dir"))?;
+    let stage = DownloadPath::observe(&staged)?;
+    let mut publish = || {
+        extract_zip_subdir(&bytes, source_prefix, &staged)?;
+        expected.check()?;
+        if !should_download_source_dir(target_path, marker, force)? {
+            return Err(AppError::Validation(format!(
+                "download target already exists: {}",
                 target_path.display()
-            )))
+            )));
         }
-    }
+        // Метка под `localPath` — первый писатель в него: каталог заводится со своим `.gitignore`.
+        expected_marker.check()?;
+        local.prepare_for(marker_path).map_err(io_error(
+            "failed to prepare localPath for the download marker",
+        ))?;
+        install.publish(&expected, &stage, Some(&expected_marker), || {
+            replace_dir_atomically(
+                &staged,
+                target_path,
+                &uuid::Uuid::new_v4().to_string(),
+                "tools-download",
+                ".tools-download-backup",
+            )
+            .map(|outcome| outcome.cleanup_warning)
+        })
+    };
+    publish().inspect_err(|_| stage.cleanup(&mut install.warnings))
 }
 
 fn find_file_in_zip(bytes: &[u8], file_name: &str) -> Result<Vec<u8>, AppError> {
@@ -743,59 +804,39 @@ fn zip_relative_path(name: &str, source_prefix: &str) -> Option<PathBuf> {
 fn publish_bytes(
     install: &mut Installation<'_>,
     bytes: &[u8],
-    target_path: &Path,
-    expected: &Destination,
+    target: &DownloadPath<'_>,
+    marker: Option<&DownloadPath<'_>>,
 ) -> Result<(), AppError> {
-    if let Some(parent) = target_path.parent() {
+    target.check()?;
+    if let Some(parent) = target.path.parent() {
         ensure_dir(parent).map_err(io_error("failed to create target parent dir"))?;
     }
-    expected.check(target_path)?;
-    let staged = target_path.with_extension(format!(
-        "download-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    fs::write(&staged, bytes).map_err(io_error("failed to write staged file"))?;
-    let publish_phase = install.publish(expected, target_path, || {
-        publish_file_atomically(&staged, target_path)
-    });
-    match publish_phase {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = fs::remove_file(&staged);
-            Err(AppError::Runtime(format!(
-                "failed to publish downloaded file '{}': {error}",
-                target_path.display()
-            )))
-        }
-    }
+    let staged = target
+        .path
+        .with_extension(format!("download-{}", uuid::Uuid::new_v4()));
+    let stage = DownloadPath::write_new(&staged, bytes, &mut install.warnings)?;
+    install
+        .publish(target, &stage, marker, || {
+            publish_file_atomically(&staged, target.path)
+        })
+        .inspect_err(|_| stage.cleanup(&mut install.warnings))
 }
 
 fn publish_file_bytes_with_marker(
     install: &mut Installation<'_>,
     bytes: &[u8],
-    target_path: &Path,
-    expected: &Destination,
+    target: &DownloadPath<'_>,
+    marker: &DownloadPath<'_>,
     force: bool,
 ) -> Result<(), AppError> {
-    expected.check(target_path)?;
-    if !should_download_file(target_path, force)? {
+    target.check()?;
+    if !should_download_file(target.path, force)? {
         return Err(AppError::Validation(format!(
             "download target already exists: {}",
-            target_path.display()
+            target.path.display()
         )));
     }
-    let marker_path = file_download_marker_path(target_path);
-    let marker_existed = marker_path.exists();
-    write_file_download_marker(target_path)?;
-    match publish_bytes(install, bytes, target_path, expected) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            if !marker_existed {
-                let _ = remove_path_if_exists(&marker_path);
-            }
-            Err(error)
-        }
-    }
+    publish_bytes(install, bytes, target, Some(marker))
 }
 
 fn should_download_file(path: &Path, force: bool) -> Result<bool, AppError> {
@@ -838,43 +879,6 @@ fn should_download_source_dir(
         )));
     }
     Ok(force)
-}
-
-fn write_source_download_marker(target_path: &Path, marker_path: &Path) -> Result<(), AppError> {
-    let parent = marker_path.parent().ok_or_else(|| {
-        AppError::Runtime(format!(
-            "download marker path has no parent: {}",
-            marker_path.display()
-        ))
-    })?;
-    ensure_dir(parent).map_err(io_error("failed to create download marker parent"))?;
-    fs::write(
-        marker_path,
-        format!(
-            "{{\n  \"tool\": \"v8-runner\",\n  \"target\": \"{}\"\n}}\n",
-            target_path.display()
-        ),
-    )
-    .map_err(io_error("failed to write download marker"))
-}
-
-fn write_file_download_marker(target_path: &Path) -> Result<(), AppError> {
-    let marker_path = file_download_marker_path(target_path);
-    let parent = marker_path.parent().ok_or_else(|| {
-        AppError::Runtime(format!(
-            "download marker path has no parent: {}",
-            marker_path.display()
-        ))
-    })?;
-    ensure_dir(parent).map_err(io_error("failed to create download marker parent"))?;
-    fs::write(
-        &marker_path,
-        format!(
-            "{{\n  \"tool\": \"v8-runner\",\n  \"target\": \"{}\"\n}}\n",
-            target_path.display()
-        ),
-    )
-    .map_err(io_error("failed to write download marker"))
 }
 
 fn source_download_marker_path(path: &Path) -> PathBuf {
@@ -1363,14 +1367,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("tool.cfe");
         std::fs::write(&path, b"old").unwrap();
-        let expected = super::Destination::observe(&path).unwrap();
+        let expected = super::DownloadPath::observe(&path).unwrap();
         let staged = root.path().join("staged");
         std::fs::write(&staged, b"new").unwrap();
         install
-            .publish(&expected, &path, || {
-                token.cancel();
-                super::publish_file_atomically(&staged, &path)
-            })
+            .publish(
+                &expected,
+                &super::DownloadPath::observe(&staged).unwrap(),
+                None,
+                || {
+                    token.cancel();
+                    super::publish_file_atomically(&staged, &path)
+                },
+            )
             .unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"new");
         let warnings = install.finish();
@@ -1391,17 +1400,22 @@ mod tests {
         };
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("tests");
-        let expected = super::Destination::observe(&dir).unwrap();
+        let expected = super::DownloadPath::observe(&dir).unwrap();
         install
-            .publish(&expected, &dir, || {
-                std::fs::create_dir(&dir)?;
-                token.cancel();
-                Ok(Some("directory cleanup failed".to_owned()))
-            })
+            .publish(
+                &expected,
+                &super::DownloadPath::observe(root.path()).unwrap(),
+                None,
+                || {
+                    std::fs::create_dir(&dir)?;
+                    token.cancel();
+                    Ok(Some("directory cleanup failed".to_owned()))
+                },
+            )
             .unwrap();
         let config = root.path().join("v8project.yaml");
-        let expected = super::Destination::observe(&config).unwrap();
-        super::publish_bytes(&mut install, b"updated", &config, &expected).unwrap();
+        let expected = super::DownloadPath::observe(&config).unwrap();
+        super::publish_bytes(&mut install, b"updated", &expected, None).unwrap();
         assert_eq!(std::fs::read(config).unwrap(), b"updated");
         let warnings = install.finish();
         assert_eq!(warnings.len(), 2, "{warnings:?}");
@@ -1414,11 +1428,124 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("v8project.yaml");
         std::fs::write(&path, "old").unwrap();
-        let expected = super::Destination::observe(&path).unwrap();
+        let expected = super::DownloadPath::observe(&path).unwrap();
         std::fs::rename(&path, root.path().join("previous")).unwrap();
         std::fs::write(&path, "new").unwrap();
-        assert!(expected.check(&path).is_err());
+        assert!(expected.check().is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_replaced_download_parent_preserves_foreign_stages_and_markers() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        use std::fs;
+
+        for redirect in [false, true] {
+            for directory in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let parent = root.path().join("tools");
+                let saved = root.path().join("saved");
+                let foreign = root.path().join("foreign");
+                fs::create_dir(&parent).unwrap();
+                let path = parent.join("missing");
+                let target = super::DownloadPath::observe(&path).unwrap();
+                let marker_path = super::sidecar_download_marker_path(&path);
+                let marker = super::DownloadPath::observe(&marker_path).unwrap();
+                let staged = parent.join("stage");
+                let write_stage = |bytes: &[u8]| {
+                    if directory {
+                        fs::create_dir(&staged).unwrap();
+                        fs::write(staged.join("data"), bytes).unwrap();
+                    } else {
+                        fs::write(&staged, bytes).unwrap();
+                    }
+                };
+                write_stage(b"ours");
+                let stage = super::DownloadPath::observe(&staged).unwrap();
+                let context = ExecutionContext::cli(CommandName::ToolsDownload);
+                let mut install = super::Installation {
+                    context: &context,
+                    warnings: vec![],
+                    deferred: None,
+                };
+
+                let result = install.publish(&target, &stage, Some(&marker), || {
+                    assert!(marker_path.is_file());
+                    fs::rename(&parent, &saved)?;
+                    if redirect {
+                        fs::create_dir(&foreign)?;
+                        #[cfg(unix)]
+                        std::os::unix::fs::symlink(&foreign, &parent)?;
+                        #[cfg(windows)]
+                        junction::create(&foreign, &parent)?;
+                    } else {
+                        fs::create_dir(&parent)?;
+                    }
+                    write_stage(b"foreign");
+                    fs::write(&marker_path, b"foreign")?;
+                    Err(std::io::Error::other("publication failed"))
+                });
+                assert!(result.is_err());
+                assert!(!path.exists());
+                assert!(target.check().is_err());
+                assert!(install
+                    .publish(&target, &stage, Some(&marker), || {
+                        panic!("a changed parent must stop publication")
+                    })
+                    .is_err());
+                stage.cleanup(&mut install.warnings);
+                let data = if directory {
+                    staged.join("data")
+                } else {
+                    staged.clone()
+                };
+                assert_eq!(fs::read(data).unwrap(), b"foreign");
+                assert_eq!(fs::read(&marker_path).unwrap(), b"foreign");
+                let warnings = install.finish();
+                assert_eq!(warnings.len(), 2, "{warnings:?}");
+                for skipped in [&marker_path, &staged] {
+                    assert!(warnings
+                        .iter()
+                        .any(|warning| warning.contains(&skipped.display().to_string())));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_download_allows_new_parents_and_cleans_only_its_own_entries() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("missing").join("tools");
+        let path = parent.join("tool");
+        let target = super::DownloadPath::observe(&path).unwrap();
+        let marker_path = super::sidecar_download_marker_path(&path);
+        let marker = super::DownloadPath::observe(&marker_path).unwrap();
+        fs::create_dir_all(&parent).unwrap();
+        let staged = parent.join("stage");
+        let context = ExecutionContext::cli(CommandName::ToolsDownload);
+        let mut install = super::Installation {
+            context: &context,
+            warnings: vec![],
+            deferred: None,
+        };
+        let stage =
+            super::DownloadPath::write_new(&staged, b"stage", &mut install.warnings).unwrap();
+        let result = install.publish(&target, &stage, Some(&marker), || {
+            assert!(marker_path.is_file());
+            Err(std::io::Error::other("publication failed"))
+        });
+        assert!(result.is_err());
+        stage.cleanup(&mut install.warnings);
+        assert!(!marker_path.exists());
+        assert!(!staged.exists());
+        assert!(install.warnings.is_empty());
+        super::publish_bytes(&mut install, b"ready", &target, Some(&marker)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"ready");
+        assert!(marker_path.is_file());
     }
 
     /// Отмена загрузки — отмена, а не отказ выполнения: род `cancelled`, и оборванной работы

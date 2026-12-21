@@ -632,12 +632,9 @@ fn two_commands_sharing_the_limit_both_work() {
     assert!(state.keepers().len() <= 1, "the limit holds");
 }
 
-/// `pull`, которому сторож отказал, отвечает тем же отказом и кодом, что и без живого агента,
-/// хотя агент поднимался, пока команда готовилась: рабочей команды платформе не отправлено
-/// (`INV.USE-CASES.REPLACING-A-USER-DIRECTORY-ASKS-FIRST`,
-/// `INV.PLATFORM.A-LIVE-AGENT-STARTS-WHILE-THE-COMMAND-PREPARES`).
+/// Живой и разовый агент выгружают в существующий каталог без репозитория.
 #[test]
-fn a_pull_the_guard_refuses_answers_alike_and_sends_the_platform_no_work() {
+fn a_live_and_a_one_shot_agent_pull_into_an_existing_directory() {
     let state = State::new();
     let harness = harness(&state, None, "", None);
     let config = fs::read_to_string(&harness.config_path).expect("config");
@@ -663,21 +660,17 @@ fn a_pull_the_guard_refuses_answers_alike_and_sends_the_platform_no_work() {
     };
 
     let (code, early) = pull();
-    assert_eq!(code, 2, "{early}");
-    assert!(
-        early["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("refusing to overwrite")),
-        "{early}"
-    );
-    let commands = harness.commands();
-    // Поколение по годной копии описи спрашивается раньше сторожа (#683): это вопрос, не работа.
-    assert!(
-        commands
-            .iter()
-            .all(|line| !line.starts_with("config ") || line.starts_with("config generation-id")),
-        "no work command reached the platform: {commands:?}"
-    );
+    assert_eq!(code, 0, "{early}");
+    let target = harness
+        .dir
+        .path()
+        .join("project/configuration/Configuration.xml");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "<Configuration/>\n");
+    assert!(harness
+        .commands()
+        .iter()
+        .any(|line| line.starts_with("config dump-config-to-files")));
+    fs::write(&target, "local edit").unwrap();
 
     let config = fs::read_to_string(&harness.config_path).expect("config");
     fs::write(
@@ -689,6 +682,11 @@ fn a_pull_the_guard_refuses_answers_alike_and_sends_the_platform_no_work() {
     )
     .expect("live off");
     let (code, one_shot) = pull();
-    assert_eq!(code, 2, "{one_shot}");
-    assert_eq!(early["error"], one_shot["error"]);
+    assert_eq!(code, 0, "{one_shot}");
+    assert_eq!(early["data"]["source_set"], one_shot["data"]["source_set"]);
+    if one_shot["data"]["up_to_date"] == true {
+        assert_eq!(fs::read_to_string(target).unwrap(), "local edit");
+    } else {
+        assert_eq!(fs::read_to_string(target).unwrap(), "<Configuration/>\n");
+    }
 }

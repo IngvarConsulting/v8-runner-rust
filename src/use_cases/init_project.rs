@@ -426,6 +426,7 @@ fn copy_infobase(
     let select = |utilities: &mut PlatformUtilities| {
         let mut skipped = skipped;
         let selected = crate::use_cases::provider_selection::select_from(
+            None,
             config,
             utilities,
             Operation::Init,

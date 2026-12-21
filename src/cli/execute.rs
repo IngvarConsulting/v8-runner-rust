@@ -756,17 +756,17 @@ pub(crate) fn execute_pinned_tools_download(
     use crate::use_cases::tools_download::pinned::{self, PinnedToolRequest};
 
     let (tool, pin, conflicting_options) = match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) => (
-            PinnedTool::Yaxunit,
-            &args.pin,
-            args.install.sources || args.install.force,
-        ),
+        ToolsDownloadCommand::Yaxunit(args) => {
+            (PinnedTool::Yaxunit, &args.pin, args.sources || args.force)
+        }
         ToolsDownloadCommand::Vanessa(args) => (
             PinnedTool::Vanessa,
             &args.pin,
             args.prerelease || args.force,
         ),
-        ToolsDownloadCommand::ClientMcp(_) => return None,
+        ToolsDownloadCommand::ClientMcp(args) => {
+            (PinnedTool::ClientMcp, &args.pin, args.sources || args.force)
+        }
     };
     if !pin.requested() {
         return None;
@@ -799,6 +799,7 @@ pub(crate) fn execute_pinned_tools_download(
                 tool,
                 tag,
                 sha256,
+                offline: pin.offline,
                 workdir: Path::new(workdir),
             },
         )
@@ -1400,7 +1401,7 @@ fn execute_build(
         config,
         presenter,
         CommandName::Build,
-        BaseAccess::Writes,
+        update_access(&context),
         dry_run,
         || match build_project::execute(&context, config, &request) {
             Ok(result) => {
@@ -1440,7 +1441,13 @@ fn execute_build(
     )
 }
 
-/// При применении берём замок workPath, затем замок файловой базы.
+fn update_access(context: &ExecutionContext) -> BaseAccess {
+    match context.sessions().policy() {
+        SessionsPolicy::Force { .. } => BaseAccess::ForcedUpdate,
+        SessionsPolicy::Disable => BaseAccess::Writes,
+    }
+}
+
 fn execute_apply(
     config: &AppConfig,
     args: &crate::cli::args::ApplyArgs,
@@ -1462,7 +1469,7 @@ fn execute_apply(
         config,
         presenter,
         CommandName::Apply,
-        BaseAccess::Writes,
+        update_access(&context),
         dry_run,
         || match crate::use_cases::apply::execute(&context, config, &request) {
             Ok(result) => {
@@ -1557,8 +1564,7 @@ fn execute_reset(
     )
 }
 
-/// `dbms`: запись под замком `workPath`, `status` без него, чтобы отвечать и пока идёт другая
-/// команда (`INV.USE-CASES.A-SERVICE-STATUS-TAKES-NO-LOCK`).
+/// `dbms` управляет службой под замком стенда, `status` работает без замка.
 fn execute_dbms(
     config: &AppConfig,
     action: crate::cli::args::ServiceCommandArgs,
@@ -1741,7 +1747,6 @@ fn render_web_text(
     }
 }
 
-/// `standalone`: запись под замком `workPath`, `status` без него.
 fn execute_standalone(
     config: &AppConfig,
     action: crate::cli::args::StandaloneCommandArgs,
@@ -2851,7 +2856,7 @@ fn execute_dump(
             },
         );
     }
-    // Совет отказа сторожа называет `pull <SET> --force` с глобальными ключами этого вызова.
+    // Совет о полной замене называет `pull <SET> --force` с глобальными ключами этого вызова.
     let context = cli_context(config, CommandName::Dump, cancellation)
         .with_command_line(command_line.clone());
     if args.all {
@@ -4520,8 +4525,7 @@ fn map_tools_download_target(args: &ToolsDownloadArgs) -> ToolDownloadTarget {
 
 fn map_tool_extension_mode(args: &ToolsDownloadArgs) -> ToolExtensionInstallMode {
     let sources = match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) => args.install.sources,
-        ToolsDownloadCommand::ClientMcp(args) => args.sources,
+        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => args.sources,
         ToolsDownloadCommand::Vanessa(_) => false,
     };
     if sources {
@@ -4533,8 +4537,7 @@ fn map_tool_extension_mode(args: &ToolsDownloadArgs) -> ToolExtensionInstallMode
 
 fn map_tools_download_force(args: &ToolsDownloadArgs) -> bool {
     match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) => args.install.force,
-        ToolsDownloadCommand::ClientMcp(args) => args.force,
+        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => args.force,
         ToolsDownloadCommand::Vanessa(args) => args.force,
     }
 }
