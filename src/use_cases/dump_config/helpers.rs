@@ -391,11 +391,9 @@ fn remove_stale_temp_dirs(
     target_identity: &str,
     place: TempDirPlace,
 ) -> Result<(), AppError> {
-    for entry in std::fs::read_dir(dir)
-        .map_err(|error| AppError::Runtime(format!("failed to read target parent: {error}")))?
-    {
-        let entry = entry
-            .map_err(|error| AppError::Runtime(format!("failed to read dir entry: {error}")))?;
+    use crate::use_cases::staged_publication::{is_owned_leftover, publication_entries};
+    for entry in publication_entries(dir, "target parent")? {
+        let entry = entry?;
         let path = entry.path();
         let is_dir = entry
             .file_type()
@@ -421,17 +419,7 @@ fn remove_stale_temp_dirs(
         let Ok(metadata) = read_temp_dir_metadata(&path) else {
             continue;
         };
-        if !is_known_tool_name(&metadata.tool) || metadata.target_identity != target_identity {
-            continue;
-        }
-        // Прежнее дерево завершённой замены — остаток в любом возрасте: его не успело или не
-        // смогло удалить фоновое удаление (#616), или оно удаляет его прямо сейчас.
-        if !metadata.is_superseded_backup()
-            && (chrono::Utc::now() - metadata.created_at)
-                .to_std()
-                .unwrap_or_default()
-                < super::ORPHAN_TTL
-        {
+        if !is_owned_leftover(&metadata, target_identity) {
             continue;
         }
 
@@ -653,15 +641,13 @@ pub(super) fn merge_optional_messages(
 
 pub(super) fn dump_publication_warning(
     command: crate::use_cases::context::CommandName,
-    deferred_interruption: Option<crate::use_cases::context::ExecutionInterruption>,
-) -> Option<String> {
-    deferred_interruption.map(|interruption| {
-        interruption::deferred_interruption_warning_for_command(
-            "dump publication completed",
-            command,
-            interruption,
-        )
-    })
+    interruption: crate::use_cases::context::ExecutionInterruption,
+) -> String {
+    interruption::deferred_interruption_warning_for_command(
+        "dump publication completed",
+        command,
+        interruption,
+    )
 }
 
 pub(super) fn validate_dump_objects(

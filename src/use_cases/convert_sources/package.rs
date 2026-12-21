@@ -1,6 +1,7 @@
 //! Convert source sets to packages in the shared build infobase, or unpack a package
 //! to XML in a throwaway infobase. Neither direction selects a project infobase.
 
+use crate::use_cases::staged_publication::publication_warnings;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -588,9 +589,11 @@ fn build_package(
     // Неудачная замена оставляет промежуточный файл: в нём может быть единственная копия.
     let published = publication.publish_file(env.context, "failed to publish convert package")?;
     let mut notes = prepared.warnings;
-    notes.extend(published.cleanup_warning);
-    notes.extend(deferred_interruption_warning(
+    notes.extend(publication_warnings(
+        published.cleanup_warning,
+        [],
         published.deferred_interruption,
+        deferred_interruption_warning,
     ));
     Ok(notes)
 }
@@ -636,9 +639,11 @@ fn export_package(
     )?;
     let mut notes = Vec::new();
     notes.extend(discarded);
-    notes.extend(published.cleanup_warning);
-    notes.extend(deferred_interruption_warning(
+    notes.extend(publication_warnings(
+        published.cleanup_warning,
+        [],
         published.deferred_interruption,
+        deferred_interruption_warning,
     ));
     Ok(notes)
 }

@@ -6,6 +6,9 @@ use crate::change_detection::runner_dirs::{runner_dirs_inside, RunnerDirs};
 use crate::domain::progress::ProgressPhase;
 use crate::domain::source_set::SourceSetContext;
 use crate::use_cases::provider_selection::stamp_session;
+use crate::use_cases::staged_publication::{
+    join_publication_warnings, publication_warnings, ORPHAN_TTL,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -77,7 +80,6 @@ const SUPPORTED_DUMP_ERROR: &str =
     "dump currently supports only the Designer, ibcmd or agent provider";
 const PARTIAL_OBJECTS_REQUIRED_ERROR: &str = "partial dump requires at least one object";
 const NON_PARTIAL_OBJECTS_ERROR: &str = "dump objects are supported only for mode 'partial'";
-const ORPHAN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DUMP_BACKUP_PREFIX: &str = ".dump-backup";
 /// Приставка промежуточного каталога выгрузки под `workPath/stage`.
 const DUMP_STAGE_PREFIX: &str = ".dump-stage";
@@ -799,19 +801,18 @@ fn publish_full_dump(
                 resolved.source_set_name
             ))
     });
-    let cleanup_warning = merge_optional_messages(
-        published.cleanup_warning,
-        finish_background_removal(previous_tree),
-    );
     Ok(DumpNotes {
         discarded,
-        message: merge_optional_messages(
-            merge_optional_messages(
-                merge_optional_messages(cleanup_warning, memory_warning),
+        message: join_publication_warnings(publication_warnings(
+            published.cleanup_warning,
+            [
+                finish_background_removal(previous_tree),
+                memory_warning,
                 copy_warning,
-            ),
-            dump_publication_warning(context.command(), published.deferred_interruption),
-        ),
+            ],
+            published.deferred_interruption,
+            |reason| dump_publication_warning(context.command(), reason),
+        )),
         transfer: None,
         removal_marker_failed: false,
         evidence: None,
@@ -1732,10 +1733,12 @@ fn finalize_edt_dump(
         platform_result,
         DumpNotes {
             discarded,
-            message: merge_optional_messages(
+            message: join_publication_warnings(publication_warnings(
                 publish_phase.cleanup_warning,
-                dump_publication_warning(context.command(), publish_phase.deferred_interruption),
-            ),
+                [],
+                publish_phase.deferred_interruption,
+                |reason| dump_publication_warning(context.command(), reason),
+            )),
             transfer: None,
             removal_marker_failed: false,
             evidence: None,

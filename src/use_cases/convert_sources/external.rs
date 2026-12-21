@@ -202,9 +202,11 @@ pub(super) fn run(
             let exported = paths.export(context, &base, runner);
             let mut warnings = base.close();
             let output = exported.map(|published| {
-                warnings.extend(super::deferred_interruption_warning(
-                    published.deferred_interruption,
-                ));
+                warnings.extend(
+                    published
+                        .deferred_interruption
+                        .map(super::deferred_interruption_warning),
+                );
                 published.value
             });
             result.message = merge_messages(warnings);
