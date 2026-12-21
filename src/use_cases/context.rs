@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
@@ -8,6 +8,7 @@ use crate::domain::source_history::{Analysis, Project, Query};
 use crate::platform::process::{
     GateProbes, ProcessExecutionPolicy, ProcessInterruptionSafety, WorkGiven,
 };
+use crate::support::error::AppError;
 
 /// Identifies the logical command being executed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,9 +419,8 @@ pub struct ExecutionContext {
     gate_probes: GateProbes,
     /// Installed names verified before the first load of this build.
     pub(super) extension_targets: std::sync::OnceLock<std::collections::HashMap<String, String>>,
-    /// Каталог отдельного вызова `extensions list/info`. Вложенное чтение других команд
-    /// использует их обычные каталоги под замком проекта.
-    pub(super) extension_read_dir: Option<PathBuf>,
+    /// Один каталог на опрос ИБ в `status` или прямой вызов `extensions list/info`.
+    pub(super) read_dir: Option<PathBuf>,
     /// Точка входа сессии агента, которую открыла эта команда; отмечает подключение,
     /// читает квитанция исполнителя. Клоны контекста делят этот слот, как и `work`:
     /// клон для другой команды унаследовал бы отметку.
@@ -457,7 +457,7 @@ impl ExecutionContext {
             work: WorkGiven::for_command(),
             gate_probes: GateProbes::for_command(),
             extension_targets: Default::default(),
-            extension_read_dir: None,
+            read_dir: None,
             session: std::sync::Arc::default(),
             command_line: CommandLineTarget::default(),
             history: None,
@@ -492,6 +492,41 @@ impl ExecutionContext {
         &self,
     ) -> Option<&super::full_pull_publication::ExternalFullPull> {
         self.full_pull.as_deref()
+    }
+
+    /// Данные разового агента и ibcmd живут до конца чтения одной базы.
+    /// Ключ живого агента всегда использует исходный workPath.
+    pub(super) fn with_private_read<T>(
+        &self,
+        work: &Path,
+        read: impl FnOnce(&Self) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let temp = crate::support::local_dir::prepare_work_dir(work)
+            .and_then(|()| {
+                crate::support::temp::private_temp_dir(work, &format!("{}-", self.command.as_str()))
+            })
+            .map_err(|error| {
+                AppError::Runtime(format!("cannot prepare a private read directory: {error}"))
+            })?;
+        let mut context = self.clone();
+        context.read_dir = Some(temp.path().to_owned());
+        let result = read(&context);
+        // Windows может ещё удерживать рабочий каталог снятого разового агента.
+        match temp.close_waiting_for_windows_sharing(Duration::from_secs(1)) {
+            Ok(()) => result,
+            // Опрос уже получил ответ ИБ. Ошибка уборки не делает базу недоступной.
+            Err(error) if self.command == CommandName::Status => {
+                tracing::warn!(%error, "could not clean up the status query directory");
+                result
+            }
+            Err(error) => {
+                let message = format!("clean up the private read directory: {error}");
+                Err(match result {
+                    Ok(_) => AppError::Runtime(message),
+                    Err(primary) => primary.with_context(message),
+                })
+            }
+        }
     }
 
     /// Returns the command being executed.
@@ -701,6 +736,26 @@ mod tests {
         AdvisedInfobase, CommandLineTarget, CommandName, ExecutionContext, ExecutionInterruption,
         InterruptionSafetyClass,
     };
+
+    #[cfg(windows)]
+    #[test]
+    fn status_keeps_the_query_result_if_the_agent_directory_is_still_busy() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let work = tempfile::tempdir().unwrap();
+        let result =
+            ExecutionContext::cli(CommandName::Status).with_private_read(work.path(), |read| {
+                // Держим файл до возврата ответа, чтобы Windows отказала в удалении.
+                let path = read.read_dir.as_ref().unwrap().join("busy");
+                Ok(std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .share_mode(0)
+                    .open(path)
+                    .unwrap())
+            });
+        drop(result.expect("the answer survives a cleanup failure"));
+    }
 
     /// Второй сигнал командной строки действует, пока жив его страж, и сработавший токен не
     /// переживает стража, в каком бы порядке стражи ни уходили.

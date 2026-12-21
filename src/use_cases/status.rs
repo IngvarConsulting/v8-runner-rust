@@ -190,6 +190,21 @@ pub(crate) fn read_platform(
     status: &mut InfobaseStatus,
 ) -> Result<(), AppError> {
     interrupted(context, "before reading the infobase")?;
+    match context.with_private_read(&config.work_path, |read| query(read, config, status)) {
+        // Как и отказ допуска, недоступность рабочего каталога касается только этой ИБ.
+        Err(AppError::Runtime(reason)) => {
+            status.mark_unavailable(reason);
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn query(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    status: &mut InfobaseStatus,
+) -> Result<(), AppError> {
     let inventory = SourceSetInventory::new(config);
     let packages = inventory.configuration_packages();
     let phase = Instant::now();
@@ -436,7 +451,7 @@ impl Asker {
             },
             (Provider::Agent, location) => {
                 let wait = wait_policy(context);
-                let handle = transcript_log(config, "status")
+                let handle = transcript_log(config, &format!("status-{}", uuid::Uuid::new_v4()))
                     .and_then(|log| {
                         connect(
                             context,
@@ -483,7 +498,10 @@ impl Asker {
                     Ok(GenerationProcess::Designer {
                         binary,
                         runner: utilities.runner_for(UtilityType::V8),
-                        log_file: designer_log_file(config, "status-generation")?,
+                        log_file: designer_log_file(
+                            config,
+                            &format!("status-generation-{}", uuid::Uuid::new_v4()),
+                        )?,
                     })
                 },
                 extension,

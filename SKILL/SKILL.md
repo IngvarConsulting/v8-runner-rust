@@ -218,6 +218,8 @@ v8-runner infobase create
   `error.code: workspace_busy`, step `workspace lock` and exit 3 for commands requiring the lock.
   `extensions list` and `extensions info` need the workspace lock only if the first choice is an attached agent,
   a standalone SSH gate or a managed agent with a fixed port. The file infobase lock still applies.
+  For each `status` query the same rule applies to the first choice in either the `push` or `extensions` plan.
+  A busy workspace then leaves local data for that base. The history request still requires a free workspace.
   All `sessions` commands skip the workspace lock.
   Only `sessions list` skips both the agent check and the base memory lock in this group.
   Wait for the other run and retry. The same answer comes from a busy

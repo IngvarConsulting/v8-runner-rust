@@ -184,22 +184,83 @@ fn assert_local_status(base: &Value) {
 }
 
 #[test]
-fn status_returns_local_memory_when_the_workspace_is_busy() {
+fn status_uses_private_data_for_each_query_in_a_busy_workspace() {
     let project = Project::new();
-    let _workspace = support::hold_workspace_lock(&project.0.path().join("work"));
-    let selected = project.run("dev", &["status"]);
-    assert_eq!(selected["ok"], true, "{selected}");
-    let bases = selected["data"]["infobases"].as_array().unwrap();
-    assert_eq!(bases.len(), 1);
-    assert_eq!(bases[0]["name"], "dev");
-    assert_local_status(&bases[0]);
-    assert!(project.calls().is_empty());
+    let work = project.0.path().join("work");
+    let _workspace = support::hold_workspace_lock(&work);
+    let output = project
+        .command()
+        .env("V8_RUNNER_FAKE_COLD", "1")
+        .arg("status")
+        .output()
+        .unwrap();
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{status}");
+    let bases = status["data"]["infobases"].as_array().unwrap();
+    assert_eq!(bases.len(), 2);
+    for base in bases {
+        let installed = base["extensions"]["installed"]
+            .as_array()
+            .expect("extensions");
+        assert!(
+            installed.iter().any(|item| item["name"] == "Tests"),
+            "{status}"
+        );
+        assert_eq!(
+            base["source_sets"][0]["base"]["comparison"], "unchanged",
+            "{status}"
+        );
+    }
+    let calls = project.calls();
+    let lines = calls.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 4, "{calls}");
+    let mut dirs = Vec::new();
+    for lines in lines.chunks_exact(2) {
+        assert!(lines[0].contains("generation-id"), "{calls}");
+        assert!(lines[1].contains(r#""extension", "list""#), "{calls}");
+        let data = lines
+            .iter()
+            .map(|line| {
+                let args: Vec<String> = serde_json::from_str(line).unwrap();
+                let at = args.iter().position(|arg| arg == "--data").unwrap();
+                PathBuf::from(&args[at + 1])
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(data[0], data[1]);
+        assert!(data[0].starts_with(work.join("temp")), "{data:?}");
+        assert!(!data[0].exists());
+        dirs.push(data[0].clone());
+    }
+    assert_ne!(dirs[0], dirs[1]);
+}
+
+#[test]
+fn status_returns_local_memory_when_a_shared_agent_needs_the_busy_workspace() {
+    let project = Project::new();
+    let root = project.0.path();
+    let path = root.join("v8project.yaml");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["tools"]["designer_agent"] = json!({"port": 1543});
+    let _workspace = support::hold_workspace_lock(&root.join("work"));
+    for (push, extensions) in [("agent", "ibcmd"), ("ibcmd", "agent")] {
+        config["providers"]["push"] = json!(push);
+        config["providers"]["extensions"] = json!(extensions);
+        fs::write(&path, config.to_string()).unwrap();
+        let selected = project.run("dev", &["status"]);
+        assert_eq!(selected["ok"], true, "{selected}");
+        let bases = selected["data"]["infobases"].as_array().unwrap();
+        assert_eq!(bases.len(), 1);
+        assert_eq!(bases[0]["name"], "dev");
+        assert_local_status(&bases[0]);
+        assert!(project.calls().is_empty());
+    }
 }
 
 #[test]
 fn status_skips_a_busy_file_base_and_queries_the_next_one() {
     let project = Project::new();
     let root = project.0.path();
+    let _workspace = support::hold_workspace_lock(&root.join("work"));
     let lock = fs::File::create(root.join(".dev.v8-runner.infobase.lock")).unwrap();
     lock.try_lock().unwrap();
 

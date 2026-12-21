@@ -714,7 +714,7 @@ fn open_handle(
             };
             connection.use_file_arg_for_spaced_path();
             let agent_dir = context
-                .extension_read_dir
+                .read_dir
                 .as_deref()
                 .unwrap_or(&config.work_path)
                 .join("agent");

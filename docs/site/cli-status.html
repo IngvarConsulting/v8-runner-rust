@@ -77,7 +77,9 @@
 <main class="page">
 <h1>status</h1>
 <p class="lede"><code>status</code> показывает изменения исходников, поколения конфигураций и состав расширений всех объявленных баз. Для одной базы выполните <code>v8-runner status --infobase dev</code>.</p>
-<p>Если база или <code>workPath</code> заняты, в ответе остаются местные сведения и причина пропуска опроса. Во время обмена файлы и память могут ещё меняться. Для запроса истории нужен свободный <code>workPath</code>.</p>
+<p>При занятом <code>workPath</code> команда с <code>--source-history-stdio</code> завершается с <code>workspace_busy</code> до первого запроса истории. Во время обмена файлы и память могут ещё меняться.</p>
+<p>При опросе каждой базы раннер проверяет планы <code>push</code> и <code>extensions</code>. Если хотя бы в одном первым стоит внешний агент, шлюз автономного сервера или управляемый агент с заданным портом, для опроса нужен свободный <code>workPath</code>. В остальных случаях занятый рабочий каталог опросу не мешает.</p>
+<p>Проверка занятости агента и замок файловой базы сохраняются. Если опрос невозможен, в ответе остаются местные сведения и причина пропуска. Раннер переходит к следующей базе.</p>
 <p id="source-history">Редактор может запустить <code>status --source-history-stdio</code>. Раннер запросит историю исходников через JSONL и сможет сохранить индекс в <code>workPath</code>. При первом просмотре он сам проверяет дерево DESIGNER. Если история полна, при повторном просмотре достаточно проверить изменившиеся пути. При пропуске событий раннер повторяет самостоятельную проверку. Индекс не подтверждает загрузку в базу. <a href="https://github.com/IngvarConsulting/v8-runner-rust/blob/master/docs/source-history.md">Формат сообщений и обязанности клиента</a>.</p>
 <fieldset class="output-format" data-output-format><legend>Вывод</legend><div class="output-format-options"><label><input type="radio" name="output-format" value="cli" checked><span>CLI</span></label><label><input type="radio" name="output-format" value="json"><span>JSON</span></label></div></fieldset>
 <h2 class="command-variant" id="op-status">status</h2>

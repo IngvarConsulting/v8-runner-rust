@@ -767,6 +767,20 @@ fn extension_reads_remove_the_private_one_shot_agent_directory() {
         "{base:?}"
     );
     assert!(!base.exists());
+
+    let (code, result) = bench.run(&["status"]);
+    assert_eq!(code, 0, "{result}");
+    assert!(
+        result["data"]["infobases"][0]["source_sets"][0]["base"]["token"].is_string(),
+        "{result}"
+    );
+    let query = PathBuf::from(read_or_empty(&bench.marks.join("base-dir.txt")));
+    assert!(
+        query.starts_with(bench.dir.path().join("work/temp")),
+        "{query:?}"
+    );
+    assert_ne!(query, base);
+    assert!(!query.exists());
 }
 
 #[test]
