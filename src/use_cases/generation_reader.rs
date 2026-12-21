@@ -324,6 +324,7 @@ fn generation_failure_preserves_infobase_user() {
 }
 
 /// Applied-generation evidence from the extension inventory, independent of the loaded token.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppliedExtensionState {
     Confirmed,
@@ -331,6 +332,7 @@ pub(crate) enum AppliedExtensionState {
     Unavailable,
 }
 
+#[cfg(windows)]
 pub(crate) fn ibcmd_applied_extension(
     dsl: &crate::platform::ibcmd::IbcmdDsl<'_>,
     extension: &str,
@@ -344,6 +346,7 @@ pub(crate) fn ibcmd_applied_extension(
     Ok(compare_applied_extension(&output, extension, generation))
 }
 
+#[cfg(any(windows, test))]
 fn compare_applied_extension(
     output: &str,
     extension: &str,
