@@ -226,8 +226,8 @@ v8-runner infobase create
 - Use a filesystem that enforces OS file locks. Never remove an active `.lock` file.
   The next command reuses it after a crash. Finish older runners before upgrading,
   including those that lock a separate `.lock.system` file.
-- A file infobase is held for the whole command by a lock next to its directory, taken after the
-  `workPath` lock: a second command on the same base — even from another working copy — answers
+- A file infobase is held for the whole command by a lock next to its directory. If the command
+  needs the `workPath` lock, it takes that first. A second command on the same base answers
   at once `error.code: infobase_busy` (kind `workspace`, step `infobase lock`, exit 3) and reports
   the last recorded command and its `workPath` when available.
   For `infobase create --from`, the source lock ends after the DT file check.
@@ -346,8 +346,8 @@ v8-runner infobase create
 - With `--events -` distinguish progress by `event`, reply to each project request once and wait for the v2 terminal.
 - Need a 1C UI session: use `v8-runner launch designer`, `launch thin`, `launch thick`, or `launch ordinary`.
   Launch uses the configured infobase and client settings; no source-set is required.
-- Direct `launch thin` skips the exchange memory lock.
-  It still locks the workspace and any file infobase.
+- All `launch` modes skip the workspace and memory locks, including while waiting.
+  They still check for a busy agent and lock file infobases. Use separate output files for concurrent runs.
 - To leave login to 1C for one launch, use `launch thin --interactive-login` (also
   `thick` and `ordinary` without waiting). The runner omits the saved infobase credentials
   and disables OS auto-login for that client. 1C decides whether to show a dialog under its

@@ -1408,6 +1408,7 @@ fn only_a_designer_launch_disconnects_the_idle_agent() {
     assert_eq!(code, 0, "{preview}");
     assert_eq!(bench.sent("common disconnect-ib"), 0);
 
+    let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     for target in ["thick", "ordinary", "designer"] {
         // У каждого запуска свой журнал, чтобы не затереть PID работающего агента.
         let marks = bench.dir.path().join(target);
@@ -1797,6 +1798,7 @@ fn check_early_attach(order: AttachScenario) {
         // Listing sessions must reach the file target refusal even with a busy agent.
         let (_, list) = bench.run(&["sessions", "list"]);
         assert_eq!(list["error"]["code"], "target", "{list}");
+        let _workspace = support::hold_workspace_lock(&root.join("work"));
         let busy = launch();
         assert_eq!(busy["ok"], false, "{busy}");
         assert!(!log.exists());
