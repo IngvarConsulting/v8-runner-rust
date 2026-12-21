@@ -1,6 +1,10 @@
 ---
 id: INV.USE-CASES.A-PULL-BY-CHANGES-RECORDS-WHAT-IT-WROTE
 check:
+  - tests/cli_pull_memory.rs::an_object_pull_without_memory_does_not_establish_a_baseline
+  - tests/cli_pull_memory.rs::object_pull_stages_only_the_selection_and_remembers_only_the_files_it_published
+  - tests/cli_pull_memory.rs::an_agent_object_pull_remembers_the_selected_bytes_without_confirming_the_set
+  - tests/cli_pull_memory.rs::an_object_pull_does_not_remember_a_changed_or_unknown_generation
   - tests/cli_pull_memory.rs::a_push_after_a_pull_by_changes_loads_nothing
   - tests/cli_pull_memory.rs::a_user_edit_after_a_pull_by_changes_is_still_loaded
   - tests/cli_pull_memory.rs::a_file_removed_by_a_pull_by_changes_is_forgotten
@@ -34,8 +38,11 @@ check:
 выгрузки, и файл, время которого сдвинулось, пока его хешировали, остаются изменением: их правили
 уже после платформы. Правка в тот же тик часов файловой системы, что и отметка конца, считается
 записью платформы: на Windows этот тик около 15 мс. Правку, сделанную во время выгрузки, от записи платформы так не отличить, и
-она запоминается; файл, удалённый после конца выгрузки, тоже забывается как удалённый ею — это
-остаётся задачей #170.
+она запоминается; файл, удалённый после конца выгрузки, тоже забывается как удалённый ею.
+Для [выборки объектов](a-pull-protects-the-paths-it-changes.md) Конфигуратора и агента
+наблюдение по времени не применяется. При известном неизменном поколении базы
+выборка обновляет только хеши перенесённых файлов в существующей памяти набора.
+Не меняются опись, запись поколения набора и общая отметка времени обхода.
 
 Отказ или отмена выгрузки, правка базы во время неё, неизвестное поколение и отсутствие памяти
 о базе память не меняют: следующий `push` грузит записанное выгрузкой. Память полной выгрузки

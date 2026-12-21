@@ -293,6 +293,7 @@ v8-runner infobase create
   `--object <TYPE:NAME>` — partial; `--force` — full dump that replaces the directory. The hidden
   `--mode incremental|partial` means no key; `--mode full` is refused and names `pull [SET] --force` for the same set.
   `--force` next to `--object` or `--mode` is refused before the platform; pick one form.
+- For DESIGNER `pull --object`, Designer and the agent stage selected files and recheck destinations before publishing. Only transferred files can update hash memory. The selection does not confirm the generation of the entire set.
 - In an EDT-format project every `pull` (no key, `--object`) replaces the whole project directory.
 - For set conversions to XML or EDT and CF/CFE extraction, save files in any existing `--output` target directory before replacing it. A directory containing files requires `--force`. Default output under `workPath` needs no confirmation. EPF/ERF always requires a new directory and rejects `--force`.
 - `--dry-run` is a global key: it means the same before and after the command. Commands with no

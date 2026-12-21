@@ -763,7 +763,7 @@ mod tests {
         assert_eq!(fact(), DumpFact::Partly);
         fs::remove_file(stray).unwrap();
         transfer
-            .observe(&set, &work, start)
+            .observe(&set, &work, Some(start))
             .unwrap()
             .commit(&set, &work)
             .unwrap();
@@ -1046,7 +1046,7 @@ mod tests {
             .unwrap()
             .any(|e| e.unwrap().file_name() == "Модуль.bsl"));
         transfer
-            .observe(&set, &work, start)
+            .observe(&set, &work, Some(start))
             .unwrap()
             .commit(&set, &work)
             .unwrap();

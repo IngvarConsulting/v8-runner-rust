@@ -558,7 +558,7 @@ mod tests {
         project.write("Module.bsl", "previous");
         fs::remove_file(added).unwrap();
         transfer
-            .observe(&set, &work, start)
+            .observe(&set, &work, Some(start))
             .unwrap()
             .commit(&set, &work)
             .unwrap();

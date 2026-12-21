@@ -1219,6 +1219,192 @@ fn pull_by_changes(project: &Project) -> Output {
     run(project, &["pull", "--source-set", "main"])
 }
 
+#[test]
+fn object_pull_stages_only_the_selection_and_remembers_only_the_files_it_published() {
+    let project = remembering_project("designer");
+    let root = root_of(&project);
+    pull(&project);
+    let module = project.sources.join("Module.bsl");
+    let other = project.sources.join("Kept.bsl");
+    let first = project.sources.join("CommonModules/Gone.xml");
+    fs::write(&other, "before").unwrap();
+    assert!(push_loads(&project));
+    assert!(!push_loads(&project));
+    let inventory = project.sources.join("ConfigDumpInfo.xml");
+    let copy = runner_copy(&project);
+    let ledger = project.local().join("infobases/origin/generation.json");
+    let remembered = [&copy, &ledger].map(|p| fs::read(p).unwrap());
+    let stub = remembering_platform(root).replace(
+        "  mkdir -p \"$target\"",
+        &format!(
+            r#"  case "$target" in */stage/.dump-stage-*/out) ;; *) exit 73 ;; esac
+  mkdir -p "$target/CommonModules"
+  printf 'late edit' > '{source}/Module.bsl'
+  printf 'late neighbor' > '{source}/Kept.bsl'
+  printf 'user inventory' > '{source}/ConfigDumpInfo.xml'
+  printf 'platform inventory' > "$target/ConfigDumpInfo.xml"
+  printf 'updated\n' > "$target/CommonModules/Gone.xml"
+  printf 'updated module' > "$target/Module.bsl"
+  test "$(cat '{source}/Module.bsl')" = 'late edit' || exit 74
+  test "$(cat '{source}/CommonModules/Gone.xml')" = 'gone' || exit 75
+  exit 0"#,
+            source = project.sources.display(),
+        ),
+    );
+    write_shell_script_atomically(&project.binary, &stub);
+    let response = succeeded(run(
+        &project,
+        &["pull", "main", "--object", "CommonModule:Gone"],
+    ));
+    assert_eq!(response["data"]["provider"]["selected"], "designer");
+    assert_eq!(read(&module), "updated module");
+    assert_eq!(read(&first), "updated\n");
+    assert_eq!(read(&other), "late neighbor");
+    assert_eq!(read(&inventory), "user inventory");
+    assert_eq!(fs::read(copy).unwrap(), remembered[0]);
+    assert_eq!(fs::read(ledger).unwrap(), remembered[1]);
+
+    // Только соседняя правка должна отличаться от памяти после выборки.
+    fs::remove_file(&inventory).unwrap();
+    fs::write(&other, "before").unwrap();
+    assert!(!push_loads(&project));
+    fs::write(&other, "late neighbor").unwrap();
+    assert!(push_loads(&project));
+}
+
+#[test]
+fn a_failed_object_pull_leaves_the_files_and_memory_alone() {
+    let project = remembering_project("designer");
+    pull(&project);
+    let root = root_of(&project);
+    let memory = snapshot(&project);
+    let copy = runner_copy(&project);
+    let ledger = project.local().join("infobases/origin/generation.json");
+    let before = [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap());
+    let module = project.sources.join("Module.bsl");
+    let original = read(&module);
+    fs::write(root.join("module"), "failed result").unwrap();
+    fs::write(root.join("fail"), "").unwrap();
+    let output = run(&project, &["pull", "main", "--object", "CommonModule:Gone"]);
+    assert!(!output.status.success());
+    assert_eq!(read(&module), original);
+    assert_eq!(
+        [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap()),
+        before
+    );
+    assert!(!project.sources.join("ConfigDumpInfo.xml").exists());
+}
+
+#[test]
+fn an_interrupted_object_pull_discards_the_platform_output() {
+    let project = remembering_project("designer");
+    pull(&project);
+    let root = root_of(&project);
+    let module = project.sources.join("Module.bsl");
+    let original = read(&module);
+    let before = fs::read(snapshot(&project)).unwrap();
+    fs::write(root.join("module"), "unpublished").unwrap();
+    let started = root.join("stage-written");
+    let release = root.join("release");
+    let stub = remembering_platform(root).replace(
+        "  if [ -f '",
+        &format!("  {}\n  if [ -f '", interruptible_stub(&started, &release)),
+    );
+    write_shell_script_atomically(&project.binary, &stub);
+    let mut runner = RunnerGuard(
+        v8_runner_command()
+            .arg("--config")
+            .arg(&project.config)
+            .args([
+                "--json-message",
+                "pull",
+                "main",
+                "--object",
+                "CommonModule:Gone",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let wait = std::time::Duration::from_secs(30);
+    assert!(wait_for_file(&started, wait));
+    assert_eq!(read(&module), original);
+    let stopped = terminate_and_wait(&mut runner.0, wait);
+    fs::write(release, "").unwrap();
+    assert!(stopped);
+    assert!(!runner.0.wait().unwrap().success());
+    assert_eq!(read(&module), original);
+    assert_eq!(fs::read(snapshot(&project)).unwrap(), before);
+}
+
+#[test]
+fn an_agent_object_pull_remembers_the_selected_bytes_without_confirming_the_set() {
+    let project = remembering_project("agent");
+    pull(&project);
+    let config = project.sources.join("Configuration.xml");
+    fs::write(
+        &config,
+        "<MetaDataObject><Configuration><ChildObjects/></Configuration></MetaDataObject>",
+    )
+    .unwrap();
+    assert!(push_loads(&project));
+    let ledger = project.local().join("infobases/origin/generation.json");
+    let before = fs::read(&ledger).unwrap();
+    succeeded(run(
+        &project,
+        &["pull", "main", "--object", "Catalog:Items"],
+    ));
+    assert_eq!(read(&config), "<Configuration/>\n");
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    assert!(!push_loads(&project));
+}
+
+#[test]
+fn an_object_pull_without_memory_does_not_establish_a_baseline() {
+    let project = remembering_project("designer");
+    succeeded(run(
+        &project,
+        &["pull", "main", "--object", "CommonModule:Gone"],
+    ));
+    assert!(project.sources.join("CommonModules/Gone.xml").is_file());
+    assert!(!snapshot(&project).exists());
+    assert!(!runner_copy(&project).exists());
+    assert!(!project
+        .local()
+        .join("infobases/origin/generation.json")
+        .exists());
+    let calls = read(&project.calls);
+    assert!(!calls.contains("/GetConfigGenerationID"), "{calls}");
+}
+
+#[test]
+fn an_object_pull_does_not_remember_a_changed_or_unknown_generation() {
+    for token in ["0000000000000000000000000000000000000002", ""] {
+        let project = remembering_project("designer");
+        pull(&project);
+        let root = root_of(&project);
+        let memory = snapshot(&project);
+        let ledger = project.local().join("infobases/origin/generation.json");
+        let before = [&memory, &ledger].map(|p| fs::read(p).unwrap());
+        let stub = remembering_platform(root).replace(
+            "  mkdir -p \"$target\"",
+            &format!(
+                "  printf '{token}' > '{}/token'\n  mkdir -p \"$target\"",
+                root.display()
+            ),
+        );
+        write_shell_script_atomically(&project.binary, &stub);
+        fs::write(root.join("module"), "selected result").unwrap();
+        succeeded(run(
+            &project,
+            &["pull", "main", "--object", "CommonModule:Gone"],
+        ));
+        assert_eq!(read(&project.sources.join("Module.bsl")), "selected result");
+        assert_eq!([&memory, &ledger].map(|p| fs::read(p).unwrap()), before);
+    }
+}
+
 /// Произвольный путь меняется внутри вызова платформы, после записи стадии.
 /// Одинаковое время не превращает правку человека в результат выгрузки.
 #[test]

@@ -1,6 +1,10 @@
 ---
 id: INV.USE-CASES.A-PULL-PROTECTS-THE-PATHS-IT-CHANGES
 check:
+  - src/use_cases/dump_config.rs::a_partial_dump_replaces_only_the_staged_file_after_the_designer_call
+  - tests/cli_pull_memory.rs::a_failed_object_pull_leaves_the_files_and_memory_alone
+  - tests/cli_pull_memory.rs::an_interrupted_object_pull_discards_the_platform_output
+  - tests/cli_agent_standalone.rs::a_selected_agent_dump_stages_both_channels_and_replaces_only_its_output
   - src/use_cases/dump_config/overlay.rs::preparation_opens_each_original_once
   - src/change_detection/scanner.rs::retrying_a_hash_by_name_keeps_the_first_original_stamp
   - src/use_cases/dump_config/overlay.rs::a_kept_file_replaced_with_equal_bytes_after_moves_is_a_conflict
@@ -30,11 +34,17 @@ check:
   - tests/cli_pull_memory.rs::a_pull_keeps_an_unrelated_edit_and_the_next_push_sees_it
 ---
 
-# Перенос по описи проверяет затронутые пути
+# Перенос по описи и выборке объектов проверяет затронутые пути
 
 При выгрузке DESIGNER по описи раннер переносит из промежуточного каталога
 только подготовленные записи и удаления. Локальные изменения этих файлов
 не препятствуют переносу. Сохранять их до команды должен пользователь.
+
+При `pull --object` в формате DESIGNER Конфигуратор и агент выгружают в
+промежуточный каталог. До успешного завершения выгрузки перенос не начинается.
+Выборка переносит только полученные файлы, без удалений и изменения описи.
+Правка выбранного файла до подготовки переноса может быть перезаписана.
+Порядок работы `ibcmd` и замена проекта EDT сохраняются.
 
 Перед первым перемещением раннер проверяет корень, предков и все назначения.
 Для каждого оригинала он получает идентичность, время изменения записи и байты

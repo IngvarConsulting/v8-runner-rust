@@ -457,18 +457,6 @@ fn run_dump_selected(
         )
     });
     let requested = mode;
-    // Выборка Конфигуратора и агента пишет прямо в каталог набора, и пишет ли она опись версий,
-    // не замерено. Опись, которой до выборки в каталоге не было, раннер после неё убирает:
-    // в каталог исходников он описи не кладёт (#646). Оставшийся от прежних версий файл не
-    // трогается.
-    let version_file_before_partial = matches!(plan, DumpPlan::Partial)
-        && provider != Provider::Ibcmd
-        && config.format == SourceFormat::Designer
-        && !resolved
-            .platform_target_path
-            .join(VERSION_FILE_NAME)
-            .exists();
-
     let partial_objects = partial_objects.as_deref();
     let edt_binary = edt_binary.as_deref();
     // Агент отвечает ещё и «выгружать нечего» — это состояние ответа, а не проза, и
@@ -509,8 +497,18 @@ fn run_dump_selected(
         let tracks_generation = context
             .external_full_pull()
             .is_none_or(|external| external.tracks_generation());
-        let reads_generation =
-            tracks_generation && location.is_some() && !matches!(plan, DumpPlan::Partial);
+        let inventory = SourceSetInventory::new(config);
+        let set = context
+            .external_full_pull()
+            .is_none()
+            .then(|| inventory.designer_context(&resolved.source_set_name))
+            .flatten();
+        let reads_generation = tracks_generation
+            && location.is_some()
+            && (!matches!(plan, DumpPlan::Partial)
+                || (provider == Provider::Designer
+                    && config.format == SourceFormat::Designer
+                    && set.is_some_and(|set| selection_has_memory(set, &config.work_path))));
         let read_generation =
             || read_dump_generation(context, config, provider, &binary, tool_runner, &resolved);
         let generation_before = reads_generation.then(read_generation).flatten();
@@ -539,7 +537,6 @@ fn run_dump_selected(
             // память узнаёт записанное, а Конфигуратор, который прогноза не спрашивает, — свой
             // режим по факту. Без поколения до выгрузки
             // записанное не запоминается: список дерева до неё не нужен.
-            let inventory = SourceSetInventory::new(config);
             let mark = mark_start(context, &resolved, &plan, partial_objects);
             let fact_mark = mark.as_ref().filter(|_| provider == Provider::Designer);
             let watch = generation_before
@@ -552,11 +549,6 @@ fn run_dump_selected(
                         marked_start(mark.as_ref()),
                     )
                 });
-            let set = context
-                .external_full_pull()
-                .is_none()
-                .then(|| inventory.designer_context(&resolved.source_set_name))
-                .flatten();
             // Some(None) — уже спросили, но ответа нет. Повторное чтение подменило бы
             // результат проверки после экспорта более поздним поколением.
             let mut early_generation = None;
@@ -751,6 +743,19 @@ fn run_dump_selected(
                 )),
             };
             let result = result.map(|(platform_result, mut notes)| {
+                if matches!(plan, DumpPlan::Partial) {
+                    if let (Some(set), Some(before)) = (set, generation_before.as_deref()) {
+                        let warning = notes.remember_selection(
+                            context,
+                            set,
+                            &config.work_path,
+                            before,
+                            read_generation,
+                        );
+                        notes.message = merge_optional_messages(notes.message, warning);
+                    }
+                    return (platform_result.platform_log_path, notes);
+                }
                 // Перечень каталога не ждёт платформу: он идёт, пока она отвечает про
                 // поколение. `watch` есть, только когда поколение до выгрузки прочитано.
                 // Ответ, который ничего не решает, не спрашивается (#637).
@@ -819,14 +824,6 @@ fn run_dump_selected(
         );
         (platform_log_path, message, notes.discarded, notes.evidence)
     });
-    if version_file_before_partial {
-        let written = resolved.platform_target_path.join(VERSION_FILE_NAME);
-        if let Err(error) = std::fs::remove_file(&written) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                debug!(path = %written.display(), %error, "the version file of a partial dump was not removed");
-            }
-        }
-    }
     drop(lock_guard);
 
     match result {
