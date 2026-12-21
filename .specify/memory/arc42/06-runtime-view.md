@@ -311,7 +311,7 @@
 
 `make` ([`artifacts.rs`](../../../src/use_cases/artifacts.rs)) базу проекта не открывает: ни
 замка базы, только замок цели `--output`. Пакет он собирает из исходников
-в постоянной базе сборки `workPath/temp/build-infobase`
+в постоянной базе сборки `workPath/build`
 ([`build_infobase.rs`](../../../src/use_cases/build_infobase.rs)):
 
 1. Выбор исполнителя по строке `make` — Конфигуратор, затем `ibcmd`. Внешние обработки собирает

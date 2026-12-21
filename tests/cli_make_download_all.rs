@@ -211,7 +211,7 @@ fn make_without_a_set_builds_every_package_in_one_build_infobase() {
             "{calls}"
         );
     }
-    let build_base = project.root.join("work/temp/build-infobase");
+    let build_base = project.root.join("work/build");
     assert!(
         lines
             .iter()
@@ -295,7 +295,7 @@ fn make_reuses_an_edt_build_infobase_until_forced() {
     let project = Project::new(&[]);
     let module = prepare_edt_project(&project, "");
     let source = project.root.join("src/cf");
-    let build_base = project.root.join("work/temp/build-infobase");
+    let build_base = project.root.join("work/build");
     let edt_log = project.root.join("platform/edt-calls");
     let run = |options: &[&str]| {
         let mut args = vec!["make", "main", "--output", "out/main.cf"];

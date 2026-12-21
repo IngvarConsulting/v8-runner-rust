@@ -237,7 +237,7 @@ v8-runner infobase create
   If the lock cannot be taken for another reason (the directory next to the base is read-only),
   a writing command refuses with the directory and the reason, and a reading one (`download`,
   `infobase dump`, `extensions list`) goes on with an `infobase lock …` warning. `make` takes no
-  infobase lock: it uses the persistent build infobase under `workPath/temp/build-infobase/`.
+  infobase lock: it uses the persistent build infobase under `workPath/build/`.
 - Multiple checkouts can target the same file infobase. Check the selected address before overwriting it.
 - An operator's interrupt is Ctrl+C, SIGTERM (Unix) or CTRL_BREAK (Windows; send it with
   `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)` to a runner started with

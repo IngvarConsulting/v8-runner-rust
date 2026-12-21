@@ -37,7 +37,7 @@ CLI help, доверяйте текущему коду и затем синхр�
 | `infobase dump` | цепочка `agent` → `designer`; у файловой базы `ibcmd` только по `providers.infobase.dump`; у автономного сервера (`infobase.standalone`) — только `designer` по прямому шлюзу (`/DumpIB`): раннер не делает снимок через SSH. На 8.3.27.2490 отдельный вызов `dump-ib` через SSH прошёл [без падения сервера](../references/1c/confirmed-runtime-measurements.md#ssh-dump-189) | Выгружает полную ИБ в переносимый `.dt`; это не backup; `ibcmd` на POSIX перед запуском проверяет блокировку `1Cv8.1CD` (`F_GETLK`): открытый сеанс — `infobase_busy` с PID держателя (или «неизвестный держатель» у OFD-блокировки) без запуска утилиты; на Windows он отказывает до запуска, пока признак сеансов там не замерен; у `agent` — `infobase-tools dump-ib` в каталог агента и перенос в staging |
 | `convert` | EDT ↔ XML — `1cedtcli`; EPF/ERF → XML — пакетный Конфигуратор; направления с пакетом — `ibcmd` | Наборы в `.cf`/`.cfe` собираются в общей базе сборки `make`; файл пакета разбирается в XML во временной базе прогона. База проекта не нужна |
 | `upload` | `format=DESIGNER`, провайдер только `designer`; у автономного сервера — по прямому шлюзу | Загрузка `.cf` / `.cfe` артефактов в ИБ. Перед `.cfe` у кластера и автономного сервера список читает исполнитель `extensions list`, секция `infobase.dbms` не нужна. Если выбранный агент не поднялся, команда отказывает с родом `environment` до загрузки |
-| `make` / `artifacts` | Конфигуратор → `ibcmd`; `.epf`/`.erf` — Конфигуратор; любой формат | Собирает пакеты из исходников в постоянной базе `workPath/temp/build-infobase/`; при повторе переводит и загружает только необходимое; `--full` пересоздаёт базу |
+| `make` / `artifacts` | Конфигуратор → `ibcmd`; `.epf`/`.erf` — Конфигуратор; любой формат | Собирает пакеты из исходников в постоянной базе `workPath/build/`; при повторе переводит и загружает только необходимое; `--full` пересоздаёт базу |
 | `check` | `format=DESIGNER` или `format=EDT`; у автономного сервера — `designer` по прямому шлюзу | Designer checks для `DESIGNER`, EDT `validate` для `EDT` |
 | `infobase check` | Конфигуратор с прямым адресом файловой или клиент-серверной ИБ | Подтверждает вход без выгрузки. В JSON `command: "infobase.check"`, при успехе `data.platform_version` |
 | `infobase restore` | цепочка `agent` → `designer`, с `--create` и на платформе ниже 8.3.27 агент пропускается; у файловой базы `ibcmd` только по `providers.infobase.restore`; у автономного сервера (`infobase.standalone`) — только `designer` по прямому шлюзу (`/RestoreIB`, только `--replace`; при открытых сеансах платформа отказывает, ключа их завершения у `/RestoreIB` нет) | Загрузка полной ИБ из DT. Для файловой базы нужен `--create` или `--replace`, для кластера и автономного сервера — только `--replace`. У `agent` DT подкладывается в каталог агента жёсткой ссылкой или копией, `infobase-tools restore-ib`, после чего агент сам завершает сеанс и рвёт соединение — это не ошибка |
@@ -2066,7 +2066,7 @@ v8-runner convert <FILE.epf|FILE.erf> [--to xml] --output <NEW_DIR> [--dry-run]
   Направление называет `data.direction`: `DESIGNER_TO_EDT`, `EDT_TO_DESIGNER`,
   `DESIGNER_TO_PACKAGE`, `EDT_TO_PACKAGE`, `PACKAGE_TO_DESIGNER`, `EXTERNAL_TO_DESIGNER`.
 - Направления с пакетом исполняет `ibcmd`, указанный в квитанции `data.provider`.
-  `--to package` использует базу сборки `make` под `workPath/temp/build-infobase/`.
+  `--to package` использует базу сборки `make` под `workPath/build/`.
   Разбор пакета выполняет `config export --file` во временной базе прогона
   под `workPath/temp/throwaway-infobases/`. Без `ibcmd` команда возвращает
   `environment` и называет причину пропуска исполнителя в квитанции.
@@ -2342,7 +2342,7 @@ v8-runner artifacts [<SET>] --output <TARGET> [--extension <NAME>] [--dry-run]
 - `.cfe` используется для extension export.
 - Каталог output используется для external `.epf` / `.erf` publication.
 - Пакет собирается из исходников в постоянной файловой базе раннера
-  `workPath/temp/build-infobase/`. Та же база обслуживает `convert --to package`.
+  `workPath/build/`. Та же база обслуживает `convert --to package`.
   Она исключена из Git и сохраняется при уборке временных следов. База проекта
   не нужна: команда работает без местного слоя и без `origin`. Замок `workPath`
   и замок цели `--output` защищают сборку и публикацию.
@@ -2635,8 +2635,10 @@ v8-runner launch mcp [va] [--mode <thin|thick|ordinary>] [--via <web|connection>
 - `workPath/reports/diff/`: отчёты `diff --against`; раннер их не удаляет, каталог можно очистить.
 - `workPath/logs/platform/`: platform logs.
 - `workPath/logs/mcp/actions.log` — журнал действий при выводе JSON с `--json-message`.
-- `workPath/temp/`: временные run artifacts и диагностические файлы, в том числе база сборки
-  `temp/build-infobase` и временные базы `temp/throwaway-infobases`.
+- `workPath/build/` — база сборки и её память для `make` и `convert --to package`.
+- `workPath/working-merge-<uuid>/` — квитанция и опись для рабочего слияния.
+- `workPath/temp/` — данные отдельного запуска, включая диагностику и временные базы
+  `temp/throwaway-infobases`.
 
 ## Пока не поддерживается
 

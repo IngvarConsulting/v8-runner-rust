@@ -2828,6 +2828,14 @@ fn accepting_a_merge_baseline_preserves_outgoing_changes_and_refuses_a_moved_bas
     session.finish();
     assert_eq!(project.baseline(), previous_baseline);
 
+    assert!(merge_receipt_directory(&project, id)
+        .join("baseline.json")
+        .is_file());
+    let temp = project.work.join("temp");
+    if temp.exists() {
+        fs::remove_dir_all(temp).unwrap();
+    }
+
     // The caller owns the stage after ready. Updating it to the same local
     // merge bytes must not remove the outbound change against the original IB.
     fs::write(
@@ -2934,10 +2942,7 @@ fn prepare_merge_receipt(project: &Project, accept: bool) -> String {
 }
 
 fn merge_receipt_directory(project: &Project, id: &str) -> PathBuf {
-    project
-        .work
-        .join("temp")
-        .join(format!("working-merge-{id}"))
+    project.work.join(format!("working-merge-{id}"))
 }
 
 fn prune_merge_receipt(project: &Project, id: &str) {
@@ -3029,6 +3034,18 @@ fn a_pruned_accepted_merge_is_confirmed_without_rewriting_its_memory() {
 }
 
 #[test]
+fn a_merge_receipt_in_the_old_temp_location_is_ignored() {
+    let project = Project::new("designer", false);
+    let id = prepare_merge_receipt(&project, false);
+    let temp = project.work.join("temp");
+    fs::create_dir_all(&temp).unwrap();
+    let old = temp.join(format!("working-merge-{id}"));
+    fs::rename(merge_receipt_directory(&project, &id), &old).unwrap();
+    assert_unavailable_merge_receipt(&project, &id);
+    assert!(old.join("baseline.json").is_file());
+}
+
+#[test]
 fn a_pruned_unaccepted_merge_requires_a_new_fetch_before_platform() {
     let project = Project::new("designer", false);
     let id = prepare_merge_receipt(&project, false);
@@ -3044,6 +3061,55 @@ fn an_expired_unaccepted_merge_requires_a_new_fetch_before_platform() {
     let project = Project::new("designer", false);
     let id = prepare_merge_receipt(&project, false);
     let path = merge_receipt_directory(&project, &id);
+    expire_merge_directory(&path);
+    assert_unavailable_merge_receipt(&project, &id);
+}
+
+#[test]
+fn merge_cleanup_requires_a_matching_receipt_before_removing_files() {
+    let project = Project::new("designer", false);
+    let id = prepare_merge_receipt(&project, false);
+    let own = merge_receipt_directory(&project, &id);
+    let receipt = fs::read(own.join("baseline.json")).unwrap();
+    expire_merge_directory(&own);
+
+    let mut foreign = Vec::new();
+    for contents in [None, Some(b"invalid".as_slice()), Some(receipt.as_slice())] {
+        let other = merge_receipt_directory(&project, &uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("ConfigDumpInfo.xml"), "keep").unwrap();
+        if let Some(bytes) = contents {
+            fs::write(other.join("baseline.json"), bytes).unwrap();
+        }
+        expire_merge_directory(&other);
+        foreign.push((other, contents));
+    }
+    // Чужие свежие каталоги не вытесняют квитанции раннера по лимиту.
+    let mut fresh = Vec::new();
+    for _ in 0..16 {
+        let path = merge_receipt_directory(&project, &uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("baseline.json"), &receipt).unwrap();
+        fresh.push(path);
+    }
+    fs::rename(&project.stage, project.stage.with_extension("first")).unwrap();
+    fs::create_dir(&project.stage).unwrap();
+    fs::write(&project.calls, "").unwrap();
+    prepare_merge_receipt(&project, false);
+    assert!(!own.exists());
+    for path in fresh {
+        assert_eq!(fs::read(path.join("baseline.json")).unwrap(), receipt);
+    }
+    for (path, contents) in foreign {
+        assert_eq!(fs::read(path.join("ConfigDumpInfo.xml")).unwrap(), b"keep");
+        assert_eq!(
+            fs::read(path.join("baseline.json")).ok().as_deref(),
+            contents
+        );
+    }
+}
+
+fn expire_merge_directory(path: &Path) {
     #[cfg(windows)]
     let directory = {
         use std::os::windows::fs::OpenOptionsExt;
@@ -3060,8 +3126,6 @@ fn an_expired_unaccepted_merge_requires_a_new_fetch_before_platform() {
     directory
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 3600))
         .unwrap();
-    drop(directory);
-    assert_unavailable_merge_receipt(&project, &id);
 }
 
 fn assert_unavailable_merge_receipt(project: &Project, id: &str) {
