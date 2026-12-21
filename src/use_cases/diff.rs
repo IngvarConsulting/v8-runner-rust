@@ -109,7 +109,13 @@ fn select_provider(
     let mut utilities = PlatformUtilities::from_config(config);
     let mut plan = config.provider_plan(Operation::Diff);
     if against.is_none() {
-        return provider_selection::select_from(config, &mut utilities, Operation::Diff, plan);
+        return provider_selection::select_from(
+            None,
+            config,
+            &mut utilities,
+            Operation::Diff,
+            plan,
+        );
     }
     let skip = |provider| SkippedProvider {
         provider,
@@ -139,7 +145,7 @@ fn select_provider(
         ProviderPlan::Override { .. } => {}
     }
     let mut selection =
-        provider_selection::select_from(config, &mut utilities, Operation::Diff, plan);
+        provider_selection::select_from(None, config, &mut utilities, Operation::Diff, plan);
     let receipt = match &mut selection {
         Ok(selected) => &mut selected.receipt,
         Err((_, receipt)) => receipt,

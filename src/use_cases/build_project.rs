@@ -254,6 +254,7 @@ fn run_build_branch(
         .unwrap_or_else(|| config.selected_provider(Operation::Build));
     let selection = if purpose == BuildPurpose::TestPreparation && args.dry_run {
         crate::use_cases::provider_selection::locate_from(
+            None,
             config,
             &mut utilities,
             Operation::Build,
@@ -261,7 +262,7 @@ fn run_build_branch(
         )
     } else {
         let test = context.command() == crate::use_cases::context::CommandName::Test;
-        crate::use_cases::provider_selection::select_for_command(
+        crate::use_cases::provider_selection::select_from(
             (test && memory.is_ok()).then_some(context),
             config,
             &mut utilities,

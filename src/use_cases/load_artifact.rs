@@ -185,7 +185,7 @@ fn run_load(
     }
 
     let mut utilities = PlatformUtilities::from_config(config);
-    let selected = match crate::use_cases::provider_selection::select_for_command(
+    let selected = match crate::use_cases::provider_selection::select_from(
         Some(context),
         config,
         &mut utilities,

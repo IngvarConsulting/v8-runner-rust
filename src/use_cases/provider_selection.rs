@@ -60,6 +60,7 @@ pub fn select(
     operation: Operation,
 ) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
     select_from(
+        None,
         config,
         utilities,
         operation,
@@ -79,7 +80,7 @@ pub fn select_sized(
     size: crate::domain::capability::OperationSize,
 ) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
     let (plan, reason) = config.provider_plan_sized(operation, size);
-    match select_from(config, utilities, operation, plan) {
+    match select_from(None, config, utilities, operation, plan) {
         Ok(mut selected) => {
             selected.receipt = selected.receipt.with_reason(reason);
             Ok(selected)
@@ -91,37 +92,19 @@ pub fn select_sized(
 /// Первый готовый исполнитель из данного плана: так операция сужает план, когда часть её
 /// работы умеет только один исполнитель (`make` внешних обработок — Конфигуратор).
 pub fn select_from(
-    config: &AppConfig,
-    utilities: &mut PlatformUtilities,
-    operation: Operation,
-    plan: ProviderPlan,
-) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
-    select_for_command(None, config, utilities, operation, plan)
-}
-
-pub(crate) fn select_for_command(
     context: Option<&ExecutionContext>,
     config: &AppConfig,
     utilities: &mut PlatformUtilities,
     operation: Operation,
     plan: ProviderPlan,
 ) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
-    let selected = locate_candidates(context, config, utilities, operation, plan)?;
+    let selected = locate_from(context, config, utilities, operation, plan)?;
     release_for_another_executor(config, operation, selected.provider);
     Ok(selected)
 }
 
 /// Locate an executor without disconnecting agents or opening the infobase.
 pub(crate) fn locate_from(
-    config: &AppConfig,
-    utilities: &mut PlatformUtilities,
-    operation: Operation,
-    plan: ProviderPlan,
-) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
-    locate_candidates(None, config, utilities, operation, plan)
-}
-
-fn locate_candidates(
     context: Option<&ExecutionContext>,
     config: &AppConfig,
     utilities: &mut PlatformUtilities,

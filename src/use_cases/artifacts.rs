@@ -205,7 +205,7 @@ fn run_artifacts(
     } else {
         config.provider_plan(Operation::Make)
     };
-    let selected = match crate::use_cases::provider_selection::select_for_command(
+    let selected = match crate::use_cases::provider_selection::select_from(
         Some(context),
         config,
         &mut session.utilities,

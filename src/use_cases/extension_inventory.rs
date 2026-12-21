@@ -507,7 +507,13 @@ pub(crate) fn select_executor(
     let mut plan = config.provider_plan(Operation::Extensions);
     let action = match action {
         ExtensionAction::List => {
-            return provider_selection::select_from(config, utilities, Operation::Extensions, plan)
+            return provider_selection::select_from(
+                None,
+                config,
+                utilities,
+                Operation::Extensions,
+                plan,
+            )
         }
         ExtensionAction::RequiresAgentOrIbcmd(action) => action,
     };
@@ -533,7 +539,7 @@ pub(crate) fn select_executor(
         }
     };
     let mut selected =
-        provider_selection::select_from(config, utilities, Operation::Extensions, plan);
+        provider_selection::select_from(None, config, utilities, Operation::Extensions, plan);
     if let (true, Err((_, receipt))) = (skipped_designer, &mut selected) {
         receipt.skipped.push(skip_designer());
     }
@@ -772,7 +778,7 @@ fn run_change(
         if let ProviderPlan::Default { chain } = &mut plan {
             chain.retain(|provider| *provider == Provider::Ibcmd);
         }
-        provider_selection::select_from(config, &mut utilities, Operation::Extensions, plan)
+        provider_selection::select_from(None, config, &mut utilities, Operation::Extensions, plan)
     } else {
         validate_name(request.target()).map_err(UseCaseFailure::without_payload)?;
         select_executor(
