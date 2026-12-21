@@ -1109,9 +1109,8 @@ fn select_provider(
     let mut refused = UtilityRefusal::default();
 
     for provider in plan.candidates() {
-        if let Some(error) = pending_interruption_error(context, "during provider selection") {
-            let receipt = plan.receipt_for_nobody(skipped);
-            return Err((error, receipt));
+        if let Some(cancel) = super::interruption::SafePointCancel::during_selection(context) {
+            return Err((cancel.into_error(), plan.receipt_for_nobody(skipped)));
         }
         if maintenance && provider != Provider::Designer {
             skipped.push(SkippedProvider {

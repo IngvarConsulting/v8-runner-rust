@@ -191,7 +191,7 @@ impl FileCreation {
         } else {
             (plan, Vec::new())
         };
-        let selected = locate_from(config, &mut utilities, Operation::Init, plan).map_err(
+        let selected = locate_from(None, config, &mut utilities, Operation::Init, plan).map_err(
             |(error, mut refused)| {
                 skipped.append(&mut refused.skipped);
                 *receipt = Some(refused.with_skipped(std::mem::take(&mut skipped)));

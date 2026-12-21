@@ -128,6 +128,7 @@ fn prepare_and_dump(
             Provider::Ibcmd
         };
         provider_selection::locate_from(
+            None,
             config,
             &mut utilities,
             Operation::Dump,
