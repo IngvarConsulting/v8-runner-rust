@@ -34,9 +34,10 @@ want=''
 descriptor=''
 previous=''
 for argument in "$@"; do
+  if [ -n "$descriptor" ] && [ "$previous" = "$descriptor" ]; then package="$argument"; fi
   if [ "$previous" = /DumpExternalDataProcessorOrReportToFiles ]; then descriptor="$argument"; fi
   if [ "$want" = binary ]; then external="$argument"; want=''; fi
-  if [ "$want" = xml ]; then want=binary; fi
+  if [ "$want" = xml ]; then xml="$argument"; want=binary; fi
   if [ "$argument" = /LoadExternalDataProcessorOrReportFromFiles ]; then want=xml; fi
   case "$previous" in
     /Out) out="$argument" ;;
@@ -56,10 +57,10 @@ if [ -n "$list" ]; then
   exit 0
 fi
 if [ -n "$target" ]; then printf 'package' > "$target"; fi
-if [ -n "$external" ]; then printf 'epf' > "$external"; fi
+if [ -n "$external" ]; then cp "$xml" "$external"; fi
 if [ -n "$descriptor" ]; then
   mkdir -p "$(dirname "$descriptor")"
-  printf '<ExternalDataProcessor><Properties><Name>Tool</Name></Properties></ExternalDataProcessor>' > "$descriptor"
+  cp "$package" "$descriptor"
 fi
 exit 0"#;
 
@@ -227,9 +228,7 @@ fn make_without_a_set_builds_every_package_in_one_build_infobase() {
     assert!(!project.root.join("work/temp/throwaway-infobases").exists());
 }
 
-#[test]
-fn make_reuses_an_edt_build_infobase_until_forced() {
-    let project = Project::new(&[]);
+fn prepare_edt_project(project: &Project, external_sets: &str) -> PathBuf {
     let source = project.root.join("src/cf");
     let module = source.join("src/Configuration/Module.bsl");
     fs::create_dir_all(module.parent().expect("module parent")).expect("source");
@@ -252,7 +251,7 @@ fn make_reuses_an_edt_build_infobase_until_forced() {
     .expect("EDT metadata marker");
     fs::write(
         project.root.join("v8project.yaml"),
-        "workPath: work\nformat: EDT\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src/cf\ntools:\n  platform:\n    path: platform\n  edt_cli:\n    path: platform/bin/1cedtcli\n",
+        format!("workPath: work\nformat: EDT\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src/cf\n{external_sets}tools:\n  platform:\n    path: platform\n  edt_cli:\n    path: platform/bin/1cedtcli\n"),
     )
     .expect("project config");
     write_shell_script(
@@ -264,16 +263,38 @@ previous=''
 for argument in "$@"; do
   if [ "$previous" = --configuration-files ]; then target="$argument"; fi
   if [ "$previous" = --project ]; then source="$argument"; fi
+  if [ "$previous" = --project-name ]; then
+    case "$argument" in
+      alpha|beta) source="$root/../processors/$argument" ;;
+      gamma) source="$root/../processors/nested/$argument" ;;
+      *) exit 14 ;;
+    esac
+  fi
   previous="$argument"
 done
 test -n "$target" && test -n "$source" || exit 13
 printf '%s\n' "$*" >> "$root/edt-calls"
+if [ -f "$source/src/root.xml" ]; then
+  name=$(basename "$source")
+  printf '%s\n' "$name" >> "$root/external-calls"
+  mkdir -p "$target"
+  cp "$source/src/root.xml" "$target/$name.xml"
+  exit 0
+fi
 mkdir -p "$target/CommonModules/Demo/Ext"
 printf '<Configuration/>' > "$target/Configuration.xml"
 printf '<CommonModule/>' > "$target/CommonModules/Demo.xml"
 cp "$source/src/Configuration/Module.bsl" "$target/CommonModules/Demo/Ext/Module.bsl"
 "#,
     );
+    module
+}
+
+#[test]
+fn make_reuses_an_edt_build_infobase_until_forced() {
+    let project = Project::new(&[]);
+    let module = prepare_edt_project(&project, "");
+    let source = project.root.join("src/cf");
     let build_base = project.root.join("work/temp/build-infobase");
     let edt_log = project.root.join("platform/edt-calls");
     let run = |options: &[&str]| {
@@ -877,4 +898,94 @@ fn download_refuses_a_set_whose_sources_name_another_installed_extension() {
     assert!(message.contains("#218"), "{envelope}");
     assert!(!project.out().exists());
     assert!(!project.calls().contains("/DumpCfg"), "{}", project.calls());
+}
+
+#[test]
+fn nested_edt_sets_export_only_their_direct_projects() {
+    let project = Project::new(&[]);
+    prepare_edt_project(
+        &project,
+        r#"  - name: processors
+    type: EXTERNAL_DATA_PROCESSORS
+    path: processors
+  - name: nested
+    type: EXTERNAL_REPORTS
+    path: processors/nested
+"#,
+    );
+    for (path, kind) in [
+        ("alpha", "ExternalDataProcessor"),
+        ("beta", "ExternalDataProcessor"),
+        ("nested/gamma", "ExternalReport"),
+    ] {
+        let dir = project.root.join("processors").join(path);
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        fs::create_dir_all(dir.join("DT-INF")).unwrap();
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(dir.join(".project"), format!("<projectDescription><name>{name}</name><natures><nature>com._1c.g5.v8.dt.core.V8ExternalObjectsNature</nature></natures></projectDescription>")).unwrap();
+        fs::write(
+            dir.join("DT-INF/PROJECT.PMF"),
+            "Base-Project: Main\nManifest-Version: 1.0\nRuntime-Version: 8.3.27\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/root.xml"),
+            format!("<{kind}><Properties><Name>{name}</Name></Properties></{kind}>"),
+        )
+        .unwrap();
+    }
+    let log = project.root.join("platform/external-calls");
+    let run = |args: &[&str], expected: &[&str]| {
+        fs::write(&log, "").unwrap();
+        let output = project.run(args);
+        assert!(output.status.success(), "{args:?}: {}", envelope(&output));
+        let calls = fs::read_to_string(&log).unwrap();
+        let mut actual: Vec<_> = calls.lines().collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    };
+    let check_files = |dir: &str, expected: &[&str]| {
+        let root = project.root.join(dir);
+        let mut files: Vec<_> = walkdir::WalkDir::new(&root)
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.path().strip_prefix(&root).unwrap().to_owned())
+            .collect();
+        files.sort_unstable();
+        assert_eq!(
+            files,
+            expected.iter().map(PathBuf::from).collect::<Vec<_>>(),
+            "{dir}"
+        );
+    };
+    run(
+        &["make", "processors", "--output", "parent"],
+        &["alpha", "beta"],
+    );
+    check_files("parent", &["alpha.epf", "beta.epf"]);
+    run(&["make", "nested", "--output", "child"], &["gamma"]);
+    check_files("child", &["gamma.erf"]);
+    run(&["make", "--output", "out"], &["alpha", "beta", "gamma"]);
+    check_files(
+        "out",
+        &[
+            "main.cf",
+            "nested/gamma.erf",
+            "processors/alpha.epf",
+            "processors/beta.epf",
+        ],
+    );
+    let gamma = project.root.join("processors/nested/gamma/src/root.xml");
+    let original = fs::read(&gamma).unwrap();
+    run(&["push", "processors", "--full"], &["alpha", "beta"]);
+    assert_eq!(fs::read(&gamma).unwrap(), original);
+    let output = project.run(&["pull", "processors"]);
+    assert!(!output.status.success());
+    assert!(
+        envelope(&output).to_string().contains("external files"),
+        "{}",
+        envelope(&output)
+    );
+    assert_eq!(fs::read(gamma).unwrap(), original);
 }

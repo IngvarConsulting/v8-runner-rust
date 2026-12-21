@@ -14,7 +14,6 @@ use crate::support::path::{
     file_stamp, filesystem_object_identity, volume_of, FileStamp, FilesystemObjectIdentity,
     VolumeId,
 };
-use crate::use_cases::source_changes::DumpHashing;
 
 struct Destination {
     staged: Option<PathBuf>,
@@ -40,7 +39,7 @@ pub(super) struct Overlay<'a> {
     stage: &'a Path,
     files: BTreeMap<PathBuf, Destination>,
     transfers: DumpTransfers,
-    hashing: Option<DumpHashing>,
+    started: u64,
 }
 
 fn failure(error: impl std::fmt::Display) -> AppError {
@@ -94,8 +93,8 @@ fn fingerprint(path: &Path, interrupted: &dyn Fn() -> bool) -> Result<String, Ap
     hash_file(path, &mut || interrupted()).map_err(failure)
 }
 
-/// На NTFS выгрузка может менять только регистр имени. Git и память
-/// должны видеть то же написание, что и обход каталога после переноса.
+/// На NTFS выгрузка может менять только регистр имени. Память
+/// должна видеть то же написание, что и обход каталога после переноса.
 #[cfg(windows)]
 fn destination_spelling(root: &Path, canonical: &Path, rel: &Path) -> Result<PathBuf, AppError> {
     let path = destination(root, rel)?;
@@ -118,33 +117,7 @@ fn destination_spelling(root: &Path, canonical: &Path, rel: &Path) -> Result<Pat
     Ok(actual.to_owned())
 }
 
-pub(super) enum Scope<'a> {
-    ByChanges { dropped: &'a [PathBuf] },
-    Selection,
-}
-
 impl<'a> Overlay<'a> {
-    fn check_work(
-        &self,
-        context: &super::ExecutionContext,
-        consent: &crate::use_cases::destruction_guard::DestructionConsent,
-    ) -> Result<(), AppError> {
-        let Some(index) = &self.hashing else {
-            return Ok(());
-        };
-        crate::use_cases::destruction_guard::guard_overlay(context, self.root, consent, |path| {
-            let Some(rel) = index.relative_to_set(path) else {
-                return true;
-            };
-            self.files.contains_key(rel)
-                || self
-                    .files
-                    .range(rel.to_path_buf()..)
-                    .next()
-                    .is_some_and(|(file, _)| file.starts_with(rel))
-        })
-    }
-
     fn checked_destination(&self, rel: &Path) -> Result<PathBuf, AppError> {
         if fs::canonicalize(self.root).map_err(failure)? != self.canonical
             || filesystem_object_identity(self.root).map_err(failure)? != self.identity
@@ -157,23 +130,20 @@ impl<'a> Overlay<'a> {
     pub(super) fn prepare(
         root: &'a Path,
         stage: &'a Path,
-        scope: Scope<'_>,
-        context: &super::ExecutionContext,
-        consent: &crate::use_cases::destruction_guard::DestructionConsent,
+        dropped: &[PathBuf],
+        interrupted: &dyn Fn() -> bool,
         original: &FilesystemObjectIdentity,
     ) -> Result<Self, AppError> {
         let _timing = crate::support::timing::detail("overlay.prepare");
-        let interrupted = &|| crate::use_cases::interruption::interruption_pending(context);
+        let started =
+            crate::change_detection::file_state::mtime_nanos(std::time::SystemTime::now(), root)
+                .unwrap_or_default();
         let canonical = fs::canonicalize(root).map_err(failure)?;
         let identity = filesystem_object_identity(root).map_err(failure)?;
         if *original != identity {
             return Err(conflict(root));
         }
         let mut files = BTreeMap::new();
-        let dropped = match scope {
-            Scope::ByChanges { dropped } => dropped,
-            Scope::Selection => &[],
-        };
         for path in dropped {
             let rel = path.strip_prefix(root).map_err(failure)?.to_path_buf();
             files.insert(
@@ -237,7 +207,6 @@ impl<'a> Overlay<'a> {
             }
             resolved
         };
-        let has_files = !files.is_empty();
         let mut transfers = DumpTransfers::default();
         for (rel, file) in &mut files {
             transfers
@@ -253,58 +222,34 @@ impl<'a> Overlay<'a> {
                 return Err(conflict(&path));
             }
         }
-        let plan = Self {
+        Ok(Self {
             root,
             canonical,
             identity,
             stage,
             files,
+            started,
             transfers,
-            hashing: has_files
-                .then(|| DumpHashing::for_directory(root, &mut || interrupted()))
-                .transpose()?,
-        };
-        // Вне Git выборка уже проверила весь каталог перед запуском.
-        // verify_indexed откажет для любого существующего назначения.
-        if matches!(scope, Scope::ByChanges { .. })
-            || plan.hashing.as_ref().is_some_and(DumpHashing::has_index)
-        {
-            plan.check_work(context, consent)?;
-        }
-        if let Some(index) = &plan.hashing {
-            index.verify_indexed(
-                plan.files
-                    .iter()
-                    .map(|(path, file)| (path.as_path(), file.original.is_some())),
-                &mut || interrupted(),
-            )?;
-        }
-        // Git должен был прочитать тот же файл, хеш которого мы сверим в резерве.
-        for (rel, file) in &plan.files {
-            if let Some(original) = &file.original {
-                if interrupted() {
-                    return Err(failure("interrupted"));
-                }
-                let path = root.join(rel);
-                if file_stamp(&path).map_err(failure)? != original.stamp {
-                    return Err(conflict(&path));
-                }
-            }
-        }
-        Ok(plan)
+        })
     }
 
-    fn check_kept<'p>(
+    // До первого перемещения проверяем все оригиналы. После переноса
+    // в каталоге остаются только те из них, которые совпали со стадией.
+    fn check_originals<'p>(
         &'p self,
         mut before_verification: Option<&mut HashMap<&'p Path, FileStamp>>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), AppError> {
+        let moving = before_verification.is_none() && self.files.values().any(|file| !file.kept());
         for (rel, file) in &self.files {
-            let Some(original) = file.original.as_ref().filter(|o| o.keep) else {
+            let Some(original) = &file.original else {
                 continue;
             };
             if interrupted() {
                 return Err(failure("interrupted"));
+            }
+            if before_verification.is_some() && !original.keep {
+                continue;
             }
             let path = self.checked_destination(rel)?;
             if !regular(&path)? {
@@ -315,6 +260,15 @@ impl<'a> Overlay<'a> {
             let stamp = file_stamp(&path).map_err(failure)?;
             if stamp.0 != original.stamp.0
                 || (before_verification.is_none() && stamp.1 != original.stamp.1)
+            {
+                return Err(conflict(&path));
+            }
+            // Две быстрые записи могут получить одинаковый ChangeTime. До переноса
+            // соседей сверяем байты недавнего оригинала, который не попадёт в резерв.
+            if moving
+                && original.keep
+                && !stamp.1.precedes_scan(self.started)
+                && fingerprint(&path, interrupted)? != original.hash
             {
                 return Err(conflict(&path));
             }
@@ -382,7 +336,7 @@ impl<'a> Overlay<'a> {
     ) -> Result<(DumpTransfers, Option<String>), AppError> {
         let _timing = crate::support::timing::detail("overlay.publish");
         let mut transfers = std::mem::take(&mut self.transfers);
-        self.check_kept(None, interrupted)?;
+        self.check_originals(None, interrupted)?;
         if self.files.values().all(Destination::kept) {
             self.seal(&mut transfers, HashMap::new(), interrupted)?;
             self.check_result()?;
@@ -451,7 +405,7 @@ impl<'a> Overlay<'a> {
                 }
             }
             let mut before_verification = HashMap::new();
-            self.check_kept(Some(&mut before_verification), interrupted)?;
+            self.check_originals(Some(&mut before_verification), interrupted)?;
             self.seal(&mut transfers, before_verification, interrupted)?;
             // Редактор мог писать по уже открытому дескриптору даже после переименования.
             for rel in &moved {
@@ -542,7 +496,6 @@ impl<'a> Overlay<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::test_git::{init_git_repo, run_git};
     use std::io::Write;
 
     fn prepare<'a>(
@@ -550,14 +503,11 @@ mod tests {
         stage: &'a Path,
         dropped: &[PathBuf],
     ) -> Result<Overlay<'a>, AppError> {
-        use crate::use_cases::context::{CommandName, ExecutionContext};
-        use crate::use_cases::destruction_guard::{DestructionConsent, WaysOut};
         Overlay::prepare(
             root,
             stage,
-            Scope::ByChanges { dropped },
-            &ExecutionContext::cli(CommandName::Dump),
-            &DestructionConsent::AskFirst(WaysOut::SaveWork),
+            dropped,
+            &|| false,
             &filesystem_object_identity(root).unwrap(),
         )
     }
@@ -573,60 +523,47 @@ mod tests {
         let stage = dir.path().join("stage/out");
         fs::create_dir(&root).expect("root");
         fs::create_dir_all(&stage).expect("stage");
-        init_git_repo(&root);
         for name in ["A", "B"] {
             fs::write(root.join(name), "original").expect("source");
         }
-        run_git(&root, &["add", "."]);
-        run_git(&root, &["commit", "-qm", "initial"]);
         fs::write(stage.join("B"), "platform").expect("new");
         (dir, root, stage)
     }
 
-    #[cfg(unix)]
     #[test]
-    fn overlay_refuses_a_replacement_while_git_checks_the_original() {
-        let (_dir, root, stage) = fixture();
-        fs::write(root.join(".gitattributes"), "B filter=editor\n").unwrap();
-        // Имитируем сохранение редактором в момент чтения файла Git.
-        run_git(
-            &root,
-            &[
-                "config",
-                "filter.editor.clean",
-                "cat; printf original > saved && mv saved B && touch edited",
-            ],
-        );
-        let result = prepare(&root, &stage, &[root.join("A")]);
-        assert!(root.join("edited").exists());
-        assert!(result.is_err());
+    fn overlay_refuses_an_equal_replacement_before_moving_any_original() {
+        let (dir, root, stage) = fixture();
+        let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
+        fs::rename(root.join("B"), dir.path().join("saved")).unwrap();
+        fs::write(root.join("B"), "original").unwrap();
+        let local = local(&root);
+        assert!(plan.publish(&local, &|| false).is_err());
+        assert!(!local.path().exists());
         assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
         assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
     }
 
     #[test]
-    fn overlay_does_not_restore_an_unstaged_deletion() {
+    fn overlay_restores_a_missing_destination_from_the_stage() {
         let (_dir, root, stage) = fixture();
         fs::remove_file(root.join("B")).unwrap();
-        assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
-        assert!(!root.join("B").exists());
+        prepare(&root, &stage, &[])
+            .unwrap()
+            .publish(&local(&root), &|| false)
+            .unwrap();
+        assert_eq!(fs::read(root.join("B")).unwrap(), b"platform");
         assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
     }
 
     #[cfg(unix)]
     #[test]
-    fn overlay_does_not_replace_a_locally_deleted_link_or_guess_with_a_broken_index() {
+    fn overlay_does_not_replace_a_destination_symlink() {
         let (_dir, root, stage) = fixture();
         fs::remove_file(root.join("B")).unwrap();
         std::os::unix::fs::symlink("A", root.join("B")).unwrap();
-        run_git(&root, &["add", "B"]);
-        fs::remove_file(root.join("B")).unwrap();
-        assert!(prepare(&root, &stage, &[]).is_err());
-        fs::remove_file(root.join("A")).unwrap();
-        fs::write(root.join(".git/index"), "corrupt").unwrap();
-        let err = prepare(&root, &stage, &[]).err().expect("broken index");
-        assert!(err.to_string().contains("Git index"), "{err}");
-        assert!(!root.join("B").exists());
+        assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
+        assert_eq!(fs::read_link(root.join("B")).unwrap(), Path::new("A"));
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
     }
 
     #[test]
@@ -704,21 +641,11 @@ mod tests {
 
     #[test]
     fn overlay_rejects_a_root_replaced_during_the_platform_call() {
-        use crate::use_cases::context::{CommandName, ExecutionContext};
-        use crate::use_cases::destruction_guard::{DestructionConsent, WaysOut};
         let (dir, root, stage) = fixture();
         let original = filesystem_object_identity(&root).unwrap();
         fs::rename(&root, dir.path().join("old")).unwrap();
         fs::create_dir(&root).unwrap();
-        assert!(Overlay::prepare(
-            &root,
-            &stage,
-            Scope::ByChanges { dropped: &[] },
-            &ExecutionContext::cli(CommandName::Dump),
-            &DestructionConsent::AskFirst(WaysOut::SaveWork),
-            &original
-        )
-        .is_err());
+        assert!(Overlay::prepare(&root, &stage, &[], &|| false, &original).is_err());
         assert!(!root.join("B").exists());
     }
 
@@ -736,30 +663,33 @@ mod tests {
     }
 
     #[test]
-    fn overlay_protects_ignored_files_only_at_publication_destinations() {
+    fn overlay_ignores_repository_state_but_rejects_control_directory_writes() {
         let (_dir, root, stage) = fixture();
-        fs::write(root.join(".git/info/exclude"), "ignored.bsl\n").unwrap();
-        fs::write(root.join("ignored.bsl"), "local").unwrap();
-        fs::write(stage.join("ignored.bsl"), "incoming").unwrap();
-        assert!(prepare(&root, &stage, &[]).is_err());
-        fs::remove_file(stage.join("ignored.bsl")).unwrap();
-        assert!(prepare(&root, &stage, &[PathBuf::from("ignored.bsl")]).is_err());
-        assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
-        prepare(&root, &stage, &[])
+        fs::create_dir(root.join(".git")).unwrap();
+        let index = root.join(".git/index");
+        fs::write(&index, "corrupt").unwrap();
+        fs::write(root.join(".gitignore"), "A\nB\n").unwrap();
+        fs::write(root.join("A"), "local").unwrap();
+        fs::write(root.join("B"), "local").unwrap();
+        fs::create_dir(stage.join(".git")).unwrap();
+        fs::write(stage.join(".git/index"), "incoming").unwrap();
+        assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
+        fs::remove_file(stage.join(".git/index")).unwrap();
+        prepare(&root, &stage, &[root.join("A")])
             .unwrap()
             .publish(&local(&root), &|| false)
             .unwrap();
-        assert_eq!(fs::read(root.join("ignored.bsl")).unwrap(), b"local");
+        assert_eq!(fs::read(index).unwrap(), b"corrupt");
+        assert!(!root.join("A").exists());
         assert_eq!(fs::read(root.join("B")).unwrap(), b"platform");
     }
 
     #[test]
-    fn overlay_checks_only_destinations_and_uses_the_index() {
+    fn overlay_replaces_only_the_staged_edit_without_a_repository() {
         let (_dir, root, stage) = fixture();
         fs::write(root.join("A"), "edited").expect("unrelated");
-        fs::write(root.join("B"), "indexed").expect("edit");
-        run_git(&root, &["add", "B"]);
-        let plan = prepare(&root, &stage, &[]).expect("clean B");
+        fs::write(root.join("B"), "local").expect("edit");
+        let plan = prepare(&root, &stage, &[]).unwrap();
         let (_, recovery) = plan.publish(&local(&root), &|| false).expect("publish");
         #[cfg(unix)]
         {
@@ -775,7 +705,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(recovery.unwrap().contains(&saved.display().to_string()));
-            assert_eq!(fs::read(saved.join("B")).unwrap(), b"indexed");
+            assert_eq!(fs::read(saved.join("B")).unwrap(), b"local");
         }
         #[cfg(windows)]
         assert!(recovery.is_none());
@@ -799,7 +729,6 @@ mod tests {
         let storage = HashStorage::new(set.storage_path(&work).unwrap());
         let path = root.join("B");
         fs::write(&path, "platform").unwrap();
-        run_git(&root, &["add", "B"]);
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         fs::File::options()
             .write(true)
@@ -834,7 +763,7 @@ mod tests {
         assert_eq!(fact(), DumpFact::Partly);
         fs::remove_file(stray).unwrap();
         transfer
-            .observe(&set, &work, start)
+            .observe(&set, &work, Some(start))
             .unwrap()
             .commit(&set, &work)
             .unwrap();
@@ -855,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn preparation_opens_each_original_once_before_git_and_rechecks_it_afterwards() {
+    fn preparation_opens_each_original_once() {
         use crate::change_detection::scanner::HASH_OPENS;
         use crate::support::path::FILE_STAMP_READS;
 
@@ -864,10 +793,9 @@ mod tests {
         HASH_OPENS.set(0);
         FILE_STAMP_READS.set(0);
         let plan = prepare(&root, &stage, &[root.join("A")]).unwrap();
-        // Хешируем A и B в исходниках, B и C в стадии. Только после Git
-        // заново открываем оба оригинала по имени для проверки штампа.
+        // Хешируем A и B в исходниках, B и C в стадии.
         assert_eq!(HASH_OPENS.get(), 4);
-        assert_eq!(FILE_STAMP_READS.get(), 2);
+        assert_eq!(FILE_STAMP_READS.get(), 0);
         assert_eq!(
             plan.files[Path::new("B")].original.as_ref().unwrap().stamp,
             file_stamp(&root.join("B")).unwrap()
@@ -884,11 +812,11 @@ mod tests {
         let plan = prepare(&root, &stage, &[]).unwrap();
         crate::support::path::FILE_STAMP_READS.with(|count| count.set(0));
         plan.publish(&local(&root), &|| false).unwrap();
-        // До перемещений проверяем A. Сверяем A и B до и после чтения.
+        // До перемещений проверяем A и B. Сверяем A и B до и после чтения.
         // Проверка A после перемещения B уже дала первый штамп для сверки.
         assert_eq!(
             crate::support::path::FILE_STAMP_READS.with(|count| count.get()),
-            5
+            6
         );
         assert_eq!(
             filesystem_object_identity(&root.join("A")).unwrap(),
@@ -919,7 +847,6 @@ mod tests {
                 .set_modified(old)
                 .unwrap();
         }
-        run_git(&root, &["add", "."]);
         let start = mark_dump_start(&root).unwrap();
         fs::create_dir(stage.join("nested")).unwrap();
         for name in ["A", "B", "nested/file.bsl"] {
@@ -942,41 +869,33 @@ mod tests {
 
     #[test]
     fn a_kept_file_replaced_with_equal_bytes_after_moves_is_a_conflict() {
-        for with_git in [true, false] {
-            let (dir, root, stage) = fixture();
-            fs::write(stage.join("A"), "original").unwrap();
-            let mut plan = prepare(&root, &stage, &[]).unwrap();
-            if !with_git {
-                // Имитируем отсутствие хешера только после защиты через индекс.
-                plan.hashing = None;
+        let (dir, root, stage) = fixture();
+        fs::write(stage.join("A"), "original").unwrap();
+        let plan = prepare(&root, &stage, &[]).unwrap();
+        let local = local(&root);
+        let old = dir.path().join("old");
+        let result = plan.publish(&local, &|| {
+            if !old.exists() && fs::read(root.join("B")).is_ok_and(|bytes| bytes == b"platform") {
+                fs::rename(root.join("A"), &old).unwrap();
+                fs::write(root.join("A"), "original").unwrap();
             }
-            let local = local(&root);
-            let old = dir.path().join("old");
-            let result = plan.publish(&local, &|| {
-                if !old.exists() && fs::read(root.join("B")).is_ok_and(|bytes| bytes == b"platform")
-                {
-                    fs::rename(root.join("A"), &old).unwrap();
-                    fs::write(root.join("A"), "original").unwrap();
-                }
-                false
-            });
-            let error = result.unwrap_err();
-            assert!(matches!(error, AppError::Validation(_)), "{error}");
-            assert!(
-                error.to_string().contains("already published: B"),
-                "{error}"
-            );
-            assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
-            assert_ne!(
-                filesystem_object_identity(&old).unwrap(),
-                filesystem_object_identity(&root.join("A")).unwrap()
-            );
-            assert!(fs::read_dir(local.path())
-                .unwrap()
-                .flatten()
-                .any(|entry| fs::read(entry.path().join("B"))
-                    .is_ok_and(|bytes| bytes == b"original")));
-        }
+            false
+        });
+        let error = result.unwrap_err();
+        assert!(matches!(error, AppError::Validation(_)), "{error}");
+        assert!(
+            error.to_string().contains("already published: B"),
+            "{error}"
+        );
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
+        assert_ne!(
+            filesystem_object_identity(&old).unwrap(),
+            filesystem_object_identity(&root.join("A")).unwrap()
+        );
+        assert!(fs::read_dir(local.path())
+            .unwrap()
+            .flatten()
+            .any(|entry| fs::read(entry.path().join("B")).is_ok_and(|bytes| bytes == b"original")));
     }
 
     #[test]
@@ -1007,11 +926,9 @@ mod tests {
     }
 
     #[test]
-    fn identical_git_ids_do_not_hide_different_line_endings() {
+    fn overlay_distinguishes_different_line_endings() {
         let (_dir, root, stage) = fixture();
-        fs::write(root.join(".gitattributes"), "B text\n").unwrap();
         fs::write(root.join("B"), "platform\r\n").unwrap();
-        run_git(&root, &["add", "."]);
         fs::write(stage.join("B"), "platform\n").unwrap();
         prepare(&root, &stage, &[])
             .unwrap()
@@ -1028,21 +945,30 @@ mod tests {
         let plan = prepare(&root, &stage, &[]).unwrap();
         let volume = |path: &Path| Ok(VolumeId::new(u64::from(path.starts_with(local.path()))));
         assert!(plan.recovery_dir(&local, volume).is_err());
-        fs::write(root.join("A"), "late edit").unwrap();
+        fs::write(root.join("A"), "lateedit").unwrap();
+        // Сделаем совпадение штампа воспроизводимым даже на точной файловой системе.
+        let mut plan = plan;
+        plan.files
+            .get_mut(Path::new("A"))
+            .unwrap()
+            .original
+            .as_mut()
+            .unwrap()
+            .stamp = file_stamp(&root.join("A")).unwrap();
+        plan.started = 0;
         assert!(plan.publish(&local, &|| false).is_err());
-        assert_eq!(fs::read(root.join("A")).unwrap(), b"late edit");
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"lateedit");
         assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
-        fs::write(stage.join("A"), "late edit").unwrap();
-        assert!(prepare(&root, &stage, &[]).is_err());
     }
 
     #[test]
-    fn overlay_refuses_a_known_conflict_before_removals() {
+    fn overlay_rejects_an_unsafe_destination_before_removals() {
         let (_dir, root, stage) = fixture();
-        fs::write(root.join("B"), "edited").unwrap();
+        fs::remove_file(root.join("B")).unwrap();
+        fs::create_dir(root.join("B")).unwrap();
         assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
         assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
-        assert_eq!(fs::read(root.join("B")).unwrap(), b"edited");
+        assert!(root.join("B").is_dir());
     }
 
     #[test]
@@ -1089,7 +1015,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn overlay_keeps_the_tracked_spelling_on_a_case_insensitive_volume() {
+    fn overlay_keeps_the_existing_spelling_on_a_case_insensitive_volume() {
         use crate::change_detection::analyzer::{
             analyze_context, mark_dump_start, rescan_and_commit_full, AnalysisOutcome,
         };
@@ -1099,8 +1025,6 @@ mod tests {
         let original = root.join("Каталог/Модуль.bsl");
         fs::create_dir(root.join("Каталог")).unwrap();
         fs::write(&original, "original").unwrap();
-        run_git(&root, &["add", "."]);
-        run_git(&root, &["commit", "-qm", "tracked"]);
         if !root.join("каталог/модуль.bsl").exists() {
             return; // The volume distinguishes these names.
         }
@@ -1122,7 +1046,7 @@ mod tests {
             .unwrap()
             .any(|e| e.unwrap().file_name() == "Модуль.bsl"));
         transfer
-            .observe(&set, &work, start)
+            .observe(&set, &work, Some(start))
             .unwrap()
             .commit(&set, &work)
             .unwrap();
@@ -1134,16 +1058,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn overlay_rejects_local_changes_and_collisions_under_another_case() {
+    fn overlay_rejects_collisions_under_another_case() {
         let (_dir, root, stage) = fixture();
         fs::write(stage.join("a"), "platform").unwrap();
         assert!(prepare(&root, &stage, &[root.join("A")]).is_err());
-        fs::write(root.join("A"), "local").unwrap();
-        assert!(prepare(&root, &stage, &[]).is_err());
-        assert_eq!(fs::read(root.join("A")).unwrap(), b"local");
-        fs::remove_file(root.join("A")).unwrap();
-        assert!(prepare(&root, &stage, &[]).is_err());
-        assert!(!root.join("A").exists());
+        assert_eq!(fs::read(root.join("A")).unwrap(), b"original");
         assert_eq!(fs::read(root.join("B")).unwrap(), b"original");
     }
 }

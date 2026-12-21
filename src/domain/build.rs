@@ -20,7 +20,8 @@ pub struct BuildResult {
     pub duration_ms: u64,
     /// Источник состава набора. При отсутствии анализа поле опущено.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub detection: std::collections::BTreeMap<String, crate::domain::git_worktree::ChangeDetection>,
+    pub detection:
+        std::collections::BTreeMap<String, crate::domain::change_detection::ChangeDetection>,
     /// Исход `--sessions force`: завершённые сеансы, блокировка начала сеансов и сообщение;
     /// без `force` поля нет (`INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

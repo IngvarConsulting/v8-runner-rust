@@ -19,7 +19,7 @@ use crate::use_cases::version_file::RunnerVersionFile;
 const OUTPUT_DIR: &str = "out";
 
 /// Что выгрузка поверх каталога отдаёт платформе: каталог, куда писать, и копию описи, по
-/// которой считать изменённое (`None` — выгрузка полная).
+/// которой считать изменённое (`None` — полная выгрузка или выборка).
 pub(super) struct DumpInto<'a> {
     pub(super) output: &'a Path,
     pub(super) description: Option<&'a Path>,
@@ -72,11 +72,7 @@ pub(super) fn dump_over_directory<T>(
                 }
                 OverDirectory::Whole(_) => None,
             };
-            (
-                description,
-                version,
-                protected_overlay(config, resolved, how),
-            )
+            (description, version, protected_overlay(config, how))
         }
     };
     let started = Instant::now();
@@ -191,12 +187,8 @@ fn land(
         let (published, saved) = super::overlay::Overlay::prepare(
             &resolved.platform_target_path,
             output,
-            match baseline {
-                Some(_) => super::overlay::Scope::ByChanges { dropped: &dropped },
-                None => super::overlay::Scope::Selection,
-            },
-            context,
-            &resolved.consent,
+            &dropped,
+            &interrupted,
             &original,
         )
         .and_then(|plan| plan.publish(&config.local_dir(), &interrupted))

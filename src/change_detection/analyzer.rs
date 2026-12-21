@@ -10,7 +10,7 @@ use crate::change_detection::hash_storage::{
 };
 use crate::change_detection::runner_dirs::{runner_dirs_inside, RunnerDirs};
 use crate::change_detection::scanner::{self, ScanError, ScanScope};
-use crate::domain::git_worktree::ChangeDetection;
+use crate::domain::change_detection::ChangeDetection;
 use crate::domain::source_set::SourceSetContext;
 
 /// A single detected file change.
@@ -876,11 +876,13 @@ impl DumpTransfers {
         mut self,
         context: &SourceSetContext,
         work_path: &Path,
-        start: DumpStart,
+        start: Option<DumpStart>,
     ) -> Result<DumpWrites, ChangeDetectionError> {
         let writes = |rows| DumpWrites {
             rows,
-            started_ns: start.started_ns,
+            // Выборка подтверждает только перенесённые строки. Общую отметку
+            // последнего обхода набора при её записи не продвигаем.
+            started_ns: start.map_or(0, |mark| mark.started_ns),
         };
         let Some(path) = context.storage_path(work_path) else {
             return Ok(writes(None));
@@ -1275,7 +1277,7 @@ mod tests {
             transfers
                 .record("A.bsl".as_ref(), Some(&root.join("A.bsl")), &|| false)
                 .unwrap();
-            transfers.observe(&set, &work, start).unwrap()
+            transfers.observe(&set, &work, Some(start)).unwrap()
         };
         partial().commit(&set, &work).unwrap();
         let unchanged = storage.load_snapshot().unwrap();

@@ -32,6 +32,8 @@ pub enum BaseAccess {
     FileLockOnly,
     /// Создаёт, меняет или заменяет базу либо работает в ней: без замка отказывает.
     Writes,
+    /// Запись с принудительным завершением сеансов.
+    ForcedUpdate,
     /// Locks the admitted parent and leaf spelling without following the final path.
     CreatesNewFile,
 }
@@ -133,7 +135,10 @@ pub(crate) fn acquire_infobase_lock(
     let writes = match access {
         BaseAccess::Untouched => return Ok(InfobaseLock::default()),
         BaseAccess::Reads | BaseAccess::ReadsWithLock | BaseAccess::ReadsWithMemory => false,
-        BaseAccess::Writes | BaseAccess::FileLockOnly | BaseAccess::CreatesNewFile => true,
+        BaseAccess::Writes
+        | BaseAccess::ForcedUpdate
+        | BaseAccess::FileLockOnly
+        | BaseAccess::CreatesNewFile => true,
     };
     let connection = config.v8_connection();
     let base_dir = if access == BaseAccess::CreatesNewFile {

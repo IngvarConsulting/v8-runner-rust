@@ -143,18 +143,6 @@ uat-cli-ibcmd.sh
 | `V8TR_DESIGNER_ALLOW_MISSING_CONFIG` | `live-cli-fixture.sh`, `.github/workflows/ci.yml` | Gating hook для soft-skip mandatory live contour на fork/untrusted контексте и на trusted CI без OS-specific platform bundle secrets |
 | `V8TR_CI_SKIP_DUPLICATE_RUST_TESTS` | `ci-happy-path.sh`, `.github/workflows/ci.yml` | Явный CI hook для пропуска дублирующего `cargo test` в happy-path, когда contract job уже владеет Rust test coverage |
 
-## Известные нестабильные тесты
-
-Эти тесты падают на `Contract (macos-latest)`, хотя проверяемое изменение их не касается, и
-проходят при перезапуске:
-
-- `src/platform/edt_session.rs::cancellation_during_baseline_returns_queued_cancel_without_user_command`
-  проверяет состояние в конкретный момент, а не выполнение условия: после отменённой базовой
-  линии сессия иногда успевает записать следующую команду. Случаи записаны в #103.
-
-Прежде чем разбирать такое падение, проверьте, меняет ли дифф код этого пути. Не меняет —
-перезапустите упавшее задание.
-
 ## PR из форка без проверок
 
 PR внешнего участника из форка стоит в `BLOCKED` с пустым списком проверок: CI не

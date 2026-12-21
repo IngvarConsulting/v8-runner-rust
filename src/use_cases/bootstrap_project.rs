@@ -279,7 +279,7 @@ impl BootstrapPaths {
             project_dir: project_dir.to_path_buf(),
             config_path: project_dir.join(CONFIG_FILE_NAME),
             local_config_path: project_dir.join(LOCAL_CONFIG_FILE_NAME),
-            gitignore: ProjectGitignore::locate(project_dir, project_dir),
+            gitignore: ProjectGitignore::locate(project_dir),
             source_path_in_config: source_path_in_config(project_dir, source_dir, &resolved),
             source_dir: resolved,
         }

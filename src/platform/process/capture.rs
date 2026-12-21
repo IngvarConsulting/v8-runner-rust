@@ -160,6 +160,11 @@ impl CapturedStream {
     fn push(&mut self, mut chunk: &[u8]) {
         if self.head.len() < RETAINED_HEAD {
             let taken = chunk.len().min(RETAINED_HEAD - self.head.len());
+            let needed = self.head.len() + taken;
+            if needed > self.head.capacity() {
+                let target = (self.head.capacity() * 2).clamp(needed, RETAINED_HEAD);
+                self.head.reserve_exact(target - self.head.len());
+            }
             self.head.extend_from_slice(&chunk[..taken]);
             chunk = &chunk[taken..];
         }
@@ -175,7 +180,7 @@ impl CapturedStream {
             }
             self.omitted += (self.tail.len() + cut) as u64;
             self.tail.clear();
-            self.tail.extend(&chunk[cut..]);
+            self.append_tail(&chunk[cut..]);
             return;
         }
         let overflow = (self.tail.len() + chunk.len()).saturating_sub(RETAINED_TAIL);
@@ -183,6 +188,15 @@ impl CapturedStream {
             self.last_omitted = self.tail.get(overflow - 1).copied();
             self.tail.drain(..overflow);
             self.omitted += overflow as u64;
+        }
+        self.append_tail(chunk);
+    }
+
+    fn append_tail(&mut self, chunk: &[u8]) {
+        let needed = self.tail.len() + chunk.len();
+        if needed > self.tail.capacity() {
+            let target = (self.tail.capacity() * 2).clamp(needed, RETAINED_TAIL);
+            self.tail.reserve_exact(target - self.tail.len());
         }
         self.tail.extend(chunk);
     }
@@ -409,6 +423,16 @@ mod tests {
         let mut total = 11u64;
         while total < 100 << 20 {
             captured.push(line);
+            assert!(
+                captured.head.capacity() <= RETAINED_HEAD,
+                "{}",
+                captured.head.capacity()
+            );
+            assert!(
+                captured.tail.capacity() <= RETAINED_TAIL,
+                "{}",
+                captured.tail.capacity()
+            );
             total += line.len() as u64;
             assert!(
                 captured.retained() <= RETAINED_HEAD + RETAINED_TAIL,
@@ -442,6 +466,14 @@ mod tests {
                 || kept.as_bytes() == &line[..line.len() - 1]),
             "a cut tore a line"
         );
+    }
+
+    #[test]
+    fn irregular_tail_growth_stays_within_the_bound() {
+        let mut captured = CapturedStream::default();
+        captured.push(&vec![b'x'; RETAINED_HEAD + (5 << 20)]);
+        captured.push(b"y");
+        assert!(captured.tail.capacity() <= RETAINED_TAIL);
     }
 
     /// Один кусок больше предела тоже не держится целиком.

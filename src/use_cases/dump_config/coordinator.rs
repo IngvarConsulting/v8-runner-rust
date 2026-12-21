@@ -4,10 +4,6 @@ use crate::domain::capability::{Operation, OperationSize, Provider, ProviderPlan
 use crate::domain::progress::ProgressPhase;
 use crate::platform::locator::{UtilityLocation, UtilityVersion};
 use crate::use_cases::agent_session::EarlyAgent;
-use crate::use_cases::destruction_guard::{
-    discard_note, guard_replacement, preview_note, pull_losses, Destruction, DestructionConsent,
-    GuardStop, Losses, WaysOut,
-};
 use crate::use_cases::version_file::RunnerVersionFile;
 use std::fmt::Write as _;
 
@@ -28,7 +24,7 @@ pub(super) fn run_dump_with_context(
         extension = args.extension.as_deref().unwrap_or("<none>"),
         "starting dump"
     );
-    // Живой агент поднимается сразу, пока выгрузка готовится (#574): все отказы и сторож
+    // Живой агент поднимается сразу, пока выгрузка готовится (#574): проверки пути
     // идут до первой рабочей команды платформе, а не до её запуска.
     let mut early = super::agent::start_early(context, config, args, &mode);
     let outcome = prepare_and_dump(context, config, args, mode, started, &mut early);
@@ -132,6 +128,7 @@ fn prepare_and_dump(
             Provider::Ibcmd
         };
         provider_selection::locate_from(
+            None,
             config,
             &mut utilities,
             Operation::Dump,
@@ -322,34 +319,28 @@ fn run_dump_selected(
                 whole_consequences(context, config, &resolved)
             );
         }
-        // Превью спрашивает сторожа о том же каталоге и так же, как выгрузка, но ничего не
-        // трогает: называет, на чём она остановится без согласия или что уничтожит с ним.
-        let (how, regenerated) = destruction_of(config, &plan);
-        let losses = match (how, &resolved.consent) {
-            (_, DestructionConsent::AskFirst(_))
-            | (Destruction::Replace, DestructionConsent::Granted) => {
-                pull_losses(context, &resolved.target_path, regenerated).map_err(refused)?
-            }
-            // Перезапись с согласием уничтоженным ничего не называет — как и сама
-            // выгрузка ниже; каталог раннера спрашивать не о чем.
-            (Destruction::Overwrite, DestructionConsent::Granted)
-            | (_, DestructionConsent::RunnerOwned) => Losses::default(),
+        let regenerated: &[&str] = match config.format {
+            SourceFormat::Designer => &[VERSION_FILE_NAME],
+            SourceFormat::Edt => &[],
         };
-        if let Some(note) = preview_note(
+        let losses = crate::use_cases::replacement_files::files_in(
             context,
             &resolved.target_path,
-            &resolved.consent,
-            &losses,
-            how,
-            if records_transfer(config, &resolved, &plan) {
-                GuardStop::BeforeOverlay
-            } else if super::by_version_file(context, &plan, partial_objects.as_deref()) {
-                GuardStop::AfterTheGeneration
+            regenerated,
+            None,
+        )
+        .map_err(refused)?;
+        if let Some(report) = &losses {
+            let action = if resolved.force {
+                "would discard"
             } else {
-                GuardStop::BeforeThePlatform
-            },
-        ) {
-            let _ = write!(message, "; {note}");
+                "potentially affected"
+            };
+            let _ = write!(
+                message,
+                "; {action}: {}",
+                crate::use_cases::replacement_files::describe(report)
+            );
         }
         let (reported, mode_reason) = plan.reported(None);
         let mut preview = empty_result(
@@ -361,10 +352,10 @@ fn run_dump_selected(
             Some(resolved.target_path.clone()),
             Some(message),
         );
+        preview.losses = losses;
         preview.ok = true;
         preview.mode = reported;
         preview.mode_reason = mode_reason;
-        preview.losses = losses.report();
         return Ok(preview);
     }
 
@@ -434,6 +425,7 @@ fn run_dump_selected(
         super::helpers::validate_snapshot_target(&resolved, snapshot.stage()).map_err(refused)?;
     } else {
         validate_publish_target(&resolved).map_err(refused)?;
+        resolved.check_new_set(context).map_err(refused)?;
         if resolved.platform_target_path != resolved.target_path {
             validate_platform_target(&resolved).map_err(refused)?;
         }
@@ -456,18 +448,7 @@ fn run_dump_selected(
     // ней чужой — она становится полной до запуска платформы.
     let plan = copy
         .and_then(|copy| plan_dump(&mode, copy, platform_of(location.as_ref())))
-        .and_then(|plan| {
-            // Каталог человека сторож спрашивает до первой рабочей команды платформе при любом
-            // плане. Выгрузку по изменившемуся по годной копии описи — после поколения
-            // (`generation_then_guard`): неизменившееся поколение дерево не трогает (#683).
-            if snapshot.is_none()
-                && !super::by_version_file(context, &plan, partial_objects.as_deref())
-            {
-                ask_the_guard(context, config, &resolved, &plan)?;
-            }
-            Ok(plan)
-        });
-    let plan = plan.map_err(refused)?;
+        .map_err(refused)?;
     let whole_note = plan.whole_reason().map(|reason| {
         format!(
             "{}: the dump ran full instead of incremental{}",
@@ -516,8 +497,18 @@ fn run_dump_selected(
         let tracks_generation = context
             .external_full_pull()
             .is_none_or(|external| external.tracks_generation());
-        let reads_generation =
-            tracks_generation && location.is_some() && !matches!(plan, DumpPlan::Partial);
+        let inventory = SourceSetInventory::new(config);
+        let set = context
+            .external_full_pull()
+            .is_none()
+            .then(|| inventory.designer_context(&resolved.source_set_name))
+            .flatten();
+        let reads_generation = tracks_generation
+            && location.is_some()
+            && (!matches!(plan, DumpPlan::Partial)
+                || (provider == Provider::Designer
+                    && config.format == SourceFormat::Designer
+                    && set.is_some_and(|set| selection_has_memory(set, &config.work_path))));
         let read_generation =
             || read_dump_generation(context, config, provider, &binary, tool_runner, &resolved);
         let generation_before = reads_generation.then(read_generation).flatten();
@@ -525,8 +516,8 @@ fn run_dump_selected(
             external.generation_before(provider, generation_before.clone());
         }
         // Как у агента: поколение до выгрузки по изменившемуся совпало с записанным тем же
-        // инструментом — выгружать нечего, и платформа больше не запускается; иначе — сторож.
-        let decided = generation_then_guard(
+        // инструментом — выгружать нечего, и платформа больше не запускается.
+        let decided = decide_by_generation(
             context,
             config,
             &resolved,
@@ -546,12 +537,11 @@ fn run_dump_selected(
             // память узнаёт записанное, а Конфигуратор, который прогноза не спрашивает, — свой
             // режим по факту. Без поколения до выгрузки
             // записанное не запоминается: список дерева до неё не нужен.
-            let inventory = SourceSetInventory::new(config);
             let mark = mark_start(context, &resolved, &plan, partial_objects);
             let fact_mark = mark.as_ref().filter(|_| provider == Provider::Designer);
             let watch = generation_before
                 .as_ref()
-                .filter(|_| !records_transfer(config, &resolved, &plan))
+                .filter(|_| !records_transfer(config, &plan))
                 .and_then(|_| {
                     dump_watch(
                         config,
@@ -559,11 +549,6 @@ fn run_dump_selected(
                         marked_start(mark.as_ref()),
                     )
                 });
-            let set = context
-                .external_full_pull()
-                .is_none()
-                .then(|| inventory.designer_context(&resolved.source_set_name))
-                .flatten();
             // Some(None) — уже спросили, но ответа нет. Повторное чтение подменило бы
             // результат проверки после экспорта более поздним поколением.
             let mut early_generation = None;
@@ -758,6 +743,19 @@ fn run_dump_selected(
                 )),
             };
             let result = result.map(|(platform_result, mut notes)| {
+                if matches!(plan, DumpPlan::Partial) {
+                    if let (Some(set), Some(before)) = (set, generation_before.as_deref()) {
+                        let warning = notes.remember_selection(
+                            context,
+                            set,
+                            &config.work_path,
+                            before,
+                            read_generation,
+                        );
+                        notes.message = merge_optional_messages(notes.message, warning);
+                    }
+                    return (platform_result.platform_log_path, notes);
+                }
                 // Перечень каталога не ждёт платформу: он идёт, пока она отвечает про
                 // поколение. `watch` есть, только когда поколение до выгрузки прочитано.
                 // Ответ, который ничего не решает, не спрашивается (#637).
@@ -817,18 +815,14 @@ fn run_dump_selected(
     };
     // Копию пишет сама выгрузка под тем же замком и только после удачи: сбой оставляет прежнюю.
     let result = result.map(|(platform_log_path, notes)| {
-        // Уничтоженное называет вопрос к сторожу при публикации замены.
-        let discarded = notes.discarded;
-        let evidence = notes.evidence;
+        let disclosure = notes.discarded.as_ref().map(|report| {
+            crate::use_cases::replacement_files::discard_note(&resolved.target_path, report)
+        });
         let message = merge_optional_messages(
             whole_note,
-            merge_optional_messages(
-                discard_note(&resolved.target_path, &discarded),
-                notes.message,
-            ),
+            merge_optional_messages(disclosure, notes.message),
         );
-        let losses = discarded.report();
-        (platform_log_path, message, losses, evidence)
+        (platform_log_path, message, notes.discarded, notes.evidence)
     });
     drop(lock_guard);
 
@@ -882,40 +876,18 @@ fn run_dump_selected(
     }
 }
 
-/// Как выгрузка по плану обходится с каталогом человека и какие файлы в его корне не теряет.
-/// Проект EDT при любом плане заменяется целиком; в формате Конфигуратора полная выгрузка
-/// заменяет каталог, остальные ложатся поверх. `ConfigDumpInfo.xml` в корне, оставшийся от
-/// прежних версий раннера, не потеря (#646): выгрузка поверх каталога его не трогает, а замена
-/// переносит в новое дерево.
-fn destruction_of(config: &AppConfig, plan: &DumpPlan) -> (Destruction, &'static [&'static str]) {
-    match (config.format, plan) {
-        (SourceFormat::Edt, _) => (Destruction::Replace, &[]),
-        (SourceFormat::Designer, DumpPlan::Full) => (Destruction::Replace, &[VERSION_FILE_NAME]),
-        (SourceFormat::Designer, DumpPlan::Partial | DumpPlan::OverDirectory(_)) => {
-            (Destruction::Overwrite, &[VERSION_FILE_NAME])
-        }
-    }
-}
-
-/// Что решили поколение и сторож перед выгрузкой.
+/// Нужно ли получать файлы при известном поколении базы.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenerationDecision {
     /// Поколение не изменилось: выгружать нечего, дерево не трогается; сообщение для ответа.
     UpToDate(String),
-    /// Выгрузка будет писать, и сторож её пропустил.
+    /// Выгрузку нужно выполнить.
     Dump,
 }
 
-/// Поколение до выгрузки и сторож — в этом порядке и одинаково у всех исполнителей (#683).
-/// Ждёт поколения только выгрузка, которую оно может пропустить: по изменившемуся по годной
-/// копии описи раннера, без выборки объектов ([`by_version_file`],
-/// `INV.USE-CASES.AN-UNCHANGED-GENERATION-IS-NOT-DUMPED`).
-/// `generation` — поколение, которое исполнитель прочитал до выгрузки и так прочитал бы;
-/// второго чтения здесь нет. `Err` — отказ сторожа или отмена, пришедшая, пока читалось
-/// поколение: её Конфигуратор и `ibcmd` отдают как «поколения нет», и сторож над грязным
-/// деревом не должен её подменять. Выгрузку, которая поколения не ждёт, сторож уже спросил
-/// до платформы.
-pub(super) fn generation_then_guard(
+/// Только выгрузку по описи целого набора можно пропустить при совпадении поколения.
+/// Если запрос поколения прервался, отмена имеет приоритет перед началом выгрузки.
+pub(super) fn decide_by_generation(
     context: &ExecutionContext,
     config: &AppConfig,
     resolved: &ResolvedDumpTarget,
@@ -941,63 +913,7 @@ pub(super) fn generation_then_guard(
     ) {
         return Err(interrupted);
     }
-    let started = std::time::Instant::now();
-    // Только у выгрузки по описи в рабочей копии известны все назначения
-    // и есть возможность сверить их с индексом после подготовки стадии.
-    if records_transfer(config, resolved, plan)
-        && matches!(
-            crate::platform::git::placement_of(&resolved.platform_target_path, &mut || {
-                crate::use_cases::interruption::interruption_pending(context)
-            }),
-            Ok(crate::platform::git::Placement::Inside { .. }
-                | crate::platform::git::Placement::Submodule { .. })
-        )
-    {
-        return Ok(GenerationDecision::Dump);
-    }
-    ensure_interruption_clear(context, "while locating the Git working tree")?;
-    let guarded = ask_the_guard(context, config, resolved, plan);
-    debug!(
-        source_set = %resolved.source_set_name,
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "the incremental dump checked for uncommitted work"
-    );
-    guarded?;
     Ok(GenerationDecision::Dump)
-}
-
-/// Сторож каталога человека перед выгрузкой: выгрузка поверх каталога переписывает его файлы
-/// на месте, замена — стирает лишнее. Без согласия безвозвратное останавливает работу, пока
-/// ничего не тронуто.
-fn ask_the_guard(
-    context: &ExecutionContext,
-    config: &AppConfig,
-    resolved: &ResolvedDumpTarget,
-    plan: &DumpPlan,
-) -> Result<(), AppError> {
-    let (how, regenerated) = destruction_of(config, plan);
-    match (how, &resolved.consent) {
-        (_, DestructionConsent::AskFirst(_)) => {
-            guard_replacement(
-                context,
-                &resolved.target_path,
-                &resolved.consent,
-                regenerated,
-                how,
-            )?;
-        }
-        // Замену с согласием сторож спрашивает при публикации: там он и называет
-        // уничтоженное.
-        (Destruction::Replace, DestructionConsent::Granted) => {}
-        // Перезапись с согласием уничтоженным ничего не называет: лишнего она не
-        // удаляет, неотслеживаемое, которого платформа не касается, остаётся на месте,
-        // а какие файлы она перепишет, заранее неизвестно. Из командной строки сюда не
-        // попасть — `--force` делает выгрузку полной, то есть заменой.
-        (Destruction::Overwrite, DestructionConsent::Granted) => {}
-        // Каталог раннера спрашивать не о чем.
-        (_, DestructionConsent::RunnerOwned) => {}
-    }
-    Ok(())
 }
 
 /// Файл версий набора и копия раннера: есть у набора с памятью базы.
@@ -1022,16 +938,9 @@ fn whole_consequences(
     match config.format {
         SourceFormat::Edt => String::new(),
         SourceFormat::Designer => {
-            let advice = match &resolved.consent {
-                // Набора ещё нет в проекте: `pull <SET> --force` в него не попадёт.
-                DestructionConsent::AskFirst(WaysOut::SaveWork | WaysOut::Undeclared { .. }) => {
-                    String::new()
-                }
-                DestructionConsent::AskFirst(
-                    WaysOut::PullForce { .. } | WaysOut::SameCallWithForce,
-                )
-                | DestructionConsent::Granted
-                | DestructionConsent::RunnerOwned => format!(
+            let advice = match resolved.force_way_out {
+                ForceWayOut::Withheld | ForceWayOut::Undeclared => String::new(),
+                ForceWayOut::PullForce => format!(
                     "; save local changes before running {} to replace the directory with the base and record its hashes",
                     context.advised_pull_force(&resolved.source_set_name)
                 ),

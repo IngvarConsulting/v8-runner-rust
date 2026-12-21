@@ -50,6 +50,30 @@ fn status_answers_while_another_command_holds_the_work_path() {
 }
 
 #[test]
+fn cluster_commands_skip_a_busy_workspace_but_refuse_a_busy_stand() {
+    let dir = temp_workspace();
+    project(dir.path(), MANAGED);
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
+    let stand = dir.path().join(".local/infobases/origin");
+    fs::create_dir_all(&stand).unwrap();
+    let lock = fs::File::create(stand.join(".stand.lock")).unwrap();
+    lock.try_lock().unwrap();
+
+    for action in ["start", "stop", "restart"] {
+        let (code, answer) = run(dir.path(), &["cluster", action]);
+        assert_eq!(code, 3, "{answer}");
+        assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("localPath"),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
 fn push_without_the_cluster_is_refused_and_names_cluster_start() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);

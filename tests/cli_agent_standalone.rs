@@ -291,7 +291,7 @@ fn sftp_lines(harness: &Harness) -> Vec<String> {
 }
 
 #[test]
-fn a_selected_agent_dump_preserves_an_edit_during_the_command() {
+fn a_selected_agent_dump_stages_both_channels_and_replaces_only_its_output() {
     for channel in [Channel::Dir, Channel::Sftp] {
         let marks = temp_workspace();
         let started = marks.path().join("started");
@@ -310,25 +310,49 @@ fn a_selected_agent_dump_preserves_an_edit_during_the_command() {
             |_| {},
         );
         let project = harness.dir.path().join("project");
-        support::commit_sources(&project);
         let file = project.join("configuration/Configuration.xml");
+        let neighbor = project.join("configuration/Neighbor.bsl");
+        let changed = neighbor.clone();
+        let stages = harness.dir.path().join("work/stage");
+        let links = harness.user_dir.join("target");
         let edited = file.clone();
         let editor = std::thread::spawn(move || {
             let ready = support::wait_for_file(&started, std::time::Duration::from_secs(30));
-            if ready {
+            let staged = ready
+                && fs::read_dir(&stages).unwrap().flatten().any(|entry| {
+                    let output = entry.path().join("out");
+                    output.is_dir()
+                        && (channel == Channel::Sftp
+                            || fs::read_dir(&links).unwrap().flatten().any(|link| {
+                                link.path().canonicalize().unwrap()
+                                    == output.canonicalize().unwrap()
+                            }))
+                });
+            if staged {
                 fs::write(edited, "local edit").unwrap();
+                fs::write(changed, "neighbor").unwrap();
             }
             fs::write(release, "").unwrap();
-            ready
+            staged
         });
         let (code, payload) = run(&harness, &["pull", "main", "--object", "Catalog:Items"]);
         assert!(editor.join().unwrap(), "{payload}");
-        assert_eq!(code, 2, "{payload}");
-        assert!(
-            payload.to_string().contains("Configuration.xml"),
+        assert_eq!(code, 0, "{payload}");
+        assert_eq!(
+            payload["data"]["provider"]["selected"], "agent",
             "{payload}"
         );
-        assert_eq!(fs::read_to_string(file).unwrap(), "local edit");
+        assert_eq!(fs::read_to_string(file).unwrap(), "<Configuration/>\n");
+        assert_eq!(fs::read_to_string(neighbor).unwrap(), "neighbor");
+        assert!(commands(&harness)
+            .iter()
+            .any(|line| line == "list: Catalog.Items"));
+        if channel == Channel::Sftp {
+            assert!(sftp_lines(&harness)
+                .iter()
+                .any(|line| line.starts_with("sftp read target/")
+                    && line.ends_with("/Configuration.xml")));
+        }
     }
 }
 

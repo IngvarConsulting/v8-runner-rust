@@ -871,7 +871,7 @@ pub fn hash_file(path: &Path, interrupted: &mut dyn FnMut() -> bool) -> Result<S
 }
 
 /// The stamp belongs to the first opening, even if hashing retries by name.
-/// The caller checks it again after Git before moving any original.
+/// The caller checks it again before moving any original.
 pub(crate) fn hash_file_with_stamp(
     path: &Path,
     interrupted: &mut dyn FnMut() -> bool,

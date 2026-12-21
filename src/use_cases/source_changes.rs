@@ -1,12 +1,11 @@
 //! One composition per binding and command. The comparison and acknowledgement
-//! belong to each infobase separately. Git only protects pull destinations.
+//! belong to each infobase separately.
 use crate::change_detection::analyzer::{
     self, AnalysisOutcome, ChangeDetectionError, ContextAnalysis, PreparedStateUpdate,
 };
 use crate::change_detection::project_index::{Binding, ProjectIndex};
-use crate::domain::git_worktree::{ChangeDetection, DetectionPath, GitIndexEntry, ScanReason};
+use crate::domain::change_detection::{ChangeDetection, DetectionPath, ScanReason};
 use crate::domain::source_set::SourceSetContext;
-use crate::platform::git::{self, Placement};
 use crate::support::error::AppError;
 use crate::use_cases::context::{CommandName, ExecutionContext};
 use crate::use_cases::interruption::pending_interruption_error;
@@ -285,145 +284,6 @@ pub(crate) fn commit_prepared(
     Ok(())
 }
 
-/// The Git index is used only to protect destinations from destructive pulls.
-#[derive(Debug)]
-pub(crate) struct DumpHashing {
-    placed: Option<(PathBuf, String, Vec<GitIndexEntry>)>,
-}
-
-impl DumpHashing {
-    pub(crate) fn has_index(&self) -> bool {
-        self.placed.is_some()
-    }
-
-    pub(crate) fn relative_to_set<'a>(&self, path: &'a Path) -> Option<&'a Path> {
-        let (_, root, _) = self.placed.as_ref()?;
-        path.strip_prefix(root).ok()
-    }
-
-    pub(crate) fn for_directory(
-        directory: &Path,
-        interrupted: &mut dyn FnMut() -> bool,
-    ) -> Result<Self, AppError> {
-        let failed = |reason: String| {
-            AppError::Validation(format!(
-                "refusing to overwrite files in '{}': could not verify the Git index: {reason}",
-                directory.display()
-            ))
-        };
-        let toplevel =
-            match git::placement_of(directory, interrupted).map_err(|e| failed(e.to_string()))? {
-                // Для защиты у подмодуля собственный индекс. Анализ push читает файлы.
-                Placement::Inside { toplevel, .. } | Placement::Submodule { toplevel } => toplevel,
-                Placement::Outside(_) => return Ok(Self { placed: None }),
-                Placement::Failed(reason) => return Err(failed(reason)),
-            };
-        let root = relative_root(directory, &toplevel)
-            .ok_or_else(|| failed("source directory is outside the working tree".into()))?;
-        let index = git::index_entries_under(&toplevel, std::slice::from_ref(&root), interrupted)
-            .map_err(|e| failed(e.to_string()))?;
-        tracing::debug!(
-            source_set = %directory.display(),
-            entries = index.len(),
-            "the git index was read for the dump hasher"
-        );
-        Ok(Self {
-            placed: Some((toplevel, root, index)),
-        })
-    }
-
-    /// Содержимое файлов, которые предстоит убрать, должно восстанавливаться из индекса.
-    /// HEAD не подходит: пользователь мог подготовить другую версию к коммиту.
-    pub(crate) fn verify_indexed<'a>(
-        &self,
-        mut relative: impl Iterator<Item = (&'a Path, bool)>,
-        interrupted: &mut dyn FnMut() -> bool,
-    ) -> Result<(), AppError> {
-        let Some((toplevel, root, index)) = &self.placed else {
-            return if let Some((path, _)) = relative.find(|(_, present)| *present) {
-                Err(AppError::Validation(format!(
-                    "refusing to overwrite '{}' without a verified Git index",
-                    path.display()
-                )))
-            } else {
-                Ok(())
-            };
-        };
-        let known: HashMap<_, _> = index
-            .iter()
-            .map(|entry| (entry.path.as_str(), entry))
-            .collect();
-        let conflict = |name: &str| {
-            AppError::Validation(format!(
-                "refusing to overwrite '{name}': save the local change and retry the pull"
-            ))
-        };
-        let mut names = Vec::new();
-        let mut expected = Vec::new();
-        #[cfg(windows)]
-        let mut additions = std::collections::HashSet::new();
-        for (path, present) in relative {
-            let name = join(root, &slashed(path));
-            match (known.get(name.as_str()), present) {
-                (Some(entry), true)
-                    if entry.stage == 0 && matches!(entry.mode, 0o100644 | 0o100755) =>
-                {
-                    expected.push(*entry);
-                    names.push(name);
-                }
-                (None, false) => {
-                    #[cfg(windows)]
-                    additions.insert(name.to_lowercase());
-                }
-                // Не воссоздавать файл, который пользователь удалил поверх индекса.
-                _ => return Err(conflict(&name)),
-            }
-        }
-        // Удалённого локально файла уже нет на диске. Смена регистра в
-        // стадии не должна превращать такое удаление в безопасное добавление.
-        #[cfg(windows)]
-        if !additions.is_empty() {
-            for entry in index {
-                if additions.contains(&entry.path.to_lowercase()) {
-                    return Err(conflict(&entry.path));
-                }
-            }
-        }
-        let actual =
-            git::blob_ids_as_added(toplevel, &names, &expected, interrupted).map_err(|e| {
-                AppError::Runtime(format!("could not verify the dump destinations: {e}"))
-            })?;
-        for (file, oid) in expected.iter().zip(actual) {
-            if oid != file.oid {
-                return Err(conflict(&file.path));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Корень набора от корня рабочей копии через `/`; пустая строка — сам корень.
-fn relative_root(root: &Path, toplevel: &Path) -> Option<String> {
-    let root = root.canonicalize().ok()?;
-    let toplevel = toplevel.canonicalize().ok()?;
-    root.strip_prefix(&toplevel).ok().map(slashed)
-}
-
-fn slashed(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn join(root: &str, below: &str) -> String {
-    if root.is_empty() {
-        below.to_owned()
-    } else {
-        format!("{root}/{below}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::analyze;
@@ -431,7 +291,7 @@ mod tests {
         commit_full_snapshot, AnalysisOutcome, ChangeKind, ContextAnalysis,
     };
     use crate::change_detection::analyzer::{prepare_full_snapshot, rescan_and_commit_full};
-    use crate::domain::git_worktree::{ChangeDetection, DetectionPath};
+    use crate::domain::change_detection::{ChangeDetection, DetectionPath};
     use crate::domain::source_set::SourceSetContext;
     use crate::platform::test_git::{init_git_repo, run_git};
     use crate::support::error::AppError;
@@ -441,7 +301,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
-    /// Репозиторий с набором в `src/cf` и `workPath` в `.work`, исключённым из git.
+    /// Проект с набором в `src/cf` и `workPath` в `.work`.
     struct Project {
         dir: TempDir,
     }
@@ -449,16 +309,16 @@ mod tests {
     impl Project {
         fn new(files: &[(&str, &str)]) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
-            init_git_repo(dir.path());
-            run_git(dir.path(), &["config", "core.autocrlf", "false"]);
-            fs::write(dir.path().join(".gitignore"), "/.work/\n").expect("gitignore");
             let project = Self { dir };
             for (path, text) in files {
                 project.write(path, text);
             }
-            run_git(project.dir.path(), &["add", "-A"]);
-            run_git(project.dir.path(), &["commit", "-qm", "init"]);
             project
+        }
+
+        fn track_sources(&self) {
+            init_git_repo(self.dir.path());
+            run_git(self.dir.path(), &["add", "src/cf"]);
         }
 
         fn root(&self) -> PathBuf {
@@ -554,19 +414,19 @@ mod tests {
         );
     }
     #[test]
-    fn an_edit_of_the_same_size_and_time_is_read_again_when_git_cannot_trust_the_time() {
+    fn an_edit_of_the_same_size_and_time_is_detected() {
         let project = Project::new(&[("Module.bsl", "aaaa")]);
         project.remember();
         let module = project.root().join("Module.bsl");
-        let index_time = fs::metadata(project.dir.path().join(".git").join("index"))
+        let original_time = fs::metadata(&module)
             .and_then(|meta| meta.modified())
-            .expect("index time");
+            .expect("file time");
         fs::write(&module, "bbbb").expect("same size");
         fs::File::options()
             .write(true)
             .open(&module)
-            .and_then(|file| file.set_modified(index_time))
-            .expect("racy time");
+            .and_then(|file| file.set_modified(original_time))
+            .expect("original time");
 
         assert_eq!(
             changes(&project.analyze()),
@@ -576,7 +436,6 @@ mod tests {
     #[test]
     fn a_line_ending_only_edit_is_a_change() {
         let project = Project::new(&[("Module.bsl", "one\ntwo\n")]);
-        run_git(project.dir.path(), &["config", "core.autocrlf", "true"]);
         project.remember();
         project.write("Module.bsl", "one\r\ntwo\r\n");
 
@@ -597,6 +456,7 @@ mod tests {
     #[test]
     fn assume_unchanged_and_skip_worktree_files_are_read_directly() {
         let project = Project::new(&[("Assumed.bsl", "one"), ("Skipped.bsl", "two")]);
+        project.track_sources();
         project.remember();
         run_git(
             project.dir.path(),
@@ -618,34 +478,9 @@ mod tests {
         );
     }
     #[test]
-    fn a_pull_checks_the_destination_in_the_submodule_index() {
-        let inner = Project::new(&[("Module.bsl", "one")]);
-        let outer = tempfile::tempdir().expect("outer");
-        init_git_repo(outer.path());
-        run_git(
-            outer.path(),
-            &[
-                "-c",
-                "protocol.file.allow=always",
-                "submodule",
-                "add",
-                "-q",
-                inner.dir.path().to_str().expect("utf-8"),
-                "sub",
-            ],
-        );
-        let root = outer.path().join("sub").join("src").join("cf");
-        let hashing = super::DumpHashing::for_directory(&root, &mut || false).unwrap();
-        let verify =
-            || hashing.verify_indexed([(Path::new("Module.bsl"), true)].into_iter(), &mut || false);
-        verify().expect("the submodule index protects a clean destination");
-        fs::write(root.join("Module.bsl"), "edited").unwrap();
-        assert!(verify().is_err());
-    }
-
-    #[test]
     fn a_preview_leaves_the_git_index_untouched() {
         let project = Project::new(&[("Module.bsl", "one")]);
+        project.track_sources();
         project.remember();
         let index = project.dir.path().join(".git").join("index");
         // То же содержимое и новое время: git перечитает файл и захочет записать индекс.
@@ -667,14 +502,10 @@ mod tests {
             "independent analysis also leaves the index alone"
         );
     }
-    fn crlf_committed_project() -> Project {
-        let project = Project::new(&[("Module.bsl", "a\r\nb\r\n")]);
-        run_git(project.dir.path(), &["config", "core.autocrlf", "true"]);
-        project
-    }
+
     #[test]
     fn an_edit_after_a_full_pull_was_published_stays_a_change() {
-        let project = crlf_committed_project();
+        let project = Project::new(&[("Module.bsl", "a\r\nb\r\n")]);
         let staging = project.work().join("stage");
         fs::create_dir_all(&staging).expect("stage");
         fs::write(staging.join("Module.bsl"), "a\r\nb\r\n").expect("dumped");
@@ -727,7 +558,7 @@ mod tests {
         project.write("Module.bsl", "previous");
         fs::remove_file(added).unwrap();
         transfer
-            .observe(&set, &work, start)
+            .observe(&set, &work, Some(start))
             .unwrap()
             .commit(&set, &work)
             .unwrap();

@@ -111,7 +111,7 @@ pub fn execute(request: &ConfigInitRequest) -> Result<ConfigInitResult, AppError
     };
 
     let local_path = output_dir.join(LOCAL_CONFIG_FILE_NAME);
-    let gitignore = ProjectGitignore::locate(&project_dir, output_dir);
+    let gitignore = ProjectGitignore::locate(&project_dir);
     // Проектный файл называет `localPath`, только пока остаётся: `--force` пишет его заново.
     let kept_project_file = (project_declared && !request.force).then_some(output_path.as_path());
     let default_connection = default_origin_connection(output_dir, &local_path, kept_project_file)?;
@@ -3076,7 +3076,7 @@ mod tests {
     }
 
     #[test]
-    fn does_not_append_gitignore_entry_when_git_already_ignores_local_config() {
+    fn init_keeps_a_broad_mask_and_writes_the_explicit_local_config_pattern() {
         let dir = tempdir().expect("tempdir");
         init_git_repo(dir.path());
         std::fs::write(dir.path().join("Configuration.xml"), "<Configuration/>").expect("main xml");
@@ -3092,7 +3092,10 @@ mod tests {
         .expect("init config");
 
         let gitignore = std::fs::read_to_string(dir.path().join(".gitignore")).expect("gitignore");
-        assert_eq!(gitignore, "*.local.yaml\n.dump-*.lock*\n");
+        assert_eq!(
+            gitignore,
+            "*.local.yaml\nv8project.local.yaml\n.dump-*.lock*\n"
+        );
     }
 
     #[test]
@@ -3123,7 +3126,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_config_writes_only_the_missing_patterns_into_the_root_gitignore() {
+    fn a_nested_config_keeps_the_specific_path_and_writes_project_wide_patterns() {
         let dir = tempdir().expect("tempdir");
         init_git_repo(dir.path());
         std::fs::write(dir.path().join("Configuration.xml"), "<Configuration/>").expect("main xml");
@@ -3149,11 +3152,13 @@ mod tests {
             .join("config")
             .join("v8project.local.yaml")
             .exists());
-        // Замок лежит в каталогах наборов, а не рядом с конфигом: шаблоны
-        // уходят в корневой `.gitignore`, местный слой там уже покрыт.
+        // Явные шаблоны в корне проекта действуют на любой глубине.
         assert!(!dir.path().join("config").join(".gitignore").exists());
         let gitignore = std::fs::read_to_string(dir.path().join(".gitignore")).expect("gitignore");
-        assert_eq!(gitignore, "config/v8project.local.yaml\n.dump-*.lock*\n");
+        assert_eq!(
+            gitignore,
+            "config/v8project.local.yaml\nv8project.local.yaml\n.dump-*.lock*\n"
+        );
         assert_eq!(
             result.gitignore_path,
             canonical(dir.path())
@@ -3405,13 +3410,24 @@ mod tests {
         );
 
         assert_eq!(result.format, "EDT");
-        assert!(result.source_sets.iter().any(|source| {
-            source.path == "workspace/cfg" && source.source_type == "CONFIGURATION"
-        }));
-        assert!(result.source_sets.iter().any(|source| {
-            source.path == "workspace/processors"
-                && source.source_type == "EXTERNAL_DATA_PROCESSORS"
-        }));
+        let mut sets: Vec<_> = result
+            .source_sets
+            .iter()
+            .map(|s| (s.path.as_str(), s.source_type.as_str()))
+            .collect();
+        sets.sort_unstable();
+        assert_eq!(
+            sets,
+            [
+                ("workspace/cfg", "CONFIGURATION"),
+                ("workspace/processors", "EXTERNAL_DATA_PROCESSORS"),
+                ("workspace/processors/nested", "EXTERNAL_REPORTS"),
+            ]
+        );
+        let config = load_config(Some(&result.path), None, &InfobaseSelector::Default)
+            .expect("load generated config")
+            .config;
+        crate::config::validate::validate(&config).expect("valid nested sets");
     }
 
     #[test]

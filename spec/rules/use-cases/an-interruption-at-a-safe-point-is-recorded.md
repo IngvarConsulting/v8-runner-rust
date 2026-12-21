@@ -1,6 +1,10 @@
 ---
 id: INV.USE-CASES.AN-INTERRUPTION-AT-A-SAFE-POINT-IS-RECORDED
 check:
+  - src/use_cases/artifacts.rs::make_stops_at_provider_selection
+  - src/use_cases/load_artifact.rs::upload_stops_at_provider_selection
+  - src/use_cases/run_tests.rs::test_stops_at_provider_selection
+  - src/use_cases/run_tests.rs::test_without_push_stops_at_provider_selection
   - src/use_cases/interruption.rs::a_safe_point_cancel_is_a_cancellation_at_the_boundary
   - src/use_cases/run_tests.rs::run_tests_reports_cancelled_execution_before_first_safe_point
   - src/use_cases/run_tests/helpers.rs::a_build_prerequisite_stopped_by_a_cancellation_is_an_interruption

@@ -272,36 +272,6 @@ fn relative_file_address_uses_the_project_directory_and_matches_absolute_memory(
     assert_push_skips(&project);
 }
 
-fn git(path: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .output()
-        .expect("git");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// Фиксирует проект в гите с файлом версий в игноре: выгрузка поверх каталога без
-/// незафиксированного идёт без согласия, а каталог вне системы контроля версий она
-/// переписать не вправе.
-fn commit_project(project: &Project) {
-    let root = project.config.parent().expect("project root");
-    let ignore = root.join(".gitignore");
-    if !ignore.exists() {
-        fs::write(&ignore, "ConfigDumpInfo.xml\n").expect("gitignore");
-    }
-    support::commit_sources(root);
-}
-
 fn snapshot(project: &Project) -> PathBuf {
     project.local().join("infobases/origin/hashes/main.redb")
 }
@@ -318,37 +288,35 @@ fn full_pull_repairs_corrupt_hash_memory() {
 }
 
 #[test]
-fn git_refusal_preserves_memory_and_a_retry_can_publish() {
-    let project = project("designer", false);
-    pull(&project);
-    let repository = project.sources.parent().expect("project root");
-    git(repository, &["init", "-q", "-b", "main"]);
-    git(repository, &["add", "sources"]);
-    git(repository, &["commit", "-qm", "baseline"]);
-    let before = fs::read(snapshot(&project)).expect("snapshot");
-    fs::write(project.sources.join("Module.bsl"), "uncommitted local edit").expect("edit");
-    let output = run(&project, &["pull", "main"]);
-    let refused: Value = serde_json::from_slice(&output.stdout).expect("JSON output");
-    assert_eq!(output.status.code(), Some(2), "{refused}");
-    assert_eq!(refused["ok"], false, "{refused}");
-    assert_eq!(refused["error"]["kind"], "validation", "{refused}");
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .expect("message")
-            .contains("Module.bsl"),
-        "the refusal names the local edit: {refused}"
-    );
-    assert_eq!(
-        fs::read(snapshot(&project)).expect("snapshot after refusal"),
-        before
-    );
-    assert_eq!(
-        fs::read_to_string(project.sources.join("Module.bsl")).expect("local edit"),
-        "uncommitted local edit"
-    );
-    succeeded(run(&project, &["pull", "--force", "--source-set", "main"]));
-    assert_push_skips(&project);
+fn a_pull_over_local_edits_needs_no_git_and_the_next_push_skips() {
+    let project = remembering_project("designer");
+    let root = root_of(&project);
+    let module = project.sources.join("Module.bsl");
+    let bin = root.join("bin");
+    write_shell_script(&bin.join("git"), r#"echo called > "$0.called"; exit 1"#);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
+            .expect("PATH");
+    for args in [&["pull", "main", "--force"][..], &["pull", "main"]] {
+        if !args.contains(&"--force") {
+            edit_base(&project, 1);
+        }
+        fs::write(&module, "local edit").expect("edit");
+        succeeded(
+            v8_runner_command()
+                .env("PATH", &path)
+                .arg("--config")
+                .arg(&project.config)
+                .arg("--json-message")
+                .args(args)
+                .output()
+                .expect("pull"),
+        );
+        assert_eq!(read(&module), read(&root.join("module")));
+        assert!(!bin.join("git.called").exists(), "Git ran during {args:?}");
+        assert!(!push_loads(&project));
+    }
 }
 
 #[test]
@@ -471,8 +439,7 @@ fn foreign_memory_advice_runs_as_written_against_the_same_base() {
         .split('`')
         .find(|part| part.starts_with("v8-runner ") && part.ends_with(" pull main"))
         .expect("pull advice");
-    // Выгрузка поверх каталога спрашивает git: каталог под учётом, ей нечего терять.
-    support::commit_sources(project.config.parent().expect("root"));
+
     let binary = support::v8_runner_binary();
     let literal = advice.replacen("v8-runner", &format!("'{}'", binary.display()), 1);
     let elsewhere = tempfile::tempdir().expect("another directory");
@@ -739,7 +706,6 @@ fn a_version_file_in_the_sources_never_reaches_the_dump() {
         );
         let ours = read(&runner_copy(&project));
         assert!(ours.contains("dump="), "{provider}: {ours}");
-        commit_project(&project);
 
         let left = "<ConfigDumpInfo left=\"by an earlier runner\"/>\n";
         fs::write(&version_file, left).expect("a version file left in the sources");
@@ -765,7 +731,6 @@ fn a_failed_pull_does_not_change_the_runner_copy() {
     let project = version_project("designer");
     succeeded(run(&project, &["pull", "--force", "--source-set", "main"]));
     let ours = read(&runner_copy(&project));
-    commit_project(&project);
 
     fail_platform(&project, true);
     for args in [
@@ -815,7 +780,6 @@ fn a_push_leaves_the_runner_copy_and_passes_no_update_key() {
             !project.sources.join("ConfigDumpInfo.xml").exists(),
             "{provider}"
         );
-        commit_project(&project);
         succeeded(run(&project, &["pull", "--source-set", "main"]));
         assert_eq!(format!("{}\n", last_seen(&project)), ours, "{provider}");
     }
@@ -844,7 +808,6 @@ fn a_designer_partial_pull_leaves_the_runner_copy_alone() {
     let project = version_project("designer");
     succeeded(run(&project, &["pull", "--force", "--source-set", "main"]));
     let ours = read(&runner_copy(&project));
-    commit_project(&project);
 
     succeeded(run(
         &project,
@@ -859,7 +822,6 @@ fn an_ibcmd_partial_pull_dumps_from_the_runner_copy() {
     let project = version_project("ibcmd");
     succeeded(run(&project, &["pull", "--force", "--source-set", "main"]));
     let ours = read(&runner_copy(&project));
-    commit_project(&project);
     let version_file = project.sources.join("ConfigDumpInfo.xml");
     let left = "<ConfigDumpInfo left=\"1\"/>\n";
     fs::write(&version_file, left).expect("a left version file");
@@ -944,8 +906,6 @@ fn a_source_edit_keeps_the_pull_incremental() {
         "Procedure Edited()\nEndProcedure\n",
     )
     .expect("edit");
-    // Правка зафиксирована: незафиксированную выгрузка поверх каталога не переписывает.
-    commit_project(&project);
 
     succeeded(run(&project, &["pull", "--source-set", "main"]));
 
@@ -978,7 +938,6 @@ fn a_recloned_source_directory_is_pulled_full() {
         "<Configuration/>\n",
     )
     .expect("source");
-    commit_project(&project);
 
     let response = succeeded(run(&project, &["pull", "--source-set", "main"]));
 
@@ -1011,7 +970,6 @@ fn a_copy_of_an_earlier_runner_is_adopted_beside_the_same_file() {
         );
         let version_file = project.sources.join("ConfigDumpInfo.xml");
         fs::write(&version_file, left).expect("a file left by an earlier runner");
-        commit_project(&project);
 
         let response = succeeded(run(&project, &["pull", "--source-set", "main"]));
 
@@ -1034,6 +992,7 @@ fn a_copy_of_an_earlier_runner_is_adopted_beside_the_same_file() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn output_text(output: &Output) -> String {
     format!(
         "{}{}",
@@ -1042,46 +1001,24 @@ fn output_text(output: &Output) -> String {
     )
 }
 
-/// Полная выгрузка поверх каталога без файла версий переписывает файлы человека, как и
-/// замена каталога: незакоммиченная правка отслеживаемого файла останавливает её до
-/// платформы, отказ называет файл и выход `pull main --force`, файл цел. Выход работает:
-/// с согласием выгрузка идёт полной.
+/// При первой выгрузке без описи каждый исполнитель пишет поверх исходников.
+/// Только полная замена очищает каталог от посторонних файлов.
 #[test]
-fn a_full_dump_over_the_directory_asks_the_replacement_guard() {
+fn a_full_dump_over_the_directory_overwrites_only_exported_files() {
     for provider in ["designer", "ibcmd", "agent"] {
         let project = project(provider, false);
-        let repository = project.sources.parent().expect("project root");
-        fs::write(repository.join(".gitignore"), "ConfigDumpInfo.xml\n").expect("gitignore");
-        git(repository, &["init", "-q", "-b", "main"]);
-        git(repository, &["add", ".gitignore", "sources"]);
-        git(repository, &["commit", "-qm", "baseline"]);
-        let edited = project.sources.join("old.txt");
-        fs::write(&edited, "an edit nobody committed").expect("edit");
+        let edited = project.sources.join("Configuration.xml");
+        let other = project.sources.join("old.txt");
+        fs::write(&edited, "local edit").expect("edit");
         assert!(!project.sources.join("ConfigDumpInfo.xml").exists());
-
-        let output = run(&project, &["pull", "--source-set", "main"]);
-
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "{provider}: {}",
-            output_text(&output)
-        );
-        let text = output_text(&output);
-        assert!(text.contains("refusing to overwrite"), "{provider}: {text}");
-        assert!(text.contains("old.txt"), "{provider}: {text}");
-        assert!(text.contains("pull main --force"), "{provider}: {text}");
-        assert_eq!(read(&edited), "an edit nobody committed", "{provider}");
-        let calls = fs::read_to_string(&project.calls).unwrap_or_default();
-        assert!(
-            !calls.contains("DumpConfigToFiles")
-                && !calls.contains("export")
-                && !calls.contains("dump-config-to-files"),
-            "{provider}: the platform must not start: {calls}"
-        );
+        let response = succeeded(run(&project, &["pull", "--source-set", "main"]));
+        assert_eq!(response["data"]["mode"], "FULL", "{provider}: {response}");
+        assert_eq!(read(&edited), "<Configuration/>\n", "{provider}");
+        assert_eq!(read(&other), "local contents before pull", "{provider}");
 
         let response = succeeded(run(&project, &["pull", "main", "--force"]));
         assert_eq!(response["data"]["mode"], "FULL", "{provider}: {response}");
+        assert!(!other.exists(), "{provider}");
     }
 }
 
@@ -1116,13 +1053,12 @@ fn a_preview_names_the_mode_the_pull_would_run() {
     let outside = preview(&project);
     assert_eq!(outside["data"]["mode"], "INCREMENTAL");
     assert!(
-        outside["data"]["message"]
+        !outside["data"]["message"]
             .as_str()
             .unwrap()
-            .contains("would stop before the dump"),
+            .contains("would stop"),
         "{outside}"
     );
-    commit_project(&project);
     let version_file = project.sources.join("ConfigDumpInfo.xml");
     fs::write(&version_file, "<ConfigDumpInfo/>\n").expect("a file left in the sources");
     let by_copy = preview(&project);
@@ -1156,7 +1092,6 @@ fn a_preview_names_the_mode_the_pull_would_run() {
 #[test]
 fn a_full_dump_over_the_directory_names_the_memory_it_does_not_write() {
     let project = project("designer", false);
-    commit_project(&project);
     assert!(!project.sources.join("ConfigDumpInfo.xml").exists());
 
     let response = succeeded(run(&project, &["pull", "--source-set", "main"]));
@@ -1279,71 +1214,190 @@ fn push_loads(project: &Project) -> bool {
     loaded
 }
 
-/// Контрольная выгрузка поверх чистой рабочей копии.
+/// Контрольная выгрузка по описи.
 fn pull_by_changes(project: &Project) -> Output {
-    commit_project(project);
     run(project, &["pull", "--source-set", "main"])
 }
 
 #[test]
-fn object_pull_protects_a_concurrent_edit_and_keeps_neighbor_changes_visible() {
-    for selected in [true, false] {
+fn object_pull_stages_only_the_selection_and_remembers_only_the_files_it_published() {
+    let project = remembering_project("designer");
+    let root = root_of(&project);
+    pull(&project);
+    let module = project.sources.join("Module.bsl");
+    let other = project.sources.join("Kept.bsl");
+    let first = project.sources.join("CommonModules/Gone.xml");
+    fs::write(&other, "before").unwrap();
+    assert!(push_loads(&project));
+    assert!(!push_loads(&project));
+    let inventory = project.sources.join("ConfigDumpInfo.xml");
+    let copy = runner_copy(&project);
+    let ledger = project.local().join("infobases/origin/generation.json");
+    let remembered = [&copy, &ledger].map(|p| fs::read(p).unwrap());
+    let stub = remembering_platform(root).replace(
+        "  mkdir -p \"$target\"",
+        &format!(
+            r#"  case "$target" in */stage/.dump-stage-*/out) ;; *) exit 73 ;; esac
+  mkdir -p "$target/CommonModules"
+  printf 'late edit' > '{source}/Module.bsl'
+  printf 'late neighbor' > '{source}/Kept.bsl'
+  printf 'user inventory' > '{source}/ConfigDumpInfo.xml'
+  printf 'platform inventory' > "$target/ConfigDumpInfo.xml"
+  printf 'updated\n' > "$target/CommonModules/Gone.xml"
+  printf 'updated module' > "$target/Module.bsl"
+  test "$(cat '{source}/Module.bsl')" = 'late edit' || exit 74
+  test "$(cat '{source}/CommonModules/Gone.xml')" = 'gone' || exit 75
+  exit 0"#,
+            source = project.sources.display(),
+        ),
+    );
+    write_shell_script_atomically(&project.binary, &stub);
+    let response = succeeded(run(
+        &project,
+        &["pull", "main", "--object", "CommonModule:Gone"],
+    ));
+    assert_eq!(response["data"]["provider"]["selected"], "designer");
+    assert_eq!(read(&module), "updated module");
+    assert_eq!(read(&first), "updated\n");
+    assert_eq!(read(&other), "late neighbor");
+    assert_eq!(read(&inventory), "user inventory");
+    assert_eq!(fs::read(copy).unwrap(), remembered[0]);
+    assert_eq!(fs::read(ledger).unwrap(), remembered[1]);
+
+    // Только соседняя правка должна отличаться от памяти после выборки.
+    fs::remove_file(&inventory).unwrap();
+    fs::write(&other, "before").unwrap();
+    assert!(!push_loads(&project));
+    fs::write(&other, "late neighbor").unwrap();
+    assert!(push_loads(&project));
+}
+
+#[test]
+fn a_failed_object_pull_leaves_the_files_and_memory_alone() {
+    let project = remembering_project("designer");
+    pull(&project);
+    let root = root_of(&project);
+    let memory = snapshot(&project);
+    let copy = runner_copy(&project);
+    let ledger = project.local().join("infobases/origin/generation.json");
+    let before = [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap());
+    let module = project.sources.join("Module.bsl");
+    let original = read(&module);
+    fs::write(root.join("module"), "failed result").unwrap();
+    fs::write(root.join("fail"), "").unwrap();
+    let output = run(&project, &["pull", "main", "--object", "CommonModule:Gone"]);
+    assert!(!output.status.success());
+    assert_eq!(read(&module), original);
+    assert_eq!(
+        [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap()),
+        before
+    );
+    assert!(!project.sources.join("ConfigDumpInfo.xml").exists());
+}
+
+#[test]
+fn an_interrupted_object_pull_discards_the_platform_output() {
+    let project = remembering_project("designer");
+    pull(&project);
+    let root = root_of(&project);
+    let module = project.sources.join("Module.bsl");
+    let original = read(&module);
+    let before = fs::read(snapshot(&project)).unwrap();
+    fs::write(root.join("module"), "unpublished").unwrap();
+    let started = root.join("stage-written");
+    let release = root.join("release");
+    let stub = remembering_platform(root).replace(
+        "  if [ -f '",
+        &format!("  {}\n  if [ -f '", interruptible_stub(&started, &release)),
+    );
+    write_shell_script_atomically(&project.binary, &stub);
+    let mut runner = RunnerGuard(
+        v8_runner_command()
+            .arg("--config")
+            .arg(&project.config)
+            .args([
+                "--json-message",
+                "pull",
+                "main",
+                "--object",
+                "CommonModule:Gone",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let wait = std::time::Duration::from_secs(30);
+    assert!(wait_for_file(&started, wait));
+    assert_eq!(read(&module), original);
+    let stopped = terminate_and_wait(&mut runner.0, wait);
+    fs::write(release, "").unwrap();
+    assert!(stopped);
+    assert!(!runner.0.wait().unwrap().success());
+    assert_eq!(read(&module), original);
+    assert_eq!(fs::read(snapshot(&project)).unwrap(), before);
+}
+
+#[test]
+fn an_agent_object_pull_remembers_the_selected_bytes_without_confirming_the_set() {
+    let project = remembering_project("agent");
+    pull(&project);
+    let config = project.sources.join("Configuration.xml");
+    fs::write(&config, "<Configuration/>\n<!-- local -->\n").unwrap();
+    assert!(push_loads(&project));
+    let ledger = project.local().join("infobases/origin/generation.json");
+    let before = fs::read(&ledger).unwrap();
+    succeeded(run(
+        &project,
+        &["pull", "main", "--object", "Catalog:Items"],
+    ));
+    assert_eq!(read(&config), "<Configuration/>\n");
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    assert!(!push_loads(&project));
+}
+
+#[test]
+fn an_object_pull_without_memory_does_not_establish_a_baseline() {
+    let project = remembering_project("designer");
+    succeeded(run(
+        &project,
+        &["pull", "main", "--object", "CommonModule:Gone"],
+    ));
+    assert!(project.sources.join("CommonModules/Gone.xml").is_file());
+    assert!(!snapshot(&project).exists());
+    assert!(!runner_copy(&project).exists());
+    assert!(!project
+        .local()
+        .join("infobases/origin/generation.json")
+        .exists());
+    let calls = read(&project.calls);
+    assert!(!calls.contains("/GetConfigGenerationID"), "{calls}");
+}
+
+#[test]
+fn an_object_pull_does_not_remember_a_changed_or_unknown_generation() {
+    for token in ["0000000000000000000000000000000000000002", ""] {
         let project = remembering_project("designer");
-        let root = root_of(&project);
-        commit_project(&project);
         pull(&project);
-        let module = project.sources.join("Module.bsl");
-        let other = project.sources.join("Kept.bsl");
-        let first = project.sources.join("CommonModules/Gone.xml");
-        fs::write(&other, "before").unwrap();
-        commit_project(&project);
-        assert!(push_loads(&project));
-        assert!(!push_loads(&project));
-        fs::write(root.join("module"), "updated module").unwrap();
-        let inventory = project.sources.join("ConfigDumpInfo.xml");
-        let target = if selected { &module } else { &other };
+        let root = root_of(&project);
         let memory = snapshot(&project);
-        let copy = runner_copy(&project);
         let ledger = project.local().join("infobases/origin/generation.json");
-        let remembered = [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap());
-        // Пользователь сохраняет файл после старта, но до записи платформой.
-        // Оба автора используют одно и то же время изменения.
+        let before = [&memory, &ledger].map(|p| fs::read(p).unwrap());
         let stub = remembering_platform(root).replace(
             "  mkdir -p \"$target\"",
             &format!(
-                r#"  mkdir -p "$target/CommonModules"
-  printf 'late' > '{0}'
-  touch -r '{1}/module' '{0}'
-  printf 'user inventory' > '{2}'
-  printf 'updated\n' > "$target/CommonModules/Gone.xml"
-  cp -p '{1}/module' "$target/Module.bsl"
-  exit 0"#,
-                target.display(),
-                root.display(),
-                inventory.display(),
+                "  printf '{token}' > '{}/token'\n  mkdir -p \"$target\"",
+                root.display()
             ),
         );
         write_shell_script_atomically(&project.binary, &stub);
-        let result = run(&project, &["pull", "main", "--object", "CommonModule:Gone"]);
-        assert_eq!(read(target), "late", "{result:?}");
-        assert_eq!(read(&inventory), "user inventory");
-        assert_eq!(fs::read(&copy).unwrap(), remembered[1]);
-        assert_eq!(fs::read(memory).unwrap(), remembered[0]);
-        assert_eq!(fs::read(ledger).unwrap(), remembered[2]);
-        if selected {
-            assert_eq!(result.status.code(), Some(2), "{result:?}");
-            assert!(String::from_utf8_lossy(&result.stdout).contains("Module.bsl"));
-            assert_eq!(read(&first), "gone\n");
-        } else {
-            succeeded(result);
-            assert_eq!(read(&first), "updated\n");
-            assert_eq!(read(&module), read(&root.join("module")));
-            // Возвращаем все изменения, кроме сохранённой во время pull правки.
-            fs::write(&first, "gone\n").unwrap();
-            fs::write(&module, "Procedure Base()\nEndProcedure\n").unwrap();
-            fs::remove_file(&inventory).unwrap();
-            assert!(push_loads(&project));
-        }
+        fs::write(root.join("module"), "selected result").unwrap();
+        succeeded(run(
+            &project,
+            &["pull", "main", "--object", "CommonModule:Gone"],
+        ));
+        assert_eq!(read(&project.sources.join("Module.bsl")), "selected result");
+        assert_eq!([&memory, &ledger].map(|p| fs::read(p).unwrap()), before);
     }
 }
 
@@ -1354,11 +1408,9 @@ fn a_concurrent_edit_with_the_platform_timestamp_survives_the_pull() {
     for name in ["Kept.bsl", "Module.bsl", "CommonModules/Gone.xml"] {
         let project = remembering_project("designer");
         let root = root_of(&project);
-        commit_project(&project);
         pull(&project);
         let other = project.sources.join("Kept.bsl");
         fs::write(&other, "before").unwrap();
-        commit_project(&project);
         assert!(push_loads(&project));
         assert!(!push_loads(&project));
         edit_base(&project, 1);
@@ -1366,10 +1418,6 @@ fn a_concurrent_edit_with_the_platform_timestamp_survives_the_pull() {
         let target = project.sources.join(name);
         let module = project.sources.join("Module.bsl");
         let gone = project.sources.join("CommonModules/Gone.xml");
-        let memory = snapshot(&project);
-        let copy = runner_copy(&project);
-        let ledger = project.local().join("infobases/origin/generation.json");
-        let remembered = [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap());
         let stub = remembering_platform(root).replacen(
             "  if [ -f",
             &format!(
@@ -1381,49 +1429,40 @@ fn a_concurrent_edit_with_the_platform_timestamp_survives_the_pull() {
             1,
         );
         write_shell_script_atomically(&project.binary, &stub);
-        let result = run(&project, &["pull", "main"]);
-        assert_eq!(read(&target), "late");
+        let response = succeeded(run(&project, &["pull", "main"]));
+        assert_eq!(read(&module), "Procedure Edited1()\nEndProcedure\n");
+        assert!(!gone.exists());
+        let note = response["data"]["message"].as_str().unwrap();
+        assert!(
+            note.contains(&project.local().join("pull-recovery-").display().to_string()),
+            "{note}"
+        );
         if name == "Kept.bsl" {
-            let response = succeeded(result);
-            assert_eq!(read(&module), "Procedure Edited1()\nEndProcedure\n");
+            assert_eq!(read(&target), "late");
             assert_eq!(
                 fs::metadata(&module).unwrap().modified().unwrap(),
                 fs::metadata(&other).unwrap().modified().unwrap()
-            );
-            assert!(!gone.exists());
-            let note = response["data"]["message"].as_str().unwrap();
-            assert!(
-                note.contains(&project.local().join("pull-recovery-").display().to_string()),
-                "{note}"
             );
             fs::write(&other, "before").unwrap();
             assert!(!push_loads(&project));
             fs::write(&other, "late").unwrap();
             assert!(push_loads(&project));
         } else {
-            assert_eq!(result.status.code(), Some(2), "{result:?}");
-            assert!(String::from_utf8_lossy(&result.stdout).contains(name));
+            // Правка предшествует подготовке переноса. В Unix прежние байты
+            // остаются в резерве, память получает только результат платформы.
+            let saved = fs::read_dir(project.local())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("pull-recovery-")
+                })
+                .expect("recovery directory");
+            assert_eq!(read(&saved.join(name)), "late");
             assert_eq!(read(&other), "before");
-            assert_eq!(
-                read(&module),
-                if name == "Module.bsl" {
-                    "late"
-                } else {
-                    "Procedure Base()\nEndProcedure\n"
-                }
-            );
-            assert_eq!(
-                read(&gone),
-                if name == "Module.bsl" {
-                    "gone\n"
-                } else {
-                    "late"
-                }
-            );
-            assert_eq!(
-                remembered,
-                [&memory, &copy, &ledger].map(|p| fs::read(p).unwrap())
-            );
+            assert!(!push_loads(&project));
         }
     }
 }
@@ -1479,7 +1518,6 @@ fn an_unreadable_description_forces_a_retry_even_if_the_marker_cannot_be_written
 fn counting_transfers_needs_no_complete_source_listing() {
     let project = remembering_project("designer");
     let root = root_of(&project);
-    commit_project(&project);
     pull(&project);
     let log = root.join("listing.log");
     for (round, mode, lists) in [(1, "INCREMENTAL", 0), (2, "FULL", 0), (3, "FULL", 1)] {
@@ -1494,7 +1532,6 @@ fn counting_transfers_needs_no_complete_source_listing() {
                 .replace("    printf 'gone", "    # printf 'gone");
         }
         write_shell_script_atomically(&project.binary, &stub);
-        commit_project(&project);
         fs::write(&log, "").unwrap();
         let response = succeeded(
             v8_runner_command()
@@ -1524,7 +1561,6 @@ fn a_pull_keeps_an_unrelated_edit_and_the_next_push_sees_it() {
         pull(&project);
         let other = project.sources.join("Kept.bsl");
         fs::write(&other, "before").expect("unrelated module");
-        commit_project(&project);
         assert!(push_loads(&project), "establish baseline for {provider}");
         assert!(!push_loads(&project), "baseline for {provider}");
         edit_base(&project, 1);
@@ -1731,14 +1767,6 @@ fn git_add_can_overlap_background_removal_after_a_full_pull() {
     let runner = support::v8_runner_binary();
 
     // Initialize Git after the pull, as in a workspace placed under Git for the first time.
-    git(root, &["init", "-q"]);
-    fs::write(
-        root.join(".gitattributes"),
-        ".00-user.txt filter=finish-cleanup\n",
-    )
-    .expect("attributes");
-    fs::write(root.join(".00-user.txt"), "user file\n").expect("user file");
-
     let git_output = |args: &[&str]| {
         std::process::Command::new("git")
             .arg("-C")
@@ -1747,6 +1775,15 @@ fn git_add_can_overlap_background_removal_after_a_full_pull() {
             .output()
             .expect("git")
     };
+    let init = git_output(&["init", "-q"]);
+    assert!(init.status.success(), "{}", output_text(&init));
+    fs::write(
+        root.join(".gitattributes"),
+        ".00-user.txt filter=finish-cleanup\n",
+    )
+    .expect("attributes");
+    fs::write(root.join(".00-user.txt"), "user file\n").expect("user file");
+
     let pending = git_output(&["status", "--porcelain", "--untracked-files=all"]);
     assert!(pending.status.success(), "{}", output_text(&pending));
 

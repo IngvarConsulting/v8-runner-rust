@@ -165,20 +165,19 @@ fn dump_through(
     let inventory = SourceSetInventory::new(config);
     let set = inventory.designer_context(&resolved.source_set_name);
     let ledger = set.and_then(GenerationLedger::of);
+    let remember_selection = matches!(plan, DumpPlan::Partial)
+        && set.is_some_and(|set| selection_has_memory(set, &config.work_path));
 
-    // Поколение спрашивается до выгрузки: сравнение на равенство с записью после
-    // последней удачной операции и говорит, есть ли что выгружать; выгрузку, которая будет
-    // писать, сторож спрашивает следом (#683). Пока агент отвечает, перечисляется дерево, в
-    // которое ляжет выгрузка (#574): отказы до платформы уже позади.
+    // Пока агент читает поколение, собираем перечень файлов, если для наблюдения
+    // за выгрузкой понадобится сравнение с прежним деревом.
     let (asked, before) = list_before_dump_while(
         set,
         &config.work_path,
-        watches_the_dump(context, config, plan, objects)
-            && !records_transfer(config, resolved, plan),
+        watches_the_dump(context, config, plan, objects) && !records_transfer(config, plan),
         &|| crate::use_cases::interruption::interruption_pending(context),
         || {
             let generation = generation_id(handle, extension, wait)?;
-            let decision = super::coordinator::generation_then_guard(
+            let decision = super::coordinator::decide_by_generation(
                 context,
                 config,
                 resolved,
@@ -443,6 +442,11 @@ fn dump_through(
     // сводит и поколения не пишет; после отмены поколение не спрашивается.
     let mut evidence = None;
     let changed_note = match (set, plan) {
+        (Some(set), DumpPlan::Partial) if remember_selection => {
+            cleanup.remember_selection(context, set, &config.work_path, &generation, || {
+                generation_id(handle, extension, wait).ok()
+            })
+        }
         (Some(set), DumpPlan::Full | DumpPlan::OverDirectory(_))
             if context.external_full_pull().is_none()
                 && crate::use_cases::interruption::pending_interruption_error(
