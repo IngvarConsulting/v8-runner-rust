@@ -6,6 +6,11 @@ check:
   - tests/cli_standalone_managed.rs::start_without_an_infobase_names_infobase_create
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - tests/cli_web.rs::only_managed_web_publish_skips_the_workspace_and_takes_the_stand_lock
+  - tests/cli_project_exchange.rs::launch_skips_workspace_and_memory_but_keeps_the_file_base_lock
+  - tests/cli_project_exchange.rs::launch_including_thin_with_wait_skips_workspace_and_server_memory
+  - tests/cli_launch.rs::launch_mcp_va_wait_ready_returns_registered_vanessa_tools
+  - tests/cli_live_agent_portable.rs::refused_analysis_does_not_wait_for_an_early_attach
+  - tests/cli_live_agent_portable.rs::only_a_designer_launch_disconnects_the_idle_agent
   - tests/cli_sessions.rs::session_changes_skip_the_workspace_but_keep_the_memory_lock
   - tests/cli_sessions.rs::sessions_list_skips_the_workspace_lock
   - tests/architecture_guardrails.rs::every_scenario_is_dispatched_under_the_workspace_lock
@@ -17,8 +22,9 @@ check:
 Публичная команда, работающая с состоянием проекта под `workPath`, захватывает блокировку на границе адаптера; вложенные шаги идут под ней.
 
 `start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`,
-`web publish` управляемого Apache, `agent hold|release` и все команды `sessions`
-обходятся без замка `workPath`.
+`web publish` управляемого Apache, `agent hold|release`, все варианты `launch`
+и все команды `sessions` обходятся без замка `workPath`.
+`launch` по-прежнему проверяет занятость агента и берёт замок файловой ИБ.
 У `status` отдельный захват для истории исходников и для опроса каждой ИБ
 (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`).
 Команды управления СУБД, Apache, кластером и автономным сервером берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).

@@ -1520,7 +1520,8 @@ fn launch_mcp_va_builds_payload_from_configured_port_and_ordinary_mode() {
 
 #[test]
 fn launch_mcp_va_wait_ready_returns_registered_vanessa_tools() {
-    let (_dir, config_path, install_dir, args_log) = setup_mcp_va_project();
+    let (dir, config_path, install_dir, args_log) = setup_mcp_va_project();
+    let _workspace = support::hold_workspace_lock(&dir.path().join("work"));
     let (port, server) = start_fake_mcp_server_with_scenario(
         &[
             "infobase_info",
@@ -1646,7 +1647,8 @@ fn launch_mcp_wait_ready_retries_when_initialize_reply_is_lost() {
 }
 
 fn assert_client_mcp_ready(scenario: FakeMcpScenario) -> FakeMcpRequests {
-    let (_dir, config_path, _install_dir, _work_path) = setup_project();
+    let (_dir, config_path, _install_dir, work_path) = setup_project();
+    let _workspace = support::hold_workspace_lock(&work_path);
     insert_client_mcp_config(&config_path, "    wait_ready_timeout_ms: 5000\n");
     let (port, server) =
         start_fake_mcp_server_with_scenario(&["infobase_info", "query_info"], scenario);

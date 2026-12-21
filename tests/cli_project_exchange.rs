@@ -130,7 +130,7 @@ impl Project {
 
 const LAUNCH_TARGETS: [&str; 6] = ["thin", "thick", "ordinary", "designer", "mcp", "web"];
 
-fn launch_with_busy_memory(project: &Project) {
+fn check_launch_targets(project: &Project) {
     for target in LAUNCH_TARGETS {
         let result = project.run("dev", &["launch", target]);
         if target == "web" {
@@ -147,7 +147,7 @@ fn launch_with_busy_memory(project: &Project) {
 }
 
 #[test]
-fn launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
+fn launch_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
     let project = Project::new();
     let root = project.0.path();
     let push = project.run("dev", &["push", "main"]);
@@ -157,7 +157,8 @@ fn launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
     memory.try_lock().unwrap();
     let result = project.run("dev", &["push", "main"]);
     assert_eq!(result["error"]["code"], "workspace_busy", "{result}");
-    launch_with_busy_memory(&project);
+    let _workspace = support::hold_workspace_lock(&root.join("work"));
+    check_launch_targets(&project);
     drop(memory);
 
     let base = fs::File::create(root.join(".dev.v8-runner.infobase.lock")).unwrap();
@@ -166,15 +167,6 @@ fn launch_skips_memory_but_keeps_workspace_and_file_base_locks() {
         let result = project.run("dev", &["launch", target]);
         assert_eq!(
             result["error"]["code"], "infobase_busy",
-            "{target}: {result}"
-        );
-    }
-    drop(base);
-    let _workspace = support::hold_workspace_lock(&root.join("work"));
-    for target in LAUNCH_TARGETS {
-        let result = project.run("dev", &["launch", target]);
-        assert_eq!(
-            result["error"]["code"], "workspace_busy",
             "{target}: {result}"
         );
     }
@@ -285,7 +277,7 @@ fn status_limits_the_query_to_an_explicit_name_or_connection() {
 }
 
 #[test]
-fn launch_including_thin_with_wait_skips_server_memory() {
+fn launch_including_thin_with_wait_skips_workspace_and_server_memory() {
     let project = Project::new();
     let root = project.0.path();
     let push = project.run("dev", &["push", "main"]);
@@ -297,7 +289,8 @@ fn launch_including_thin_with_wait_skips_server_memory() {
     .unwrap();
     let memory = fs::File::create(root.join(".local/infobases/dev/.lock")).unwrap();
     memory.try_lock().unwrap();
-    launch_with_busy_memory(&project);
+    let _workspace = support::hold_workspace_lock(&root.join("work"));
+    check_launch_targets(&project);
     let result = project.run(
         "dev",
         &[

@@ -240,7 +240,8 @@ fn acquire(
         || (command == CommandName::Publish && stand.is_some())
         || matches!(
             command,
-            CommandName::SessionsList
+            CommandName::Launch
+                | CommandName::SessionsList
                 | CommandName::SessionsTerminate
                 | CommandName::SessionsDeny
                 | CommandName::SessionsAllow
