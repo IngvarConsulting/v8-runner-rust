@@ -66,9 +66,12 @@ pub enum CommandName {
 /// Меняет ли команда стенд под `localPath` и берёт ли поэтому его замок.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StandChange {
+    /// Управление службой берёт замок стенда без замка `workPath`.
     Always,
     /// Только у базы управляемого стенда: `infobase create`.
     WhenManaged,
+    /// Принудительное обновление файловой ИБ может остановить её Apache.
+    WhenForcedFileUpdate,
     Never,
 }
 
@@ -89,11 +92,10 @@ impl CommandName {
             | Self::WebStop
             | Self::WebRestart => StandChange::Always,
             Self::Init | Self::Publish => StandChange::WhenManaged,
+            Self::Build | Self::Apply => StandChange::WhenForcedFileUpdate,
             Self::Bootstrap
             | Self::ToolsDownload
             | Self::Extensions
-            | Self::Build
-            | Self::Apply
             | Self::Reset
             | Self::Diff
             | Self::Load
@@ -426,7 +428,7 @@ pub struct ExecutionContext {
     /// Клоны контекста делят слот, как и `session`.
     detections: std::sync::Arc<
         std::sync::Mutex<
-            std::collections::BTreeMap<String, crate::domain::git_worktree::ChangeDetection>,
+            std::collections::BTreeMap<String, crate::domain::change_detection::ChangeDetection>,
         >,
     >,
     /// Политика чужих сеансов у применения (`--sessions`) и её исход; без ключа — `disable`.
@@ -624,7 +626,7 @@ impl ExecutionContext {
     pub(crate) fn note_detection(
         &self,
         source_set: &str,
-        detection: crate::domain::git_worktree::ChangeDetection,
+        detection: crate::domain::change_detection::ChangeDetection,
     ) {
         self.detections
             .lock()
@@ -635,7 +637,7 @@ impl ExecutionContext {
     /// Каким путём найдены изменения наборов этой команды.
     pub(crate) fn detections(
         &self,
-    ) -> std::collections::BTreeMap<String, crate::domain::git_worktree::ChangeDetection> {
+    ) -> std::collections::BTreeMap<String, crate::domain::change_detection::ChangeDetection> {
         self.detections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

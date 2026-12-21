@@ -1485,16 +1485,7 @@ fn clone_into_a_subdirectory_of_a_repository_writes_the_project_gitignore() {
     let tmp = bases.path().display().to_string();
     let dir = temp_workspace();
     let repo = dir.path().join("repo");
-    fs::create_dir_all(&repo).expect("repo dir");
-    let status = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["init", "-q", "-b", "main", "."])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("run git");
-    assert!(status.success(), "git init failed");
+    fs::create_dir_all(repo.join(".git")).expect("repository marker");
     let root_gitignore = repo.join(".gitignore");
     fs::write(&root_gitignore, "target/\n").expect("root gitignore");
     let project_dir = repo.join("apps").join("erp");
@@ -1736,7 +1727,7 @@ fn clone_into_a_directory_holding_only_git_writes_the_project() {
     assert!(project_dir.join("src/cf/Configuration.xml").exists());
 }
 
-/// `--force` снимает отказ по непустому каталогу: чужой файл остаётся, проект пишется.
+/// С `--force` клон заменяет исходники и оставляет остальные файлы проекта.
 #[test]
 fn clone_force_writes_the_project_into_a_non_empty_directory() {
     let bases = support::temp_workspace();
@@ -1752,7 +1743,9 @@ fn clone_force_writes_the_project_into_a_non_empty_directory() {
         &agent.pid_file,
         &agent.base_dir_file,
     );
-    fs::create_dir_all(&project_dir).expect("project dir");
+    let sources = project_dir.join("src/cf");
+    fs::create_dir_all(&sources).expect("source dir");
+    fs::write(sources.join("hand-written.xml"), "mine\n").expect("hand-written");
     fs::write(project_dir.join("notes.txt"), "user file").expect("user file");
     let mut args = bootstrap_args(
         &project_dir,
@@ -1770,57 +1763,6 @@ fn clone_force_writes_the_project_into_a_non_empty_directory() {
         fs::read_to_string(project_dir.join("notes.txt")).expect("user file"),
         "user file"
     );
-}
-
-/// Клон в репозиторий, где в каталоге исходников лежит работа вне учёта: сторож отказывает,
-/// и выход у `clone` один — сохранить работу. Ключа согласия на уничтожение у него нет:
-/// `clone --force` касается непустого каталога, и совет повторить с ним зациклил бы агента.
-#[test]
-fn a_clone_refusal_does_not_offer_force() {
-    let bases = support::temp_workspace();
-    let tmp = bases.path().display().to_string();
-    let dir = temp_workspace();
-    let project_dir = dir.path().join("project");
-    let platform_path = dir.path().join("1cv8");
-    let calls_log = dir.path().join("calls.log");
-    write_designer_dump_script(&platform_path, &calls_log, 0);
-    let source_dir = project_dir.join("src/cf");
-    fs::create_dir_all(&source_dir).expect("source dir");
-    let vcs = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&project_dir)
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("run git");
-        assert!(status.success(), "git {args:?} failed");
-    };
-    vcs(&["init", "-q", "-b", "main", "."]);
-    vcs(&["config", "user.email", "test@example.com"]);
-    vcs(&["config", "user.name", "Test"]);
-    fs::write(project_dir.join("README.md"), "readme\n").expect("readme");
-    vcs(&["add", "-A"]);
-    vcs(&["commit", "-qm", "readme"]);
-    fs::write(source_dir.join("hand-written.xml"), "mine\n").expect("hand-written");
-
-    let mut args = bootstrap_args(
-        &project_dir,
-        &platform_path,
-        &format!("File={tmp}/source-ib"),
-    );
-    args.push("--force".to_owned());
-    let (code, payload) = run_clone_json(args);
-
-    assert_eq!(code, Some(2), "{payload}");
-    let message = payload["error"]["message"].as_str().expect("message");
-    assert!(message.contains("refusing to replace"), "{message}");
-    assert!(message.contains("hand-written.xml"), "{message}");
-    assert!(
-        message.contains("commit or stash them and run the same command again"),
-        "{message}"
-    );
-    assert!(!message.contains("--force"), "{message}");
-    assert!(source_dir.join("hand-written.xml").is_file());
+    assert!(sources.join("Configuration.xml").is_file());
+    assert!(!sources.join("hand-written.xml").exists());
 }

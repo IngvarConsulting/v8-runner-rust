@@ -37,9 +37,6 @@ use crate::support::path::{
 };
 use crate::support::source_descriptor::{self, ExternalDescriptorParseError};
 use crate::use_cases::context::{CommandName, ExecutionContext, InterruptionSafetyClass};
-use crate::use_cases::destruction_guard::{
-    guard_replacement, Destruction, DestructionConsent, Losses, WaysOut,
-};
 use crate::use_cases::interruption;
 use crate::use_cases::progress::log_live_stage;
 use crate::use_cases::request::{DumpModeRequest, DumpRequest as DumpArgs, ForceWayOut};
@@ -135,24 +132,24 @@ struct ResolvedDumpTarget {
     platform_target_identity: String,
     lock_path: PathBuf,
     edt_base_project_name: Option<String>,
-    /// Разрешено ли уничтожить незафиксированную работу в каталоге цели.
-    consent: DestructionConsent,
+    force: bool,
+    force_way_out: ForceWayOut,
 }
 
 impl ResolvedDumpTarget {
-    /// Согласие для публикации каталога платформы.
-    ///
-    /// У формата Designer это то же дерево, что видит человек. У EDT — служебный
-    /// снимок Конфигуратора (под памятью базы или в `workPath/designer/<имя>`, см.
-    /// [`crate::domain::source_set::designer_copy_dir`]), который раннер сам и создаёт: спрашивать
-    /// о нём систему контроля версий незачем, а спросив, можно получить отказ на
-    /// собственном кеше.
-    fn platform_consent(&self) -> &DestructionConsent {
-        if self.platform_target_path == self.target_path {
-            &self.consent
-        } else {
-            &DestructionConsent::RunnerOwned
+    /// Автоматическое объявление набора не даёт права занять чужой каталог.
+    fn check_new_set(&self, context: &ExecutionContext) -> Result<(), AppError> {
+        if self.force || self.force_way_out != ForceWayOut::Undeclared {
+            return Ok(());
         }
+        if super::staged_publication::directory_occupied(&self.target_path)? {
+            let set = &self.source_set_name;
+            let all_force = context.advised_command("pull --all --force");
+            return Err(AppError::Validation(format!(
+                "refusing to replace a nonempty directory: source-set '{set}' is not declared in the project file yet (path 'src/ext/{set}'). Move the directory away or declare the set manually. {all_force} also replaces every other set"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -190,8 +187,7 @@ fn mark_start(
 }
 
 /// Выгрузка по изменившемуся от файла версий, всего набора и без внешней публикации: только
-/// у неё отмечается начало ([`mark_start`]), и только её поколение может пропустить, поэтому
-/// сторожа она спрашивает после поколения (`coordinator::generation_then_guard`, #683).
+/// у неё отмечается начало ([`mark_start`]), и только её поколение может пропустить.
 fn by_version_file(
     context: &ExecutionContext,
     plan: &DumpPlan,
@@ -262,7 +258,7 @@ where
 }
 
 /// Перечень дерева до выгрузки по изменившемуся идёт, пока платформа отвечает на вопрос перед
-/// ней (`platform_step`), — уже после сторожа и всех отказов до платформы (#574). Он нужен
+/// ней (`platform_step`), — уже после всех отказов до платформы (#574). Он нужен
 /// только набору формата Конфигуратора (`wanted`), и только если выгрузка пойдёт: ответ, по
 /// которому `goes_on` говорит «не пойдёт», останавливает перечень, и ответ не ждёт его конца.
 /// Отмена (`interrupted`) тоже его останавливает; без перечня выгрузка ничего не запоминает.
@@ -433,10 +429,9 @@ struct DumpNotes {
     /// Без отметки неизвестных удалений новое поколение разрешило бы ложный пропуск.
     removal_marker_failed: bool,
     transfer: Option<crate::change_detection::analyzer::DumpTransfers>,
+    discarded: Option<crate::domain::dump::DumpLosses>,
     /// Предупреждения и оговорки для ответа.
     message: Option<String>,
-    /// Что публикация уничтожила по согласию.
-    discarded: Losses,
     /// Что сказало о случившемся режиме; `None` — ничего: режим плана.
     evidence: Option<ModeEvidence>,
 }
@@ -453,18 +448,12 @@ pub(super) enum ModeEvidence {
     WithoutCopy,
 }
 
-fn protected_overlay(
-    config: &AppConfig,
-    resolved: &ResolvedDumpTarget,
-    how: &OverDirectory,
-) -> bool {
-    config.format == SourceFormat::Designer
-        && matches!(how, OverDirectory::ByVersionFile)
-        && matches!(resolved.consent, DestructionConsent::AskFirst(_))
+fn protected_overlay(config: &AppConfig, how: &OverDirectory) -> bool {
+    config.format == SourceFormat::Designer && matches!(how, OverDirectory::ByVersionFile)
 }
 
-fn records_transfer(config: &AppConfig, resolved: &ResolvedDumpTarget, plan: &DumpPlan) -> bool {
-    matches!(plan, DumpPlan::OverDirectory(how) if protected_overlay(config, resolved, how))
+fn records_transfer(config: &AppConfig, plan: &DumpPlan) -> bool {
+    matches!(plan, DumpPlan::OverDirectory(how) if protected_overlay(config, how))
 }
 
 impl DumpNotes {
@@ -547,7 +536,7 @@ fn prepare_full_dump(
 }
 
 /// Seal the platform output before publication; only that tree may become the baseline.
-/// No storage is opened until publication succeeds, including its Git and cancellation guards.
+/// No storage is opened until publication succeeds, including cancellation checks.
 fn publish_full_dump(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -563,7 +552,7 @@ fn publish_full_dump(
     let target = &resolved.platform_target_path;
     let compare = config.format == SourceFormat::Designer
         && context.external_full_pull().is_none()
-        && matches!(resolved.platform_consent(), DestructionConsent::Granted);
+        && resolved.force;
     let original = compare.then(|| dump_directory_identity(target)).flatten();
     let validate_target = || {
         if snapshot_only {
@@ -674,19 +663,10 @@ fn publish_full_dump(
         };
         let snapshot_prepared = snapshot.as_ref().is_some_and(|prepared| prepared.is_ok());
         let snapshot_warning = snapshot.as_ref().and_then(|prepared| prepared.as_ref().err()).map(|error| format!("hash memory preparation failed: {error}; published sources will need a repeated full pull"));
-        // Каталог заменяет вызывающий, но уничтожает замена то же, что и своя: сторож
-        // спрашивает до кадра `ready`, пока каталог не тронут, и ответ называет
-        // уничтоженное так же (`INV.USE-CASES.FORCE-NAMES-WHAT-IT-DESTROYED`).
         let discarded = if snapshot_only {
-            Losses::default()
+            None
         } else {
-            guard_replacement(
-                context,
-                &resolved.platform_target_path,
-                resolved.platform_consent(),
-                &[VERSION_FILE_NAME],
-                Destruction::Replace,
-            )?
+            super::replacement_files::files_in(context, target, &[VERSION_FILE_NAME], None)?
         };
         let mut ready = super::full_pull_publication::FullPullReady {
             command: context.command(),
@@ -709,7 +689,7 @@ fn publish_full_dump(
         if let Err(error) = binding.validate_published(&resolved.target_path) {
             external.memory_finished(super::full_pull_publication::MemoryCommit::NotSaved);
             return Ok(DumpNotes {
-                discarded,
+            discarded,
                 ..DumpNotes::message(merge_optional_messages(
                     Some(format!("publication was acknowledged but baseline was not updated: {error}; repeat a full pull")),
                     super::interruption::deferred_interruption_warning_after(context, "dump publication completed"),
@@ -764,6 +744,7 @@ fn publish_full_dump(
 
     validate_target()?;
     let mut previous_tree = None;
+    let mut discarded = None;
     let published = if keep {
         debug!("keeping identical full dump directory");
         publication.keep_matching_dir(context, DUMP_BACKUP_PREFIX, &mut previous_tree)
@@ -772,9 +753,18 @@ fn publish_full_dump(
             context,
             DUMP_BACKUP_PREFIX,
             "failed to publish staged dump",
-            resolved.platform_consent(),
-            // Прежний `ConfigDumpInfo.xml` в корне переходит в новое дерево: это не потеря.
-            &[VERSION_FILE_NAME],
+            |deadline| {
+                resolved.check_new_set(context)?;
+                if resolved.force && config.format == SourceFormat::Designer {
+                    discarded = super::replacement_files::files_in(
+                        context,
+                        target,
+                        &[VERSION_FILE_NAME],
+                        deadline,
+                    )?;
+                }
+                Ok(())
+            },
             // Удаление прежнего дерева не должно конкурировать с перечитыванием нового (#692).
             BackupRemoval::AfterMemory(&mut previous_tree),
         )
@@ -814,6 +804,7 @@ fn publish_full_dump(
         finish_background_removal(previous_tree),
     );
     Ok(DumpNotes {
+        discarded,
         message: merge_optional_messages(
             merge_optional_messages(
                 merge_optional_messages(cleanup_warning, memory_warning),
@@ -823,7 +814,6 @@ fn publish_full_dump(
         ),
         transfer: None,
         removal_marker_failed: false,
-        discarded: published.discarded,
         evidence: None,
     })
 }
@@ -1716,15 +1706,24 @@ fn finalize_edt_dump(
         return Err(publication.cleanup_failure(error));
     }
 
+    let mut discarded = None;
     let publish_phase = publication
         .publish_dir(
             context,
             DUMP_BACKUP_PREFIX,
             "failed to publish staged dump",
-            // Здесь публикуется дерево человека, а не служебный снимок.
-            &resolved.consent,
-            // Импорт EDT описи версий не пишет: исключений нет.
-            &[],
+            |deadline| {
+                resolved.check_new_set(context)?;
+                if resolved.force {
+                    discarded = super::replacement_files::files_in(
+                        context,
+                        &resolved.target_path,
+                        &[],
+                        deadline,
+                    )?;
+                }
+                Ok(())
+            },
             BackupRemoval::Background,
         )
         .map_err(|error| publication.cleanup_failure(error))?;
@@ -1732,13 +1731,13 @@ fn finalize_edt_dump(
     Ok((
         platform_result,
         DumpNotes {
+            discarded,
             message: merge_optional_messages(
                 publish_phase.cleanup_warning,
                 dump_publication_warning(context.command(), publish_phase.deferred_interruption),
             ),
             transfer: None,
             removal_marker_failed: false,
-            discarded: publish_phase.discarded,
             evidence: None,
         }
         .after(inherited_message),
@@ -2120,22 +2119,8 @@ fn resolve_dump_target(
         platform_target_identity,
         lock_path,
         edt_base_project_name,
-        consent: if args.discard_uncommitted {
-            DestructionConsent::Granted
-        } else {
-            DestructionConsent::AskFirst(match args.force_way_out {
-                ForceWayOut::Withheld => WaysOut::SaveWork,
-                // Набор назван по разрешённой цели, а не по тому, как его назвал вызов:
-                // `pull --extension ext` и `pull` без набора приходят сюда с именем.
-                ForceWayOut::PullForce => WaysOut::PullForce {
-                    source_set: source_set.name.clone(),
-                },
-                ForceWayOut::Undeclared => WaysOut::Undeclared {
-                    source_set: source_set.name.clone(),
-                    path: source_set.path.display().to_string(),
-                },
-            })
-        },
+        force: args.discard_uncommitted,
+        force_way_out: args.force_way_out,
     })
 }
 
@@ -2168,7 +2153,6 @@ mod tests {
     };
     use crate::support::path::{nearest_existing_canonical_path, stable_path_identity};
     use crate::use_cases::context::ExecutionContext;
-    use crate::use_cases::destruction_guard::DestructionConsent;
     use crate::use_cases::request::{DumpModeRequest, DumpRequest as DumpArgs, ForceWayOut};
     use crate::use_cases::result::UseCaseErrorKind;
     use crate::use_cases::source_inventory::SourceSetInventory;
@@ -2676,7 +2660,6 @@ mod tests {
         assert_eq!(filesystem_object_identity(root).unwrap(), before);
         assert_eq!(filesystem_object_identity(&file).unwrap(), original);
         assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
-        assert!(notes.discarded.is_empty());
         assert!(notes.message.is_none(), "{:?}", notes.message);
         assert_eq!(
             fs::read_to_string(root.join(VERSION_FILE_NAME)).unwrap(),
@@ -2716,10 +2699,8 @@ mod tests {
         );
         assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), time);
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
-        let notes =
-            super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+        super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "database source");
-        assert_eq!(notes.discarded.report().unwrap().count, 1);
     }
 
     #[test]
@@ -3375,8 +3356,6 @@ exit 0"#,
         config
     }
 
-    /// Фиксирует всё дерево исходников в репозитории под `base_path`: каталог набора без
-    /// незафиксированного сторож пропускает и без согласия.
     /// Копия описи раннера для набора `name`, как её оставляет удачная выгрузка (#646): опись,
     /// тождество пары и свидетельство каталога набора. Возвращает путь копии.
     fn seed_runner_copy(config: &AppConfig, name: &str, content: &str) -> PathBuf {
@@ -3389,14 +3368,6 @@ exit 0"#,
         fs::write(&staged, content).expect("seeded description");
         assert_eq!(version.record_from(&staged), None);
         version.path().to_path_buf()
-    }
-
-    fn commit_sources(base_path: &Path) {
-        if !base_path.join(".git").exists() {
-            crate::platform::test_git::init_git_repo(base_path);
-        }
-        crate::platform::test_git::run_git(base_path, &["add", "-A"]);
-        crate::platform::test_git::run_git(base_path, &["commit", "-qm", "sources"]);
     }
 
     fn create_source_tree(base_path: &Path) {
@@ -3418,7 +3389,6 @@ exit 0"#,
             "module",
         )
         .expect("ext bsl");
-        commit_sources(base_path);
     }
 
     fn write_native_edt_project(path: &Path, project_name: &str, nature: &str, base: Option<&str>) {
@@ -3466,7 +3436,6 @@ exit 0"#,
             crate::support::edt_project::V8_EXTENSION_NATURE,
             Some("BaseProject"),
         );
-        commit_sources(base_path);
     }
 
     fn assert_native_edt_project(path: &Path) {
@@ -3866,54 +3835,12 @@ exit 0"#,
             platform_target_identity: "id".to_owned(),
             lock_path: dir.path().join(".lock"),
             edt_base_project_name: None,
-            consent: DestructionConsent::RunnerOwned,
+            force: false,
+            force_way_out: ForceWayOut::Withheld,
         };
 
         let error = validate_publish_target(&resolved).expect_err("expected invalid");
         assert!(matches!(error, AppError::Validation(_)));
-    }
-
-    /// Служебный снимок Конфигуратора у проекта EDT раннер заводит сам: его публикация
-    /// сторожа не спрашивает, а каталог проекта человека спрашивает.
-    #[test]
-    fn the_edt_designer_snapshot_is_runner_owned() {
-        let dir = tempdir().expect("tempdir");
-        let project = dir.path().join("project");
-        let snapshot = dir.path().join("work").join("designer");
-        let resolved = super::ResolvedDumpTarget {
-            source_set_name: "main".to_owned(),
-            source_set_purpose: SourceSetPurpose::Configuration,
-            extension: None,
-            target_path: project.clone(),
-            canonical_target_path: project.clone(),
-            platform_target_path: snapshot.clone(),
-            canonical_platform_target_path: snapshot,
-            canonical_base_path: dir.path().to_path_buf(),
-            canonical_work_path: dir.path().join("work"),
-            stage_root: dir.path().join("work").join("stage"),
-            target_identity: "id".to_owned(),
-            platform_target_identity: "snapshot".to_owned(),
-            lock_path: dir.path().join(".lock"),
-            edt_base_project_name: None,
-            consent: DestructionConsent::AskFirst(
-                crate::use_cases::destruction_guard::WaysOut::SaveWork,
-            ),
-        };
-
-        assert_eq!(
-            resolved.platform_consent(),
-            &DestructionConsent::RunnerOwned
-        );
-
-        let designer = super::ResolvedDumpTarget {
-            platform_target_path: project.clone(),
-            canonical_platform_target_path: project,
-            ..resolved
-        };
-        assert_eq!(
-            designer.platform_consent(),
-            &DestructionConsent::AskFirst(crate::use_cases::destruction_guard::WaysOut::SaveWork)
-        );
     }
 
     #[test]
@@ -3959,8 +3886,7 @@ exit 0"#,
                 &context,
                 super::DUMP_BACKUP_PREFIX,
                 "publish",
-                &DestructionConsent::RunnerOwned,
-                &[],
+                |_| Ok(()),
                 crate::use_cases::staged_publication::BackupRemoval::Inline,
             )
             .expect("published");
@@ -4046,7 +3972,8 @@ exit 0"#,
             platform_target_identity: identity,
             lock_path: dir.join(".lock"),
             edt_base_project_name: None,
-            consent: DestructionConsent::RunnerOwned,
+            force: false,
+            force_way_out: ForceWayOut::Withheld,
         }
     }
 
@@ -4460,7 +4387,6 @@ exit 0"#,
         );
         let target = base.join("main");
         fs::write(target.join("Configuration.xml"), "old").expect("old");
-        commit_sources(&base);
         let identity =
             crate::support::path::stable_path_identity(&target.canonicalize().expect("target"));
         let backup = base.join(".dump-backup-killed");
@@ -5252,7 +5178,6 @@ exit 0"#,
         .install(&script, &calls);
         let config = build_config(&base, &work, &script);
         fs::write(base.join("main").join("old.txt"), "keep me").expect("old");
-        commit_sources(&base);
 
         let failure = run_dump(
             &config,
@@ -5305,7 +5230,6 @@ exit 0"#,
         .install(&script, &calls);
         let config = build_config(&base, &work, &script);
         fs::write(base.join("main").join("old.txt"), "old").expect("old");
-        commit_sources(&base);
 
         let result = run_dump(
             &config,
@@ -5359,7 +5283,6 @@ exit 0"#,
             crate::domain::capability::ibcmd_for_every_choice(),
         );
         fs::write(base.join("main").join("old.txt"), "old").expect("old");
-        commit_sources(&base);
 
         let result = run_dump(
             &config,
@@ -5414,7 +5337,6 @@ exit 0"#,
         fs::write(target.join(".idea").join("workspace.xml"), "ide").expect("hidden file");
         fs::write(target.join("stray.txt"), "keep").expect("stray");
         fs::write(target.join("Configuration.xml"), "old").expect("old dump file");
-        commit_sources(&base);
 
         let result = run_dump(
             &config,
@@ -5511,7 +5433,6 @@ exit 0"#,
         );
         let target = base.join("main");
         fs::write(target.join("Configuration.xml"), "old").expect("old");
-        commit_sources(&base);
 
         let failure = run_dump(&config, &incremental_main()).expect_err("the platform refused");
         assert_eq!(
@@ -5556,7 +5477,6 @@ exit 0"#,
         // Файл на месте каталога, куда должен лечь `Catalogs/Items.xml`: перенос обрывается.
         fs::write(target.join("Catalogs"), "a file, not a directory").expect("blocker");
         let copy = seed_runner_copy(&config, "main", "<ConfigDumpInfo/>");
-        commit_sources(&base);
 
         let failed = run_dump(&config, &incremental_main());
 
@@ -5575,7 +5495,6 @@ exit 0"#,
     fn project_with_a_version_file(config: &AppConfig) {
         create_source_tree(&config.base_path);
         seed_runner_copy(config, "main", "<ConfigDumpInfo version=\"2.20\"/>");
-        commit_sources(&config.base_path);
     }
 
     /// Конфигуратор: выгрузка переписывает в каталоге файлы `rewrites`, остальное не трогает;
@@ -6213,7 +6132,6 @@ exit 0"#,
         create_source_tree(&base);
         let old = r#"<ConfigDumpInfo version="2.20"/>"#;
         let copy = seed_runner_copy(&config, "main", old);
-        commit_sources(&base);
 
         let failure = run_dump(&config, &incremental_main()).expect_err("export refused");
         assert!(
@@ -6334,7 +6252,6 @@ exit 0"#,
         create_source_tree(&base);
         let old = r#"<ConfigDumpInfo version="2.20"/>"#;
         let copy = seed_runner_copy(&config, "main", old);
-        commit_sources(&base);
 
         let failure = run_dump(&config, &incremental_main()).expect_err("export refused");
         let message = failure.error.message();
@@ -6378,7 +6295,6 @@ exit 0"#,
         let config = build_config(&base, &dir.path().join("work"), &script);
         project_with_a_version_file(&config);
         fs::write(base.join("main/Kept.bsl"), "kept").expect("a file the dump leaves");
-        commit_sources(&base);
         let copy = crate::use_cases::version_file::RunnerVersionFile::of(
             SourceSetInventory::new(&config)
                 .designer_context("main")
@@ -6492,7 +6408,6 @@ exit 0"#,
             crate::domain::capability::ibcmd_for_every_choice(),
         );
         fs::write(base.join("main").join("old.txt"), "keep me").expect("old");
-        commit_sources(&base);
 
         let failure = run_dump(
             &config,
@@ -6590,7 +6505,6 @@ exit 0"#,
         write_edt_import_script(&edt, &edt_calls);
         let config = build_edt_config(&base, &work, &designer, &edt, Default::default());
         fs::write(base.join("main").join("stale.txt"), "stale").expect("stale");
-        commit_sources(&base);
 
         let result = run_dump(
             &config,
@@ -6767,81 +6681,6 @@ exit 0"#,
         assert!(designer_calls.contains("-Extension"));
         assert!(designer_calls.contains("ext"));
         assert!(edt_calls.contains("--base-project-name BaseProject"));
-    }
-
-    /// Проект EDT в репозитории, где у расширения есть работа вне учёта: любая выгрузка
-    /// расширения заменяет его каталог, и сторож отказывает.
-    fn edt_extension_with_uncommitted_work(dir: &Path) -> AppConfig {
-        let base = dir.join("base");
-        let work = dir.join("work");
-        let designer = dir.join("1cv8");
-        let edt = dir.join("edt").join("1cedtcli");
-        create_edt_source_tree(&base);
-        fs::write(base.join("ext").join("hand-written.xml"), "mine\n").expect("hand-written");
-        write_designer_dump_script_for_edt(&designer, &dir.join("designer-calls.log"), None);
-        write_edt_import_script(&edt, &dir.join("edt-calls.log"));
-        build_edt_config(&base, &work, &designer, &edt, Default::default())
-    }
-
-    fn incremental_extension_dump(
-        source_set: Option<&str>,
-        extension: Option<&str>,
-        force_way_out: ForceWayOut,
-    ) -> DumpArgs {
-        DumpArgs {
-            dry_run: false,
-            discard_uncommitted: false,
-            force_way_out,
-            mode: DumpModeRequest::Incremental,
-            source_set: source_set.map(str::to_owned),
-            extension: extension.map(str::to_owned),
-            objects: vec![],
-        }
-    }
-
-    /// `pull ext` и `pull --extension ext` в проекте EDT: совет — точная `pull ext --force`
-    /// с набором разрешённой цели, а не голый `pull --force`, который без набора выгрузил
-    /// бы основную конфигурацию в её каталог.
-    #[test]
-    fn an_edt_extension_refusal_does_not_offer_a_bare_pull_force() {
-        let dir = tempdir().expect("tempdir");
-        let config = edt_extension_with_uncommitted_work(dir.path());
-
-        for args in [
-            incremental_extension_dump(Some("ext"), None, ForceWayOut::PullForce),
-            incremental_extension_dump(None, Some("ext"), ForceWayOut::PullForce),
-        ] {
-            let failure = run_dump(&config, &args).expect_err("refused");
-            let message = failure.error.message();
-            assert_eq!(
-                failure.error.kind(),
-                UseCaseErrorKind::Validation,
-                "{message}"
-            );
-            assert!(message.contains("hand-written.xml"), "{message}");
-            assert!(!message.contains("`pull --force`"), "{message}");
-            assert!(
-                message.contains("`v8-runner pull ext --force`"),
-                "{message}"
-            );
-        }
-    }
-
-    /// Вызывающий без ключа согласия (клонирование) не получает совета повторить с ключом,
-    /// который у него ничего не делает.
-    #[test]
-    fn a_caller_without_a_force_way_out_is_not_told_to_force() {
-        let dir = tempdir().expect("tempdir");
-        let config = edt_extension_with_uncommitted_work(dir.path());
-
-        let failure = run_dump(
-            &config,
-            &incremental_extension_dump(Some("ext"), None, ForceWayOut::Withheld),
-        )
-        .expect_err("refused");
-        let message = failure.error.message();
-        assert!(message.contains("commit or stash them"), "{message}");
-        assert!(!message.contains("--force"), "{message}");
     }
 
     #[test]

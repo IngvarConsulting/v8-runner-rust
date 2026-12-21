@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::config::loader::{load_declared_infobases, ConfigLoadError};
 use crate::config::model::{default_project_file, AppConfig, InfobaseConfig};
+use crate::domain::capability::TargetKind;
 use crate::domain::infobase_export::InfobaseTransferPhase;
 use crate::domain::warning::Warning;
 use crate::platform::connection::V8Connection;
@@ -192,13 +193,18 @@ pub(crate) struct CommandLocks {
 }
 
 /// Меняет ли команда стенд под `localPath` (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
-fn changes_the_stand(config: &AppConfig, command: CommandName) -> bool {
+fn changes_the_stand(config: &AppConfig, command: CommandName, base: BaseAccess) -> bool {
     if command == CommandName::Publish {
         return config.infobase.web.as_ref().is_some_and(|web| web.managed);
     }
     match command.stand_change() {
         StandChange::Always => true,
         StandChange::Never => false,
+        StandChange::WhenForcedFileUpdate => {
+            base == BaseAccess::ForcedUpdate
+                && config.target_kind() == TargetKind::File
+                && config.infobase.web.as_ref().is_some_and(|web| web.managed)
+        }
         StandChange::WhenManaged => {
             let infobase = &config.infobase;
             // Загрузчик помечает базу стенда памятью `managed:<имя>`, даже когда для создания
@@ -226,18 +232,16 @@ fn acquire(
     command: CommandName,
     base: BaseAccess,
 ) -> Result<(CommandLocks, InfobaseLock, Vec<BoundaryNote>), BoundaryRefusal> {
-    let workspace_lock = if matches!(
-        command,
-        CommandName::DbmsStart
-            | CommandName::DbmsStop
-            | CommandName::DbmsRestart
-            | CommandName::SessionsList
-            | CommandName::SessionsTerminate
-            | CommandName::SessionsDeny
-            | CommandName::SessionsAllow
-            | CommandName::AgentHold
-            | CommandName::AgentRelease
-    ) {
+    let workspace_lock = if command.stand_change() == StandChange::Always
+        || matches!(
+            command,
+            CommandName::SessionsList
+                | CommandName::SessionsTerminate
+                | CommandName::SessionsDeny
+                | CommandName::SessionsAllow
+                | CommandName::AgentHold
+                | CommandName::AgentRelease
+        ) {
         None
     } else {
         Some(
@@ -250,7 +254,7 @@ fn acquire(
     let local_lock = config
         .infobase_name
         .as_deref()
-        .filter(|_| changes_the_stand(config, command))
+        .filter(|_| changes_the_stand(config, command, base))
         .map(|name| acquire_local_lock(config, command.as_str(), name))
         .transpose()
         .map_err(|error| BoundaryRefusal {
@@ -259,7 +263,10 @@ fn acquire(
         })?;
     let memory_lock = if matches!(
         base,
-        BaseAccess::Writes | BaseAccess::CreatesNewFile | BaseAccess::ReadsWithMemory
+        BaseAccess::Writes
+            | BaseAccess::ForcedUpdate
+            | BaseAccess::CreatesNewFile
+            | BaseAccess::ReadsWithMemory
     ) {
         acquire_memory_lock(config, command.as_str()).map_err(|error| BoundaryRefusal {
             phase: InfobaseTransferPhase::WorkspaceLock,
@@ -512,7 +519,7 @@ mod tests {
     }
 
     /// Один стенд нельзя менять разом из разных `workPath`. Стенд другой ИБ
-    /// и замок памяти той же ИБ доступны. Занятый `workPath` отказывает первым.
+    /// и замок памяти той же ИБ доступны. Если нужны оба замка, `workPath` идёт первым.
     #[test]
     fn a_stand_command_takes_the_local_lock_after_the_work_path_lock() {
         let dir = tempdir().expect("tempdir");
@@ -535,19 +542,25 @@ mod tests {
         let canonical_work = fs::canonicalize(&first.work_path).expect("canonical work");
         let workspace =
             acquire_advisory_lock(&workspace_lock_path(&canonical_work)).expect("workspace lock");
-        let refusal = dispatch_with_workspace_lock(
-            &first,
-            CommandName::ClusterStart,
-            BaseAccess::Untouched,
-            |_| (),
-        )
-        .expect_err("busy workspace");
+        let refusal =
+            dispatch_with_workspace_lock(&first, CommandName::Init, BaseAccess::Writes, |_| ())
+                .expect_err("busy workspace");
+        assert_eq!(refusal.error.kind(), UseCaseErrorKind::WorkspaceBusy);
         assert_eq!(refusal.phase, InfobaseTransferPhase::WorkspaceLock);
         assert!(!first.local_path.exists(), "the local lock comes later");
         for command in [
             CommandName::DbmsStart,
             CommandName::DbmsStop,
             CommandName::DbmsRestart,
+            CommandName::ClusterStart,
+            CommandName::ClusterStop,
+            CommandName::ClusterRestart,
+            CommandName::StandaloneStart,
+            CommandName::StandaloneStop,
+            CommandName::StandaloneRestart,
+            CommandName::WebStart,
+            CommandName::WebStop,
+            CommandName::WebRestart,
         ] {
             dispatch_with_workspace_lock(&first, command, BaseAccess::Untouched, |_| {
                 assert!(first
@@ -555,7 +568,7 @@ mod tests {
                     .join("infobases/origin/.stand.lock")
                     .exists())
             })
-            .expect("dbms only locks the stand");
+            .expect("the occupied workspace does not prevent this service command");
         }
         drop(workspace);
 
@@ -606,7 +619,7 @@ mod tests {
                 .expect("a command that leaves the stand alone");
             },
         );
-        refused.expect("the first command holds both locks");
+        refused.expect("cluster start holds the stand lock");
         assert!(!origin.join(".stand.lock").exists());
         assert_eq!(
             fs::read_to_string(first.local_path.join(".gitignore")).expect("gitignore"),

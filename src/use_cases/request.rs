@@ -206,11 +206,9 @@ pub struct DumpRequest {
     pub objects: Vec<String>,
     /// Resolve the target and locate the platform without dumping anything.
     pub dry_run: bool,
-    /// Replace the target directory although it holds work version control cannot
-    /// give back. Only a human can grant this; automated transports never do.
+    /// Explicit full replacement, including occupied directories of new extension sets.
     pub discard_uncommitted: bool,
-    /// Whether a refusal to replace the directory may name `pull <SET> --force` as a way
-    /// out. The command line’s `--force` arrives as `discard_uncommitted`.
+    /// Which command can perform a full replacement of this target.
     pub force_way_out: ForceWayOut,
 }
 
@@ -226,13 +224,7 @@ pub struct PullAllRequest {
     pub discard_uncommitted: bool,
 }
 
-/// Whether a replacement refusal may send the caller to `pull <SET> --force`.
-///
-/// Not a copy of `destruction_guard::WaysOut`: this is what a transport knows before the
-/// use case runs — whether its caller may be sent to a replacement at all — while the
-/// source set is not resolved yet. `WaysOut` is the way out the use case assembles for its
-/// own target: the resolved set for `pull`, and the `convert` variant, which has no `pull`
-/// request to carry this field.
+/// Whether the caller can repeat this operation with `pull <SET> --force`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForceWayOut {
     /// The caller is not to be sent there (`clone`): the only way out is to save the work.
@@ -343,8 +335,7 @@ pub struct ConvertRequest {
     pub output_root: Option<String>,
     /// Resolve, validate and locate the executor without converting anything.
     pub dry_run: bool,
-    /// Replace the target directory although it holds work version control cannot
-    /// give back. Only a human can grant this; automated transports never do.
+    /// Allow replacing files in an explicit output directory.
     pub discard_uncommitted: bool,
 }
 

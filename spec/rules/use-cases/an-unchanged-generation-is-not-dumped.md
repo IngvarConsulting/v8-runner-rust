@@ -7,7 +7,7 @@ check:
   - tests/cli_push_generation.rs::a_designer_pull_with_an_unchanged_generation_dumps_nothing
   - tests/cli_push_generation.rs::an_ibcmd_pull_with_an_unchanged_generation_dumps_nothing
   - tests/cli_push_generation.rs::a_second_pull_before_a_commit_with_an_unchanged_generation_is_up_to_date
-  - tests/cli_push_generation.rs::an_uncommitted_edit_with_a_changed_generation_is_refused_by_the_guard
+  - tests/cli_push_generation.rs::a_changed_generation_overwrites_the_edited_destination
   - tests/cli_dump_agent.rs::an_unchanged_generation_answers_up_to_date_over_uncommitted_work
 ---
 
@@ -20,10 +20,9 @@ check:
 сообщением и выгрузку не запускает. Так чтение поколения, которое выгрузка делает всё равно,
 окупается.
 
-Поколение сверяется раньше сторожа незакоммиченной работы
-(`INV.USE-CASES.REPLACING-A-USER-DIRECTORY-ASKS-FIRST`), одинаково у всех исполнителей:
-неизменившееся поколение отвечает `up_to_date` и дерево не трогает, даже если в каталоге
-набора есть незакоммиченное. Исключение — отметка неизвестных удалений. Пока опись
+У всех исполнителей неизменившееся поколение даёт `up_to_date`.
+Раннер оставляет дерево на месте даже при наличии местных правок.
+Исключение — отметка неизвестных удалений. Пока опись
 не записана успешно, следующая выгрузка повторяется с прежней описью даже при совпавшем
 поколении. При сбое записи отметки раннер не подтверждает совпавшее поколение.
 Если за время выгрузки базу изменили, сохраняется [защита следующей отправки](a-base-changed-during-a-dump-is-named-and-not-remembered.md).

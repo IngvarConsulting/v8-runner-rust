@@ -10,6 +10,8 @@ pub mod bootstrap;
 pub mod build;
 /// Capability matrix: who executes which operation on which target.
 pub mod capability;
+/// Путь поиска изменений набора.
+pub mod change_detection;
 /// Ответ команд `cluster`.
 pub mod cluster;
 /// Config bootstrap domain models.
@@ -28,8 +30,6 @@ pub mod dump;
 pub mod execution;
 /// Extension-management domain models.
 pub mod extensions;
-/// Разобранный ответ git о рабочей копии и путь поиска изменений набора.
-pub mod git_worktree;
 /// Information-base configuration package and snapshot export domain models.
 pub mod infobase_export;
 /// Init domain models.

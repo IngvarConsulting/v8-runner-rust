@@ -1402,7 +1402,7 @@ fn execute_build(
         config,
         presenter,
         CommandName::Build,
-        BaseAccess::Writes,
+        update_access(&context),
         dry_run,
         || match build_project::execute(&context, config, &request) {
             Ok(result) => {
@@ -1442,7 +1442,13 @@ fn execute_build(
     )
 }
 
-/// При применении берём замок workPath, затем замок файловой базы.
+fn update_access(context: &ExecutionContext) -> BaseAccess {
+    match context.sessions().policy() {
+        SessionsPolicy::Force { .. } => BaseAccess::ForcedUpdate,
+        SessionsPolicy::Disable => BaseAccess::Writes,
+    }
+}
+
 fn execute_apply(
     config: &AppConfig,
     args: &crate::cli::args::ApplyArgs,
@@ -1464,7 +1470,7 @@ fn execute_apply(
         config,
         presenter,
         CommandName::Apply,
-        BaseAccess::Writes,
+        update_access(&context),
         dry_run,
         || match crate::use_cases::apply::execute(&context, config, &request) {
             Ok(result) => {
@@ -1559,8 +1565,7 @@ fn execute_reset(
     )
 }
 
-/// `dbms`: запись под замком `workPath`, `status` без него, чтобы отвечать и пока идёт другая
-/// команда (`INV.USE-CASES.A-SERVICE-STATUS-TAKES-NO-LOCK`).
+/// `dbms` управляет службой под замком стенда, `status` работает без замка.
 fn execute_dbms(
     config: &AppConfig,
     action: crate::cli::args::ServiceCommandArgs,
@@ -1743,7 +1748,6 @@ fn render_web_text(
     }
 }
 
-/// `standalone`: запись под замком `workPath`, `status` без него.
 fn execute_standalone(
     config: &AppConfig,
     action: crate::cli::args::StandaloneCommandArgs,
@@ -2853,7 +2857,7 @@ fn execute_dump(
             },
         );
     }
-    // Совет отказа сторожа называет `pull <SET> --force` с глобальными ключами этого вызова.
+    // Совет о полной замене называет `pull <SET> --force` с глобальными ключами этого вызова.
     let context = cli_context(config, CommandName::Dump, cancellation)
         .with_command_line(command_line.clone());
     if args.all {

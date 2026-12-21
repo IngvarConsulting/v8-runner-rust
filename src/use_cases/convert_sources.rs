@@ -24,10 +24,6 @@ use crate::support::path::{
     is_filesystem_root, nearest_existing_canonical_path, stable_path_identity,
 };
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
-use crate::use_cases::destruction_guard::{
-    discard_note, guard_replacement, losses_in, preview_note, Destruction, DestructionConsent,
-    GuardStop, WaysOut,
-};
 use crate::use_cases::external_artifacts::{
     discover_designer_external_artifacts, parse_external_descriptor,
 };
@@ -81,8 +77,7 @@ struct ResolvedConvertRequest {
     source_set: Option<String>,
     workspace_path: PathBuf,
     items: Vec<ResolvedConvertItem>,
-    /// Разрешено ли уничтожить незафиксированную работу в каталоге цели.
-    consent: DestructionConsent,
+    output: OutputDirectory,
 }
 
 pub fn execute(
@@ -275,40 +270,29 @@ fn run_convert_with_context(
                 dump: None,
             })
             .collect();
-        // Сторож спрашивается о каждом каталоге вывода так же, как перед заменой, но
-        // ничего не трогает: превью называет потери поимённо.
         let mut message = format!(
             "previewed conversion via {}; EDT CLI not dispatched",
             location.path.display()
         );
-        // Каталог раннера спрашивать не о чем — и превью гита не зовёт.
-        if !matches!(resolved.consent, DestructionConsent::RunnerOwned) {
-            for item in &resolved.items {
-                let losses = losses_in(&item.target_path, &[]);
-                if let Some(note) = preview_note(
-                    context,
-                    &item.target_path,
-                    &resolved.consent,
-                    &losses,
-                    Destruction::Replace,
-                    GuardStop::BeforeThePlatform,
-                ) {
-                    message.push_str("; ");
-                    message.push_str(&note);
-                }
-            }
-        }
+        let checked = resolved.items.iter().try_for_each(|item| {
+            resolved
+                .output
+                .preview(context, &item.target_path, &mut message)
+        });
         let preview = result_snapshot(
-            true,
+            checked.is_ok(),
             resolved.direction,
             resolved.scope,
             resolved.source_set.clone(),
             Some(resolved.workspace_path.clone()),
             outputs,
             started,
-            Some(message),
+            Some(checked.as_ref().err().map_or(message, ToString::to_string)),
         );
-        return Ok(preview);
+        return match checked {
+            Ok(()) => Ok(preview),
+            Err(error) => Err(ConvertExecutionFailure::with_payload(error, preview)),
+        };
     }
 
     let edt_started = Instant::now();
@@ -590,30 +574,25 @@ fn execute_with_dsl(
             ));
         }
 
-        // Преобразование заменяет каталог исходников так же, как выгрузка.
-        let discarded = guard_replacement(
-            context,
-            &item.target_path,
-            &resolved.consent,
-            &[],
-            Destruction::Replace,
-        )
-        .map_err(|error| {
-            let message = error.to_string();
-            ConvertExecutionFailure::with_payload(
-                error,
-                result_snapshot(
-                    false,
-                    resolved.direction,
-                    resolved.scope,
-                    resolved.source_set.clone(),
-                    Some(workspace.last_path().to_path_buf()),
-                    outputs.clone(),
-                    started,
-                    Some(message),
-                ),
-            )
-        })?;
+        let discarded = resolved
+            .output
+            .check(context, &item.target_path, None)
+            .map_err(|error| {
+                let message = error.to_string();
+                ConvertExecutionFailure::with_payload(
+                    error,
+                    result_snapshot(
+                        false,
+                        resolved.direction,
+                        resolved.scope,
+                        resolved.source_set.clone(),
+                        Some(workspace.last_path().to_path_buf()),
+                        outputs.clone(),
+                        started,
+                        Some(message),
+                    ),
+                )
+            })?;
         let publish_phase = context
             .run_no_process_critical_phase(|| {
                 replace_dir_atomically(
@@ -652,7 +631,7 @@ fn execute_with_dsl(
             }
         }
 
-        if let Some(message) = discard_note(&item.target_path, &discarded) {
+        if let Some(message) = discarded {
             messages.push(message);
         }
         if let Some(message) = publish_phase.value.cleanup_warning {
@@ -750,17 +729,7 @@ fn resolve_request(
         source_set,
         workspace_path: convert_workspace_path(config),
         items,
-        // Вывод по умолчанию лежит под `workPath` — это место раннера для порождённого, и
-        // спрашивать о нём систему контроля версий не о чем. Каталог, названный `--output`,
-        // принадлежит человеку. Преобразование есть только в командной строке, а `--force`
-        // у него ни с чем не спорит: совет — тот же вызов с ключом, со всеми его аргументами.
-        consent: if explicit_output_root.is_none() {
-            DestructionConsent::RunnerOwned
-        } else if request.discard_uncommitted {
-            DestructionConsent::Granted
-        } else {
-            DestructionConsent::AskFirst(WaysOut::SameCallWithForce)
-        },
+        output: OutputDirectory::new(explicit_output_root.is_some(), request.discard_uncommitted),
     })
 }
 
@@ -1771,6 +1740,71 @@ fn make_run_id() -> String {
     format!("{}-{timestamp:x}", std::process::id())
 }
 
+#[derive(Debug, Clone, Copy)]
+enum OutputDirectory {
+    RunnerOwned,
+    User,
+    Replace,
+}
+
+impl OutputDirectory {
+    fn new(explicit: bool, force: bool) -> Self {
+        match (explicit, force) {
+            (false, _) => Self::RunnerOwned,
+            (true, false) => Self::User,
+            (true, true) => Self::Replace,
+        }
+    }
+
+    fn preview(
+        self,
+        context: &ExecutionContext,
+        target: &Path,
+        message: &mut String,
+    ) -> Result<(), AppError> {
+        if matches!(self, Self::RunnerOwned) {
+            return Ok(());
+        }
+        if let Some(report) = super::replacement_files::files_in(context, target, &[], None)? {
+            let action = if matches!(self, Self::User) {
+                "would stop before replacing"
+            } else {
+                "would discard"
+            };
+            message.push_str(&format!(
+                "; {action} '{}': {}",
+                target.display(),
+                super::replacement_files::describe(&report)
+            ));
+        }
+        Ok(())
+    }
+
+    fn check(
+        self,
+        context: &ExecutionContext,
+        target: &Path,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<String>, AppError> {
+        if matches!(self, Self::RunnerOwned) {
+            return Ok(None);
+        }
+        let Some(report) = super::replacement_files::files_in(context, target, &[], deadline)?
+        else {
+            return Ok(None);
+        };
+        if matches!(self, Self::User) {
+            return Err(AppError::Validation(format!(
+                "refusing to replace '{}': {}. Save the files and repeat the same command with `--force` added",
+                target.display(), super::replacement_files::describe(&report)
+            )));
+        }
+        Ok(Some(super::replacement_files::discard_note(
+            target, &report,
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1780,6 +1814,20 @@ mod tests {
     use super::{convert_session_host_options, convert_workspace_path, execute};
     use crate::use_cases::context::{CommandName, ExecutionContext};
     use crate::use_cases::request::{ConvertRequest, ConvertScopeRequest};
+
+    #[test]
+    fn cancellation_while_previewing_an_output_directory_is_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("file.xml"), "original").unwrap();
+        let context = ExecutionContext::cli(CommandName::Convert);
+        context.cancellation().cancel();
+        let mut message = String::new();
+        let error = super::OutputDirectory::User
+            .preview(&context, directory.path(), &mut message)
+            .unwrap_err();
+        assert!(error.cancellation().is_some());
+        assert!(message.is_empty());
+    }
 
     fn sample_config() -> AppConfig {
         AppConfig {

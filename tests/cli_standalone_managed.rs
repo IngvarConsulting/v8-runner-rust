@@ -63,6 +63,7 @@ fn a_working_command_without_the_server_is_refused_and_names_the_next_command() 
 fn start_without_an_infobase_names_infobase_create() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
+    let _workspace_lock = hold_workspace_lock(&dir.path().join("work"));
     let (code, answer) = run(dir.path(), &["standalone", "start"]);
     assert_ne!(code, 0, "{answer}");
     let text = answer.to_string();
@@ -147,20 +148,39 @@ fn status_reports_an_unavailable_managed_server_per_base() {
 }
 
 #[test]
-fn the_work_path_of_the_run_is_the_one_the_record_is_read_from() {
+fn standalone_commands_skip_a_busy_workdir_but_refuse_a_busy_stand() {
     let dir = temp_workspace();
     project(dir.path(), MANAGED);
     let other = dir.path().join("other");
     let _workspace_lock = hold_workspace_lock(&other);
-    let (code, answer) = run(
-        dir.path(),
-        &[
-            "--workdir",
-            other.to_str().expect("path"),
-            "standalone",
-            "stop",
-        ],
-    );
-    assert_ne!(code, 0, "{answer}");
-    assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
+    let service = |action| {
+        run(
+            dir.path(),
+            &["--workdir", other.to_str().unwrap(), "standalone", action],
+        )
+    };
+    let (code, answer) = service("stop");
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(answer["data"]["action"], "nothing_to_stop", "{answer}");
+
+    let ib = dir.path().join("build/ib");
+    fs::create_dir_all(&ib).unwrap();
+    let id = "47e21684-f82c-4059-b5cb-f3a2a0782128";
+    fs::write(ib.join("DoNotCopy.txt"), id).unwrap();
+    let stand = dir.path().join(format!(".local/infobases/@bsp-{id}"));
+    fs::create_dir_all(&stand).unwrap();
+    let lock = fs::File::create(stand.join(".stand.lock")).unwrap();
+    lock.try_lock().unwrap();
+    for action in ["start", "stop", "restart"] {
+        let (code, answer) = service(action);
+        assert_eq!(code, 3, "{answer}");
+        assert_eq!(answer["error"]["code"], "workspace_busy", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("localPath"),
+            "{answer}"
+        );
+    }
 }

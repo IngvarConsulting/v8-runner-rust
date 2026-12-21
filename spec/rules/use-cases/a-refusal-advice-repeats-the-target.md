@@ -1,11 +1,9 @@
 ---
 id: INV.USE-CASES.A-REFUSAL-ADVICE-REPEATS-THE-TARGET
 check:
-  - src/use_cases/destruction_guard.rs::the_pull_advice_repeats_the_target_with_the_global_keys_of_the_run
   - src/use_cases/context.rs::a_command_line_names_the_global_keys_of_the_target
   - src/use_cases/context.rs::an_advice_without_a_config_path_names_the_project_directory
-  - src/use_cases/dump_config.rs::an_edt_extension_refusal_does_not_offer_a_bare_pull_force
-  - tests/cli_dump.rs::a_pull_refusal_advises_the_same_base_and_workdir
+  - tests/cli_dump.rs::a_pull_advises_the_same_base_and_workdir
   - tests/cli_pull_memory.rs::foreign_memory_is_named_in_the_response_without_dispatching_or_exposing_credentials
   - tests/cli_pull_memory.rs::foreign_memory_advice_runs_as_written_against_the_same_base
   - tests/cli_convert.rs::a_convert_refusal_does_not_offer_a_truncated_command

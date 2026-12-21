@@ -17,7 +17,7 @@ check:
   - tests/cli_agent_standalone.rs::an_incremental_dump_through_sftp_sends_only_the_dump_info
   - tests/cli_external_full_pull.rs::an_edit_after_publication_is_not_absorbed_into_the_prepared_baseline
   - tests/cli_dump.rs::a_full_dump_replaces_an_ignored_version_file_without_asking
-  - tests/cli_dump.rs::a_version_file_tracked_in_the_sources_is_left_alone
+  - tests/cli_dump.rs::a_version_file_in_the_sources_is_left_alone
   - tests/cli_build.rs::a_push_does_not_refuse_a_version_file_tracked_by_git
   - tests/cli_diff.rs::version_file_is_resolved_without_rewriting_the_sources
 ---

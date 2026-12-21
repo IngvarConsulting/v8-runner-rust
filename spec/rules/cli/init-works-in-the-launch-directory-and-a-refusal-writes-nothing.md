@@ -12,7 +12,6 @@ check:
   - src/use_cases/config_init.rs::a_failed_rollback_keeps_the_local_layer_holding_the_moved_address
   - src/use_cases/config_init.rs::a_failed_restore_does_not_stop_the_rest_of_the_rollback
   - src/use_cases/config_init.rs::a_failed_write_keeps_a_dangling_link_and_removes_its_created_target
-  - src/use_cases/ignored_files.rs::a_config_directory_not_yet_created_is_probed_from_the_project_dir
 ---
 
 # `init` работает с проектом каталога запуска, и отказ ничего не записывает
