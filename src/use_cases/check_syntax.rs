@@ -107,10 +107,7 @@ fn run_syntax_branch(
         ));
     }
 
-    // Превью отвечает раньше `platform_logs_dir`: каталог журналов платформы — первая
-    // собственная запись этой команды, и превью её не делает. Боевой порядок при этом
-    // остаётся прежним, поэтому первым отказом у нечитаемого рабочего каталога
-    // по-прежнему приходит отказ журнала, а не отказ поиска платформы.
+    // Превью не создаёт каталог журналов и его родителя.
     if args.dry_run {
         return preview_designer_config(config, &flags, started);
     }
@@ -120,7 +117,10 @@ fn run_syntax_branch(
         flags = ?flags,
         "starting syntax check"
     );
-    let log_dir = match platform_logs_dir(&config.work_path) {
+    // Без замка рабочего каталога первым писателем может быть журнал Конфигуратора.
+    let log_dir = match crate::support::local_dir::prepare_work_dir(&config.work_path)
+        .and_then(|()| platform_logs_dir(&config.work_path))
+    {
         Ok(dir) => dir,
         Err(error) => {
             let app_error = AppError::Runtime(format!(

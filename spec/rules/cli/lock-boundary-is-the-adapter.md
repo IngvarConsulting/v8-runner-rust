@@ -6,6 +6,8 @@ check:
   - tests/cli_standalone_managed.rs::start_without_an_infobase_names_infobase_create
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - tests/cli_web.rs::only_managed_web_publish_skips_the_workspace_and_takes_the_stand_lock
+  - tests/cli_infobase_cross_platform.rs::designer_check_skips_workspace_and_memory_but_keeps_the_file_base_lock
+  - tests/cli_infobase_cross_platform.rs::edt_check_still_requires_the_workspace_lock
   - tests/cli_project_exchange.rs::launch_skips_workspace_and_memory_but_keeps_the_file_base_lock
   - tests/cli_project_exchange.rs::launch_including_thin_with_wait_skips_workspace_and_server_memory
   - tests/cli_launch.rs::launch_mcp_va_wait_ready_returns_registered_vanessa_tools
@@ -24,7 +26,9 @@ check:
 `start`, `stop` и `restart` у `dbms`, `cluster`, `standalone` и `web`,
 `web publish` управляемого Apache, `agent hold|release`, все варианты `launch`
 и все команды `sessions` обходятся без замка `workPath`.
-`launch` по-прежнему проверяет занятость агента и берёт замок файловой ИБ.
+`check` через Конфигуратор тоже обходится без замка `workPath`. Как и `launch`,
+он проверяет занятость агента и берёт замок файловой ИБ.
+Для проверки проекта EDT нужен замок `workPath`.
 У `status` отдельный захват для истории исходников и для опроса каждой ИБ
 (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`).
 Команды управления СУБД, Apache, кластером и автономным сервером берут замок стенда (`INV.CLI.THE-LOCAL-LOCK-FOLLOWS-THE-WORKPATH-LOCK`).
