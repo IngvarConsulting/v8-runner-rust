@@ -9,7 +9,8 @@
     "PinnedTool": {
       "enum": [
         "vanessa",
-        "yaxunit"
+        "yaxunit",
+        "client-mcp"
       ],
       "type": "string"
     },

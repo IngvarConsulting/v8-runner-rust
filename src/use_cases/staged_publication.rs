@@ -10,10 +10,19 @@ use crate::support::fs::{
     ReplaceFileFailureState, SupersededBackup, TempDirKind, TempDirMetadata, DIRECTORY_RENAME_WAIT,
 };
 use crate::use_cases::context::{ExecutionContext, ExecutionInterruption};
-use crate::use_cases::destruction_guard::{
-    guard_replacement_until, Destruction, DestructionConsent, Losses,
-};
 use crate::use_cases::interruption;
+
+/// Проверяет только наличие первой записи, без обхода содержимого каталога.
+pub(super) fn directory_occupied(path: &Path) -> Result<bool, AppError> {
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => Ok(entries.next().is_some()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(AppError::Validation(format!(
+            "cannot inspect destination '{}': {error}",
+            path.display()
+        ))),
+    }
+}
 
 pub(super) const ORPHAN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -30,8 +39,6 @@ pub(super) struct StagedPublication {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StagedPublicationOutcome {
     pub cleanup_warning: Option<String>,
-    /// Что замена уничтожила по согласию; пусто у каталога раннера и без согласия.
-    pub discarded: Losses,
     pub deferred_interruption: Option<ExecutionInterruption>,
     pub previous_target_present: bool,
 }
@@ -259,7 +266,6 @@ impl StagedPublication {
         })?;
         Ok(StagedPublicationOutcome {
             cleanup_warning: phase.value,
-            discarded: Losses::default(),
             deferred_interruption: phase.deferred_interruption,
             previous_target_present: true,
         })
@@ -270,11 +276,9 @@ impl StagedPublication {
         context: &ExecutionContext,
         backup_prefix: &str,
         error_prefix: &str,
-        consent: &DestructionConsent,
-        regenerated: &[&str],
+        mut validate_destination: impl FnMut(Option<std::time::Instant>) -> Result<(), AppError>,
         removal: BackupRemoval<'_>,
     ) -> Result<StagedPublicationOutcome, AppError> {
-        // Сторож спрашивает до подмены: после неё прежнего содержимого уже нет.
         #[cfg(windows)]
         let original_target =
             crate::support::path::filesystem_object_identity(&self.target_path).ok();
@@ -291,17 +295,7 @@ impl StagedPublication {
             }
             Ok(())
         };
-        let assess_losses = |interrupted: Option<&mut dyn FnMut() -> bool>| {
-            guard_replacement_until(
-                context,
-                &self.target_path,
-                consent,
-                regenerated,
-                Destruction::Replace,
-                interrupted,
-            )
-        };
-        let mut discarded = assess_losses(None)?.expect("initial guard is unbounded");
+        validate_destination(None)?;
         if let Some(error) = interruption_before_publish(context, "staged directory publication") {
             return Err(error);
         }
@@ -318,21 +312,7 @@ impl StagedPublication {
                 }
                 #[cfg(windows)]
                 check_target()?;
-                let mut stopped = || {
-                    interruption::interruption_pending(context)
-                        || std::time::Instant::now() >= deadline
-                };
-                let fresh = assess_losses(Some(&mut stopped));
-                if let Some(error) = cancelled() {
-                    return Err(error);
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Ok(false);
-                }
-                let Some(losses) = fresh? else {
-                    return Ok(false);
-                };
-                discarded = losses;
+                validate_destination(Some(deadline))?;
                 #[cfg(windows)]
                 check_target()?;
                 if let Some(error) =
@@ -340,7 +320,7 @@ impl StagedPublication {
                 {
                     return Err(error);
                 }
-                Ok(true)
+                Ok(std::time::Instant::now() < deadline)
             };
             swap_dir_with_recheck(
                 &self.staging_path,
@@ -366,7 +346,6 @@ impl StagedPublication {
             .collect();
         Ok(StagedPublicationOutcome {
             cleanup_warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
-            discarded,
             deferred_interruption: publish_phase.deferred_interruption,
             previous_target_present: self.previous_target_present,
         })
@@ -448,8 +427,6 @@ impl StagedPublication {
         })?;
         Ok(StagedPublicationOutcome {
             cleanup_warning: publish_phase.value.cleanup_warning,
-            // Замена файла сторожа не спрашивает: уничтоженного по согласию у неё нет.
-            discarded: Losses::default(),
             deferred_interruption: publish_phase.deferred_interruption,
             previous_target_present: publish_phase.value.previous_target_present,
         })
@@ -554,9 +531,9 @@ pub(super) fn cleanup_staging_path(staging_path: &Path, error: AppError) -> AppE
     error
 }
 
-/// Reintroduction guard: this is the single scanner for stale staged/backup
-/// files published through [`StagedPublication`]. Callers supply only naming
-/// policy; metadata ownership and target identity remain centralized here.
+/// Reintroduction guard: both pull and other publications scan here and use
+/// is_owned_leftover for ownership and age. Check new scans for duplicate
+/// metadata and age checks, even when they use different names.
 /// Read entries lazily so a removal failure still stops the scan at the same entry.
 pub(super) fn publication_entries(
     root: &Path,
@@ -766,7 +743,6 @@ pub(super) fn make_run_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::use_cases::destruction_guard::DestructionConsent;
     use std::fs;
 
     use tempfile::tempdir;
@@ -819,62 +795,52 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn directory_publication_respects_refreshed_consent_and_returns_refreshed_losses() {
-        use crate::use_cases::destruction_guard::WaysOut;
+    fn directory_publication_rechecks_the_destination_on_retry() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
-        for consent in [
-            DestructionConsent::AskFirst(WaysOut::SameCallWithForce),
-            DestructionConsent::Granted,
-        ] {
-            let dir = tempdir().expect("tempdir");
-            let context = ExecutionContext::cli(CommandName::Dump);
-            let target = dir.path().join("target");
-            fs::create_dir(&target).unwrap();
-            let regenerated = "generated.xml";
-            fs::write(target.join(regenerated), b"old").unwrap();
-            let publication = StagedPublication::prepare_dir(&target, "test", ".stage").unwrap();
-            fs::write(publication.staging_path().join("new.txt"), b"new").unwrap();
-            let edit = target.join("user-edit.bsl");
-            let held = fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .open(target.join(regenerated))
-                .unwrap();
-            let new_edit = edit.clone();
-            crate::support::fs::FIRST_DIR_RENAME_ERROR.with(|slot| {
-                slot.replace(Some((
-                    target.clone(),
-                    Box::new(move |_| {
-                        fs::write(new_edit, b"edit").unwrap();
-                        drop(held);
-                    }),
-                )));
-            });
-            let result = publication.publish_dir(
-                &context,
-                ".backup",
-                "cannot publish",
-                &consent,
-                &[regenerated],
-                super::BackupRemoval::Inline,
-            );
-            match consent {
-                DestructionConsent::AskFirst(_) => {
-                    assert!(matches!(result, Err(AppError::Validation(_))), "{result:?}");
-                    assert_eq!(fs::read(target.join(regenerated)).unwrap(), b"old");
-                    assert_eq!(fs::read(&edit).unwrap(), b"edit");
-                    assert!(publication.staging_path().join("new.txt").is_file());
+        let dir = tempdir().expect("tempdir");
+        let context = ExecutionContext::cli(CommandName::Dump);
+        let target = dir.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let regenerated = "generated.xml";
+        fs::write(target.join(regenerated), b"old").unwrap();
+        let publication = StagedPublication::prepare_dir(&target, "test", ".stage").unwrap();
+        fs::write(publication.staging_path().join("new.txt"), b"new").unwrap();
+        let edit = target.join("user-edit.bsl");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(target.join(regenerated))
+            .unwrap();
+        let new_edit = edit.clone();
+        crate::support::fs::FIRST_DIR_RENAME_ERROR.with(|slot| {
+            slot.replace(Some((
+                target.clone(),
+                Box::new(move |_| {
+                    fs::write(new_edit, b"edit").unwrap();
+                    drop(held);
+                }),
+            )));
+        });
+        let result = publication.publish_dir(
+            &context,
+            ".backup",
+            "cannot publish",
+            |_| {
+                if edit.exists() {
+                    return Err(AppError::Validation("destination occupied".into()));
                 }
-                _ => {
-                    assert_eq!(result.unwrap().discarded.into_paths(), vec![edit]);
-                    assert_eq!(fs::read(target.join("new.txt")).unwrap(), b"new");
-                }
-            }
-            let backup = dir.path().join(format!(".backup-{}", publication.run_id()));
-            assert!(!backup.exists() && !metadata_sidecar_path(&backup).exists());
-        }
+                Ok(())
+            },
+            super::BackupRemoval::Inline,
+        );
+        assert!(matches!(result, Err(AppError::Validation(_))), "{result:?}");
+        assert_eq!(fs::read(target.join(regenerated)).unwrap(), b"old");
+        assert_eq!(fs::read(&edit).unwrap(), b"edit");
+        assert!(publication.staging_path().join("new.txt").is_file());
+        let backup = dir.path().join(format!(".backup-{}", publication.run_id()));
+        assert!(!backup.exists() && !metadata_sidecar_path(&backup).exists());
     }
 
     #[test]
@@ -891,8 +857,7 @@ mod tests {
                 &ExecutionContext::cli(CommandName::Dump),
                 ".backup",
                 "failed to publish staged test dir",
-                &DestructionConsent::RunnerOwned,
-                &[],
+                |_| Ok(()),
                 super::BackupRemoval::Inline,
             )
             .expect("publish");
@@ -1137,8 +1102,7 @@ mod tests {
                 &ExecutionContext::cli(CommandName::Dump),
                 ".backup",
                 "failed to publish staged test dir",
-                &DestructionConsent::RunnerOwned,
-                &[],
+                |_| Ok(()),
                 super::BackupRemoval::Background,
             )
             .expect("publish");
@@ -1173,8 +1137,7 @@ mod tests {
                 &ExecutionContext::cli(CommandName::Dump),
                 ".backup",
                 "failed to publish staged test dir",
-                &DestructionConsent::RunnerOwned,
-                &[],
+                |_| Ok(()),
                 super::BackupRemoval::AfterMemory(&mut pending),
             )
             .expect("publish");
@@ -1206,8 +1169,7 @@ mod tests {
                 &ExecutionContext::cli(CommandName::Dump),
                 ".backup",
                 "failed to publish staged test dir",
-                &DestructionConsent::RunnerOwned,
-                &[],
+                |_| Ok(()),
                 super::BackupRemoval::AfterMemory(&mut pending),
             )
             .expect("publish");
@@ -1287,8 +1249,7 @@ mod tests {
                 &context,
                 ".backup",
                 "failed to publish staged test dir",
-                &DestructionConsent::RunnerOwned,
-                &[],
+                |_| Ok(()),
                 super::BackupRemoval::Inline,
             )
             .expect_err("cancelled publication");

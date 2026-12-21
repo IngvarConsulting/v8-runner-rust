@@ -458,11 +458,7 @@ fn dump_edt_full_json_success_updates_designer_mirror_and_edt_target() {
     assert!(edt_calls.contains(snapshot.display().to_string().as_str()));
 }
 
-#[test]
-fn dump_text_success_is_compact_and_keeps_output_visible() {
-    let (_dir, config_path, _binary_path, _work_path, base_path, _calls_log) =
-        setup_project_in_a_repository();
-
+fn full_dump_text(config_path: &Path) -> String {
     let output = v8_runner_command()
         .args([
             "--config",
@@ -477,7 +473,15 @@ fn dump_text_success_is_compact_and_keeps_output_visible() {
         .expect("run command");
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    String::from_utf8(output.stdout).expect("dump output")
+}
+
+#[test]
+fn dump_text_success_is_compact_and_keeps_output_visible() {
+    let (_dir, config_path, _binary_path, _work_path, base_path, _calls_log) = setup_project();
+
+    fs::remove_file(base_path.join("main/old.txt")).expect("empty target");
+    let stdout = full_dump_text(&config_path);
     assert!(stdout.contains("◌ dump: full"));
     assert!(!stdout.contains("started_at: "));
     assert!(stdout.contains("[ibcmd] exporting configuration files"));
@@ -494,6 +498,20 @@ fn dump_text_success_is_compact_and_keeps_output_visible() {
     assert!(stdout.contains("│   mode: full"));
     assert!(stdout.contains(base_path.join("main").display().to_string().as_str()));
     assert!(!stdout.contains("platform log"));
+}
+
+#[test]
+fn dump_text_warns_about_the_file_replaced_by_force() {
+    let (_dir, config_path, _, _, base_path, _) = setup_project();
+    let stdout = full_dump_text(&config_path);
+
+    assert!(
+        stdout.contains("▲ Dump completed with warnings"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("[warning]"), "{stdout}");
+    assert!(stdout.contains("old.txt"), "{stdout}");
+    assert!(!base_path.join("main/old.txt").exists());
 }
 
 #[test]
@@ -541,7 +559,7 @@ fn dump_ibcmd_incremental_json_success() {
 #[test]
 fn dump_ibcmd_partial_json_success_uses_degraded_fallback() {
     let (_dir, config_path, _binary_path, work_path, _base_path, calls_log) =
-        setup_project_with_a_version_file_in_a_repository();
+        setup_project_with_a_version_file();
 
     let output = v8_runner_command()
         .args([
@@ -577,8 +595,7 @@ fn dump_ibcmd_partial_json_success_uses_degraded_fallback() {
 /// `FULL` с причиной `version_file`.
 #[test]
 fn an_ibcmd_partial_dump_without_a_runner_copy_is_full() {
-    let (_dir, config_path, _binary_path, _work_path, _base_path, calls_log) =
-        setup_project_in_a_repository();
+    let (_dir, config_path, _binary_path, _work_path, _base_path, calls_log) = setup_project();
 
     let output = v8_runner_command()
         .args([
@@ -608,8 +625,7 @@ fn an_ibcmd_partial_dump_without_a_runner_copy_is_full() {
 
 #[test]
 fn dump_text_warning_shows_degraded_fallback_reason() {
-    let (_dir, config_path, _binary_path, _work_path, _base_path, _calls_log) =
-        setup_project_in_a_repository();
+    let (_dir, config_path, _binary_path, _work_path, _base_path, _calls_log) = setup_project();
 
     let output = v8_runner_command()
         .args([
@@ -633,8 +649,7 @@ fn dump_text_warning_shows_degraded_fallback_reason() {
 
 #[test]
 fn dump_ibcmd_partial_failure_keeps_partial_mode_and_warning() {
-    let (_dir, config_path, binary_path, _work_path, _base_path, calls_log) =
-        setup_project_in_a_repository();
+    let (_dir, config_path, binary_path, _work_path, _base_path, calls_log) = setup_project();
     write_ibcmd_script(&binary_path, &calls_log, Some("--force"));
 
     let output = v8_runner_command()
@@ -669,8 +684,9 @@ fn dump_ibcmd_partial_failure_keeps_partial_mode_and_warning() {
 
 #[test]
 fn dump_designer_partial_json_normalizes_colon_selector_and_reports_both_forms() {
-    let (_dir, config_path, binary_path, work_path, _base_path, _calls_log) =
-        setup_project_in_a_repository();
+    let (_dir, config_path, binary_path, work_path, base_path, _calls_log) = setup_project();
+    let edited = base_path.join("main/Configuration.xml");
+    fs::write(&edited, "local edit").expect("local edit");
     let designer_binary = binary_path.with_file_name("1cv8");
     let captured_list = config_path
         .parent()
@@ -692,6 +708,7 @@ fn dump_designer_partial_json_normalizes_colon_selector_and_reports_both_forms()
         .expect("run command");
 
     assert!(output.status.success());
+    assert_eq!(fs::read_to_string(edited).unwrap(), "<Configuration />\n");
     assert_eq!(
         fs::read_to_string(captured_list).expect("captured selector list"),
         "Catalog.Items\n"
@@ -769,40 +786,8 @@ fn a_cluster_infobase_refuses_providers_pull_ibcmd_before_the_platform() {
     assert!(!calls_log.exists(), "ibcmd must not run");
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("run git");
-    assert!(status.success(), "git {args:?} failed");
-}
-
-/// Готовит проект, чей каталог исходников лежит в репозитории с одним
-/// зафиксированным файлом.
-fn setup_project_in_a_repository() -> (
-    tempfile::TempDir,
-    PathBuf,
-    PathBuf,
-    PathBuf,
-    PathBuf,
-    PathBuf,
-) {
-    let parts = setup_project();
-    let base_path = parts.4.clone();
-    git(&base_path, &["init", "-q", "-b", "main", "."]);
-    git(&base_path, &["config", "user.email", "test@example.com"]);
-    git(&base_path, &["config", "user.name", "Test"]);
-    git(&base_path, &["add", "-A"]);
-    git(&base_path, &["commit", "-qm", "committed sources"]);
-    parts
-}
-
-/// Проект в репозитории с годной копией описи раннера: `pull` идёт по изменившемуся.
-fn setup_project_with_a_version_file_in_a_repository() -> (
+/// Проект с копией описи раннера для выгрузки по изменившемуся.
+fn setup_project_with_a_version_file() -> (
     tempfile::TempDir,
     PathBuf,
     PathBuf,
@@ -813,61 +798,16 @@ fn setup_project_with_a_version_file_in_a_repository() -> (
     let parts = setup_project();
     let base_path = parts.4.clone();
     remember_the_runner_copy(&base_path, "<ConfigDumpInfo version=\"2.17\"/>");
-    git(&base_path, &["init", "-q", "-b", "main", "."]);
-    git(&base_path, &["config", "user.email", "test@example.com"]);
-    git(&base_path, &["config", "user.name", "Test"]);
-    git(&base_path, &["add", "-A"]);
-    git(&base_path, &["commit", "-qm", "committed sources"]);
     parts
-}
-
-/// Без копии описи раннер выгружает все объекты. Перед записью он обязан сообщить
-/// о файле вне учёта и оставить его на месте.
-#[test]
-fn a_dump_refuses_to_destroy_work_version_control_cannot_give_back() {
-    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project_in_a_repository();
-    fs::write(
-        base_path.join("main").join("hand-written.xml"),
-        "written by hand\n",
-    )
-    .expect("hand-written");
-
-    let (output, envelope, rendered) = pull_json(&config_path, &[]);
-    assert_eq!(output.status.code(), Some(2), "{rendered}");
-    assert_eq!(envelope["error"]["kind"], "validation", "{rendered}");
-    assert!(
-        rendered.contains("hand-written.xml"),
-        "the refusal must name what would be lost: {rendered}"
-    );
-    assert!(
-        rendered.contains("--force"),
-        "the refusal must say how to proceed anyway: {rendered}"
-    );
-    assert!(
-        base_path.join("main").join("hand-written.xml").is_file(),
-        "the refusal must happen before anything is replaced"
-    );
 }
 
 /// Оставшаяся в игноре опись версий не мешает полной выгрузке без `--force`.
 /// Раннер сохраняет прежнюю опись и хранит свою отдельно (#646).
 #[test]
 fn a_full_dump_replaces_an_ignored_version_file_without_asking() {
-    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project_in_a_repository();
+    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project();
     let version_file = base_path.join("main").join("ConfigDumpInfo.xml");
     fs::write(base_path.join(".gitignore"), "ConfigDumpInfo.xml\n").expect("gitignore");
-    git(
-        &base_path,
-        &[
-            "rm",
-            "-q",
-            "--cached",
-            "--ignore-unmatch",
-            "main/ConfigDumpInfo.xml",
-        ],
-    );
-    git(&base_path, &["add", ".gitignore"]);
-    git(&base_path, &["commit", "-qm", "ignore the version file"]);
     fs::write(&version_file, "<info previous=\"yes\"/>\n").expect("version file");
 
     let (output, envelope, rendered) = pull_json(&config_path, &[]);
@@ -895,7 +835,7 @@ fn a_full_dump_replaces_an_ignored_version_file_without_asking() {
 /// которой не просили и про которую молчат, была бы мусором в чужом каталоге.
 #[test]
 fn an_explicit_request_replaces_the_directory_and_keeps_nothing() {
-    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project_in_a_repository();
+    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project();
     fs::write(
         base_path.join("main").join("hand-written.xml"),
         "written by hand\n",
@@ -987,39 +927,25 @@ fn losses_of(envelope: &Value) -> Vec<String> {
     named
 }
 
-/// Каталог вне системы контроля версий: ответа нет, и потерять можно всё. Отказ идёт на
-/// тех же правах, что найденное безвозвратное, называет каждый файл и случается до запуска
-/// платформы.
+/// Без копии описи полная выгрузка поверх каталога не удаляет посторонние файлы.
 #[test]
-fn a_directory_outside_version_control_is_refused_and_every_file_is_named() {
+fn a_pull_over_a_nested_directory_runs_without_version_control() {
     let (_dir, config_path, _binary, _work, base_path, calls_log) = setup_project();
     let nested = base_path.join("main").join("Catalogs").join("Hand.xml");
     fs::create_dir_all(nested.parent().expect("parent")).expect("nested dir");
     fs::write(&nested, "written by hand\n").expect("nested file");
 
     let (output, envelope, rendered) = pull_json(&config_path, &[]);
-    assert_eq!(output.status.code(), Some(2), "{rendered}");
-    assert_eq!(envelope["error"]["kind"], "validation", "{rendered}");
-    let message = envelope["error"]["message"].as_str().expect("message");
-    assert!(message.contains("refusing to overwrite"), "{message}");
-    assert!(message.contains("version control"), "{message}");
-    assert!(message.contains("old.txt"), "{message}");
-    assert!(message.contains("Hand.xml"), "{message}");
-    assert!(message.contains("pull main --force"), "{message}");
-
-    assert!(
-        !calls_log.exists(),
-        "the refusal comes before the platform starts: {:?}",
-        fs::read_to_string(&calls_log).ok()
-    );
-    assert!(base_path.join("main").join("old.txt").is_file());
-    assert!(nested.is_file());
+    assert!(output.status.success(), "{rendered}");
+    assert_eq!(envelope["data"]["mode"], "FULL", "{rendered}");
+    assert!(calls_log.exists(), "the platform must run: {rendered}");
+    assert!(base_path.join("main/old.txt").is_file());
+    assert_eq!(fs::read_to_string(nested).unwrap(), "written by hand\n");
     assert!(kept_backups(&base_path).is_empty());
 }
 
-/// Пустой каталог вне системы контроля версий терять нечего: выгрузка идёт без согласия.
 #[test]
-fn an_empty_directory_outside_version_control_has_nothing_to_lose() {
+fn a_pull_into_an_empty_directory_runs_without_version_control() {
     let (_dir, config_path, _binary, _work, base_path, calls_log) = setup_project();
     fs::remove_file(base_path.join("main").join("old.txt")).expect("empty the directory");
 
@@ -1031,12 +957,11 @@ fn an_empty_directory_outside_version_control_has_nothing_to_lose() {
 }
 
 /// `pull` кладёт выгрузку поверх каталога: чего в базе нет, остаётся. `pull --force`
-/// приводит каталог ровно к базе; зафиксированное потерей не считается, и ответ ничего
-/// уничтоженным не называет.
+/// приводит каталог ровно к базе.
 #[test]
 fn a_pull_lays_the_dump_over_the_directory_and_force_brings_it_to_the_base() {
     let (_dir, config_path, _binary, _work, base_path, calls_log) =
-        setup_project_with_a_version_file_in_a_repository();
+        setup_project_with_a_version_file();
 
     let (output, envelope, rendered) = pull_json(&config_path, &[]);
     assert!(output.status.success(), "{rendered}");
@@ -1060,18 +985,13 @@ fn a_pull_lays_the_dump_over_the_directory_and_force_brings_it_to_the_base() {
         !base_path.join("main").join("old.txt").exists(),
         "the directory is brought exactly to the base: {rendered}"
     );
-    assert!(
-        losses_of(&envelope).is_empty(),
-        "a committed file is not destroyed: {rendered}"
-    );
 }
 
-/// По описи платформа сначала пишет в стадию. Конфликт назначения
-/// останавливает публикацию и сохраняет правку пользователя.
+/// Платформа пишет в стадию, затем раннер обновляет назначение независимо от локальных правок.
 #[test]
-fn an_incremental_pull_refuses_over_work_version_control_cannot_give_back() {
+fn an_incremental_pull_overwrites_the_edited_destination() {
     let (_dir, config_path, binary, _work, base_path, calls_log) =
-        setup_project_with_a_version_file_in_a_repository();
+        setup_project_with_a_version_file();
     write_script(
         &binary,
         &format!(
@@ -1093,15 +1013,11 @@ esac"#,
 
     let (output, envelope, rendered) = pull_json(&config_path, &[]);
 
-    assert_eq!(output.status.code(), Some(2), "{rendered}");
-    let message = envelope["error"]["message"].as_str().expect("message");
-    assert!(message.contains("refusing to overwrite"), "{message}");
-    assert!(message.contains("main/Configuration.xml"), "{message}");
-    assert!(
-        !message.contains("ran full"),
-        "the version file is usable, so the dump is incremental: {message}"
+    assert!(output.status.success(), "{rendered}");
+    assert_eq!(
+        envelope["data"]["requested_mode"], "INCREMENTAL",
+        "{rendered}"
     );
-    // Только после выгрузки в стадию известен состав записи.
     let calls = fs::read_to_string(&calls_log).unwrap_or_default();
     assert!(
         calls.contains("generation-id"),
@@ -1113,40 +1029,32 @@ esac"#,
     );
     assert_eq!(
         fs::read_to_string(base_path.join("main/Configuration.xml")).unwrap(),
-        "written by hand\n"
+        "<Configuration/>\n"
     );
 }
 
-/// Выборка объектов тоже перезаписывает каталог на месте: незафиксированная правка
-/// отслеживаемого файла останавливает `pull --object` до платформы, файл цел.
 #[test]
-fn a_partial_pull_refuses_over_an_uncommitted_edit() {
+fn a_partial_pull_preserves_unrelated_edits() {
     let (_dir, config_path, _binary, _work, base_path, calls_log) =
-        setup_project_with_a_version_file_in_a_repository();
+        setup_project_with_a_version_file();
     let edited = base_path.join("main").join("old.txt");
-    fs::write(&edited, "edited by hand\n").expect("edit a committed file");
+    fs::write(&edited, "edited by hand\n").expect("local edit");
 
     let (output, envelope, rendered) = pull_json(&config_path, &["--object", "Catalog:Items"]);
 
-    assert_eq!(output.status.code(), Some(2), "{rendered}");
-    let message = envelope["error"]["message"].as_str().expect("message");
-    assert!(message.contains("refusing to overwrite"), "{message}");
-    assert!(message.contains("main/old.txt"), "{message}");
-    assert!(
-        !calls_log.exists(),
-        "the platform must not start: {rendered}"
-    );
+    assert!(output.status.success(), "{rendered}");
+    assert_eq!(envelope["data"]["requested_mode"], "PARTIAL", "{rendered}");
+    assert!(calls_log.is_file(), "the platform must run: {rendered}");
     assert_eq!(
         fs::read_to_string(&edited).expect("the edit survives"),
         "edited by hand\n"
     );
 }
 
-/// `--force` называет уничтоженное поимённо: и найденное системой контроля версий, и весь
-/// каталог, когда ответа у неё нет.
+/// Полная замена называет все файлы прежнего каталога.
 #[test]
 fn force_names_what_it_destroyed() {
-    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project_in_a_repository();
+    let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project();
     fs::write(
         base_path.join("main").join("hand-written.xml"),
         "written by hand\n",
@@ -1155,13 +1063,14 @@ fn force_names_what_it_destroyed() {
 
     let (output, envelope, rendered) = pull_json(&config_path, &["--force"]);
     assert!(output.status.success(), "{rendered}");
-    assert_eq!(
-        losses_of(&envelope),
-        vec!["main/hand-written.xml".to_owned()],
-        "{rendered}"
-    );
-    let message = envelope["data"]["message"].as_str().expect("message");
-    assert!(message.contains("main/hand-written.xml"), "{message}");
+    let losses = losses_of(&envelope);
+    assert_eq!(losses.len(), 2, "{rendered}");
+    assert!(losses
+        .iter()
+        .any(|path| Path::new(path).ends_with("main/hand-written.xml")));
+    assert!(losses
+        .iter()
+        .any(|path| Path::new(path).ends_with("main/old.txt")));
     assert!(!base_path.join("main").join("hand-written.xml").exists());
 
     let (_dir, config_path, _binary, _work, base_path, _calls) = setup_project();
@@ -1175,18 +1084,17 @@ fn force_names_what_it_destroyed() {
     );
     let message = envelope["data"]["message"].as_str().expect("message");
     assert!(message.contains("old.txt"), "{message}");
-    assert!(message.contains("version control"), "{message}");
+    assert!(!message.contains("version control"), "{message}");
     assert!(!base_path.join("main").join("old.txt").exists());
 }
 
-/// Превью перечисляет потери поимённо и ничего не трогает: без согласия — то, на чём
-/// выгрузка остановится, с согласием — то, что она уничтожит.
+/// Превью считает файлы каталога и ничего не меняет.
 #[test]
 fn a_pull_preview_names_the_losses_and_touches_nothing() {
     let (_dir, config_path, _binary, _work, base_path, calls_log) = setup_project();
 
     for (extra, says) in [
-        (&["--dry-run"][..], "would stop"),
+        (&["--dry-run"][..], "potentially affected"),
         (&["--force", "--dry-run"][..], "would discard"),
     ] {
         let (output, envelope, rendered) = pull_json(&config_path, extra);
@@ -1263,57 +1171,35 @@ fn a_pull_answer_does_not_grow_with_the_losses() {
     }
 }
 
-/// У проекта EDT слияния нет: выгрузка заменяет проект по тем же правилам подтверждения.
-/// Вне системы контроля версий без согласия — отказ до платформы, с согласием — замена,
-/// которая называет уничтоженное.
+/// EDT публикуется целиком при любом объёме выгрузки.
 #[test]
-fn an_edt_project_is_replaced_only_by_the_same_confirmation_rules() {
-    let (
-        _dir,
-        config_path,
-        _platform_path,
-        _edt_path,
-        _work_path,
-        base_path,
-        designer_calls,
-        _edt_calls,
-    ) = setup_edt_project();
-
-    let (output, envelope, rendered) = pull_json(&config_path, &[]);
-    assert_eq!(output.status.code(), Some(2), "{rendered}");
-    let message = envelope["error"]["message"].as_str().expect("message");
-    assert!(message.contains("refusing to replace"), "{message}");
-    assert!(message.contains("old.txt"), "{message}");
-    assert!(
-        !designer_calls.exists(),
-        "the refusal comes before the platform starts: {rendered}"
-    );
-    assert!(base_path.join("main").join("old.txt").is_file());
-
-    let (output, envelope, rendered) = pull_json(&config_path, &["--force"]);
-    assert!(output.status.success(), "{rendered}");
-    assert!(!base_path.join("main").join("old.txt").exists());
-    assert!(
-        losses_of(&envelope)
-            .iter()
-            .any(|loss| Path::new(loss).ends_with("main/old.txt")),
-        "{rendered}"
-    );
+fn an_edt_pull_replaces_the_entire_project() {
+    for args in [
+        &[][..],
+        &["--force"],
+        &["--object", "Catalog:Items"],
+        &["--mode", "incremental"],
+    ] {
+        let (_dir, config_path, _platform, _edt, _work, base_path, designer_calls, edt_calls) =
+            setup_edt_project();
+        let (output, _, rendered) = pull_json(&config_path, args);
+        assert!(output.status.success(), "{args:?}: {rendered}");
+        assert!(designer_calls.exists(), "{args:?}: {rendered}");
+        assert!(edt_calls.exists(), "{args:?}: {rendered}");
+        assert_native_edt_project(&base_path.join("main"));
+        assert!(
+            !base_path.join("main/old.txt").exists(),
+            "{args:?}: {rendered}"
+        );
+    }
 }
 
-/// Опись версий в каталоге набора раннер больше не читает и не пишет (#646): файл, оставшийся
-/// там от прежних версий, даже в индексе гита, `pull` не останавливает и не трогает — ни в
-/// превью, ни в боевом прогоне.
+/// Старую опись в исходниках не трогают ни предварительный просмотр, ни выгрузка.
 #[test]
-fn a_version_file_tracked_in_the_sources_is_left_alone() {
+fn a_version_file_in_the_sources_is_left_alone() {
     let (_dir, config_path, _binary, _work, base_path, calls_log) = setup_project();
     let version_file = base_path.join("main").join("ConfigDumpInfo.xml");
     fs::write(&version_file, "<ConfigDumpInfo/>\n").expect("version file");
-    git(&base_path, &["init", "-q", "-b", "main", "."]);
-    git(&base_path, &["config", "user.email", "test@example.com"]);
-    git(&base_path, &["config", "user.name", "Test"]);
-    git(&base_path, &["add", "-A"]);
-    git(&base_path, &["commit", "-qm", "committed sources"]);
 
     let config = config_path.display().to_string();
     for extra in [&["--dry-run"][..], &[][..]] {
@@ -1338,7 +1224,7 @@ fn a_version_file_tracked_in_the_sources_is_left_alone() {
     );
 }
 
-/// Команда `v8-runner …` из совета отказа, разобранная на слова так, как её разобрала бы
+/// Команда `v8-runner …` из совета, разобранная на слова так, как её разобрала бы
 /// оболочка: совет кавычит значения одинарными кавычками.
 fn advised_command(message: &str) -> Vec<String> {
     let start = message
@@ -1416,84 +1302,13 @@ fn run_advice_from_elsewhere(
     (output, rendered)
 }
 
-/// В проекте EDT отказывают и `pull --object`, и прежний `--mode incremental|partial`.
-/// «Тот же вызов с `--force`» упёрся бы во второй отказ (`--object`/`--mode` спорят с
-/// `--force`), поэтому совет — точная `pull <SET> --force` с глобальными ключами вызова и
-/// прямо названная полная замена. Выполненный буквально из другого каталога, он проходит и
-/// заменяет тот же каталог.
+/// При полной выгрузке поверх каталога совет о замене сохраняет выбранную базу
+/// и рабочий каталог. Команда проверяется из другого каталога.
 #[test]
-fn an_edt_refusal_advises_a_full_replacement_that_runs_as_written() {
-    for keys in [
-        &["--object", "Catalog:Items"][..],
-        &["--mode", "incremental"],
-        &["--mode", "partial"],
-    ] {
-        let (dir, config_path, _platform, _edt, _work, base_path, _designer, _edt_calls) =
-            setup_edt_project();
-        git(&base_path, &["init", "-q", "-b", "main", "."]);
-        git(&base_path, &["config", "user.email", "test@example.com"]);
-        git(&base_path, &["config", "user.name", "Test"]);
-        git(&base_path, &["add", "-A"]);
-        git(&base_path, &["commit", "-qm", "committed sources"]);
-        let hand_written = base_path.join("main").join("hand-written.xml");
-        fs::write(&hand_written, "written by hand\n").expect("hand-written");
-
-        let config = config_path.display().to_string();
-        let mut args = vec![
-            "--config",
-            config.as_str(),
-            "--json-message",
-            "pull",
-            "main",
-        ];
-        args.extend_from_slice(keys);
-        let output = v8_runner_command().args(&args).output().expect("run pull");
-        let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
-        assert_eq!(output.status.code(), Some(2), "{keys:?}: {payload}");
-        let message = payload["error"]["message"].as_str().expect("message");
-        assert!(message.contains("hand-written.xml"), "{keys:?}: {message}");
-        assert!(
-            !message.contains("repeat the same command with `--force` added"),
-            "{keys:?}: {message}"
-        );
-        assert!(
-            message.contains("a full dump of source-set 'main' that replaces its whole directory"),
-            "{keys:?}: {message}"
-        );
-
-        let advice = advised_command(message);
-        let canonical_config = fs::canonicalize(&config_path).expect("canonical config");
-        assert_eq!(
-            with_canonical_paths(&advice)[1..],
-            [
-                "--config".to_owned(),
-                canonical_config.display().to_string(),
-                "pull".to_owned(),
-                "main".to_owned(),
-                "--force".to_owned(),
-            ],
-            "{keys:?}: {message}"
-        );
-
-        let (output, rendered) = run_advice_from_elsewhere(&advice, &dir.path().join("elsewhere"));
-        assert!(
-            output.status.success(),
-            "{keys:?}: the advice must not run into a second refusal: {rendered}"
-        );
-        assert!(
-            !hand_written.exists(),
-            "{keys:?}: the advice replaced the same directory"
-        );
-    }
-}
-
-/// При отказе `pull` совет сохраняет `--infobase` и `--workdir`. Из другого каталога
-/// команда по-прежнему обращается к той же базе и рабочему каталогу.
-#[test]
-fn a_pull_refusal_advises_the_same_base_and_workdir() {
+fn a_pull_advises_the_same_base_and_workdir() {
     let bases = support::temp_workspace();
     let tmp = bases.path().display().to_string();
-    let (dir, config_path, _binary, _work, base_path, calls_log) = setup_project_in_a_repository();
+    let (dir, config_path, _binary, _work, base_path, calls_log) = setup_project();
     fs::write(
         config_path.with_file_name("v8project.local.yaml"),
         format!("infobases:\n  staging:\n    connection: 'File={tmp}/staging-ib'\n"),
@@ -1521,9 +1336,9 @@ fn a_pull_refusal_advises_the_same_base_and_workdir() {
         .output()
         .expect("run pull");
     let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
-    assert_eq!(output.status.code(), Some(2), "{payload}");
-    let message = payload["error"]["message"].as_str().expect("message");
-    assert!(message.contains("hand-written.xml"), "{message}");
+    assert!(output.status.success(), "{payload}");
+    let message = payload["data"]["message"].as_str().expect("message");
+    assert!(hand_written.exists(), "{message}");
 
     let advice = advised_command(message);
     let canonical_config = fs::canonicalize(&config_path).expect("canonical config");
@@ -1559,20 +1374,12 @@ fn a_pull_refusal_advises_the_same_base_and_workdir() {
 /// нести не может (#380), но совет не повторяет и остальное — ни части строки.
 const CONNECTION_SECRET: &str = "SECRETPW";
 
-/// Строка соединения из `--infobase` может нести секрет, и совет её не повторяет: просит
-/// то же значение `--infobase` словами. Команда строки, отказавшая сторожем EDT.
+/// Совет о полной замене должен запрашивать исходную строку соединения словами.
 #[test]
 fn a_command_line_advice_never_repeats_the_connection_string() {
     let bases = support::temp_workspace();
     let tmp = bases.path().display().to_string();
-    let (_dir, config_path, _platform, _edt, _work, base_path, _designer, _edt_calls) =
-        setup_edt_project();
-    git(&base_path, &["init", "-q", "-b", "main", "."]);
-    git(&base_path, &["config", "user.email", "test@example.com"]);
-    git(&base_path, &["config", "user.name", "Test"]);
-    git(&base_path, &["add", "-A"]);
-    git(&base_path, &["commit", "-qm", "committed sources"]);
-    fs::write(base_path.join("main").join("hand-written.xml"), "mine\n").expect("hand-written");
+    let (_dir, config_path, _binary, _work, _base, _calls) = setup_project();
 
     let config = config_path.display().to_string();
     let connection = format!("File={tmp}/staging-ib;Locale={CONNECTION_SECRET}");
@@ -1585,8 +1392,7 @@ fn a_command_line_advice_never_repeats_the_connection_string() {
             "--json-message",
             "pull",
             "main",
-            "--object",
-            "Catalog:Items",
+            "--dry-run",
         ])
         .output()
         .expect("run pull");
@@ -1595,8 +1401,7 @@ fn a_command_line_advice_never_repeats_the_connection_string() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.status.code(), Some(2), "{rendered}");
-    assert!(rendered.contains("hand-written.xml"), "{rendered}");
+    assert!(output.status.success(), "{rendered}");
     assert!(rendered.contains(" pull main --force`"), "{rendered}");
     assert!(
         rendered.contains("with the same `--infobase` value as this command"),
@@ -1611,7 +1416,7 @@ fn a_command_line_advice_never_repeats_the_connection_string() {
 #[test]
 fn a_foreign_format_version_turns_the_pull_full_before_the_platform_starts() {
     let (dir, config_path, _binary_path, work_path, _base_path, _calls_log) =
-        setup_project_with_a_version_file_in_a_repository();
+        setup_project_with_a_version_file();
     let designer = dir
         .path()
         .join("platform")

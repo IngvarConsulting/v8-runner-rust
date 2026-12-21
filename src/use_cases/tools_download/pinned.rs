@@ -37,6 +37,7 @@ impl PinnedTool {
         match self {
             Self::Vanessa => VANESSA_REPO,
             Self::Yaxunit => YAXUNIT_REPO,
+            Self::ClientMcp => super::CLIENT_MCP_REPO,
         }
     }
 
@@ -44,6 +45,7 @@ impl PinnedTool {
         match self {
             Self::Vanessa => format!("vanessa-automation-single.{tag}.zip"),
             Self::Yaxunit => format!("YAxUnit-{tag}.cfe"),
+            Self::ClientMcp => self.artifact_name().to_owned(),
         }
     }
 
@@ -51,6 +53,7 @@ impl PinnedTool {
         match self {
             Self::Vanessa => "vanessa-automation-single.epf",
             Self::Yaxunit => "YAxUnit.cfe",
+            Self::ClientMcp => "client_mcp.cfe",
         }
     }
 }
@@ -59,6 +62,7 @@ pub(crate) struct PinnedToolRequest<'a> {
     pub tool: PinnedTool,
     pub tag: &'a str,
     pub sha256: &'a str,
+    pub offline: bool,
     pub workdir: &'a Path,
 }
 
@@ -82,6 +86,10 @@ pub(crate) fn execute(
     };
     let (asset, artifact_sha256) = if reused {
         verified_cache_hit(context, request.tool, &target, &asset_name, &digest)?
+    } else if request.offline {
+        return Err(AppError::Runtime(
+            "pinned tool is missing from the offline cache".to_owned(),
+        ));
     } else {
         fetch_and_publish(context, request, &cache, &target, &asset_name, &digest)?
     };
@@ -109,7 +117,7 @@ fn validate(request: &PinnedToolRequest<'_>) -> Result<(), AppError> {
             "--sha256 must contain exactly 64 hexadecimal digits".to_owned(),
         ));
     }
-    // Both supported releases derive their asset names from a one-component tag.
+    // Keep the same single-component tag contract for all pinned downloads.
     if request.tag.is_empty()
         || matches!(request.tag, "." | "..")
         || request.tag.contains(['/', '\\'])
@@ -211,7 +219,7 @@ fn fetch_and_publish(
             write_stage_file(stage.path(), request.tool.artifact_name(), &epf)?;
             sha256(&epf)
         }
-        PinnedTool::Yaxunit => {
+        PinnedTool::Yaxunit | PinnedTool::ClientMcp => {
             write_stage_file(stage.path(), request.tool.artifact_name(), &bytes)?;
             digest.to_owned()
         }
@@ -328,7 +336,7 @@ fn verified_cache_hit(
             }
             sha256(&artifact_bytes)
         }
-        PinnedTool::Yaxunit => {
+        PinnedTool::Yaxunit | PinnedTool::ClientMcp => {
             verify_pin(name, digest, &artifact_bytes)?;
             digest.to_owned()
         }

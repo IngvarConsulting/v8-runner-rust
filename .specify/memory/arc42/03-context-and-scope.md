@@ -10,7 +10,6 @@ flowchart LR
     Core -->|SSH| DAgent["Агент Конфигуратора"]
     Core -->|"SSH, SFTP"| Gate["Шлюз автономного сервера"]
     Core -->|HTTPS| GH["GitHub Releases"]
-    Core --> Git["git"]
     Core -->|HTTP| CMCP["MCP клиента 1С"]
     Tools --> IB["Файловая или кластерная база"]
     Tools -->|ibcmd| DBMS["СУБД"]
@@ -31,7 +30,6 @@ flowchart LR
 | Веб-сервер | Процесс `webinst` | [`webinst.rs`](../../../src/platform/webinst.rs) | `publish` |
 | MCP клиента 1С | HTTP на петлевом адресе | [`client_mcp_readiness.rs`](../../../src/use_cases/client_mcp_readiness.rs) | `launch mcp` с ожиданием готовности |
 | GitHub Releases | HTTPS | [`download.rs`](../../../src/platform/download.rs) | `tools download` |
-| git | Процесс `git` | [`git.rs`](../../../src/platform/git.rs) | `init`; вопрос перед заменой каталога человека |
 | Браузер | Обработчик адресов ОС | [`browser.rs`](../../../src/platform/browser.rs) | `launch web` |
 
 Раннер разбирает запрос, проверяет конфигурацию, выбирает исполнителя, анализирует

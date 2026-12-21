@@ -105,7 +105,7 @@ thread_local! {
 
 pub(crate) type FileStamp = (FilesystemObjectIdentity, FileChangeTime);
 
-/// Compare two reads by name across a Git command. Read both attributes
+/// Compare two reads by name during publication. Read both attributes
 /// from the same open file even if an editor replaces the directory entry.
 pub(crate) fn file_stamp(path: &Path) -> std::io::Result<FileStamp> {
     #[cfg(test)]

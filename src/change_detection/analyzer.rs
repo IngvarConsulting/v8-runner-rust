@@ -10,7 +10,7 @@ use crate::change_detection::hash_storage::{
 };
 use crate::change_detection::runner_dirs::{runner_dirs_inside, RunnerDirs};
 use crate::change_detection::scanner::{self, ScanError, ScanScope};
-use crate::domain::git_worktree::ChangeDetection;
+use crate::domain::change_detection::ChangeDetection;
 use crate::domain::source_set::SourceSetContext;
 
 /// A single detected file change.

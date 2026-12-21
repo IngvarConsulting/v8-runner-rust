@@ -2213,11 +2213,11 @@ mod tests {
     async fn cancellation_during_baseline_returns_queued_cancel_without_user_command() {
         let workspace = PathBuf::from("/tmp/edt workspace");
         let reset_command = render_interactive_change_dir_command(&workspace);
+        let release = Arc::new(AtomicBool::new(false));
         let inner = FakeSessionFactory::new(vec![SessionPlan::Session(vec![
-            CommandBehavior::CompleteAfter {
-                delay: Duration::from_millis(30),
+            CommandBehavior::CompleteWhenReleased {
+                release: release.clone(),
                 stdout: String::new(),
-                stderr: String::new(),
             },
             CommandBehavior::CompleteAfter {
                 delay: Duration::from_millis(1),
@@ -2235,11 +2235,8 @@ mod tests {
                 stderr: String::new(),
             },
         ])]);
-        let factory = ResettingSessionFactory::new(
-            inner.clone(),
-            workspace.clone(),
-            Duration::from_millis(50),
-        );
+        let factory =
+            ResettingSessionFactory::new(inner.clone(), workspace.clone(), Duration::from_secs(5));
         let manager = manager(factory, 2, Duration::from_millis(100));
         let cancellation = CancellationToken::new();
 
@@ -2248,7 +2245,7 @@ mod tests {
             let cancellation = cancellation.clone();
             async move {
                 manager
-                    .execute(request("cmd-1", 200).with_cancellation(cancellation))
+                    .execute(request("cmd-1", 10_000).with_cancellation(cancellation))
                     .await
             }
         });
@@ -2259,24 +2256,33 @@ mod tests {
             first.await.expect("first join"),
             Err(EdtSessionError::QueuedCancelled)
         );
-        assert_eq!(inner.commands(), vec![reset_command]);
+        release.store(true, Ordering::SeqCst);
         assert_eq!(
             manager
-                .execute(request("cmd-2", 200))
+                .execute(request("cmd-2", 10_000))
                 .await
                 .expect("second result")
                 .stdout,
             "ok"
         );
+        assert_eq!(
+            inner.commands(),
+            vec![
+                reset_command.clone(),
+                reset_command,
+                render_interactive_probe_workdir_command(),
+                "cmd-2".to_owned(),
+            ]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn running_cancellation_is_cooperative_and_capacity_recovers_after_completion() {
+        let release = Arc::new(AtomicBool::new(false));
         let factory = FakeSessionFactory::new(vec![SessionPlan::Session(vec![
-            CommandBehavior::CompleteAfter {
-                delay: Duration::from_millis(200),
+            CommandBehavior::CompleteWhenReleased {
+                release: release.clone(),
                 stdout: "first".to_owned(),
-                stderr: String::new(),
             },
             CommandBehavior::CompleteAfter {
                 delay: Duration::from_millis(5),
@@ -2308,6 +2314,7 @@ mod tests {
             manager.execute(request("cmd-2", 10_000)).await,
             Err(EdtSessionError::QueueFull)
         );
+        release.store(true, Ordering::SeqCst);
         wait_until("queue capacity to recover", || {
             admission_capacity(&manager) > 0
         })
@@ -2605,11 +2612,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn running_timeout_forces_lazy_restart_and_drains_queued_calls() {
+        // Тайм-аут разрешаем только после постановки cmd-2 в очередь.
+        // Сроки запросов лишь ограничивают ожидание при зависании теста.
+        let release = Arc::new(AtomicBool::new(false));
         let factory = FakeSessionFactory::new(vec![
-            SessionPlan::Session(vec![CommandBehavior::CompleteAfter {
-                delay: Duration::from_millis(300),
-                stdout: "late".to_owned(),
-                stderr: String::new(),
+            SessionPlan::Session(vec![CommandBehavior::TimeOutWhenReleased {
+                release: release.clone(),
             }]),
             SessionPlan::Session(vec![CommandBehavior::CompleteAfter {
                 delay: Duration::from_millis(5),
@@ -2626,7 +2634,7 @@ mod tests {
 
         let first = tokio::spawn({
             let manager = manager.clone();
-            async move { manager.execute(request("cmd-1", 100)).await }
+            async move { manager.execute(request("cmd-1", 10_000)).await }
         });
         wait_for_commands(&factory, 1).await;
 
@@ -2635,6 +2643,7 @@ mod tests {
             async move { manager.execute(request("cmd-2", 10_000)).await }
         });
         wait_until("cmd-2 to reach the queue", || queued_len(&manager) == 1).await;
+        release.store(true, Ordering::SeqCst);
 
         assert_eq!(
             first.await.expect("first join"),

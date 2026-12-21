@@ -14,7 +14,7 @@ use std::process::Output;
 
 use serde_json::{json, Value};
 use support::command_data::assert_data_matches_one_of;
-use support::{commit_sources, temp_workspace, v8_runner_command, write_shell_script};
+use support::{temp_workspace, v8_runner_command, write_shell_script};
 
 /// Пакетный Конфигуратор: `/DumpDBCfgList -AllExtensions` пишет в `/Out` имена из файла
 /// `installed` по одному на строку, с BOM, как замер #187; `/DumpConfigToFiles` создаёт
@@ -94,7 +94,7 @@ struct Project {
 }
 
 impl Project {
-    /// Проект под гитом: наборы `main` и `Old` выгружены прежде и зафиксированы, копии описей
+    /// Наборы `main` и `Old` выгружены прежде, копии описей
     /// — в памяти раннера. `Gone` объявлен, но в базе его нет. В базе установлены `installed`.
     fn new(installed: &[&str]) -> Self {
         let dir = temp_workspace();
@@ -125,8 +125,6 @@ impl Project {
         }
         fs::create_dir_all(root.join("ib")).expect("infobase");
         fs::write(root.join("ib").join("1Cv8.1CD"), "database").expect("infobase file");
-        fs::write(root.join(".gitignore"), "ConfigDumpInfo.xml\nwork/\nib/\nplatform/\ncalls\ninstalled\nrecords\nv8project.local.yaml\n.dump-*.lock*\n")
-            .expect("gitignore");
         fs::write(root.join("v8project.yaml"), PROJECT).expect("project file");
         fs::write(
             root.join("v8project.local.yaml"),
@@ -137,7 +135,6 @@ impl Project {
         write_shell_script(&root.join("platform").join("bin").join("ibcmd"), IBCMD);
         let project = Self { _dir: dir, root };
         project.install(installed);
-        commit_sources(&project.root);
         project
     }
 
@@ -285,7 +282,6 @@ fn an_extension_without_a_set_is_declared_and_pulled() {
     );
 
     // Объявленный набор раннер знает: следующий `pull --all` его выгружает и не объявляет.
-    commit_sources(&project.root);
     let (output, envelope) = project.pull(&["--all"]);
     assert_succeeded(&output, &envelope);
     assert_eq!(envelope["data"]["declared"], json!([]), "{envelope}");
@@ -368,7 +364,6 @@ fn ibcmd_lists_the_installed_extensions() {
     let project = Project::new(&["Old", "Gone", "Fresh"]);
     let text = PROJECT.replace("  pull: designer\n", "  pull: ibcmd\n");
     fs::write(project.project_file(), &text).expect("project file");
-    commit_sources(&project.root);
 
     let (output, envelope) = project.pull(&["--all"]);
 
@@ -455,6 +450,9 @@ fn pull_all_reports_exact_losses_for_the_main_set() {
     for count in [0, 1, 20, 21, 3001] {
         let project = Project::new(&[]);
         let dir = project.root.join("src/cf");
+        for file in ["Configuration.xml", "Kept.bsl"] {
+            fs::remove_file(dir.join(file)).unwrap();
+        }
         for i in 0..count {
             fs::write(dir.join(format!("Hand{i:04}.xml")), "mine").unwrap();
         }
@@ -473,7 +471,8 @@ fn pull_all_reports_exact_losses_for_the_main_set() {
                 let named = set["losses"]["named"].as_array().unwrap();
                 assert_eq!(named.len(), count.min(20));
                 for (i, name) in named.iter().enumerate() {
-                    assert_eq!(name, &format!("src/cf/Hand{i:04}.xml"));
+                    assert!(std::path::Path::new(name.as_str().unwrap())
+                        .ends_with(format!("src/cf/Hand{i:04}.xml")));
                 }
             }
             if args.contains(&"--dry-run") {
@@ -496,9 +495,11 @@ fn pull_all_reports_exact_losses_for_the_main_set() {
 #[test]
 fn a_refused_set_stops_the_walk_before_anything_is_declared() {
     let project = Project::new(&["Old", "Новое"]);
+    // Промежуточный каталог нельзя публиковать через ссылку за пределы набора.
+    let outside = project.root.join("outside.xml");
+    fs::write(&outside, "by hand\n").expect("work");
     let edit = project.root.join("exts/old/hand-written.xml");
-    fs::write(&edit, "by hand\n").expect("work");
-    // Угроза реальна, только если выгрузка тоже пишет этот путь.
+    std::os::unix::fs::symlink(&outside, &edit).expect("symlink");
     fs::write(project.root.join("dump-hand-written"), "").unwrap();
     let descriptor = project.root.join("exts/old/Configuration.xml");
     let before = fs::read(&descriptor).unwrap();
@@ -512,7 +513,7 @@ fn a_refused_set_stops_the_walk_before_anything_is_declared() {
     assert_eq!(envelope["data"]["declared"], json!([]), "{envelope}");
     let message = envelope["error"]["message"].as_str().expect("message");
     assert!(message.contains("hand-written.xml"), "{message}");
-    assert!(message.contains("pull Old --force"), "{message}");
+    assert!(edit.is_symlink());
     assert_eq!(fs::read(&edit).unwrap(), b"by hand\n");
     assert_eq!(fs::read(descriptor).unwrap(), before);
     assert_eq!(project.project_text(), PROJECT);
@@ -541,10 +542,8 @@ fn assert_refused_before_any_dump(
         .to_owned()
 }
 
-/// Переписывает проектный файл и фиксирует его: сторож каталога смотрит только на наборы.
 fn rewrite_project(project: &Project, text: &str) {
     fs::write(project.project_file(), text).expect("project file");
-    commit_sources(&project.root);
 }
 
 /// Расширение-инструмент клиентского MCP раннер ставит в базу сам, и его имя занято
@@ -570,7 +569,6 @@ fn the_client_mcp_tool_extension_is_not_declared_and_the_project_stays_valid() {
     assert!(!project.project_text().contains("Client_Mcp"));
     assert!(!project.root.join("src/ext/Client_Mcp").exists());
 
-    commit_sources(&project.root);
     let (output, envelope) = project.pull(&["--all"]);
     assert_succeeded(&output, &envelope);
     assert_eq!(envelope["data"]["declared"], json!([]), "{envelope}");
@@ -764,11 +762,7 @@ fn pull_all_force_replaces_every_set() {
     );
 }
 
-/// Каталог нового набора уже есть — так выглядит проект после сбоя между выгрузкой набора и
-/// его объявлением, или после ручной работы. Незафиксированное в нём сторож не заменяет, а
-/// совет не шлёт к `pull Fresh --force`, которого нет: он называет, что унести, что
-/// объявить руками и что `pull --all --force` заменит каталоги и всех прочих наборов. Когда
-/// каталог зафиксирован, терять нечего: следующий прогон выгружает и объявляет набор.
+/// Непустая цель нового набора требует явной замены всех наборов.
 #[test]
 fn a_leftover_directory_of_a_new_set_is_not_replaced_and_the_advice_fits_it() {
     let project = Project::new(&["Old", "Fresh"]);
@@ -799,8 +793,7 @@ fn a_leftover_directory_of_a_new_set_is_not_replaced_and_the_advice_fits_it() {
     assert_eq!(project.project_text(), PROJECT);
     assert!(leftover.join("Configuration.xml").is_file());
 
-    commit_sources(&project.root);
-    let (output, envelope) = project.pull(&["--all"]);
+    let (output, envelope) = project.pull(&["--all", "--force"]);
     assert_succeeded(&output, &envelope);
     assert_eq!(
         envelope["data"]["declared"],

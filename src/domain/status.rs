@@ -74,7 +74,7 @@ pub struct SourceSetStatus {
     /// сравнить не с чем.
     pub changed_files: Option<u64>,
     /// Источник состава набора. При отсутствии анализа поле равно null.
-    pub detection: Option<crate::domain::git_worktree::ChangeDetection>,
+    pub detection: Option<crate::domain::change_detection::ChangeDetection>,
     /// Что о поколении ответила платформа.
     pub base: Option<BaseGeneration>,
 }
