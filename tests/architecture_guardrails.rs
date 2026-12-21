@@ -3354,7 +3354,7 @@ fn every_staged_publication_rechecks_its_target_first() {
     // Корень проблемы: цель сверялась при разрешении, а публикация шла после работы
     // исполнителя; у `make` путь, который за это время стал указывать в другое место,
     // публиковался молча. Перепроверку ставит каждое место публикации само — единого
-    // владельца у неё пока нет (#300), — поэтому страж смотрит на каждое место: в теле
+    // владельца у неё пока нет, — поэтому страж смотрит на каждое место: в теле
     // сценария вызов публикации через промежуточную копию идёт после перепроверки цели, а
     // перепроверка — после подготовки копии и после проверки исхода исполнителя, если та
     // стоит между ними. Страж держится на именах перепроверок, а их тела держат
@@ -3377,6 +3377,7 @@ fn every_staged_publication_rechecks_its_target_first() {
     const SITES: &[&str] = &[
         "crate::use_cases::artifacts::build_external_in",
         "crate::use_cases::artifacts::build_package_in",
+        "crate::use_cases::convert_sources::execute_with_dsl",
         "crate::use_cases::convert_sources::package::build_package",
         "crate::use_cases::convert_sources::package::export_package",
         "crate::use_cases::dump_config::finalize_edt_dump",
@@ -3388,6 +3389,7 @@ fn every_staged_publication_rechecks_its_target_first() {
     let index = SourceIndex::of_src();
     let owner = path_of("crate::use_cases::staged_publication");
     let (publish, prepare) = staged_publication_methods(&index, &owner);
+    let convert = path_of("crate::use_cases::convert_sources");
     let scenarios = path_of("crate::use_cases");
     let mut sites = Vec::new();
     let mut offenders = Vec::new();
@@ -3397,9 +3399,16 @@ fn every_staged_publication_rechecks_its_target_first() {
         }
         let tokens = normalize_tokens(body.block);
         let site = format!("{}::{}", body.module.join("::"), body.context);
+        // XML ↔ EDT публикует каталог напрямую, в обход StagedPublication.
+        let direct = body
+            .module
+            .starts_with(&convert)
+            .then_some("replace_dir_atomically(");
         for at in publish
             .iter()
-            .flat_map(|needle| tokens.match_indices(needle.as_str()).map(|(at, _)| at))
+            .map(String::as_str)
+            .chain(direct)
+            .flat_map(|needle| tokens.match_indices(needle).map(|(at, _)| at))
         {
             sites.push(site.clone());
             let prepared = prepare
@@ -3407,8 +3416,13 @@ fn every_staged_publication_rechecks_its_target_first() {
                 .filter_map(|needle| tokens[..at].rfind(needle.as_str()))
                 .max()
                 .unwrap_or(0);
+            let after_guard = body
+                .module
+                .starts_with(&convert)
+                .then_some(&"output.check(");
             let executed = EXECUTOR_OUTCOME
                 .iter()
+                .chain(after_guard)
                 .filter_map(|needle| tokens[prepared..at].rfind(needle).map(|i| prepared + i))
                 .max()
                 .unwrap_or(prepared);

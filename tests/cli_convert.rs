@@ -900,6 +900,61 @@ fn convert_external_edt_source_set_preserves_all_exported_descriptors() {
 }
 
 #[test]
+fn convert_leaves_a_replaced_external_export_directory_alone() {
+    let (_dir, config, base, work, edt, _) = setup_project();
+    write_config(
+        &config,
+        &base,
+        &work,
+        &edt,
+        "EDT",
+        &[SourceSetSpec {
+            name: "processors",
+            kind: "EXTERNAL_DATA_PROCESSORS",
+            path: "processors",
+        }],
+        None,
+    );
+    write_edt_external_project(&base.join("processors/processor-a"), "ProcessorA");
+    fs::rename(&edt, edt.with_extension("real")).unwrap();
+    write_script(
+        &edt,
+        r#"
+set -eu
+"$0.real" "$@"
+while [ "$1" != --configuration-files ]; do shift; done
+mv "$2" "$2.saved"
+mkdir "$2"
+echo keep > "$2/foreign"
+"#,
+    );
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(&config)
+        .args(["--json-message", "convert", "--source-set", "processors"])
+        .output()
+        .unwrap();
+    let reply = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && reply.contains("convert staging path changed"),
+        "{reply}"
+    );
+    let root = work.join("convert/out/processors");
+    let stage = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.join(".external-export-0").is_dir())
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(stage.join(".external-export-0/foreign"))
+            .unwrap()
+            .trim(),
+        "keep"
+    );
+    assert!(!root.join("designer").exists());
+}
+
+#[test]
 fn convert_external_designer_source_set_does_not_require_configuration_source_set() {
     let (_dir, config_path, base_path, work_path, edt_cli_path, calls_log) = setup_project();
     write_config(
@@ -949,6 +1004,147 @@ fn convert_external_designer_source_set_does_not_require_configuration_source_se
     let calls = fs::read_to_string(calls_log).expect("calls");
     assert_eq!(calls.matches("-command import").count(), 1);
     assert!(!calls.contains("--base-project-name"));
+}
+
+#[test]
+fn convert_rechecks_the_xml_destination_after_edt_export() {
+    check_convert_destination("EDT", "Configuration.xml");
+}
+
+#[test]
+fn convert_rechecks_the_edt_destination_after_xml_import() {
+    check_convert_destination("DESIGNER", ".project");
+}
+
+fn check_convert_destination(format: &str, marker: &str) {
+    for force in [true, false] {
+        for swap in [
+            "target",
+            "directory",
+            "parent",
+            "parent-directory",
+            "unchanged",
+            "empty",
+        ] {
+            let (dir, config, base, work, edt, _) = setup_project();
+            write_config(
+                &config,
+                &base,
+                &work,
+                &edt,
+                format,
+                &[SourceSetSpec {
+                    name: "main",
+                    kind: "CONFIGURATION",
+                    path: "main",
+                }],
+                None,
+            );
+            if format == "EDT" {
+                write_edt_source(&base.join("main"), "MainConfiguration", "<Configuration />");
+            } else {
+                write_designer_source(&base.join("main"), "MainConfiguration", false);
+            }
+
+            let root = dir.path().join("out");
+            let target = root.join("main");
+            let other = dir.path().join("other");
+            for path in [&target, &other.join("main")] {
+                fs::create_dir_all(path).unwrap();
+                if swap != "empty" {
+                    fs::write(path.join("keep"), "original").unwrap();
+                }
+            }
+            let mut command = v8_runner_command();
+            command
+                .arg("--config")
+                .arg(&config)
+                .args(["--json-message", "convert", "--output"])
+                .arg(&root);
+            if force {
+                command.arg("--force");
+            }
+            if !matches!(swap, "unchanged" | "empty") {
+                fs::rename(&edt, edt.with_extension("real")).unwrap();
+                let redirect = r#"
+set -eu
+"$0.real" "$@"
+if [ "$SWAP" = parent ] || [ "$SWAP" = parent-directory ]; then
+    for stage in "$ROOT"/.convert-stage-*; do
+        [ -d "$stage" ] || continue
+        mkdir "$OTHER/$(basename "$stage")"
+        echo keep > "$OTHER/$(basename "$stage")/foreign"
+        echo keep > "$OTHER/$(basename "$stage").meta.json"
+    done
+    mv "$ROOT" "$ROOT.saved"
+    if [ "$SWAP" = parent-directory ]; then mv "$OTHER" "$ROOT"; else ln -s "$OTHER" "$ROOT"; fi
+else
+    mv "$ROOT/main" "$ROOT/saved"
+    if [ "$SWAP" = directory ]; then mv "$OTHER/main" "$ROOT/main"; else ln -s "$OTHER/main" "$ROOT/main"; fi
+fi
+"#;
+                write_script(&edt, redirect);
+                command
+                    .env("SWAP", swap)
+                    .env("ROOT", &root)
+                    .env("OTHER", &other);
+            }
+            let output = command.output().unwrap();
+            let reply = String::from_utf8_lossy(&output.stdout);
+            if swap == "unchanged" && !force {
+                assert!(
+                    !output.status.success() && reply.contains("--force"),
+                    "{reply}"
+                );
+                assert_eq!(fs::read_to_string(target.join("keep")).unwrap(), "original");
+                assert!(!fs::read_dir(&root).unwrap().any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".convert-stage-")));
+                continue;
+            }
+            if matches!(swap, "unchanged" | "empty") {
+                assert!(output.status.success(), "{reply}");
+                assert!(target.join(marker).is_file());
+                continue;
+            }
+            assert!(!output.status.success(), "{swap}, force={force}: {reply}");
+            assert!(
+                reply.contains("convert output path changed")
+                    && reply.contains(&target.display().to_string()),
+                "{reply}"
+            );
+            let saved = if swap.starts_with("parent") {
+                let foreign = fs::read_dir(&root)
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .find(|p| p.join("foreign").is_file())
+                    .expect("foreign stage");
+                assert_eq!(
+                    fs::read_to_string(root.join(format!(
+                        "{}.meta.json",
+                        foreign.file_name().unwrap().to_string_lossy()
+                    )))
+                    .unwrap()
+                    .trim(),
+                    "keep"
+                );
+                dir.path().join("out.saved/main")
+            } else {
+                assert!(!fs::read_dir(&root).unwrap().any(|e| e
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".convert-stage-")));
+                root.join("saved")
+            };
+            for path in [saved, target] {
+                assert_eq!(fs::read_to_string(path.join("keep")).unwrap(), "original");
+                assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+            }
+        }
+    }
 }
 
 #[test]
