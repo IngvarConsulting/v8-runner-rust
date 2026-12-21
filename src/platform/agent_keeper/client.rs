@@ -646,6 +646,30 @@ impl KeeperClient {
         Self::detached(home, keeper).map(Some)
     }
 
+    /// Берёт сессию только у своего уже подключённого агента. Не ждёт места,
+    /// не создаёт сторожа и не подключает простаивающего агента к базе.
+    pub(crate) fn take_attached(
+        home: KeeperHome,
+        credentials: Credentials,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, KeeperStartError> {
+        let Some(mut client) = Self::attach(home)? else {
+            return Ok(None);
+        };
+        let status = client.check_fingerprint()?;
+        if !status.attached || status.holds_the_infobase() || status.closing {
+            return Ok(None);
+        }
+        client.digest = credentials.digest;
+        client.open_session(
+            Request::BeginAttached {
+                credentials: client.digest.clone(),
+            },
+            cancel,
+        )?;
+        Ok(Some(client))
+    }
+
     /// Ответ агента на подключение к базе в начале сессии команды — один раз: для журнала
     /// разговора команды.
     pub fn take_connect_reply(&mut self) -> Vec<AgentMessage> {
@@ -881,7 +905,7 @@ impl KeeperClient {
 
     /// Отпечаток ключа хоста, который назвал сторож, — тот же, что в его записи
     /// (`INV.PLATFORM.A-LIVE-AGENT-IS-TOLD-APART-BY-ITS-RECORD`).
-    fn check_fingerprint(&self) -> Result<(), AgentError> {
+    fn check_fingerprint(&self) -> Result<KeeperStatus, AgentError> {
         let status = self.status()?;
         let recorded = read_json::<ServiceRecord>(&self.home.paths().record())
             .and_then(|record| record.agent)
@@ -894,16 +918,26 @@ impl KeeperClient {
                 ),
             });
         }
-        Ok(())
+        Ok(status)
     }
 
     /// Открывает сессию команды: сторож подключает агента к базе. `stop` прекращает ожидание
     /// ответа: подключение к сторожу закрывается, и сторож, подключив агента, сам отключает
     /// его, раз команда ушла (#574).
     fn begin(&mut self, stop: &CancellationToken) -> Result<(), KeeperStartError> {
-        let request = Request::Begin {
-            credentials: self.digest.clone(),
-        };
+        self.open_session(
+            Request::Begin {
+                credentials: self.digest.clone(),
+            },
+            stop,
+        )
+    }
+
+    fn open_session(
+        &mut self,
+        request: Request,
+        stop: &CancellationToken,
+    ) -> Result<(), KeeperStartError> {
         let (channel, keeper) = (self.channel.clone(), self.keeper);
         // Журнал команды называет сессию, как у разового агента: учётные данные уходят
         // входом в сессию через сторожа, а не ключами запуска.

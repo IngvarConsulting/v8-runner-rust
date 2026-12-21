@@ -138,7 +138,11 @@ fn prepare_and_dump(
         )
     } else {
         let size = dump_size(config, &resolved, &mode, &mut utilities);
-        provider_selection::select_sized(config, &mut utilities, Operation::Dump, size)
+        if context.external_full_pull().is_some() {
+            provider_selection::select_sized(config, &mut utilities, Operation::Dump, size)
+        } else {
+            provider_selection::locate_sized(config, &mut utilities, Operation::Dump, size)
+        }
     };
     let selected = match selection {
         Ok(selected) => selected,
@@ -229,6 +233,20 @@ fn run_dump_selected(
 ) -> Result<DumpResult, DumpExecutionFailure> {
     let provider = selected.provider;
     let location = selected.location;
+    let defer_release = provider == Provider::Ibcmd
+        && mode == DumpMode::Full
+        && config.format == SourceFormat::Designer
+        && !args.dry_run
+        && context.external_full_pull().is_none()
+        && resolved.extension.is_none()
+        && config.target_kind() == TargetKind::File;
+    if context.external_full_pull().is_none() && !defer_release {
+        crate::use_cases::provider_selection::release_for_another_executor(
+            config,
+            Operation::Dump,
+            provider,
+        );
+    }
     // Выбран не агент: поднятый заранее агент отпускается до работы другого исполнителя —
     // его сессия не держит базу, пока работает `ibcmd` или Конфигуратор.
     if provider != Provider::Agent || config.format != SourceFormat::Designer {
@@ -486,6 +504,39 @@ fn run_dump_selected(
         // Поколение спрашивается до выгрузки и после: одно и то же — память записывается,
         // разное — базу правили во время выгрузки, и ответ это называет. Выборка объектов
         // каталог с базой не сводит, поэтому поколения не пишет.
+        let inventory = SourceSetInventory::new(config);
+        let set = context
+            .external_full_pull()
+            .is_none()
+            .then(|| inventory.designer_context(&resolved.source_set_name))
+            .flatten();
+        let connected = if defer_release {
+            use crate::use_cases::agent_session::TokenScope;
+            use crate::use_cases::exchange_guard::{generation_after_dump_decides, token_scope};
+            let check = set
+                .filter(|set| {
+                    token_scope(config, set) == TokenScope::AnyTool
+                        && generation_after_dump_decides(set, false)
+                })
+                .and_then(|_| {
+                    super::agent::before_export(context, config, &mut utilities).unwrap_or_else(
+                        |error| {
+                            tracing::debug!(%error, "reading both generations with ibcmd instead");
+                            None
+                        },
+                    )
+                });
+            if check.is_none() {
+                crate::use_cases::provider_selection::release_for_another_executor(
+                    config,
+                    Operation::Dump,
+                    provider,
+                );
+            }
+            check
+        } else {
+            None
+        };
         let tool_runner = match provider {
             Provider::Ibcmd => utilities.runner_for(UtilityType::Ibcmd),
             // Поколение здесь читают только Конфигуратор и `ibcmd` (`read_dump_generation`):
@@ -497,12 +548,6 @@ fn run_dump_selected(
         let tracks_generation = context
             .external_full_pull()
             .is_none_or(|external| external.tracks_generation());
-        let inventory = SourceSetInventory::new(config);
-        let set = context
-            .external_full_pull()
-            .is_none()
-            .then(|| inventory.designer_context(&resolved.source_set_name))
-            .flatten();
         let reads_generation = tracks_generation
             && location.is_some()
             && (!matches!(plan, DumpPlan::Partial)
@@ -511,7 +556,14 @@ fn run_dump_selected(
                     && set.is_some_and(|set| selection_has_memory(set, &config.work_path))));
         let read_generation =
             || read_dump_generation(context, config, provider, &binary, tool_runner, &resolved);
-        let generation_before = reads_generation.then(read_generation).flatten();
+        let (generation_tool, generation_before, mut check_agent) = match connected {
+            Some((check, before)) => (Provider::Agent, Some(before), Some(check)),
+            None => (
+                provider,
+                reads_generation.then(read_generation).flatten(),
+                None,
+            ),
+        };
         if let Some(external) = context.external_full_pull() {
             external.generation_before(provider, generation_before.clone());
         }
@@ -595,21 +647,30 @@ fn run_dump_selected(
                     )
                 }
                 (SourceFormat::Designer, DumpPlan::Full, Provider::Ibcmd, _, _) => {
-                    let mut check = || early_generation = Some(read_generation());
+                    let mut check = || {
+                        early_generation = Some(match check_agent.take() {
+                            Some(agent) => super::agent::after_export(context, agent, true),
+                            None => read_generation(),
+                        });
+                    };
                     let needs_check = generation_before.is_some()
                         && set.is_some_and(|set| {
                             crate::use_cases::exchange_guard::generation_after_dump_decides(
                                 set, false,
                             )
                         });
-                    run_full_dump_ibcmd(
+                    let result = run_full_dump_ibcmd(
                         context,
                         config,
                         &resolved,
                         binary.as_path(),
                         tool_runner,
                         needs_check.then_some(&mut check),
-                    )
+                    );
+                    if let Some(agent) = check_agent.take() {
+                        super::agent::after_export(context, agent, false);
+                    }
+                    result
                 }
                 (
                     SourceFormat::Designer,
@@ -786,7 +847,7 @@ fn run_dump_selected(
                         notes.remember_generation(
                             config,
                             set,
-                            provider,
+                            generation_tool,
                             generation_before.as_deref(),
                             generation_after.as_deref(),
                         ),

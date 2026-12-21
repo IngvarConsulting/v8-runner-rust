@@ -1,6 +1,8 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS
 check:
+  - tests/cli_live_agent_portable.rs::full_ibcmd_pull_uses_only_an_already_connected_generation_agent
+  - tests/cli_live_agent_portable.rs::full_ibcmd_pull_restores_the_agent_after_failure_and_never_mixes_readers
   - tests/cli_live_agent_portable.rs::refused_analysis_does_not_wait_for_an_early_attach
   - tests/cli_live_agent_portable.rs::only_a_designer_launch_disconnects_the_idle_agent
   - tests/cli_live_agent_portable.rs::skipped_push_finishes_its_attach_before_launch
@@ -42,6 +44,11 @@ check:
 
 Агент отключается от базы:
 
+- на время полного экспорта основной конфигурации файловой базы через `ibcmd`, если
+  встроенный `pull` DESIGNER взял уже подключённого агента для двух чтений поколения.
+  Сессия остаётся за командой. После экспорта агент подключается вновь. При ошибке экспорта
+  раннер пытается вернуть подключение, сохраняя ошибку. После отмены новых запросов нет.
+  Ради этой проверки раннер не запускает агента и не подключает отпущенного;
 - на время переподключения перед применением полной загрузки основной конфигурации
   (`INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK`). После успеха следующее
   обращение использует новое подключение. После отказа следующая сессия

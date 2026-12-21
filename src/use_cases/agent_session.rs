@@ -577,10 +577,20 @@ pub(crate) fn connect(
     wait: &WaitPolicy,
     early: Option<EarlyAgent>,
 ) -> Result<AgentHandle, AppError> {
+    let point = open_handle(context, config, utilities, v8, transcript_log, wait, early)?;
+    Ok(record_session(context, config, v8, point))
+}
+
+fn record_session(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    v8: Option<&Path>,
+    point: AgentPoint,
+) -> AgentHandle {
     let handle = AgentHandle {
         platform_version: v8
             .and_then(|path| crate::platform::locator::platform_version_of(UtilityType::V8, path)),
-        point: open_handle(context, config, utilities, v8, transcript_log, wait, early)?,
+        point,
         secrets: progress_secrets(config),
     };
     context.note_session(handle.endpoint());
@@ -594,7 +604,7 @@ pub(crate) fn connect(
         }),
         AgentPoint::Attached { .. } | AgentPoint::Gate { .. } => {}
     }
-    Ok(handle)
+    handle
 }
 
 /// Учётные данные, которых ни ход команды, ни журнал разговора с агентом не показывают:
@@ -882,17 +892,63 @@ pub(crate) fn live_target(
         work_path: config.work_path.clone(),
         managed_sessions,
     };
-    let credentials = Credentials::new(
-        connection.user.clone().unwrap_or_default(),
-        connection.password.clone().unwrap_or_default(),
-        &salt_dir,
-    )
-    .map_err(|error| AppError::Runtime(format!("cannot key the live agent: {error}")))?;
+    let credentials = live_credentials(config, connection)?;
     Ok(LiveTarget {
         key,
         launch,
         credentials,
     })
+}
+
+fn live_credentials(
+    config: &AppConfig,
+    connection: crate::platform::connection::V8Connection,
+) -> Result<Credentials, AppError> {
+    Credentials::new(
+        connection.user.unwrap_or_default(),
+        connection.password.unwrap_or_default(),
+        &crate::platform::agent_keeper::salt_dir(&config.local_path),
+    )
+    .map_err(|error| AppError::Runtime(format!("cannot key the live agent: {error}")))
+}
+
+/// Только сессия уже подключённого агента этой копии. Запуск и ожидание места не нужны.
+pub(crate) fn take_attached(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    utilities: &mut PlatformUtilities,
+) -> Result<Option<AgentHandle>, AppError> {
+    let agent = &config.tools.designer_agent;
+    if !agent.live_enabled() || !matches!(agent.mode(), Ok(DesignerAgentMode::Managed { .. })) {
+        return Ok(None);
+    }
+    let Some(v8) = utilities.locate(UtilityType::V8).ok() else {
+        return Ok(None);
+    };
+    let Some(home) =
+        own_live_home(config, &v8.path).map_err(|error| AppError::Runtime(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let credentials = live_credentials(config, config.v8_connection())?;
+    let Some(mut client) = KeeperClient::take_attached(home, credentials, &context.cancellation())
+        .map_err(keeper_start_refusal)?
+    else {
+        return Ok(None);
+    };
+    release_live_connections(config, context.command().as_str(), Some(client.key()));
+    let transcript = transcript_log(config, "pull-generation").inspect_err(|_| {
+        // До перехода к ibcmd сессия должна быть закрыта, иначе сторож
+        // ещё может держать базу в момент запуска процесса.
+        let _ = client.end();
+    })?;
+    let live = live_handle(config, client, &transcript)?;
+    Ok(Some(record_session(
+        context,
+        config,
+        Some(&v8.path),
+        AgentPoint::Live(Box::new(live)),
+    )))
 }
 
 /// Поднимает или берёт живого агента. `Ok(Err(reason))` — живого агента не будет, и команда
@@ -936,11 +992,20 @@ fn open_live(
         Some(started) => started,
         None => connect_or_start(),
     };
-    let mut client = match started {
+    let client = match started {
         Ok(client) => client,
         Err(error) => return live_start_failure(error),
     };
+    live_handle(config, client, transcript_log).map(Ok)
+}
+
+fn live_handle(
+    config: &AppConfig,
+    mut client: KeeperClient,
+    transcript_log: &Path,
+) -> Result<LiveHandle, AppError> {
     let port = client.port().ok_or_else(|| {
+        let _ = client.end();
         AppError::environment_at(
             EnvironmentLayer::AgentStart,
             "the live agent keeper names no agent port",
@@ -967,7 +1032,7 @@ fn open_live(
         kept: true,
         reason: None,
     };
-    Ok(Ok(LiveHandle {
+    Ok(LiveHandle {
         base_dir: client.base_dir(),
         endpoint: AgentEndpoint {
             host: crate::support::authority::Host::Address(std::net::IpAddr::V4(
@@ -980,7 +1045,7 @@ fn open_live(
         transcript,
         secrets,
         client,
-    }))
+    })
 }
 
 /// Сессия у агента, поднятого заранее без неё. Агент, которого сторож за это время снял
