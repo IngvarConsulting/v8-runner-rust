@@ -215,7 +215,7 @@ fn status_uses_private_data_for_each_query_in_a_busy_workspace() {
     let lines = calls.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 4, "{calls}");
     let mut dirs = Vec::new();
-    for lines in lines.chunks_exact(2) {
+    for lines in lines.as_chunks::<2>().0 {
         assert!(lines[0].contains("generation-id"), "{calls}");
         assert!(lines[1].contains(r#""extension", "list""#), "{calls}");
         let data = lines
