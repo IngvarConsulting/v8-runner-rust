@@ -944,12 +944,38 @@ fn nested_edt_sets_export_only_their_direct_projects() {
         actual.sort_unstable();
         assert_eq!(actual, expected);
     };
+    let check_files = |dir: &str, expected: &[&str]| {
+        let root = project.root.join(dir);
+        let mut files: Vec<_> = walkdir::WalkDir::new(&root)
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.path().strip_prefix(&root).unwrap().to_owned())
+            .collect();
+        files.sort_unstable();
+        assert_eq!(
+            files,
+            expected.iter().map(PathBuf::from).collect::<Vec<_>>(),
+            "{dir}"
+        );
+    };
     run(
         &["make", "processors", "--output", "parent"],
         &["alpha", "beta"],
     );
+    check_files("parent", &["alpha.epf", "beta.epf"]);
     run(&["make", "nested", "--output", "child"], &["gamma"]);
+    check_files("child", &["gamma.erf"]);
     run(&["make", "--output", "out"], &["alpha", "beta", "gamma"]);
+    check_files(
+        "out",
+        &[
+            "main.cf",
+            "nested/gamma.erf",
+            "processors/alpha.epf",
+            "processors/beta.epf",
+        ],
+    );
     let gamma = project.root.join("processors/nested/gamma/src/root.xml");
     let original = fs::read(&gamma).unwrap();
     run(&["push", "processors", "--full"], &["alpha", "beta"]);
