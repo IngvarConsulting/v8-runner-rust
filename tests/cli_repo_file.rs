@@ -1,4 +1,6 @@
-//! Synthetic, single-page 1CD tables. No platform, repository server or project.
+//! Synthetic, single-page 1CD tables. No platform or repository server required.
+mod support;
+
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -186,6 +188,23 @@ fn file_locks_use_os_access_and_the_name_at_the_captured_version() {
     fs::set_permissions(&path, original).unwrap();
     assert_eq!(fs::read(&path).unwrap(), image);
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
+fn file_locks_ignore_a_busy_workspace() {
+    let tmp = support::temp_workspace();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("v8project.yaml"),
+        "workPath: work\nformat: DESIGNER\nsource-set: []\n",
+    )
+    .unwrap();
+    fs::write(dir.join(FILE), fixture()).unwrap();
+    let _lock = support::hold_workspace_lock(&dir.join("work"));
+
+    let reply = query(dir, "Reader", &[]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["locks"].as_array().unwrap().len(), 2);
 }
 
 #[test]
