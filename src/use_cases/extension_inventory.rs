@@ -469,6 +469,7 @@ fn ensure_requested_record(
 
 pub(crate) enum ExtensionAction<'a> {
     List,
+    CreateFromSet { dry_run: bool },
     RequiresAgentOrIbcmd(&'a str),
 }
 
@@ -478,6 +479,7 @@ pub(crate) fn select_executor(
     action: ExtensionAction<'_>,
 ) -> Result<SelectedProvider, (AppError, ProviderReceipt)> {
     let mut plan = config.provider_plan(Operation::Extensions);
+    let preview = matches!(action, ExtensionAction::CreateFromSet { dry_run: true });
     let action = match action {
         ExtensionAction::List => {
             return provider_selection::select_from(
@@ -487,6 +489,10 @@ pub(crate) fn select_executor(
                 Operation::Extensions,
                 plan,
             )
+        }
+        ExtensionAction::CreateFromSet { .. } => {
+            config.prefer_loaded_extension_generation(&mut plan);
+            "create"
         }
         ExtensionAction::RequiresAgentOrIbcmd(action) => action,
     };
@@ -511,8 +517,12 @@ pub(crate) fn select_executor(
             contains_designer
         }
     };
-    let mut selected =
-        provider_selection::select_from(None, config, utilities, Operation::Extensions, plan);
+    let select = if preview {
+        provider_selection::locate_from
+    } else {
+        provider_selection::select_from
+    };
+    let mut selected = select(None, config, utilities, Operation::Extensions, plan);
     if let (true, Err((_, receipt))) = (skipped_designer, &mut selected) {
         receipt.skipped.push(skip_designer());
     }
@@ -754,11 +764,14 @@ fn run_change(
         provider_selection::select_from(None, config, &mut utilities, Operation::Extensions, plan)
     } else {
         validate_name(request.target()).map_err(UseCaseFailure::without_payload)?;
-        select_executor(
-            config,
-            &mut utilities,
-            ExtensionAction::RequiresAgentOrIbcmd(request.action()),
-        )
+        let action = match request {
+            ExtensionChangeRequest::Create {
+                source_set: Some(_),
+                ..
+            } => ExtensionAction::CreateFromSet { dry_run },
+            _ => ExtensionAction::RequiresAgentOrIbcmd(request.action()),
+        };
+        select_executor(config, &mut utilities, action)
     }
     .map_err(|(error, _receipt)| UseCaseFailure::without_payload(error))?;
     let receipt = selected.receipt;

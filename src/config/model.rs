@@ -929,8 +929,8 @@ impl AppConfig {
     /// План операции с учётом её объёма и причина порядка для квитанции.
     ///
     /// Без ключа `providers.*` у `push` и `pull` файловой базы раннер упорядочивает цепочку
-    /// по объёму (`capability::chain_for_size`): целиком — `ibcmd` первым, по изменившемуся —
-    /// строка как есть. Ключ остаётся строгим, кластер и автономный сервер держат строку, а
+    /// по объёму (`capability::chain_for_size`). При полном обмене `ibcmd` опережает пакетный
+    /// Конфигуратор. Ключ остаётся строгим, кластер и автономный сервер держат строку, а
     /// при подключённом агенте (`tools.designer_agent.attach`) порядок не меняется: запись
     /// `ibcmd` в базу, открытую чужим Конфигуратором, не замерена. Причина — `Some` только
     /// там, где порядок выбран по объёму.
@@ -961,6 +961,20 @@ impl AppConfig {
         !self.providers.contains_key(&operation)
             && capability::ordered_by_size(operation, self.target_kind())
             && self.tools.designer_agent.attach.is_none()
+    }
+
+    /// Создание из набора и защищённая загрузка расширения требуют поколения
+    /// загруженной версии. Его читает только ibcmd. Явный выбор сохраняется.
+    pub(crate) fn prefer_loaded_extension_generation(&self, plan: &mut ProviderPlan) {
+        if self.format != SourceFormat::Designer
+            || self.target_kind() != TargetKind::File
+            || self.tools.designer_agent.attach.is_some()
+        {
+            return;
+        }
+        if let ProviderPlan::Default { chain } = plan {
+            chain.sort_by_key(|provider| *provider != Provider::Ibcmd);
+        }
     }
 
     /// Форма проекта, которая сужает цепочки умолчаний (`capability::serves_project`).
@@ -1743,6 +1757,16 @@ mod tests {
                 None
             )
         );
+
+        for project in [&attached, &edt, &cluster, &keyed] {
+            let original = project.provider_plan(Operation::Build);
+            let mut plan = original.clone();
+            project.prefer_loaded_extension_generation(&mut plan);
+            assert_eq!(plan, original);
+        }
+        let mut plan = attached.provider_plan(Operation::Extensions);
+        attached.prefer_loaded_extension_generation(&mut plan);
+        assert_eq!(plan.first(), Some(Agent));
     }
 
     #[test]

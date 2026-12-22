@@ -12,6 +12,7 @@ check:
   - tests/cli_extensions.rs::cluster_designer_names_are_used_by_status_and_extension_upload
   - tests/cli_status.rs::status_and_push_name_how_the_changes_were_found
   - tests/cli_live_agent_portable.rs::status_reports_reusing_the_generation_agent
+  - tests/cli_live_agent_portable.rs::status_checks_the_loaded_extension_by_its_metadata_name
 ---
 
 # `data` команды `status`
@@ -29,8 +30,10 @@ check:
 (`changed_files`; `null` — сравнить не с чем) и каким путём эти изменения найдены
 (`detection`; `null` — изменений не искали).
 
-В `base` каждого набора указаны поколение от исполнителя `push` и результат сверки
+В `base` каждого набора указаны поколение от исполнителя проверки и результат сверки
 с журналом — `unchanged`, `moved_ahead`, `other_tool`, `no_record` или `no_answer`.
+Для расширений [проверяют загруженную версию](../cli/status-predicts-the-push-generation-check.md)
+даже при отсутствии изменений на диске.
 Состав расширений каждой базы представлен в `extensions`. У расширения-инструмента
 клиентского MCP стоит `tool: true`. Если ответа нет, значение равно `null`,
 а причина указана в `reason`.

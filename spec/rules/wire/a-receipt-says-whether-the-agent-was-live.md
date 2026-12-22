@@ -2,6 +2,7 @@
 id: INV.WIRE.A-RECEIPT-SAYS-WHETHER-THE-AGENT-WAS-LIVE
 check:
   - tests/cli_live_agent_portable.rs::full_ibcmd_pull_uses_only_an_already_connected_generation_agent
+  - tests/cli_live_agent_portable.rs::status_checks_the_loaded_extension_by_its_metadata_name
   - src/use_cases/context.rs::the_live_agent_receipt_lands_in_the_same_session_slot
   - tests/cli_live_agent.rs::a_second_command_reuses_the_live_agent
   - tests/cli_live_agent.rs::live_off_removes_the_live_agent_and_works_one_shot

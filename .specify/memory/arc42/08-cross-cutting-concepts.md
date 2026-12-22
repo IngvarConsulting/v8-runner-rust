@@ -125,8 +125,11 @@
 Исполнители: `designer` — пакетный Конфигуратор, у автономного сервера по его прямому
 шлюзу; `ibcmd`; `agent` — агент Конфигуратора или SSH-шлюз; `webinst`;
 объявленный `ibcmd-rs` строк и адаптера не имеет.
-Экспериментальный идёт только по ключу `providers.*`. У файловой базы и кластера первым стоит
-агент, `ibcmd` у кластера в строках нет; форма проекта (`ProjectShape`: исходники EDT,
+Экспериментальный идёт только по ключу `providers.*`. У файловой базы и кластера обычно
+первым стоит агент. В файловой базе DESIGNER без явного выбора исполнителя и без
+`attach` доступный `ibcmd` получает приоритет при создании расширения по исходникам,
+его защищённой загрузке и проверке поколений в проекте с набором расширения.
+В строках кластера `ibcmd` нет. Форма проекта (`ProjectShape`, исходники EDT,
 расширение-инструмент) убирает из цепочки исполнителя без адаптера для неё. Выбор и
 квитанция — [6.2](06-runtime-view.md). Таблица
 для пользователя в [`docs/CAPABILITIES.md`](../../../docs/CAPABILITIES.md) написана руками.
@@ -135,7 +138,7 @@
 [у кластерной цели исполнитель есть у каждой операции](../../../spec/rules/use-cases/a-cluster-target-is-served-by-every-operation.md),
 [автономный сервер выбирает агента первым](../../../spec/rules/use-cases/a-standalone-target-goes-to-the-agent-first.md),
 [исполнителю автономной цели нужен объявленный путь](../../../spec/rules/config/a-standalone-executor-needs-its-declared-way.md),
-[агент стоит первым](../../../spec/rules/use-cases/the-agent-leads-a-default-chain.md),
+[приоритет агента и исключения](../../../spec/rules/use-cases/the-agent-leads-a-default-chain.md),
 [в строках кластера нет `ibcmd`](../../../spec/rules/use-cases/a-cluster-row-does-not-name-ibcmd.md),
 [форма проекта сужает цепочку](../../../spec/rules/use-cases/a-project-shape-narrows-a-default-chain.md).
 

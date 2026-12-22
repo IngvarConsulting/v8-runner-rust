@@ -290,8 +290,7 @@ impl Bench {
             .count()
     }
 
-    /// Кладёт поддельный `ibcmd` рядом с поддельным `1cv8`: цепочка `extensions` файловой
-    /// базы начинается с него.
+    /// Кладёт поддельный `ibcmd` рядом с поддельным `1cv8`.
     fn with_ibcmd(&self) {
         let bin = self
             .dir
@@ -1466,6 +1465,152 @@ fn failed_reconnect_neither_applies_nor_repeats_the_load() {
     let (code, reply) = bench.download();
     assert_eq!(code, 0, "{reply}");
     assert_eq!(bench.sent("common connect-ib"), 3);
+}
+
+fn extension_project() -> Bench {
+    use support::memory::{remember_base, Base, Set};
+    let bench = Bench::new("    live: true\n");
+    let root = bench.dir.path();
+    let ext = root.join("sales");
+    fs::create_dir(&ext).unwrap();
+    fs::write(
+        ext.join("Configuration.xml"),
+        include_str!("fixtures/designer/extension/Configuration.xml")
+            .replace("Расширение1", "Зонд"),
+    )
+    .unwrap();
+    let yaml = fs::read_to_string(&bench.config_path).unwrap();
+    fs::write(
+        &bench.config_path,
+        yaml.replace(
+            "\ntools:",
+            "\n  - name: sales\n    type: EXTENSION\n    path: sales\n    dependsOn: [main]\ntools:",
+        ),
+    )
+    .unwrap();
+    remember_base(
+        root,
+        "origin",
+        Base::File(&root.join("dev")),
+        &[
+            Set::configuration("main", &root.join("project/configuration")),
+            Set::extension("sales", &ext),
+        ],
+    );
+    bench
+}
+
+#[test]
+fn extension_plans_prefer_the_loaded_generation_without_releasing_the_agent() {
+    let bench = extension_project();
+    let preview = |args: &[&str], provider: &str| {
+        let (code, reply) = bench.run(args);
+        assert_eq!(code, 0, "{args:?} {reply}");
+        assert_eq!(
+            reply["data"]["provider"]["selected"], provider,
+            "{args:?} {reply}"
+        );
+    };
+    let create = &["extensions", "create", "--source-set", "sales", "--dry-run"];
+    let push = &["push", "sales", "--dry-run"];
+    preview(create, "agent");
+    preview(push, "agent");
+    bench.with_ibcmd();
+    let (code, first) = bench.download();
+    assert_eq!(code, 0, "{first}");
+    if !in_a_closed_job(&first) {
+        assert_eq!(live(&first)["kept"], true, "{first}");
+    }
+    let disconnects = bench.sent("common disconnect-ib");
+    preview(create, "ibcmd");
+    preview(push, "ibcmd");
+    preview(&["push", "--full", "--dry-run"], "ibcmd");
+    preview(&["push", "main", "--dry-run"], "agent");
+    preview(&["push", "--force", "--dry-run"], "agent");
+    preview(&["extensions", "list", "--dry-run"], "agent");
+    bench.assign("extensions", "agent");
+    bench.assign("push", "agent");
+    preview(create, "agent");
+    preview(push, "agent");
+    assert_eq!(bench.sent("common disconnect-ib"), disconnects);
+    assert!(bench.ibcmd_calls().is_empty());
+}
+
+#[test]
+fn status_checks_the_loaded_extension_by_its_metadata_name() {
+    let bench = extension_project();
+    let root = bench.dir.path();
+    let ledger = root.join(".local/infobases/origin/generation.json");
+    let mut records: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    let status = || {
+        let (code, reply) = bench.run(&["status"]);
+        assert_eq!(code, 0, "{reply}");
+        reply["data"]["infobases"][0].clone()
+    };
+    let fallback = status();
+    assert_eq!(fallback["provider"]["selected"], "agent", "{fallback}");
+    assert_eq!(
+        fallback["source_sets"][1]["base"]["comparison"],
+        "no_answer"
+    );
+    bench.with_ibcmd();
+    let missing = status();
+    let base = &missing["source_sets"][1]["base"];
+    assert_eq!(base["tool"], "ibcmd", "{missing}");
+    assert_eq!(base["comparison"], "no_answer", "{missing}");
+    assert!(base["reason"].is_string());
+    records["sales"]["tool"] = json!("ibcmd");
+    for (token, verdict) in [
+        ("0123456789abcdef0123456789abcdef01234567", "unchanged"),
+        ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "moved_ahead"),
+    ] {
+        records["sales"]["token"] = json!(token);
+        let bytes = serde_json::to_vec(&records).unwrap();
+        fs::write(&ledger, &bytes).unwrap();
+        let ib = status();
+        assert_eq!(ib["provider"]["selected"], "ibcmd", "{ib}");
+        assert!(ib["provider"].get("endpoint").is_none(), "{ib}");
+        let set = &ib["source_sets"][1];
+        assert_eq!(set["name"], "sales", "{ib}");
+        assert_eq!(set["base"]["comparison"], verdict, "{ib}");
+        assert_eq!(ib["extensions"]["provider"]["selected"], "agent", "{ib}");
+        assert!(
+            ib["extensions"]["provider"]["endpoint"]["live"].is_object(),
+            "{ib}"
+        );
+        assert_eq!(
+            ib["extensions"]["installed"][0]["source_set"], "sales",
+            "{ib}"
+        );
+        assert_eq!(ib["extensions"]["missing_in_base"], json!([]), "{ib}");
+        assert_eq!(fs::read(&ledger).unwrap(), bytes);
+    }
+    let calls = bench.ibcmd_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|s| s.contains("--extension Зонд"))
+            .count(),
+        2,
+        "{calls:?}"
+    );
+    assert!(!calls.iter().any(|s| s.contains("--extension sales")));
+
+    fs::write(root.join("sales/Configuration.xml"), "<Configuration/>").unwrap();
+    let invalid = status();
+    let refused = &invalid["source_sets"][1]["base"];
+    assert_eq!(refused["comparison"], "no_answer", "{invalid}");
+    assert!(refused["reason"].is_string());
+    assert!(invalid["source_sets"][0]["base"]["token"].is_string());
+    assert_eq!(bench.ibcmd_calls().len(), calls.len() + 1, "only main");
+
+    bench.assign("push", "agent");
+    let explicit = status();
+    assert_eq!(explicit["provider"]["selected"], "agent", "{explicit}");
+    assert_eq!(
+        explicit["source_sets"][1]["base"]["comparison"],
+        "no_answer"
+    );
 }
 
 /// Один и тот же 1cv8 запускает и Предприятие, и Конфигуратор.

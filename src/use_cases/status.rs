@@ -26,6 +26,7 @@ use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::exchange_guard::{
     extension_generation_blocker, memory_of, predict, recorded_generation, token_scope,
 };
+use crate::use_cases::extension_identity::{extension_name_key, resolved_extension_name};
 use crate::use_cases::extension_inventory::{
     read_in_agent_session, read_installed, InventoryInSession,
 };
@@ -207,8 +208,10 @@ fn query(
 ) -> Result<(), AppError> {
     let inventory = SourceSetInventory::new(config);
     let packages = inventory.configuration_packages();
+    let mut project = Vec::new();
     let phase = Instant::now();
-    let asker = Asker::open(context, config);
+    let has_extensions = packages.iter().any(|(_, name)| name.is_some());
+    let asker = Asker::open(context, config, has_extensions);
     let (tool, mut asker) = match asker {
         Ok(asker) => (Some(asker.tool), Ok(asker)),
         Err((tool, error)) => (tool, Err(error)),
@@ -233,6 +236,25 @@ fn query(
         let memory = inventory.designer_context(&declared.name);
         let record = memory.and_then(recorded_generation);
         let scope = memory.map_or(TokenScope::OwnTool, |context| token_scope(config, context));
+        // Поколение и опись относятся к одному имени в ИБ. Память остаётся у набора.
+        let resolved;
+        let extension = if tool == Some(Provider::Ibcmd) && config.format == SourceFormat::Designer
+        {
+            resolved = match resolved_extension_name(config, declared) {
+                Ok(name) => name,
+                Err(error) => {
+                    set.recorded = record.map(Into::into);
+                    set.base = Some(BaseGeneration::unanswered(tool, &error.to_string()));
+                    continue;
+                }
+            };
+            resolved.as_deref()
+        } else {
+            *extension
+        };
+        if let Some(name) = extension {
+            project.push((extension_name_key(name), declared.name.as_str()));
+        }
         let extension_refusal = extension
             .and(tool)
             .and_then(|tool| extension_generation_blocker(tool, record.as_ref()));
@@ -244,7 +266,7 @@ fn query(
                 Ok(asker) => base_generation(
                     tool,
                     asker
-                        .read(context, config, *extension)
+                        .read(context, config, extension)
                         .as_ref()
                         .map(Option::as_deref),
                     record.as_ref(),
@@ -285,23 +307,24 @@ fn query(
         "status finish generation executor"
     );
     outcome?;
-    let extensions = match in_session {
-        Some(InventoryInSession { mut receipt, read }) => {
-            receipt.endpoint = context.opened_session();
-            extensions_status(config, &packages, Some(receipt), read)
-        }
+    let (mut receipt, read) = match in_session {
+        Some(InventoryInSession { receipt, read }) => (Some(receipt), read),
         None => {
             interrupted(context, "the extension inventory")?;
             let phase = Instant::now();
-            let (receipt, read) = read_installed(context, config);
+            let inventory = read_installed(context, config);
             inventory_ms = phase.elapsed().as_millis();
-            extensions_status(config, &packages, receipt, read)
+            inventory
         }
     };
-    let extension_tool = extensions
-        .provider
-        .as_ref()
-        .and_then(|provider| provider.selected);
+    if let Some(agent) = receipt
+        .as_mut()
+        .filter(|r| r.selected == Some(Provider::Agent))
+    {
+        agent.endpoint = context.opened_session();
+    }
+    let extension_tool = receipt.as_ref().and_then(|provider| provider.selected);
+    let extensions = extensions_status(config, &project, receipt, read);
     tracing::debug!(tool = ?extension_tool, duration_ms = inventory_ms, "status extension inventory");
     status.extensions = Some(extensions);
     status.provider = provider;
@@ -336,7 +359,7 @@ fn base_generation(
 /// различают: сопоставление без регистра, как у `pull --all`.
 fn extensions_status(
     config: &AppConfig,
-    packages: &[(&crate::config::model::SourceSetConfig, Option<&str>)],
+    project: &[(String, &str)],
     provider: Option<ProviderReceipt>,
     read: Result<Vec<ExtensionInventoryEntry>, AppError>,
 ) -> ExtensionsStatus {
@@ -351,21 +374,15 @@ fn extensions_status(
             }
         }
     };
-    let project: Vec<(String, &str)> = packages
-        .iter()
-        .filter_map(|(set, extension)| {
-            extension.map(|name| (name.to_lowercase(), set.name.as_str()))
-        })
-        .collect();
     let tool = config
         .tools
         .client_mcp
         .extension
         .as_ref()
-        .map(|tool| tool.name.to_lowercase());
+        .map(|tool| extension_name_key(&tool.name));
     let installed: Vec<(String, _)> = installed
         .into_iter()
-        .map(|extension| (extension.name().to_lowercase(), extension))
+        .map(|extension| (extension_name_key(extension.name()), extension))
         .collect();
     let missing_in_base = project
         .iter()
@@ -431,14 +448,25 @@ impl Asker {
     fn open(
         context: &ExecutionContext,
         config: &AppConfig,
+        has_extensions: bool,
     ) -> Result<Self, (Option<Provider>, AppError)> {
         if let Some(error) = crate::use_cases::build_project::unsupported_push_executor(config) {
             return Err((Some(config.selected_provider(Operation::Build)), error));
         }
         let mut utilities = PlatformUtilities::from_config(config);
-        let selected =
-            crate::use_cases::provider_selection::select(config, &mut utilities, Operation::Build)
-                .map_err(|(error, _)| (None, error))?;
+        let mut plan = config.provider_plan(Operation::Build);
+        // В ИБ может быть неприменённая загрузка даже при чистых исходниках.
+        if has_extensions {
+            config.prefer_loaded_extension_generation(&mut plan);
+        }
+        let selected = crate::use_cases::provider_selection::select_from(
+            Some(context),
+            config,
+            &mut utilities,
+            Operation::Build,
+            plan,
+        )
+        .map_err(|(error, _)| (None, error))?;
         let tool = selected.provider;
         let how = match (tool, selected.location) {
             (Provider::Designer, Some(location)) => How::Designer {

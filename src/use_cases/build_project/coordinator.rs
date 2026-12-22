@@ -313,7 +313,7 @@ pub(super) fn run_build_agent(
     loader.finish(context, outcome)
 }
 
-/// Разбор изменений исполнителя: сделанный до выбора исполнителя (`build_project::push_size`)
+/// Разбор изменений исполнителя: сделанный до выбора исполнителя (`build_project::push_scope`)
 /// берётся как есть, без него исполнитель разбирает сам. Полная отправка также фиксирует версию до передачи.
 fn analysis_or_analyze(
     context: &ExecutionContext,
@@ -2503,7 +2503,7 @@ fn prepare_external_set(
 
 /// Пойдёт ли набор в базу по плану команды: внешние обработки не грузятся, полная загрузка
 /// грузит всё, а по изменившемуся — всё, кроме набора без изменений.
-fn loads_into_the_base(
+pub(super) fn loads_into_the_base(
     source_set: &SourceSetConfig,
     load: PushMode,
     analysis_by_name: Option<&AnalysisByName>,

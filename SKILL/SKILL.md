@@ -157,9 +157,11 @@ v8-runner infobase create
   Use the verified file at `data.artifact.path` and its checksum at `data.artifact.sha256`.
   For `runtime_failure`, use `error.download_reason` when present. Keep the failure generic when it is absent.
 - Vanessa Automation debugging or scenario authoring: use `v8-runner launch mcp va --wait-ready ...` to start the client MCP server with VA loaded and verify the VA MCP tools before driving `.feature` workflows.
-- For a protected first push of a Designer extension, select ibcmd for both
-  `providers.extensions` and `providers.push` before running `extensions create --source-set sales`.
-  Then run `push sales`. Only ibcmd supplies a comparable loaded extension generation.
+- For a new Designer extension, run `extensions create --source-set sales`, then `push sales`.
+  On file bases without `attach`, both operations prefer available ibcmd by default.
+  Keep both on ibcmd for a protected load. An agent record covers only the applied version.
+  With extension sets, `status` also prefers ibcmd for generations even on a clean tree.
+  Check `base.comparison` separately from `changed_files`. Treat `no_answer` as unknown.
   The set selects sources. The installed target must match XML `Name`, even with `--force`.
   Never infer a rename from UUID. Rename in Designer. Check generation warnings before retrying.
   Inspect with `extensions list` or `extensions info --name <NAME>`. Use `extensions set --name <NAME>`
