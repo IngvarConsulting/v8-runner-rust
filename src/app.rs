@@ -227,6 +227,13 @@ pub fn run() -> i32 {
         }
     }
 
+    if let Command::Repo(command) = &cli.command {
+        return match execute::execute_repo(command, cli.dry_run, &presenter) {
+            Ok(()) => 0,
+            Err(error) => error.exit_code(),
+        };
+    }
+
     if let Command::Bootstrap(args) = &cli.command {
         return run_bootstrap(args, &cli, &presenter);
     }
@@ -393,6 +400,7 @@ pub fn run() -> i32 {
 
     let result = match &cli.command {
         Command::Version => unreachable!("version command is handled before config loading"),
+        Command::Repo(_) => unreachable!("repo is handled before config loading"),
         Command::Bootstrap(_) => unreachable!("bootstrap command is handled before config loading"),
         Command::ConfigInit(_) | Command::Download(_) => {
             unreachable!("new command names are normalised in canonical_command")

@@ -496,6 +496,10 @@ const UNLOCKED_SCENARIOS: &[(&str, &str)] = &[
         "отладчик гасит сервер при отсоединении, даже пока идёт другая команда (INV.USE-CASES.DEBUG-SERVER-COMMANDS-TAKE-NO-LOCK)",
     ),
     (
+        "crate::use_cases::repo_locks::execute",
+        "repo locks читает хранилище по сети без проекта и workPath",
+    ),
+    (
         "crate::use_cases::live_agent::status",
         "область — учётная запись ОС: спрашивает сторожей без замка, чтобы отвечать и пока идёт другая команда",
     ),
@@ -4928,6 +4932,7 @@ const CANCEL_VARIANTS: &[&str] = &[
     "crate::platform::process::ProcessError::Cancelled",
     "crate::platform::agent::AgentError::Cancelled",
     "crate::platform::download::DownloadError::Cancelled",
+    "crate::platform::repository::Failure::Cancelled",
     "crate::platform::interactive::InteractiveProcessError::CommandCancelled",
     "crate::platform::edt_session::EdtSessionError::QueuedCancelled",
     "crate::platform::edt_session::EdtSessionError::RunningCancelled",

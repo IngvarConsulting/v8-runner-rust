@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "Lock": {
+      "additionalProperties": false,
+      "properties": {
+        "captured_at": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "object_id": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "object_id",
+        "name",
+        "owner",
+        "captured_at"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/repo-locks.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "dry_run": {
+      "type": "boolean"
+    },
+    "duration_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "locks": {
+      "items": {
+        "$ref": "#/$defs/Lock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "dry_run",
+    "duration_ms",
+    "locks"
+  ],
+  "title": "LocksResult",
+  "type": "object"
+}

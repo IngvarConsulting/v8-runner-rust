@@ -35,6 +35,7 @@ pub mod postgres;
 pub mod process;
 pub mod rac;
 pub mod ragent;
+pub(crate) mod repository;
 pub mod result;
 /// Маскирование секретов в составленных аргументах.
 pub mod secrets;

@@ -111,7 +111,7 @@ pub fn execute_command(
     let _signal_guard = CliSignalGuard::install(cancellation.clone());
     match command {
         Command::Version => unreachable!("version command is handled outside cli::execute"),
-        Command::Bootstrap(_) => unreachable!("bootstrap command is handled outside cli::execute"),
+        Command::Repo(_) | Command::Bootstrap(_) => unreachable!("handled without a project"),
         Command::Config(_) | Command::ConfigInit(_) => {
             unreachable!("config commands are handled outside cli::execute")
         }
@@ -648,6 +648,7 @@ pub fn command_name(command: &Command) -> CommandName {
     match command {
         Command::Version => unreachable!("version command does not map to execution use cases"),
         Command::Bootstrap(_) => CommandName::Bootstrap,
+        Command::Repo(_) => CommandName::RepoLocks,
         Command::Config(_) | Command::ConfigInit(_) => {
             unreachable!("config commands do not map to execution use cases")
         }
@@ -2154,7 +2155,7 @@ fn execute_agent(
         BaseAccess::Untouched,
         dry_run,
         || match command {
-            AgentCommand::Hold(args) => present_agent(
+            AgentCommand::Hold(args) => present_rows(
                 presenter,
                 name,
                 live_agent::hold(&context, config, &holder(args)),
@@ -2173,7 +2174,7 @@ fn execute_agent(
                     )]
                 },
             ),
-            AgentCommand::Release(args) => present_agent(
+            AgentCommand::Release(args) => present_rows(
                 presenter,
                 name,
                 live_agent::release(&context, config, &release_of(args)),
@@ -2233,14 +2234,14 @@ fn execute_agent_scoped(
 
     let name = agent_command_name(command);
     match command {
-        AgentCommand::Stop(_) => present_agent(
+        AgentCommand::Stop(_) => present_rows(
             presenter,
             name,
             live_agent::stop(context, scope),
             |result| result.duration_ms,
             render_agent_stop_text,
         ),
-        AgentCommand::Status(_) => present_agent(
+        AgentCommand::Status(_) => present_rows(
             presenter,
             name,
             live_agent::status(context, scope),
@@ -2253,11 +2254,59 @@ fn execute_agent_scoped(
     }
 }
 
-/// Ответ команды `agent`: конверт или строки текста; отказ — с именем команды.
-fn present_agent<T: Serialize>(
+pub(crate) fn execute_repo(
+    command: &crate::cli::args::RepoCommand,
+    dry_run: bool,
+    presenter: &Presenter,
+) -> Result<(), UseCaseError> {
+    use crate::use_cases::repo_locks;
+
+    let crate::cli::args::RepoCommand::Locks {
+        address,
+        login,
+        platform_version,
+        filter_owner,
+    } = command;
+    let cancellation = CancellationToken::new();
+    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let name = CommandName::RepoLocks;
+    let context = ExecutionContext::cli(name).with_cancellation(cancellation);
+    let request = repo_locks::Request {
+        address,
+        login,
+        platform_version,
+        filter_owner: filter_owner.as_deref(),
+        dry_run,
+    };
+    present_rows(
+        presenter,
+        name,
+        repo_locks::execute(&context, request),
+        |result| result.duration_ms,
+        |result| match &result.locks {
+            None => vec![format!(
+                "repo locks {address} (1C {platform_version}, login {login}, owner {}) [dry run]",
+                filter_owner.as_deref().unwrap_or("*")
+            )],
+            Some(locks) if locks.is_empty() => vec!["No repository locks".into()],
+            Some(locks) => locks
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{}\t{}\t{}\t{}",
+                        row.name, row.owner, row.captured_at, row.object_id
+                    )
+                })
+                .collect(),
+        },
+    )
+}
+
+/// Конверт или строки текста. Отказ сохраняет имя команды.
+fn present_rows<T: Serialize>(
     presenter: &Presenter,
     name: CommandName,
-    outcome: Result<T, AppError>,
+    outcome: Result<T, impl Into<UseCaseError>>,
     duration_ms: impl FnOnce(&T) -> u64,
     text: impl FnOnce(&T) -> Vec<String>,
 ) -> Result<(), UseCaseError> {
@@ -2277,7 +2326,7 @@ fn present_agent<T: Serialize>(
             Ok(())
         }
         Err(error) => {
-            let error = UseCaseError::from(error);
+            let error = error.into();
             crate::cli::output::print_command_use_case_error(presenter, name, &error);
             Err(error)
         }

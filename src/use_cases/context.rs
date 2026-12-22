@@ -58,6 +58,7 @@ pub enum CommandName {
     AgentRelease,
     AgentStop,
     AgentStatus,
+    RepoLocks,
     SessionsList,
     SessionsTerminate,
     SessionsDeny,
@@ -124,6 +125,7 @@ impl CommandName {
             | Self::AgentRelease
             | Self::AgentStop
             | Self::AgentStatus
+            | Self::RepoLocks
             | Self::SessionsList
             | Self::SessionsTerminate
             | Self::SessionsDeny
@@ -189,6 +191,7 @@ impl CommandName {
             Self::AgentRelease => "agent release",
             Self::AgentStop => "agent stop",
             Self::AgentStatus => "agent status",
+            Self::RepoLocks => "repo locks",
             Self::SessionsList => "sessions list",
             Self::SessionsTerminate => "sessions terminate",
             Self::SessionsDeny => "sessions deny",

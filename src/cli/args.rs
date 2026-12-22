@@ -150,6 +150,9 @@ pub enum Command {
     Status(StatusArgs),
     /// Hold, release, stop or list the live Designer agent that outlives commands
     Agent(AgentArgs),
+    /// Inspect a 1C configuration repository without a project
+    #[command(subcommand)]
+    Repo(RepoCommand),
     /// Remove the replaced tree of a finished publication: the runner starts it itself after
     /// answering
     #[command(name = "remove-backup", hide = true)]
@@ -193,6 +196,24 @@ pub struct RemoveBackupArgs {
     /// The superseded backup directory beside the published target
     #[arg(long, value_name = "DIR")]
     pub path: std::path::PathBuf,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RepoCommand {
+    /// List current locks. TCP and HTTP require V8_RUNNER_REPO_PASSWORD.
+    Locks {
+        /// Repository directory, tcp://host[:port]/repo or http://host/path/storage.1ccr/repo
+        address: String,
+        /// Repository account for TCP/HTTP. File access uses OS permissions and ignores this value
+        #[arg(long)]
+        login: String,
+        /// Full 1C platform build, e.g. 8.5.4.2028
+        #[arg(long)]
+        platform_version: String,
+        /// Only show locks held by this owner, without changing the login
+        #[arg(long)]
+        filter_owner: Option<String>,
+    },
 }
 
 #[derive(Args, Debug)]

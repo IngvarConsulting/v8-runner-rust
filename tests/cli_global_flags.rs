@@ -94,6 +94,18 @@ const IGNORING_THE_BASE: &[(&[&str], &str)] = &[
     (&["version"], "version"),
     (
         &[
+            "repo",
+            "locks",
+            "tcp://localhost/test",
+            "--login",
+            "reader",
+            "--platform-version",
+            "8.5.4.2028",
+        ],
+        "repo locks",
+    ),
+    (
+        &[
             "clone",
             "--connection",
             "File=/tmp/ib",

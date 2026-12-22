@@ -27,6 +27,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
 walkdir = "2"
 sha1 = "0.10"
+md5 = "0.8"
+percent-encoding = "2"
+httparse = "1"
 sha2 = "0.10"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 redb = "2"

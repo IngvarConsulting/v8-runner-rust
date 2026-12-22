@@ -63,6 +63,9 @@ flowchart TB
 `run_tests`; остальные названы по команде: `convert_sources`, `launch_app`, `publish_infobase`,
 `tools_download`, `status`, `diff`, `apply`, `reset`; `dbms`, `standalone`, `cluster`, `web` — `managed_stand`.
 
+У `repo locks` сценарий [repo_locks](../../../src/use_cases/repo_locks.rs) отбирает владельцев.
+[Клиент хранилища](../../../src/platform/repository.rs) получает захваты по TCP, HTTP или [из каталога](../../../src/platform/repository/file.rs) и сопоставляет их с именами пользователей и объектов.
+
 ### 5.4 Общее в `use_cases`
 
 Когда команда меняет стенд, `transport.rs` берёт замок стенда выбранной ИБ.

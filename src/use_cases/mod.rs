@@ -79,6 +79,7 @@ mod progress;
 pub mod provider_selection;
 pub mod publish_infobase;
 mod replacement_files;
+pub mod repo_locks;
 /// Transport-neutral request DTOs consumed by use cases.
 pub mod request;
 /// `reset` и владелец акта отката.

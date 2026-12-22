@@ -169,6 +169,20 @@ pub fn with_preview(dir: &Path) -> Vec<Previewed> {
     // базу, которой ещё нет.
     let new_base = format!("File={}", dir.join("new-ib").display());
     vec![
+        row(
+            &[
+                "repo",
+                "locks",
+                "tcp://localhost/test",
+                "--login",
+                "reader",
+                "--platform-version",
+                "8.5.4.2028",
+            ],
+            "repo locks",
+            "repo locks",
+            work.clone(),
+        ),
         // `clone` проектного файла не читает и глобальный ключ настроек отвергает: адрес,
         // версию и подсказку платформы он называет своими ключами, а писать будет в свой
         // каталог. След у него поэтому тоже свой.

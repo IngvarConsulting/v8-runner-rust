@@ -108,6 +108,9 @@
     "push": [
       "push"
     ],
+    "repo locks": [
+      "repo-locks"
+    ],
     "reset": [
       "reset"
     ],
