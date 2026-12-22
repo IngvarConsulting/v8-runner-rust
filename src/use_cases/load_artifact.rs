@@ -37,7 +37,7 @@ use crate::use_cases::interruption::{
 };
 use crate::use_cases::progress::log_live_stage;
 use crate::use_cases::provider_selection::stamp_session;
-use crate::use_cases::request::LoadRequest;
+use crate::use_cases::request::{ApplyPolicy, LoadRequest};
 use crate::use_cases::result::{stamp_dispatch, UseCaseFailure, UseCaseResult};
 
 const SUPPORTED_LOAD_ERROR: &str =
@@ -257,9 +257,14 @@ fn run_load_selected(
             )
         } else {
             format!(
-                "would load {} via {}; compatibility not probed and nothing applied",
+                "would load {} via {}{}; compatibility not probed and nothing applied",
                 target_label(&resolved),
-                location.path.display()
+                location.path.display(),
+                if args.apply == ApplyPolicy::Defer {
+                    " without /UpdateDBCfg"
+                } else {
+                    ""
+                }
             )
         };
         let execution = ExecutionOutcome::new(ExecutionStatus::Succeeded)
@@ -543,7 +548,11 @@ fn run_load_selected(
         None
     };
 
-    if let Some(cancel) = SafePointCancel::noticed(context, SafePoint::Before("update_db_cfg")) {
+    let after_load = match args.apply {
+        ApplyPolicy::Apply => SafePoint::Before("update_db_cfg"),
+        ApplyPolicy::Defer => SafePoint::Named("after loading the package"),
+    };
+    if let Some(cancel) = SafePointCancel::noticed(context, after_load) {
         let mut result = with_loaded_artifact(interrupted_result_from_resolved(
             &resolved,
             compatibility_state,
@@ -563,90 +572,97 @@ fn run_load_selected(
         ));
     }
 
-    let update_dsl = match build_designer_dsl(
-        context,
-        config,
-        location.path.as_path(),
-        utilities.runner_for(UtilityType::V8),
-        "update-db-cfg",
-        InterruptionSafetyClass::CriticalNonAbortable,
-    ) {
-        Ok(dsl) => dsl,
-        Err((error, platform_log_path)) => {
-            let result = with_loaded_artifact(failed_result_from_resolved(
+    let update_result = if args.apply == ApplyPolicy::Defer {
+        None
+    } else {
+        let update_dsl = match build_designer_dsl(
+            context,
+            config,
+            location.path.as_path(),
+            utilities.runner_for(UtilityType::V8),
+            "update-db-cfg",
+            InterruptionSafetyClass::CriticalNonAbortable,
+        ) {
+            Ok(dsl) => dsl,
+            Err((error, platform_log_path)) => {
+                let result = with_loaded_artifact(failed_result_from_resolved(
+                    &resolved,
+                    compatibility_state,
+                    started,
+                    &error,
+                    ExecutionInterruptionPhase::UpdateDbCfg,
+                    platform_log_path
+                        .or(apply_result.platform_log_path)
+                        .or(probe_log_path),
+                    false,
+                ));
+                return Err(LoadExecutionFailure::with_payload(error, result));
+            }
+        };
+
+        log_live_stage(
+            ProgressPhase::UpdateDb,
+            None,
+            "load: update_db_cfg",
+            "[Конфигуратор] updating database configuration",
+        );
+        let update_result = update_dsl
+            .update_db_cfg(
+                resolved.extension.as_deref(),
+                crate::platform::session_list::SessionTerminate::Keep,
+            )
+            .map_err(AppError::from);
+
+        let update_result = match update_result {
+            Ok(result) => result,
+            Err(error) => {
+                let result = with_loaded_artifact(failed_result_from_resolved(
+                    &resolved,
+                    compatibility_state,
+                    started,
+                    &error,
+                    ExecutionInterruptionPhase::UpdateDbCfg,
+                    apply_result.platform_log_path.or(probe_log_path),
+                    false,
+                ));
+                return Err(LoadExecutionFailure::with_payload(error, result));
+            }
+        };
+
+        if let Err(error) = ensure_platform_success("update_db_cfg", &resolved, &update_result) {
+            let mut result = with_loaded_artifact(failed_result_from_resolved(
                 &resolved,
                 compatibility_state,
                 started,
                 &error,
                 ExecutionInterruptionPhase::UpdateDbCfg,
-                platform_log_path
+                update_result
+                    .platform_log_path
+                    .clone()
                     .or(apply_result.platform_log_path)
                     .or(probe_log_path),
-                false,
+                true,
             ));
+            name_deferral(
+                &mut result,
+                deferred_process_interruption(
+                    ExecutionInterruptionPhase::UpdateDbCfg,
+                    "update_db_cfg ended",
+                    update_result.process.interruption,
+                ),
+            );
             return Err(LoadExecutionFailure::with_payload(error, result));
         }
+
+        Some(update_result)
     };
-
-    log_live_stage(
-        ProgressPhase::UpdateDb,
-        None,
-        "load: update_db_cfg",
-        "[Конфигуратор] updating database configuration",
-    );
-    let update_result = update_dsl
-        .update_db_cfg(
-            resolved.extension.as_deref(),
-            crate::platform::session_list::SessionTerminate::Keep,
-        )
-        .map_err(AppError::from);
-
-    let update_result = match update_result {
-        Ok(result) => result,
-        Err(error) => {
-            let result = with_loaded_artifact(failed_result_from_resolved(
-                &resolved,
-                compatibility_state,
-                started,
-                &error,
-                ExecutionInterruptionPhase::UpdateDbCfg,
-                apply_result.platform_log_path.or(probe_log_path),
-                false,
-            ));
-            return Err(LoadExecutionFailure::with_payload(error, result));
-        }
-    };
-
-    if let Err(error) = ensure_platform_success("update_db_cfg", &resolved, &update_result) {
-        let mut result = with_loaded_artifact(failed_result_from_resolved(
-            &resolved,
-            compatibility_state,
-            started,
-            &error,
+    let update_deferral = update_result.as_ref().and_then(|result| {
+        deferred_process_interruption(
             ExecutionInterruptionPhase::UpdateDbCfg,
-            update_result
-                .platform_log_path
-                .clone()
-                .or(apply_result.platform_log_path)
-                .or(probe_log_path),
-            true,
-        ));
-        name_deferral(
-            &mut result,
-            deferred_process_interruption(
-                ExecutionInterruptionPhase::UpdateDbCfg,
-                "update_db_cfg ended",
-                update_result.process.interruption,
-            ),
-        );
-        return Err(LoadExecutionFailure::with_payload(error, result));
-    }
-
-    let update_deferral = deferred_process_interruption(
-        ExecutionInterruptionPhase::UpdateDbCfg,
-        "update_db_cfg completed successfully",
-        update_result.process.interruption,
-    );
+            "update_db_cfg completed successfully",
+            result.process.interruption,
+        )
+    });
     let (mut diagnostics, deferred_interruptions): (Vec<_>, Vec<_>) =
         [apply_deferral, update_deferral]
             .into_iter()
@@ -657,7 +673,7 @@ fn run_load_selected(
             applied: true,
             target_kind: resolved.target_kind,
             compatibility_state,
-            update_db_cfg_ran: true,
+            update_db_cfg_ran: update_result.is_some(),
         });
     diagnostics.extend(version_confirmation);
     if !diagnostics.is_empty() {
@@ -677,7 +693,7 @@ fn run_load_selected(
         execution: with_platform_log_artifact(
             execution,
             update_result
-                .platform_log_path
+                .and_then(|result| result.platform_log_path)
                 .or(apply_result.platform_log_path)
                 .or(probe_log_path),
         ),
@@ -997,6 +1013,11 @@ fn resolve_request(
     config: &AppConfig,
     args: &LoadRequest,
 ) -> Result<ResolvedLoadRequest, AppError> {
+    if args.apply == ApplyPolicy::Defer && args.mode != LoadMode::Load {
+        return Err(AppError::Validation(
+            "--no-apply is only available with upload --mode load".to_owned(),
+        ));
+    }
     let artifact_path = resolve_existing_file(config, &args.artifact_path, "--path")?;
     let artifact_type = infer_artifact_type(&args.artifact_path)
         .ok_or_else(|| AppError::Validation(UNSUPPORTED_EXTERNAL_ARTIFACTS_ERROR.to_owned()))?;
@@ -1426,7 +1447,7 @@ mod tests {
     use crate::platform::process::ProcessResult;
     use crate::platform::result::PlatformCommandResult;
     use crate::use_cases::context::{CommandName, ExecutionContext};
-    use crate::use_cases::request::LoadRequest;
+    use crate::use_cases::request::{ApplyPolicy, LoadRequest};
     use crate::use_cases::result::UseCaseErrorKind;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1793,6 +1814,7 @@ done
         write_extension_list_ibcmd(&root.join("ibcmd"), &[]);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -1840,6 +1862,7 @@ done
         make_executable(&ibcmd);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -1942,6 +1965,7 @@ done
         let mut config = sample_config(root, &binary);
         config.infobase = infobase;
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2003,6 +2027,7 @@ done
         write_extension_list_ibcmd(&root.join("ibcmd"), &[]);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Merge,
@@ -2037,6 +2062,7 @@ done
         fs::write(root.join("release.cfu"), "package").expect("write");
         let config = sample_config(root, &root.join("1cv8"));
         let mut request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: true,
             mode: LoadMode::Update,
@@ -2088,6 +2114,7 @@ done
         let unsupported = resolve_request(
             &config,
             &LoadRequest {
+                apply: ApplyPolicy::Apply,
                 vendor_name: None,
                 dry_run: false,
                 mode: LoadMode::Load,
@@ -2102,6 +2129,7 @@ done
         let missing_extension = resolve_request(
             &config,
             &LoadRequest {
+                apply: ApplyPolicy::Apply,
                 vendor_name: None,
                 dry_run: false,
                 mode: LoadMode::Load,
@@ -2130,6 +2158,7 @@ done
         let resolved = resolve_request(
             &config,
             &LoadRequest {
+                apply: ApplyPolicy::Apply,
                 vendor_name: None,
                 dry_run: false,
                 mode: LoadMode::Load,
@@ -2160,6 +2189,7 @@ done
         write_designer_script(&binary, &calls);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2207,6 +2237,7 @@ done
         .into();
 
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2245,6 +2276,7 @@ done
         write_designer_script(&binary, &calls);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2292,6 +2324,20 @@ done
     #[cfg(unix)]
     #[test]
     fn execute_reports_cancelled_status_at_update_db_cfg_safe_point() {
+        check_cancellation_after_load(
+            ApplyPolicy::Apply,
+            "before entering update_db_cfg safe point",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deferred_upload_reports_cancellation_after_loading_the_package() {
+        check_cancellation_after_load(ApplyPolicy::Defer, "after loading the package");
+    }
+
+    #[cfg(unix)]
+    fn check_cancellation_after_load(apply: ApplyPolicy, expected_boundary: &str) {
         let dir = tempdir().expect("tempdir");
         let root = dir.path();
         fs::create_dir_all(root.join("work")).expect("work");
@@ -2302,6 +2348,7 @@ done
         write_designer_script_with(&binary, &calls, &held.script_branch("/LoadCfg", 0));
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2330,7 +2377,7 @@ done
         crate::use_cases::interruption::assert_stopped_at_a_safe_point(&payload.execution);
         assert!(payload.execution.errors[0]
             .message
-            .contains("before entering update_db_cfg safe point"));
+            .contains(expected_boundary));
         // Сначала отложенная отмена загрузки, затем остановка на безопасной точке.
         let [deferred, boundary] = payload.execution.interruptions.as_slice() else {
             panic!(
@@ -2378,6 +2425,7 @@ done
         write_designer_script_with(&binary, &calls, &held.script_branch("/LoadCfg", 5));
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2482,6 +2530,7 @@ done
         write_waiting_program(&root.join("ibcmd"), &started, &release, "extension");
         fs::write(root.join("ext.cfe"), "cfe").expect("artifact");
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2518,6 +2567,7 @@ done
         write_waiting_program(&binary, &started, &release, "/CompareCfg");
         fs::write(root.join("main.cf"), "cf").expect("artifact");
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: Some("Vendor".to_owned()),
             dry_run: false,
             mode: LoadMode::Merge,
@@ -2594,6 +2644,7 @@ done
         write_designer_script(&binary, &calls);
         fs::write(root.join("main.cf"), "cf").expect("artifact");
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2651,6 +2702,7 @@ done
         config.tools.designer_agent.attach = Some(address.to_string());
         config.tools.designer_agent.base_dir = Some(root.to_path_buf());
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2690,6 +2742,7 @@ done
         write_extension_list_ibcmd(&root.join("ibcmd"), &["ExistingExt"]);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Merge,
@@ -2730,6 +2783,7 @@ done
         write_extension_list_ibcmd(&root.join("ibcmd"), &["UnsupportedExt"]);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2769,6 +2823,7 @@ done
         write_designer_script(&binary, &calls);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Merge,
@@ -2817,6 +2872,7 @@ done
         make_executable(&binary);
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Merge,
@@ -2847,6 +2903,7 @@ done
         let config = sample_config(root, &root.join("1cv8"));
 
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2881,6 +2938,7 @@ done
         let config = sample_config(root, &root.join("1cv8"));
 
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2914,6 +2972,7 @@ done
         let config = sample_config(root, &root.join("1cv8"));
 
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2945,6 +3004,7 @@ done
         let config = sample_config(root, &root.join("1cv8"));
 
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,
@@ -2976,6 +3036,7 @@ done
         fs::write(root.join("main.cf"), "cf").expect("artifact");
         let config = sample_config(root, &binary);
         let request = LoadRequest {
+            apply: ApplyPolicy::Apply,
             vendor_name: None,
             dry_run: false,
             mode: LoadMode::Load,

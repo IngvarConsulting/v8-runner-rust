@@ -124,9 +124,9 @@ It is not a `pull` alias:
 `upload` applies existing `.cf` or `.cfe` artifacts and installs vendor updates in a supported main configuration.
 
 ```bash
-v8-runner upload <FILE>
+v8-runner upload <FILE> [--no-apply]
 v8-runner upload <FILE> --mode combine --settings <FILE>
-v8-runner upload <FILE.cfe> --ref <NAME>
+v8-runner upload <FILE.cfe> --ref <NAME> [--no-apply]
 v8-runner upload <VENDOR_PACKAGE> --mode update --settings <FILE>
 ```
 
@@ -136,6 +136,11 @@ Rules:
 - `.cfe` requires `--ref <NAME>`, the extension name in the base. An extension source-set
   is named by its set name, as in `push`; its `Configuration.xml` is not read.
   `--extension` remains a hidden alias.
+- `load` (default) updates the database unless you pass `--no-apply`. For a successful
+  deferred upload, check `ok: true` and both fields in `data.execution.payload`:
+  `applied: true` and `update_db_cfg_ran: false`. Use `apply <SET>` or `reset <SET>` for the declared set.
+  For CFE, check that the set’s `Name` in `Configuration.xml` matches `--ref`.
+  `combine` and `update` reject `--no-apply`.
 - `--mode combine` requires `--settings`;
 - use `--mode load` for the first installation of an extension. JSON reports
   `compatibility_state: "absent"` when the installed extension inventory omits it. For a file target,

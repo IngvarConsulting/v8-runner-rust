@@ -75,9 +75,11 @@ pub enum CompatibilityState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct LoadExecutionMetadata {
+    /// The package was loaded into the working configuration, even if the database update was skipped or failed.
     pub applied: bool,
     pub target_kind: LoadTargetKind,
     pub compatibility_state: CompatibilityState,
+    /// The database update returned a result, including a failure. False for a successful upload with --no-apply.
     pub update_db_cfg_ran: bool,
 }
 

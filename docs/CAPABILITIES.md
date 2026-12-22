@@ -2298,7 +2298,7 @@ v8-runner infobase restore --input <FILE.dt> --create  [--dry-run]
 ### `upload`
 
 ```bash
-v8-runner upload <FILE> [--mode <load|combine|update>] [--settings <FILE>] [--ref <NAME>] [--dry-run]
+v8-runner upload <FILE> [--mode <load|combine|update>] [--no-apply] [--settings <FILE>] [--ref <NAME>] [--dry-run]
 ```
 
 - Файл пакета — позиционный аргумент; прежний ключ `--path <FILE>` принимается скрыто.
@@ -2308,6 +2308,18 @@ v8-runner upload <FILE> [--mode <load|combine|update>] [--settings <FILE>] [--re
 - Для `.cfe` ключ `--ref <NAME>` называет расширение. Набор `EXTENSION` с этим именем
   называет расширение своим именем. Команда `upload` не читает `Name` из `Configuration.xml`. Если такого набора нет, `NAME` передаётся как имя расширения в базе.
   Прежний ключ `--extension` принимается скрыто.
+- По умолчанию `upload` загружает пакет и обновляет конфигурацию БД. В режиме `load`
+  (по умолчанию) ключ `--no-apply` оставляет изменения в рабочей конфигурации.
+  Режимы `combine` и `update` отклоняют этот ключ до запуска платформы.
+- После загрузки CFE выберите для `apply <SET>` или `reset <SET>` объявленный набор
+  `EXTENSION`, у которого `Name` в `Configuration.xml` совпадает с `--ref`.
+  Например, если набор и расширение называются `Sales`, после
+  `upload Sales.cfe --ref Sales --no-apply` выполните `apply Sales`, чтобы применить
+  изменения этого набора, или `reset Sales`, чтобы их отбросить.
+- При успешном `upload --no-apply` ответ JSON содержит `ok: true`,
+  `data.execution.payload.applied: true` и `data.execution.payload.update_db_cfg_ran: false`.
+  При `--dry-run` оба поля в `payload` равны `false`. При отмене или ошибке проверяйте
+  `ok: false` и `data.execution.status`, даже если пакет уже загружен.
 - В режиме `load` внутреннее имя CFE должно точно совпадать с выбранным именем,
   включая регистр. Конфигуратор читает имя в одноразовой локальной базе и при
   расхождении отказывает до загрузки в целевую ИБ.

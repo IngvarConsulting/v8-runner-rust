@@ -26,13 +26,13 @@ pub struct BuildRequest {
     pub apply: ApplyPolicy,
 }
 
-/// Что `push` делает после удачной загрузки набора (`INV.CLI.APPLY-IS-A-SEPARATE-STEP`).
+/// Что `push` и `upload` делают после удачной загрузки (`INV.CLI.APPLY-IS-A-SEPARATE-STEP`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ApplyPolicy {
     /// Применить к конфигурации базы данных.
     #[default]
     Apply,
-    /// Оставить загруженное непринятым до `apply` (`push --no-apply`).
+    /// Оставить загруженное непринятым до `apply` (`--no-apply`).
     Defer,
 }
 
@@ -92,6 +92,8 @@ pub struct ToolsDownloadRequest {
 /// Transport-neutral request for the `load` use case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadRequest {
+    /// Whether to update the database configuration after loading the package.
+    pub apply: ApplyPolicy,
     /// Requested mode for artifact application.
     pub mode: LoadMode,
     /// Path to artifact file.

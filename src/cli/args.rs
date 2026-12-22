@@ -102,8 +102,8 @@ pub enum Command {
     /// Send configured source-sets to the infobase
     #[command(name = "push", alias = "build")]
     Build(BuildArgs),
-    /// Apply the main configuration to the database configuration: the second half of
-    /// push, after `push --no-apply` or a push whose apply failed
+    /// Update the database configuration after `push --no-apply`, `upload --no-apply`
+    /// or a failed database update
     Apply(ApplyArgs),
     /// Discard the unapplied changes: roll the main configuration (or an extension) back to
     /// the database configuration; the database configuration stays as it is
@@ -754,6 +754,11 @@ pub struct LoadArgs {
     /// Previous spelling of the positional package file; hidden from help
     #[arg(long, value_name = "FILE", hide = true)]
     pub path: Option<String>,
+
+    /// Load CF or CFE into the working configuration only (load mode).
+    /// By default upload also updates the database configuration.
+    #[arg(long)]
+    pub no_apply: bool,
 
     /// Upload mode
     #[arg(

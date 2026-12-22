@@ -444,6 +444,7 @@
       "additionalProperties": false,
       "properties": {
         "applied": {
+          "description": "The package was loaded into the working configuration, even if the database update was skipped or failed.",
           "type": "boolean"
         },
         "compatibility_state": {
@@ -453,6 +454,7 @@
           "$ref": "#/$defs/LoadTargetKind"
         },
         "update_db_cfg_ran": {
+          "description": "The database update returned a result, including a failure. False for a successful upload with --no-apply.",
           "type": "boolean"
         }
       },
