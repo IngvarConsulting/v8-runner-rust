@@ -450,6 +450,39 @@ impl fmt::Display for UseCaseError {
     }
 }
 
+impl From<crate::platform::repository::Failure> for UseCaseError {
+    fn from(error: crate::platform::repository::Failure) -> Self {
+        use crate::platform::repository::Failure;
+        use UseCaseErrorKind as Kind;
+        let (kind, message) = match error {
+            Failure::MissingPassword => (Kind::Validation, "Set V8_RUNNER_REPO_PASSWORD for the repository account"),
+            Failure::FileUnavailable => (Kind::ConnectionFailed, "Cannot read 1cv8ddb.1CD. Check the directory and file permissions"),
+            Failure::FileChanged => (Kind::InvalidOutput, "Repository changed during the read. Retry the request"),
+            Failure::FileFormat => (Kind::InvalidOutput, "Unsupported or incomplete 1cv8ddb.1CD. Expected a configuration repository in format 8.3.8.0"),
+            Failure::Authentication => (
+                Kind::CredentialsRejected,
+                "Repository login rejected. Check the repository name and credentials",
+            ),
+            Failure::Forbidden => (Kind::Platform, "Access to repository locks denied"),
+            Failure::Connection => (Kind::ConnectionFailed, "Repository unavailable"),
+            Failure::Invalid => (
+                Kind::InvalidOutput,
+                "Incomplete or malformed repository response",
+            ),
+            Failure::Rejected => (Kind::Platform, "Repository refused the request"),
+            Failure::Timeout => (Kind::TimedOut, "Repository request timed out"),
+            Failure::Cancelled => {
+                return AppError::Cancelled {
+                    at: CancelledAt::Boundary,
+                    message: "Repository request cancelled".into(),
+                }
+                .into()
+            }
+        };
+        UseCaseError::new(kind, message)
+    }
+}
+
 impl From<AppError> for UseCaseError {
     fn from(value: AppError) -> Self {
         // Отмена одна для всех: где бы её ни заметили — на безопасной точке, в снятом

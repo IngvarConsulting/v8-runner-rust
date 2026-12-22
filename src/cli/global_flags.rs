@@ -90,6 +90,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Ignores,
     },
     Leaf {
+        path: "repo locks",
+        preview: Preview::Runs,
+        base: Base::Ignores,
+    },
+    Leaf {
         path: "init",
         preview: Preview::Absent("it writes the project file and starts nothing"),
         base: Base::Declares,

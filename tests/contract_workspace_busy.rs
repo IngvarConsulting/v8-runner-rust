@@ -24,6 +24,7 @@ include!(concat!(
 
 /// Листья, которые замка `workPath` не берут, и почему.
 const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
+    ("repo locks", "читает хранилище без проекта"),
     ("extensions list", "чтение со своими файлами"),
     ("extensions info", "чтение со своими файлами"),
     ("test yaxunit all", "тесты на готовой базе"),

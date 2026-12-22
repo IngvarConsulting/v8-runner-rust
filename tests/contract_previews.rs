@@ -24,6 +24,7 @@ include!(concat!(
 /// или формат EDT этот образец не объявляет.
 const SUCCEEDS_HERE: &[&str] = &[
     "clone",
+    "repo locks",
     "push",
     "dist",
     "upload",
@@ -347,7 +348,12 @@ fn no_preview_claims_that_an_executor_got_work() {
             let dispatched = &payload["data"]["provider_dispatched"];
             // С платформой `convert` тоже доходит до плана: путь к EDT CLI в образце явный,
             // и стаб на месте.
-            if with_platform && (SUCCEEDS_HERE.contains(&leaf) || leaf == "convert") {
+            if leaf == "repo locks" {
+                // A network read uses no external executor, even on a live request.
+                assert_eq!(code, 0, "{payload}");
+                assert!(payload["data"].get("provider_dispatched").is_none());
+                assert_eq!(payload["data"].get("locks"), Some(&serde_json::Value::Null));
+            } else if with_platform && (SUCCEEDS_HERE.contains(&leaf) || leaf == "convert") {
                 assert_eq!(code, 0, "`{leaf}` did not preview: {payload}");
                 assert_eq!(dispatched, false, "`{leaf}` preview: {payload}");
             } else {
@@ -369,6 +375,12 @@ fn a_preview_refuses_before_naming_a_plan_when_the_platform_is_missing() {
 
     for preview in previews(dir.path()) {
         let (code, payload) = run(dir.path(), &preview);
+        if preview.first().is_some_and(|arg| arg == "repo") {
+            // The native repository client has no platform executable to locate.
+            assert_eq!(code, 0, "{payload}");
+            assert_eq!(payload["data"]["dry_run"], true);
+            continue;
+        }
         assert_ne!(
             code,
             0,

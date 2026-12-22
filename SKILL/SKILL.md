@@ -47,6 +47,8 @@ Useful global flags:
 - `--log-level <error|warn|info|debug|trace>` for diagnostics.
 - `--no-color` for plain text output.
 
+For current locks run `repo locks <directory-or-url> --login <account> --platform-version <full-build> [--filter-owner <name>] --json-message`. TCP/HTTP require `V8_RUNNER_REPO_PASSWORD`. A directory uses OS read permissions only. Anyone with file access can see locks regardless of `--login`. No project is needed. Only a successful read with `data.locks: []` confirms no matches. Preview returns null.
+
 ## First Pass
 
 1. Check whether `v8project.yaml` exists in the 1C project root.
