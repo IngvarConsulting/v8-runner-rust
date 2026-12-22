@@ -179,9 +179,11 @@ bash scripts/test/ci-designer-config.sh
 V8_RUNNER_CI_SCOPE=happy-path bash scripts/test/ci-rust.sh
 ```
 
-The Windows contract runs the nested Job test directly from the executable reported
-by Cargo. Cargo can put its tests in a Job that prevents detachment. The direct run
-must confirm that the service survives closing both Jobs when both allow breakaway.
+The Windows contract runs the nested Job test in a separate PowerShell step.
+Use the commands in `Verify nested Windows Jobs` in `.github/workflows/ci.yml`
+to run it locally. They start the test executable directly, outside Cargo.
+The test must confirm that the service survives closing both Jobs when both
+allow breakaway. Running inside another restrictive Job can only test refusals.
 
 The named Windows regressions also exercise staged `pull` with native Designer and
 `ibcmd` fixtures. They cover replacement, refusal, preservation of the previous version
