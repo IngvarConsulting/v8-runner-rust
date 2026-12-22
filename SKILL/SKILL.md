@@ -213,9 +213,10 @@ v8-runner infobase create
   `capability_unavailable`, `target` (not for this target), `soon` (not yet). A refusal that has a
   way out names it in `error.next` — `{command, source_set?, keys?}` — so an orchestrator reads the
   step instead of parsing the message.
-- Through `agent`, a reply that is not a JSON message array (a non-JSON bracket, an unknown
-  message type, a cut-off array, or prose after the first JSON reply, when the session ended) answers `error.code: invalid_output`, exit 4, and nothing the agent wrote reaches the target; the agent's own `error`
-  message stays `platform_failure`.
+- If an agent reply breaks the JSON protocol, the runner reconnects once. It can replay a
+  generation or extension properties query only before delivering any reply. On
+  `invalid_output` (exit 4) after a write, check the infobase before retrying. The runner
+  never repeats a write to recover from a malformed reply.
 - A busy `workPath` (another run holds its lock) answers at once with `error.kind: workspace`,
   `error.code: workspace_busy`, step `workspace lock` and exit 3 for commands requiring the lock.
   `extensions list` and `extensions info` need the workspace lock only if the first choice is an attached agent,

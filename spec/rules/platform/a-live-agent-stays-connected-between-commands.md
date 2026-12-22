@@ -1,6 +1,8 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS
 check:
+  - tests/agent_keeper.rs::agent_json_recovery_on_a_kept_connection_spends_at_most_one_retry
+  - src/use_cases/agent_session.rs::a_failed_request_names_its_own_reason
   - tests/cli_live_agent_portable.rs::full_ibcmd_pull_uses_only_an_already_connected_generation_agent
   - tests/cli_live_agent_portable.rs::full_ibcmd_pull_restores_the_agent_after_failure_and_never_mixes_readers
   - tests/cli_live_agent_portable.rs::refused_analysis_does_not_wait_for_an_early_attach
@@ -89,6 +91,13 @@ check:
 критическая или уже приславшая часть ответа, — доводит отказ до команды, а следующая сессия
 подключается заново. Каким ответом платформа встречает устаревшее подключение, решает замер
 (`INV.PLATFORM.A-STALE-KEPT-CONNECTION-IS-RECOGNISED`).
+
+При [нарушении JSON-протокола](an-agent-reply-is-read-only-as-json.md)
+сторож заменяет повреждённую SSH-сессию. Новая сессия после успешного
+восстановления остаётся доступна следующей команде, даже когда текущий
+запрос нельзя повторить. Отказ такого запроса сам по себе не означает
+снятие агента. У восстановления SSH и переподключения к устаревшему
+сеансу ИБ один общий повтор команды. Третьей отправки не бывает.
 
 Отказы «базу держат» (`infobase_sessions`, `infobase_designer_busy`) называют живых агентов
 этой базы, которые остаются подключёнными, и выход `v8-runner agent release`, не утверждая,

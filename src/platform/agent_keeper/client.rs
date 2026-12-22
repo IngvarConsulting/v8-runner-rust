@@ -1141,7 +1141,10 @@ impl KeeperClient {
                     delivered: true,
                     ..
                 } | AgentError::SessionClosed { .. }
-                    | AgentError::InvalidReply { .. }
+                    | AgentError::InvalidReply {
+                        restored: false,
+                        ..
+                    }
                     | AgentError::TimedOut { .. }
                     | AgentError::LiveAgentGone { .. }
                     | AgentError::KeeperUnreachable { .. }

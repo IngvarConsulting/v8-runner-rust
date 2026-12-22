@@ -179,9 +179,10 @@ fn one_shot_reason(error: &KeeperStartError) -> Option<LiveAgentReason> {
 /// агента не снимает: причины нет.
 fn failure_reason(error: &AgentError, interrupted: bool) -> Option<LiveAgentReason> {
     match error {
-        AgentError::InvalidReply { .. } | AgentError::SessionClosed { .. } => {
-            Some(LiveAgentReason::Removed)
+        AgentError::InvalidReply {
+            restored: false, ..
         }
+        | AgentError::SessionClosed { .. } => Some(LiveAgentReason::Removed),
         AgentError::LiveAgentGone { .. } | AgentError::KeeperUnreachable { .. } => {
             Some(LiveAgentReason::KeeperFailed)
         }
@@ -2367,6 +2368,18 @@ mod tests {
         assert_eq!(
             failure_reason(
                 &AgentError::InvalidReply {
+                    restored: true,
+                    detail: "d".to_owned(),
+                    head: "h".to_owned()
+                },
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            failure_reason(
+                &AgentError::InvalidReply {
+                    restored: false,
                     detail: "d".to_owned(),
                     head: "h".to_owned()
                 },

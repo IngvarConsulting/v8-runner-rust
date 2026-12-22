@@ -296,6 +296,8 @@ pub enum AgentFailure {
         stderr: String,
     },
     InvalidReply {
+        #[serde(default)]
+        restored: bool,
         detail: String,
         head: String,
     },
@@ -414,7 +416,15 @@ impl AgentFailure {
             AgentError::SessionClosed { endpoint, stderr } => {
                 Self::SessionClosed { endpoint, stderr }
             }
-            AgentError::InvalidReply { detail, head } => Self::InvalidReply { detail, head },
+            AgentError::InvalidReply {
+                detail,
+                head,
+                restored,
+            } => Self::InvalidReply {
+                detail,
+                head,
+                restored,
+            },
             AgentError::NoTerminalMessage { count } => Self::NoTerminalMessage { count },
             AgentError::TimedOut {
                 command,
@@ -507,7 +517,15 @@ impl AgentFailure {
             Self::SessionClosed { endpoint, stderr } => {
                 AgentError::SessionClosed { endpoint, stderr }
             }
-            Self::InvalidReply { detail, head } => AgentError::InvalidReply { detail, head },
+            Self::InvalidReply {
+                detail,
+                head,
+                restored,
+            } => AgentError::InvalidReply {
+                detail,
+                head,
+                restored,
+            },
             Self::NoTerminalMessage { count } => AgentError::NoTerminalMessage { count },
             Self::TimedOut {
                 command,
@@ -720,6 +738,7 @@ mod tests {
                 out: "o".to_owned(),
             },
             AgentError::InvalidReply {
+                restored: false,
                 detail: "d".to_owned(),
                 head: "h".to_owned(),
             },
@@ -852,6 +871,7 @@ mod tests {
                 command: "c".to_owned(),
             },
             AgentError::InvalidReply {
+                restored: false,
                 detail: "d".to_owned(),
                 head: "h".to_owned(),
             },

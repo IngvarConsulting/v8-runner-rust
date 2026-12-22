@@ -58,6 +58,16 @@ pub enum HoldReply {
     /// Команда исполнена как обычно, но ответ о ней — проза вместо массива сообщений; с
     /// `close` двойник после неё закрывает канал.
     Prose { text: &'static str, close: bool },
+    /// Канал остаётся открытым. Следующая сессия моделирует исход восстановления.
+    BrokenJson { text: &'static str, next: Recovery },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    Normal,
+    RefuseInfobase,
+    StaleConnection,
+    BrokenAgain,
 }
 
 /// Запись по SFTP, которую двойник держит, пока тест её не отпустит. Держится только
@@ -832,6 +842,27 @@ impl server::Handler for FakeAgent {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if let Some(Hold {
+            reply: HoldReply::BrokenJson { next, .. },
+            started,
+            ..
+        }) = &self.hold
+        {
+            self.log("SSH session");
+            if started.exists() {
+                self.connected.store(false, Ordering::SeqCst);
+                match next {
+                    Recovery::Normal => self.hold = None,
+                    Recovery::RefuseInfobase => self.fail_connect.store(true, Ordering::SeqCst),
+                    Recovery::StaleConnection => {
+                        self.hold.as_mut().expect("held read").reply = HoldReply::JsonMessages(
+                            r#"[{"type":"error","error-type":"DesignerNotConnectedToInfoBase"}]"#,
+                        );
+                    }
+                    Recovery::BrokenAgain => {}
+                }
+            }
+        }
         // Настоящий агент слушает порт только после старта процесса; двойник слушает
         // заранее, поэтому сессию он принимает лишь после того, как поддельный `1cv8`
         // записал свою раскладку.
@@ -1018,11 +1049,11 @@ impl server::Handler for FakeAgent {
                         // Канал закрыт: остальные строки пакета читать уже некому.
                         break;
                     }
-                    HoldReply::Prose { text, close } => {
+                    HoldReply::BrokenJson { text, .. } | HoldReply::Prose { text, .. } => {
                         // Работа сделана, как у настоящей команды; ответ о ней — проза.
                         let _ = self.respond(&line);
                         session.data(channel, text.as_bytes().to_vec())?;
-                        if close {
+                        if matches!(hold.reply, HoldReply::Prose { close: true, .. }) {
                             session.eof(channel)?;
                             session.close(channel)?;
                             break;
