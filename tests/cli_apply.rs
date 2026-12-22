@@ -223,7 +223,7 @@ fn an_apply_without_a_set_uses_one_managed_agent_session() {
         );
     fs::write(
         &project.config,
-        format!("{config}  designer_agent:\n    port: {port}\n    live: false\n"),
+        format!("{config}  designer_agent:\n    port: {port}\n"),
     )
     .expect("agent config");
     fs::write(
@@ -235,6 +235,7 @@ fn an_apply_without_a_set_uses_one_managed_agent_session() {
     .expect("local layer");
 
     let applied = succeeded(&project.run(&["apply"]));
+    support::stop_managed_agent(&project.config);
     assert_eq!(
         applied["data"]["provider"]["selected"], "agent",
         "{applied}"

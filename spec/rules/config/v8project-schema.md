@@ -1,8 +1,10 @@
 ---
 id: CTR.CONFIG.V8PROJECT-SCHEMA
-version: 18
+version: 19
 artifact: docs/schemas/v8project.schema.json
 check:
+  - src/config/schema.rs::both_schemas_reject_removed_agent_settings
+  - src/config/loader.rs::removed_agent_settings_are_unknown_in_both_layers
   - src/config/schema.rs::schemas_and_loader_reject_removed_server_settings
   - src/config/loader.rs::load_config_rejects_the_removed_mcp_section
   - src/config/schema.rs::generated_schema_artifacts_are_current
@@ -12,6 +14,8 @@ check:
 ---
 
 # Опубликованные схемы конфигурации
+
+**Что изменила версия 19.** Проектный и локальный файлы отклоняют `tools.designer_agent.live` и `tools.designer_agent.live-max` как неизвестные поля.
 
 **Что изменила версия 18.** Список `dependsOn` доступен расширениям, внешним обработкам
 и внешним отчётам. Он ссылается на конфигурацию и расширения. У набора с зависимостями

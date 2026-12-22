@@ -2024,8 +2024,8 @@ fn verbose_agent_inventory_is_not_export_progress() {
 }
 
 /// Отладочная строка `agent replied` об одной команде агента: команда с маской секретов, число
-/// сообщений ответа и время от отправки до последнего кадра. Её пишут и разовая сессия, и
-/// живой агент, чтобы трасса показывала, сколько шла загрузка и сколько применение.
+/// сообщений ответа и время от отправки до последнего кадра. По ней видны длительности
+/// загрузки и применения как при прямом подключении, так и через сторожа.
 pub(crate) fn log_reply(command: &str, secrets: &[&str], reply: &AgentReply, elapsed: Duration) {
     debug!(
         command = %crate::platform::secrets::mask_text(command, secrets),
@@ -2076,8 +2076,8 @@ pub struct AgentLaunch {
     pub port: Option<u16>,
     /// Объявленный ключ для `/AgentSSHHostKey`. Иначе каждая попытка получает одноразовый.
     pub host_key: Option<PathBuf>,
-    /// Каталог одноразовых ключей в рабочей копии: `workPath/agent/host-keys` у разового агента,
-    /// `workPath/agent/live/<key16>/host-keys` у живого. Путь не в ASCII — ключ ложится во
+    /// Каталог одноразовых ключей хоста в `workPath/agent/live/<key16>/host-keys`.
+    /// Путь не в ASCII — ключ ложится во
     /// временный каталог ОС (`INV.PLATFORM.A-HOST-KEY-PATH-IS-ASCII`).
     pub host_key_dir: PathBuf,
     pub user: String,
@@ -2143,7 +2143,6 @@ impl AgentLaunch {
 pub struct ManagedAgent {
     process: Option<crate::platform::process::ManagedSpawnResult>,
     session: Option<AgentSession>,
-    base_dir: PathBuf,
     /// Ключ хоста этого запуска: одноразовый файл живёт, пока жив агент.
     host_key: LaunchHostKey,
 }
@@ -2151,23 +2150,7 @@ pub struct ManagedAgent {
 impl ManagedAgent {
     /// Поднимает процесс и ждёт аутентифицированную сессию. При коллизии на
     /// автоматически выбранном порту один раз поднимает процесс на другом порту.
-    pub fn launch(
-        runner: &dyn ProcessRunner,
-        launch: AgentLaunch,
-        startup_timeout: Duration,
-        policy: &WaitPolicy,
-    ) -> Result<Self, AgentError> {
-        Self::launch_in(
-            runner,
-            launch,
-            startup_timeout,
-            policy,
-            ManagedSpawnMode::Wait,
-            AtOpen::Connect,
-        )
-    }
-
-    /// То же для сторожа живого агента: процесс агента умирает вместе со сторожем
+    /// Процесс агента завершается вместе со сторожем
     /// (`INV.PLATFORM.A-LIVE-AGENT-DIES-WITH-ITS-KEEPER`), поэтому звать это можно только из
     /// потока, который живёт столько же, сколько сторож ([`ManagedSpawnMode::Tied`]).
     /// `at_open` — подключать ли агента к базе при подъёме: агента, поднятого заранее для
@@ -2177,24 +2160,6 @@ impl ManagedAgent {
         launch: AgentLaunch,
         startup_timeout: Duration,
         policy: &WaitPolicy,
-        at_open: AtOpen,
-    ) -> Result<Self, AgentError> {
-        Self::launch_in(
-            runner,
-            launch,
-            startup_timeout,
-            policy,
-            ManagedSpawnMode::Tied,
-            at_open,
-        )
-    }
-
-    fn launch_in(
-        runner: &dyn ProcessRunner,
-        launch: AgentLaunch,
-        startup_timeout: Duration,
-        policy: &WaitPolicy,
-        mode: ManagedSpawnMode,
         at_open: AtOpen,
     ) -> Result<Self, AgentError> {
         let port = match launch.port {
@@ -2209,7 +2174,6 @@ impl ManagedAgent {
             started,
             startup_timeout,
             policy,
-            mode,
             at_open,
         ) {
             Err(AgentError::ForeignAgentOnPort { .. } | AgentError::PortTaken { .. })
@@ -2229,7 +2193,6 @@ impl ManagedAgent {
                     started,
                     startup_timeout,
                     policy,
-                    mode,
                     at_open,
                 )
             }
@@ -2237,7 +2200,6 @@ impl ManagedAgent {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn launch_once(
         runner: &dyn ProcessRunner,
         launch: &AgentLaunch,
@@ -2245,7 +2207,6 @@ impl ManagedAgent {
         started: Instant,
         startup_timeout: Duration,
         policy: &WaitPolicy,
-        mode: ManagedSpawnMode,
         at_open: AtOpen,
     ) -> Result<Self, AgentError> {
         let host_key = launch.host_key_for_attempt()?;
@@ -2275,7 +2236,7 @@ impl ManagedAgent {
         let request = launch.request(port, host_key.path());
         let mut process = runner
             // Процесс агента — подъём сессии, а не работа команды: отметки у него нет.
-            .spawn_managed(&request, mode, None)
+            .spawn_managed(&request, ManagedSpawnMode::Tied, None)
             .map_err(|error| match port_taken(port) {
                 Some(detail) => AgentError::PortTaken { port, detail },
                 None => AgentError::Launch(error),
@@ -2351,7 +2312,6 @@ impl ManagedAgent {
         Ok(Self {
             process: Some(process),
             session: Some(opened),
-            base_dir: launch.base_dir.clone(),
             host_key,
         })
     }
@@ -2360,20 +2320,12 @@ impl ManagedAgent {
         self.session.as_mut().expect("session lives with the agent")
     }
 
-    pub fn session_ref(&self) -> &AgentSession {
-        self.session.as_ref().expect("session lives with the agent")
-    }
-
     /// Точка входа сессии с поднятым агентом.
     pub fn endpoint(&self) -> &AgentEndpoint {
         self.session
             .as_ref()
             .expect("session lives with the agent")
             .endpoint()
-    }
-
-    pub fn base_dir(&self) -> &Path {
-        &self.base_dir
     }
 
     /// Номер процесса агента.

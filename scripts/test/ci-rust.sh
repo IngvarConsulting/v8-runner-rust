@@ -24,7 +24,7 @@ case "$CI_SCOPE" in
         cargo test --locked --bin v8-runner 'support::fs::tests::'
         cargo test --locked --bin v8-runner 'config::loader::tests::declared_infobases_'
         windows_contract_tests=(
-          "a_closed_job_keeps_the_agent_one_shot"
+          "a_closed_job_refuses_download_and_hold_without_launching_an_agent"
           "a_ctrl_break_from_another_process_group_cancels_like_ctrl_c"
           "config::loader::tests::load_config_normalizes_relative_platform_path_against_config_directory"
           "domain::source_set::tests::accepts_absolute_path"

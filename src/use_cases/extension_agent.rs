@@ -22,7 +22,6 @@ use crate::domain::extensions::{ExtensionSettings, InstalledExtension};
 use crate::platform::agent::{
     AgentError, AgentErrorType, AgentMessageType, AgentReply, WaitPolicy,
 };
-use crate::platform::utilities::PlatformUtilities;
 use crate::support::error::AppError;
 use crate::use_cases::agent_session::{
     argument, connect, critical_failure, run_command, run_critical, run_critical_typed,
@@ -48,8 +47,7 @@ impl ExtensionAgent {
         } else {
             transcript_log(config, "extensions")?
         };
-        let mut utilities = PlatformUtilities::from_config(config);
-        let handle = connect(context, config, &mut utilities, v8, log, &wait, None)?;
+        let handle = connect(context, config, v8, log, &wait, None)?;
         Ok(Self { handle, wait })
     }
 

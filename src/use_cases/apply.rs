@@ -508,7 +508,6 @@ impl Executor {
             let handle = agent_session::connect(
                 context,
                 config,
-                &mut self.utilities,
                 self.binary.as_deref(),
                 transcript,
                 &wait,

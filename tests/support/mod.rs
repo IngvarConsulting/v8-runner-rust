@@ -63,14 +63,32 @@ pub fn commit_sources(dir: &Path) {
 pub const TEST_AGENT_IDLE_MS: &str = "10000";
 
 /// Команда раннера с каталогом состояния учётной записи этого теста: живые агенты тестов не
-/// попадают в каталог состояния пользователя, не встречаются с ним и друг с другом — предел
-/// живых агентов у каждого теста свой.
+/// попадают в каталог состояния пользователя и не видят агентов других тестов.
 pub fn v8_runner_command() -> Command {
     let mut command = Command::cargo_bin("v8-runner").expect("binary");
     command
         .env("V8_RUNNER_STATE_DIR", test_state_dir())
         .env("V8_RUNNER_AGENT_IDLE_MS", TEST_AGENT_IDLE_MS);
     command
+}
+
+/// Снимает запущенного в проекте агента, пока его конфигурация и двойник ещё доступны.
+#[cfg(unix)]
+pub fn stop_managed_agent(config: &Path) {
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(config)
+        .args(["--json-message", "agent", "stop"])
+        .output()
+        .expect("agent stop");
+    let reply: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("agent stop reply");
+    assert!(output.status.success(), "{reply}");
+    assert_eq!(
+        reply["data"]["stopped"].as_array().map(Vec::len),
+        Some(1),
+        "{reply}"
+    );
 }
 
 /// Таблицы команд проверяют результат после согласия на удаление.

@@ -887,8 +887,7 @@ fn stop_releases_and_removes_the_agent_and_its_record() {
     assert!(log.contains("common disconnect-ib"), "{log}");
 }
 
-/// Когда сторож ответил `stopped`, его канала уже нет: команда, снявшая простаивающего агента
-/// ради места на пределе, считает сторожей по каналам и место видит свободным сразу (#735).
+/// Когда сторож ответил `stopped`, его канал уже свободен (#735).
 #[test]
 fn a_stopped_keeper_has_no_channel_when_it_answers() {
     let bench = Bench::new(false);
@@ -1417,8 +1416,8 @@ fn a_dead_process_cannot_hold_the_agent() {
 
 /// `stop` с условием сторож проверяет под своим замком: агента с открытой сессией команды или с
 /// держателем он не снимает, а отказывает `not_idle`; простаивающего без держателей — снимает.
-/// Так снятие ради предела или пересоздаваемой базы не обрывает команду, которая успела взять
-/// агента между вопросом о нём и снятием (`INV.CLI.AN-AGENT-HOLD-OVER-THE-LIMIT-IS-REFUSED`).
+/// При пересоздании базы это защищает команду, которая успела взять агента между
+/// проверкой и попыткой остановки.
 #[test]
 fn a_conditional_stop_spares_an_agent_in_use() {
     let bench = Bench::new(false);
@@ -1532,10 +1531,8 @@ fn the_former_stop_without_conditions_still_stops() {
     assert!(keeper.exited_within(GONE_WITHIN));
 }
 
-/// Свежего агента, которого ещё не взяли ни `begin`, ни `hold`, условный `stop` не снимает:
-/// поднявший его клиент успевает взять агента, и два клиента на пределе не вытесняют свежих
-/// агентов друг друга (`INV.CLI.AN-AGENT-HOLD-OVER-THE-LIMIT-IS-REFUSED`). Взятый и отпущенный
-/// агент снимается, как прежде.
+/// Свежего агента, которого ещё не взяли ни `begin`, ни `hold`, условный `stop` не снимает.
+/// Поднявший его клиент успевает взять агента. Взятый и отпущенный агент снимается.
 #[test]
 fn a_fresh_agent_is_not_evicted_before_it_is_taken() {
     let bench = Bench::new(false);

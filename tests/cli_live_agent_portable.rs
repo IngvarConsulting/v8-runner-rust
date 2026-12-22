@@ -81,15 +81,15 @@ struct Bench {
 }
 
 impl Bench {
-    fn new(agent_yaml: &str) -> Self {
-        Self::with_hold(agent_yaml, None)
+    fn new() -> Self {
+        Self::with_hold(None)
     }
 
-    fn held(agent_yaml: &str) -> Self {
-        Self::with_hold(agent_yaml, Some(("config dump-cfg", HoldReply::Normal)))
+    fn held() -> Self {
+        Self::with_hold(Some(("config dump-cfg", HoldReply::Normal)))
     }
 
-    fn with_hold(agent_yaml: &str, command: Option<(&str, HoldReply)>) -> Self {
+    fn with_hold(command: Option<(&str, HoldReply)>) -> Self {
         let state = if cfg!(unix) {
             tempfile::Builder::new()
                 .prefix("v8rp")
@@ -98,17 +98,7 @@ impl Bench {
         } else {
             tempfile::tempdir().expect("state dir")
         };
-        Self::sharing(agent_yaml, std::rc::Rc::new(state), command)
-    }
-
-    /// Стенд другой рабочей копии с тем же каталогом состояния, двойник которого держит
-    /// выгрузку.
-    fn held_beside(&self, agent_yaml: &str) -> Self {
-        Self::sharing(
-            agent_yaml,
-            std::rc::Rc::clone(&self.state),
-            Some(("config dump-cfg", HoldReply::Normal)),
-        )
+        Self::sharing(std::rc::Rc::new(state), command)
     }
 
     fn held_started(&self) -> PathBuf {
@@ -119,17 +109,12 @@ impl Bench {
         fs::write(self.marks.join("held.release"), "go").expect("release the held command");
     }
 
-    /// Стенд другой рабочей копии с тем же каталогом состояния учётной записи: предел живых
-    /// агентов у них общий.
-    fn beside(&self, agent_yaml: &str) -> Self {
-        Self::sharing(agent_yaml, std::rc::Rc::clone(&self.state), None)
+    /// Другая база и рабочая копия той же учётной записи.
+    fn beside(&self) -> Self {
+        Self::sharing(std::rc::Rc::clone(&self.state), None)
     }
 
-    fn sharing(
-        agent_yaml: &str,
-        state: std::rc::Rc<tempfile::TempDir>,
-        held: Option<(&str, HoldReply)>,
-    ) -> Self {
+    fn sharing(state: std::rc::Rc<tempfile::TempDir>, held: Option<(&str, HoldReply)>) -> Self {
         let dir = temp_workspace();
         let root = dir.path().to_path_buf();
         let project = root.join("project").join("configuration");
@@ -167,7 +152,7 @@ impl Bench {
         fs::write(
             &config_path,
             format!(
-                "workPath: '{work}'\nformat: DESIGNER\nproviders:\n  infobase.configuration.export: agent\ninfobase:\n  connection: 'File={ib}'\n  password: '{password}'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: project/configuration\ntools:\n  platform:\n    path: '{platform}'\n    strict: true\n    version: '8.3.27.2074'\n  designer_agent:\n    port: {port}\n{agent_yaml}",
+                "workPath: '{work}'\nformat: DESIGNER\nproviders:\n  infobase.configuration.export: agent\ninfobase:\n  connection: 'File={ib}'\n  password: '{password}'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: project/configuration\ntools:\n  platform:\n    path: '{platform}'\n    strict: true\n    version: '8.3.27.2074'\n  designer_agent:\n    port: {port}\n",
                 work = root.join("work").display(),
                 ib = ib.display(),
                 password = AGENT_PASSWORD,
@@ -458,22 +443,34 @@ fn live(payload: &Value) -> &Value {
     &target["provider"]["endpoint"]["live"]
 }
 
-/// Раннер здесь в Job, из которого сторож выйти не может (так запускает тесты, например,
-/// оболочка агента разработки на Windows): живого агента не будет, команда работает с разовым,
-/// а `agent hold` отказывает `live_agent_job` (`INV.PLATFORM.A-CLOSED-JOB-KEEPS-THE-AGENT-ONE-SHOT`).
-/// Живой путь тогда проверить нечем.
-fn in_a_closed_job(payload: &Value) -> bool {
-    let closed = live(payload)["reason"] == "job" || payload["error"]["code"] == "live_agent_job";
+/// В закрытом Job сторож не переживёт команду. Проверяем возможность запуска один раз
+/// на отдельной базе, до сценариев, ожидающих сигнал агента или читающих составной ответ.
+fn in_a_closed_job() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    static CLOSED: OnceLock<bool> = OnceLock::new();
+    let closed = *CLOSED.get_or_init(|| {
+        let probe = Bench::new();
+        let (code, reply) = probe.run(&["agent", "hold", "--ttl", "60"]);
+        if reply["error"]["code"] == "live_agent_job" {
+            assert_eq!(code, 2, "{reply}");
+            assert_eq!(probe.launches(), 0);
+            return true;
+        }
+        assert_eq!(code, 0, "{reply}");
+        false
+    });
     if closed {
-        eprintln!("skipped: the runner runs in a Job its keeper cannot leave: {payload}");
+        eprintln!("skipped: the runner runs in a Job its keeper cannot leave");
     }
     closed
 }
 
-/// Закрытый Job оставляет обычной команде разового агента и отказывает удержанию.
+/// Закрытый Job запрещает запуск и обычной команде, и удержанию.
 #[cfg(windows)]
 #[test]
-fn a_closed_job_keeps_the_agent_one_shot() {
+fn a_closed_job_refuses_download_and_hold_without_launching_an_agent() {
     use std::io::{self, Read, Write};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::Stdio;
@@ -494,14 +491,17 @@ fn a_closed_job_keeps_the_agent_one_shot() {
         io::stdin().read_exact(&mut start).expect("Job admission");
         assert_eq!(&start, b"go");
 
-        let download = Bench::new("");
-        let hold = Bench::new("");
+        let download = Bench::new();
+        let hold = Bench::new();
         let (download_code, receipt) = download.download();
         let (hold_code, refusal) = hold.run(&["agent", "hold", "--ttl", "60"]);
-        assert_eq!(download_code, 0, "{receipt}");
-        assert_eq!(live(&receipt)["kept"], false, "{receipt}");
-        assert_eq!(live(&receipt)["reason"], "job", "{receipt}");
-        assert_eq!(download.launches(), 1, "download starts one fake 1cv8");
+        assert_eq!(download_code, 2, "{receipt}");
+        assert_eq!(receipt["error"]["code"], "live_agent_job", "{receipt}");
+        assert_eq!(
+            download.launches(),
+            0,
+            "the refused download starts no fake 1cv8"
+        );
         assert_eq!(hold_code, 2, "{refusal}");
         assert_eq!(refusal["error"]["code"], "live_agent_job", "{refusal}");
         assert_eq!(hold.launches(), 0, "the refused hold starts no fake 1cv8");
@@ -537,7 +537,7 @@ fn a_closed_job_keeps_the_agent_one_shot() {
     let mut fixture = Command::new(std::env::current_exe().expect("test executable"))
         .args([
             "--exact",
-            "a_closed_job_keeps_the_agent_one_shot",
+            "a_closed_job_refuses_download_and_hold_without_launching_an_agent",
             "--nocapture",
         ])
         .env(COMPLETION_FILE, &completion)
@@ -574,12 +574,12 @@ fn a_closed_job_keeps_the_agent_one_shot() {
 /// он живым (`INV.WIRE.A-RECEIPT-SAYS-WHETHER-THE-AGENT-WAS-LIVE`).
 #[test]
 fn a_second_command_reuses_the_live_agent_on_any_os() {
-    let bench = Bench::new("");
-    let (code, first) = bench.download();
-    assert_eq!(code, 0, "{first}");
-    if in_a_closed_job(&first) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::new();
+    let (code, first) = bench.download();
+    assert_eq!(code, 0, "{first}");
     assert_eq!(
         live(&first),
         &json!({"reused": false, "holders": [], "kept": true}),
@@ -598,7 +598,10 @@ fn a_second_command_reuses_the_live_agent_on_any_os() {
 
 #[test]
 fn status_reports_reusing_the_generation_agent() {
-    let bench = Bench::new("    live: true\n");
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     let config = fs::read_to_string(&bench.config_path).expect("config");
     fs::write(
         &bench.config_path,
@@ -617,9 +620,6 @@ fn status_reports_reusing_the_generation_agent() {
             payload["data"]["infobases"][0]["provider"]["selected"], "agent",
             "{payload}"
         );
-        if in_a_closed_job(&payload) {
-            return;
-        }
         let extensions = &payload["data"]["infobases"][0]["extensions"];
         assert_eq!(extensions["provider"]["selected"], "agent", "{payload}");
         assert!(extensions["installed"].is_array(), "{payload}");
@@ -634,13 +634,13 @@ fn status_reports_reusing_the_generation_agent() {
 
 /// `status`, поколение которого спросил агент, читает состав расширений в той же сессии
 /// (#631). Агент стоит первым, поэтому пропущенных исполнителей нет. Ответ сверяется
-/// с ответом явно назначенного ibcmd той же базы. Проверка работает и с разовым агентом.
+/// с ответом явно назначенного ibcmd той же базы.
 #[test]
 fn status_lists_the_extensions_in_the_generation_agent_session() {
-    let bench = Bench::new(
-        "    live: true
-",
-    );
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     bench.with_ibcmd();
 
     let (code, payload) = bench.run(&["status"]);
@@ -675,16 +675,12 @@ fn status_lists_the_extensions_in_the_generation_agent_session() {
         "the agent connects once, for the generation and the extensions: {:?}",
         bench.agent_commands()
     );
-    // Живой агент остаётся подключённым: другому исполнителю база не нужна. Разовый агент в
-    // закрытом Job отключается при закрытии, как всегда.
-    if !in_a_closed_job(&payload) {
-        assert_eq!(
-            bench.sent("common disconnect-ib"),
-            0,
-            "no other executor needs the base, so the agent is not let go: {:?}",
-            bench.agent_commands()
-        );
-    }
+    assert_eq!(
+        bench.sent("common disconnect-ib"),
+        0,
+        "no other executor needs the base, so the agent is not let go: {:?}",
+        bench.agent_commands()
+    );
     let through_agent = extensions["installed"].clone();
     assert_eq!(
         through_agent,
@@ -716,7 +712,10 @@ fn status_lists_the_extensions_in_the_generation_agent_session() {
 /// Явный выбор ibcmd даёт те же поля и дополнительно префикс имени (#631).
 #[test]
 fn extensions_list_takes_the_live_agent_and_reports_no_prefix() {
-    let bench = Bench::new("    live: true\n");
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     bench.with_ibcmd();
 
     let (code, first) = bench.run(&["extensions", "list"]);
@@ -729,16 +728,14 @@ fn extensions_list_takes_the_live_agent_and_reports_no_prefix() {
     assert_eq!(entries.as_array().map(Vec::len), Some(1), "{first}");
     assert!(entries[0]["name_prefix"].is_null(), "{first}");
 
-    if !in_a_closed_job(&first) {
-        let (code, status) = bench.run(&["status"]);
-        assert_eq!(code, 0, "{status}");
-        assert_eq!(live(&status)["reused"], true, "{status}");
-        let (code, reused) = bench.run(&["extensions", "list"]);
-        assert_eq!(code, 0, "{reused}");
-        assert_eq!(reused["data"]["provider"]["selected"], "agent", "{reused}");
-        assert_eq!(live(&reused)["reused"], true, "{reused}");
-        assert_eq!(&reused["data"]["extensions"], entries, "{reused}");
-    }
+    let (code, status) = bench.run(&["status"]);
+    assert_eq!(code, 0, "{status}");
+    assert_eq!(live(&status)["reused"], true, "{status}");
+    let (code, reused) = bench.run(&["extensions", "list"]);
+    assert_eq!(code, 0, "{reused}");
+    assert_eq!(reused["data"]["provider"]["selected"], "agent", "{reused}");
+    assert_eq!(live(&reused)["reused"], true, "{reused}");
+    assert_eq!(&reused["data"]["extensions"], entries, "{reused}");
     assert!(bench.ibcmd_calls().is_empty(), "no ibcmd process");
 
     bench.assign("extensions", "ibcmd");
@@ -756,16 +753,22 @@ fn extensions_list_takes_the_live_agent_and_reports_no_prefix() {
 }
 
 #[test]
-fn extension_reads_remove_the_private_one_shot_agent_directory() {
-    let bench = Bench::new("    live: false\n");
+fn extension_reads_reuse_the_live_agent_directory() {
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     let (code, result) = bench.run(&["extensions", "list"]);
     assert_eq!(code, 0, "{result}");
-    let base = PathBuf::from(read_or_empty(&bench.marks.join("base-dir.txt")));
+    let base_dir = || PathBuf::from(read_or_empty(&bench.marks.join("base-dir.txt")));
+    let base = base_dir();
     assert!(
-        base.starts_with(bench.dir.path().join("work/temp")),
+        base.canonicalize()
+            .unwrap()
+            .starts_with(bench.live_dir().canonicalize().unwrap()),
         "{base:?}"
     );
-    assert!(!base.exists());
+    assert!(base.is_dir(), "{base:?}");
 
     let (code, result) = bench.run(&["status"]);
     assert_eq!(code, 0, "{result}");
@@ -773,18 +776,20 @@ fn extension_reads_remove_the_private_one_shot_agent_directory() {
         result["data"]["infobases"][0]["source_sets"][0]["base"]["token"].is_string(),
         "{result}"
     );
-    let query = PathBuf::from(read_or_empty(&bench.marks.join("base-dir.txt")));
+    assert_eq!(base_dir(), base);
+    assert_eq!(bench.launches(), 1);
+
+    let (code, result) = bench.run(&["agent", "stop"]);
+    assert_eq!(code, 0, "{result}");
     assert!(
-        query.starts_with(bench.dir.path().join("work/temp")),
-        "{query:?}"
+        wait_until(Duration::from_secs(20), || !base.exists()),
+        "{base:?}"
     );
-    assert_ne!(query, base);
-    assert!(!query.exists());
 }
 
 #[test]
 fn extension_reads_isolate_ibcmd_and_keep_the_file_and_shared_agent_locks() {
-    let bench = Bench::new("    live: true\n");
+    let bench = Bench::new();
     let root = bench.dir.path();
     let work = root.join("work");
     let _workspace = support::hold_workspace_lock(&work);
@@ -834,10 +839,10 @@ fn extension_reads_isolate_ibcmd_and_keep_the_file_and_shared_agent_locks() {
 /// Даже с установленным ibcmd команда не запускает его для чтения состава.
 #[test]
 fn pull_all_lists_the_extensions_with_the_agent_and_not_with_ibcmd() {
-    let bench = Bench::new(
-        "    live: true
-",
-    );
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     bench.with_ibcmd();
 
     let (_, payload) = bench.run(&["pull", "--all"]);
@@ -908,63 +913,36 @@ async fn reserved_agent_waits_for_a_new_key_after_the_previous_launch_ends() {
 
 #[test]
 fn a_managed_agent_gets_a_spaced_file_path_as_one_argument() {
-    for agent_yaml in ["    live: false\n", ""] {
-        let bench = Bench::new(agent_yaml);
-        let old_ib = bench.dir.path().join("dev");
-        let ib = bench.dir.path().join("Тестовая БСП");
-        fs::rename(&old_ib, &ib).expect("move the fake infobase");
-        let config = fs::read_to_string(&bench.config_path).expect("config");
-        fs::write(
-            &bench.config_path,
-            config.replace(
-                &format!("File={}", old_ib.display()),
-                &format!("File=\"{}\"", ib.display()),
-            ),
-        )
-        .expect("configure a quoted File address");
-
-        let (code, payload) = bench.download();
-        assert_eq!(code, 0, "{payload}");
-        if agent_yaml.is_empty() && !in_a_closed_job(&payload) {
-            assert_eq!(live(&payload)["kept"], true, "{payload}");
-        }
-        let argv =
-            fs::read_to_string(bench.marks.join("designer-argv.txt")).expect("Designer argv");
-        let address = argv.split('\0').take(4).collect::<Vec<_>>();
-        assert_eq!(
-            address,
-            [
-                "DESIGNER",
-                "/F",
-                ib.to_str().expect("infobase path"),
-                "/AgentMode"
-            ]
-        );
+    if in_a_closed_job() {
+        return;
     }
-}
-
-/// С `live: false` команда работает с разовым агентом и снимает живого агента своей рабочей
-/// копии (`INV.CONFIG.A-LIVE-AGENT-IS-ON-UNLESS-TURNED-OFF`).
-#[test]
-fn live_off_removes_the_live_agent_on_any_os() {
-    let bench = Bench::new("");
-    let (code, payload) = bench.download();
-    assert_eq!(code, 0, "{payload}");
-    let live_agent = bench.designer_pid();
+    let bench = Bench::new();
+    let old_ib = bench.dir.path().join("dev");
+    let ib = bench.dir.path().join("Тестовая БСП");
+    fs::rename(&old_ib, &ib).expect("move the fake infobase");
     let config = fs::read_to_string(&bench.config_path).expect("config");
-    fs::write(&bench.config_path, format!("{config}    live: false\n")).expect("live off");
+    fs::write(
+        &bench.config_path,
+        config.replace(
+            &format!("File={}", old_ib.display()),
+            &format!("File=\"{}\"", ib.display()),
+        ),
+    )
+    .expect("configure a quoted File address");
 
     let (code, payload) = bench.download();
-
     assert_eq!(code, 0, "{payload}");
+    assert_eq!(live(&payload)["kept"], true, "{payload}");
+    let argv = fs::read_to_string(bench.marks.join("designer-argv.txt")).expect("Designer argv");
+    let address = argv.split('\0').take(4).collect::<Vec<_>>();
     assert_eq!(
-        live(&payload),
-        &json!({"reused": false, "holders": [], "kept": false, "reason": "live_agent_off"}),
-        "{payload}"
-    );
-    assert!(
-        wait_until(Duration::from_secs(20), || !alive(live_agent)),
-        "the live agent of the working copy is removed"
+        address,
+        [
+            "DESIGNER",
+            "/F",
+            ib.to_str().expect("infobase path"),
+            "/AgentMode"
+        ]
     );
 }
 
@@ -981,14 +959,14 @@ fn holders(payload: &Value) -> &Vec<Value> {
 /// `INV.PLATFORM.AN-AGENT-HOLDER-IS-A-LIVE-PROCESS`).
 #[test]
 fn agent_hold_is_idempotent_and_release_removes_the_mark() {
-    let bench = Bench::new("");
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     let workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let own = std::process::id().to_string();
 
     let (code, payload) = bench.run(&["agent", "hold", "--ttl", "600"]);
-    if in_a_closed_job(&payload) {
-        return;
-    }
     assert_eq!(code, 0, "{payload}");
     assert_eq!(payload["command"], "agent hold", "{payload}");
     assert_eq!(payload["data"]["reused"], false, "{payload}");
@@ -1040,7 +1018,7 @@ fn agent_hold_is_idempotent_and_release_removes_the_mark() {
 /// не принимает и платформу не запускает (`INV.PLATFORM.AN-AGENT-HOLDER-IS-A-LIVE-PROCESS`).
 #[test]
 fn agent_hold_refuses_a_holder_that_is_not_that_live_process() {
-    let bench = Bench::new("");
+    let bench = Bench::new();
     let mut gone = if cfg!(windows) {
         Command::new("cmd").args(["/C", "exit 0"]).spawn()
     } else {
@@ -1067,101 +1045,81 @@ fn agent_hold_refuses_a_holder_that_is_not_that_live_process() {
     assert_eq!(bench.launches(), 0, "a refused hold launches nothing");
 }
 
-/// `agent hold` с `live: false` отказывает `live_agent_off`, а на пределе, когда все живые
-/// агенты удерживаются, — `agent_limit` рода `environment` с выходом 2, называя агентов и
-/// держателей, у срочного — его срок; платформу ни один отказ не запускает
-/// (`INV.CONFIG.A-LIVE-AGENT-IS-ON-UNLESS-TURNED-OFF`, `INV.CLI.AN-AGENT-HOLD-OVER-THE-LIMIT-IS-REFUSED`).
+/// Первая база удержана, на второй идёт выгрузка. Третью можно удержать до
+/// завершения выгрузки. Затем обычная команда не вытесняет простаивающего агента.
 #[test]
-fn agent_hold_refuses_with_live_off_and_over_the_limit() {
-    let off = Bench::new("    live: false\n");
-    let (code, payload) = off.run(&["agent", "hold", "--ttl", "60"]);
-    assert_eq!(code, 2, "{payload}");
-    assert_eq!(payload["error"]["code"], "live_agent_off", "{payload}");
-    assert_eq!(payload["error"]["kind"], "capability", "{payload}");
-    assert_eq!(off.launches(), 0);
-
-    let first = Bench::new("    live-max: 1\n");
-    let (code, payload) = first.run(&["agent", "hold", "--ttl", "600"]);
-    if in_a_closed_job(&payload) {
+fn three_bases_keep_their_agents_without_waiting_or_eviction() {
+    if in_a_closed_job() {
         return;
     }
-    assert_eq!(code, 0, "{payload}");
-    let key = payload["data"]["key"].as_str().expect("key").to_owned();
-    let second = first.beside("    live-max: 1\n");
-    let (code, payload) = second.run(&["agent", "hold", "--ttl", "600"]);
-    assert_eq!(code, 2, "{payload}");
-    assert_eq!(payload["error"]["code"], "agent_limit", "{payload}");
-    assert_eq!(payload["error"]["kind"], "environment", "{payload}");
-    let message = payload["error"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(&key),
-        "the refusal names the live agents: {message}"
-    );
-    assert!(
-        message.contains("held by until "),
-        "the refusal names the holder and when its term runs out: {message}"
-    );
-    assert_eq!(second.launches(), 0, "the refused hold launches nothing");
-
-    // Простаивающий агент без держателей место уступает.
-    let (code, payload) = first.run(&["agent", "release", "--ttl"]);
-    assert_eq!(code, 0, "{payload}");
-    let (code, payload) = second.run(&["agent", "hold", "--ttl", "600"]);
-    assert_eq!(code, 0, "{payload}");
-    assert!(
-        wait_until(Duration::from_secs(20), || !alive(first.designer_pid())),
-        "the idle agent gave way"
-    );
-}
-
-/// На пределе агент, который выполняет команду без держателей, освободится сам: `agent hold`
-/// его дожидается, снимает простаивающим и поднимает своего, а не отказывает
-/// (`INV.CLI.AN-AGENT-HOLD-OVER-THE-LIMIT-IS-REFUSED`).
-#[test]
-fn agent_hold_over_the_limit_waits_for_an_agent_busy_with_a_command() {
-    let busy = Bench::held("");
-    let mut command = busy
+    let busy = Bench::held();
+    let held = busy.beside();
+    let third = busy.beside();
+    let hold = ["agent", "hold", "--ttl", "600"];
+    let (code, reply) = held.run(&hold);
+    assert_eq!(code, 0, "{reply}");
+    let held_pid = held.designer_pid();
+    let mut running = busy
         .download_command()
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(Stdio::null())
         .spawn()
         .expect("start the busy command");
-    let reached = wait_until(Duration::from_secs(30), || busy.held_started().exists());
-    let waiting = busy.held_beside(
-        "    live-max: 1
-",
-    );
-    let mut hold = waiting
-        .command(&["agent", "hold", "--ttl", "600"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("start agent hold");
-    std::thread::sleep(Duration::from_secs(3));
-    let still_waiting = hold.try_wait().expect("hold state").is_none();
+    assert!(wait_until(Duration::from_secs(30), || busy
+        .held_started()
+        .exists()));
+    let busy_pid = busy.designer_pid();
+    let (code, reply) = third.run(&hold);
+    let still_busy = running.try_wait().unwrap().is_none();
     busy.release_held();
-    assert!(command.wait().expect("busy command").success());
-    let output = hold.wait_with_output().expect("hold output");
-    let payload: Value = serde_json::from_slice(&output.stdout).expect("hold envelope");
-    if in_a_closed_job(&payload) {
-        return;
+    assert!(running.wait().unwrap().success());
+    assert_eq!(code, 0, "{reply}");
+    assert!(still_busy, "hold waited for another base");
+    assert_eq!(third.launches(), 1);
+    let (code, reply) = third.download();
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(live(&reply)["reused"], true, "{reply}");
+
+    // Освобождаем только третью базу и открываем её обычной командой.
+    let (code, reply) = third.run(&["agent", "stop"]);
+    assert_eq!(code, 0, "{reply}");
+    let (code, reply) = third.download();
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(live(&reply)["reused"], false, "{reply}");
+    for (bench, pid, launches) in [
+        (&held, held_pid, 1),
+        (&busy, busy_pid, 1),
+        (&third, third.designer_pid(), 2),
+    ] {
+        assert!(alive(pid));
+        let (code, receipt) = bench.download();
+        assert_eq!(code, 0, "{receipt}");
+        assert_eq!(live(&receipt)["reused"], true, "{receipt}");
+        assert_eq!(live(&receipt)["kept"], true, "{receipt}");
+        assert_eq!(bench.designer_pid(), pid);
+        assert_eq!(bench.launches(), launches);
     }
-    assert!(reached, "the busy command reached its agent");
-    assert!(
-        still_waiting,
-        "hold waits while the agent runs a command: {payload}"
-    );
-    assert_eq!(output.status.code(), Some(0), "{payload}");
-    assert_eq!(payload["data"]["reused"], false, "{payload}");
-    assert!(
-        wait_until(Duration::from_secs(20), || !alive(busy.designer_pid())),
-        "the agent that finished its command gave way"
-    );
+}
+
+/// Каталог для копии раннера занят файлом. Сторож не запустится, и обычная
+/// команда не должна пытаться запустить Конфигуратор самостоятельно.
+#[test]
+fn an_unavailable_keeper_does_not_launch_an_agent() {
+    let bench = Bench::new();
+    fs::create_dir_all(bench.live_dir()).unwrap();
+    fs::write(bench.live_dir().join("bin"), b"occupied").unwrap();
+    let (code, reply) = bench.download();
+    assert_eq!(code, 2, "{reply}");
+    assert_eq!(reply["error"]["kind"], "environment", "{reply}");
+    assert_eq!(reply["error"]["layer"], "agent_start", "{reply}");
+    assert_eq!(bench.launches(), 0);
 }
 
 #[test]
 fn starting_a_live_agent_leaves_the_former_registry_untouched() {
-    let bench = Bench::new("");
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     let state = bench.state.path();
     let agents = state.join("agents");
     let record = agents.join("0a".repeat(16)).join("agent/record.json");
@@ -1180,9 +1138,6 @@ fn starting_a_live_agent_leaves_the_former_registry_untouched() {
 
     let (code, payload) = bench.download();
     assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
-        return;
-    }
     assert_eq!(bench.homes().len(), 1, "{payload}");
     for path in [record, salt, bin] {
         assert_eq!(fs::read(path).unwrap(), b"old");
@@ -1196,12 +1151,12 @@ fn starting_a_live_agent_leaves_the_former_registry_untouched() {
 /// заново; `agent stop` убирает дом (#735, `INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY`).
 #[test]
 fn the_live_agent_lives_in_the_working_copy_and_comes_back_when_its_home_is_gone() {
-    let bench = Bench::new("");
-    let (code, payload) = bench.download();
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::new();
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
     // `AgentBaseDir` и текущий каталог живого агента — в его доме в `workPath`, не в каталоге
     // состояния учётной записи (#735, `INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY`).
     let base = PathBuf::from(read_or_empty(&bench.marks.join("base-dir.txt")));
@@ -1273,18 +1228,18 @@ fn the_live_agent_lives_in_the_working_copy_and_comes_back_when_its_home_is_gone
 /// записи ОС и проекта не требуют (`INV.CLI.AGENT-STOP-AND-STATUS-ARE-ACCOUNT-WIDE`).
 #[test]
 fn agent_stop_removes_the_live_agent_and_status_lists_it() {
-    let bench = Bench::new("");
+    let bench = Bench::new();
     let (code, payload) = bench.run(&["agent", "status"]);
     assert_eq!(code, 0, "{payload}");
     assert_eq!(payload["data"]["agents"], json!([]), "{payload}");
     let (code, payload) = bench.run_without_project(&["agent", "status", "--all"]);
     assert_eq!(code, 0, "status --all needs no project: {payload}");
     assert_eq!(payload["data"]["agents"], json!([]), "{payload}");
-    let (code, payload) = bench.download();
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
     let agent = bench.designer_pid();
 
     let (code, payload) = bench.run(&["agent", "status"]);
@@ -1308,7 +1263,7 @@ fn agent_stop_removes_the_live_agent_and_status_lists_it() {
         "status carries no credentials: {payload}"
     );
 
-    let other = bench.beside("");
+    let other = bench.beside();
     let (code, payload) = other.run(&["agent", "stop"]);
     assert_eq!(code, 0, "{payload}");
     assert_eq!(
@@ -1361,12 +1316,12 @@ fn agent_stop_removes_the_live_agent_and_status_lists_it() {
 /// раз на агента (`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`).
 #[test]
 fn a_second_command_takes_the_kept_connection_without_connect_ib() {
-    let bench = Bench::new("");
-    let (code, first) = bench.download();
-    assert_eq!(code, 0, "{first}");
-    if in_a_closed_job(&first) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::new();
+    let (code, first) = bench.download();
+    assert_eq!(code, 0, "{first}");
     let (code, second) = bench.download();
     assert_eq!(code, 0, "{second}");
     assert_eq!(
@@ -1385,7 +1340,10 @@ fn a_second_command_takes_the_kept_connection_without_connect_ib() {
 
 #[test]
 fn full_push_reconnects_before_apply_and_keeps_the_new_connection() {
-    let bench = Bench::new("");
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
     let (code, reply) = bench.run(&["push", "--full", "--force"]);
     assert_eq!(code, 0, "{reply}");
     let lines = bench.agent_commands();
@@ -1403,17 +1361,18 @@ fn full_push_reconnects_before_apply_and_keeps_the_new_connection() {
         ]
     );
     assert_eq!(lines[load + 4], "config generation-id", "{lines:?}");
-    if !in_a_closed_job(&reply) {
-        let (code, reply) = bench.download();
-        assert_eq!(code, 0, "{reply}");
-        assert_eq!(bench.sent("common connect-ib"), 2);
-        assert_eq!(bench.sent("common disconnect-ib"), 1);
-    }
+    let (code, reply) = bench.download();
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(bench.sent("common connect-ib"), 2);
+    assert_eq!(bench.sent("common disconnect-ib"), 1);
 }
 
 #[test]
 fn failed_disconnect_stops_before_connect_and_apply() {
-    let bench = Bench::with_hold("", Some(("common disconnect-ib", HoldReply::Error)));
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::with_hold(Some(("common disconnect-ib", HoldReply::Error)));
     bench.release_held();
     let (code, reply) = bench.run(&["push", "--full", "--force"]);
     assert_ne!(code, 0, "{reply}");
@@ -1429,10 +1388,10 @@ fn failed_disconnect_stops_before_connect_and_apply() {
 
 #[test]
 fn failed_reconnect_neither_applies_nor_repeats_the_load() {
-    let bench = Bench::with_hold(
-        "",
-        Some(("config load-config-from-files", HoldReply::Normal)),
-    );
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::with_hold(Some(("config load-config-from-files", HoldReply::Normal)));
     let child = bench
         .command(&["push", "--full", "--force"])
         .stdout(Stdio::piped())
@@ -1469,7 +1428,7 @@ fn failed_reconnect_neither_applies_nor_repeats_the_load() {
 
 fn extension_project() -> Bench {
     use support::memory::{remember_base, Base, Set};
-    let bench = Bench::new("    live: true\n");
+    let bench = Bench::new();
     let root = bench.dir.path();
     let ext = root.join("sales");
     fs::create_dir(&ext).unwrap();
@@ -1502,6 +1461,9 @@ fn extension_project() -> Bench {
 
 #[test]
 fn extension_plans_prefer_the_loaded_generation_without_releasing_the_agent() {
+    if in_a_closed_job() {
+        return;
+    }
     let bench = extension_project();
     let preview = |args: &[&str], provider: &str| {
         let (code, reply) = bench.run(args);
@@ -1518,9 +1480,7 @@ fn extension_plans_prefer_the_loaded_generation_without_releasing_the_agent() {
     bench.with_ibcmd();
     let (code, first) = bench.download();
     assert_eq!(code, 0, "{first}");
-    if !in_a_closed_job(&first) {
-        assert_eq!(live(&first)["kept"], true, "{first}");
-    }
+    assert_eq!(live(&first)["kept"], true, "{first}");
     let disconnects = bench.sent("common disconnect-ib");
     preview(create, "ibcmd");
     preview(push, "ibcmd");
@@ -1538,6 +1498,9 @@ fn extension_plans_prefer_the_loaded_generation_without_releasing_the_agent() {
 
 #[test]
 fn status_checks_the_loaded_extension_by_its_metadata_name() {
+    if in_a_closed_job() {
+        return;
+    }
     let bench = extension_project();
     let root = bench.dir.path();
     let ledger = root.join(".local/infobases/origin/generation.json");
@@ -1617,12 +1580,12 @@ fn status_checks_the_loaded_extension_by_its_metadata_name() {
 /// Только реальный запуск Конфигуратора должен освободить базу.
 #[test]
 fn only_a_designer_launch_disconnects_the_idle_agent() {
-    let bench = Bench::new("");
-    let (code, first) = bench.download();
-    assert_eq!(code, 0, "{first}");
-    if in_a_closed_job(&first) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::new();
+    let (code, first) = bench.download();
+    assert_eq!(code, 0, "{first}");
     let pid = bench.designer_pid();
     let (code, preview) = bench.run(&["launch", "designer", "--dry-run"]);
     assert_eq!(code, 0, "{preview}");
@@ -1664,23 +1627,29 @@ fn only_a_designer_launch_disconnects_the_idle_agent() {
 
 #[test]
 fn agent_hold_skips_the_workspace_lock() {
-    let bench = Bench::new("    live: false\n");
+    let bench = Bench::new();
     let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let pid = std::process::id().to_string();
+    let closed = in_a_closed_job();
     for args in [
         ["agent", "hold", "--ttl", "60"],
         ["agent", "hold", "--holder-pid", &pid],
     ] {
         let (code, payload) = bench.run(&args);
-        assert_eq!(code, 2, "{args:?}: {payload}");
-        assert_eq!(payload["error"]["code"], "live_agent_off", "{payload}");
+        if closed {
+            assert_eq!(code, 2, "{args:?}: {payload}");
+            assert_eq!(payload["error"]["code"], "live_agent_job", "{payload}");
+        } else {
+            assert_eq!(code, 0, "{args:?}: {payload}");
+            assert!(!holders(&payload).is_empty(), "{payload}");
+        }
     }
-    assert_eq!(bench.launches(), 0);
+    assert_eq!(bench.launches(), usize::from(!closed));
 }
 
 #[test]
 fn agent_release_skips_the_workspace_lock() {
-    let bench = Bench::new("");
+    let bench = Bench::new();
     let _workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let pid = std::process::id().to_string();
     for args in [
@@ -1698,7 +1667,7 @@ fn agent_release_skips_the_workspace_lock() {
 
 #[test]
 fn full_ibcmd_pull_uses_only_an_already_connected_generation_agent() {
-    let bench = Bench::new("");
+    let bench = Bench::new();
     bench.with_ibcmd();
     bench.assign("dump", "ibcmd");
     let pull = || bench.run(&["pull", "main", "--force"]);
@@ -1716,11 +1685,11 @@ fn full_ibcmd_pull_uses_only_an_already_connected_generation_agent() {
     assert_eq!(ledger()["main"]["tool"], "ibcmd");
     assert_eq!(bench.ibcmd_calls().len(), 3);
 
-    let (code, payload) = bench.download();
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
     let commands = bench.agent_commands().len();
     let (code, payload) = pull();
     assert_eq!(code, 0, "{payload}");
@@ -1755,7 +1724,7 @@ fn full_ibcmd_pull_uses_only_an_already_connected_generation_agent() {
 
 #[test]
 fn full_ibcmd_pull_restores_the_agent_after_failure_and_never_mixes_readers() {
-    let bench = Bench::new("");
+    let bench = Bench::new();
     bench.with_ibcmd();
     bench.assign("dump", "ibcmd");
     let pull = || bench.run(&["pull", "main", "--force"]);
@@ -1767,11 +1736,11 @@ fn full_ibcmd_pull_restores_the_agent_after_failure_and_never_mixes_readers() {
         .join(".local/infobases/origin/generation.json");
     let previous = fs::read(&ledger).unwrap();
     let calls = bench.ibcmd_calls().len();
-    let (code, payload) = bench.download();
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
     let fail = bench.marks.join("fail-export");
     fs::write(&fail, "").unwrap();
     let (code, payload) = pull();
@@ -1794,12 +1763,12 @@ fn full_ibcmd_pull_restores_the_agent_after_failure_and_never_mixes_readers() {
 /// (`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`, `CTR.WIRE.AGENT-RELEASE-DATA`).
 #[test]
 fn agent_release_disconnects_the_live_agent_from_the_infobase() {
-    let bench = Bench::new("");
-    let (code, payload) = bench.download();
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::new();
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
     let workspace = support::hold_workspace_lock(&bench.dir.path().join("work"));
     let (code, payload) = bench.run(&["agent", "release"]);
     assert_eq!(code, 0, "{payload}");
@@ -1833,11 +1802,11 @@ fn agent_release_disconnects_the_live_agent_from_the_infobase() {
 
 #[test]
 fn agent_release_removes_the_mark_without_disconnecting_a_busy_agent() {
-    let bench = Bench::held("");
-    let (code, payload) = bench.run(&["agent", "hold", "--ttl", "600"]);
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::held();
+    let (code, payload) = bench.run(&["agent", "hold", "--ttl", "600"]);
     assert_eq!(code, 0, "{payload}");
     let mut download = bench
         .download_command()
@@ -1883,12 +1852,12 @@ fn agent_release_removes_the_mark_without_disconnecting_a_busy_agent() {
 /// `INV.PLATFORM.ANOTHER-LAUNCH-MODE-WAITS-ONLY-FOR-A-BUSY-AGENT`).
 #[test]
 fn another_executor_finds_the_infobase_released_by_the_live_agent() {
-    let bench = Bench::new("");
-    let (code, payload) = bench.download();
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::new();
+    let (code, payload) = bench.download();
+    assert_eq!(code, 0, "{payload}");
     let config = fs::read_to_string(&bench.config_path).expect("config");
     fs::write(
         &bench.config_path,
@@ -1918,12 +1887,12 @@ fn another_executor_finds_the_infobase_released_by_the_live_agent() {
 /// `INV.PLATFORM.A-LIVE-AGENT-CLOSES-WITH-ITS-HOLDER`).
 #[test]
 fn a_receipt_says_removed_when_the_last_holder_left_during_the_command() {
-    let bench = Bench::held("");
-    let held_at = Instant::now();
-    let (code, payload) = bench.run(&["agent", "hold", "--ttl", "8"]);
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let bench = Bench::held();
+    let held_at = Instant::now();
+    let (code, payload) = bench.run(&["agent", "hold", "--ttl", "8"]);
     assert_eq!(code, 0, "{payload}");
     let download = bench
         .download_command()
@@ -1980,7 +1949,10 @@ fn refused_analysis_does_not_wait_for_an_early_attach() {
 }
 
 fn check_early_attach(order: AttachScenario) {
-    let bench = Bench::with_hold("", Some(("common connect-ib", HoldReply::Normal)));
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::with_hold(Some(("common connect-ib", HoldReply::Normal)));
     let log = bench.install_client();
     let root = bench.dir.path();
     fs::write(
@@ -2000,9 +1972,6 @@ fn check_early_attach(order: AttachScenario) {
     bench.release_held();
     let (code, seed) = bench.run(&["push", "--force"]);
     assert_eq!(code, 0, "{seed}");
-    if in_a_closed_job(&seed) {
-        return;
-    }
     let pid = bench.designer_pid();
     let (code, release) = bench.run(&["agent", "release"]);
     assert_eq!(code, 0, "{release}");
@@ -2068,7 +2037,7 @@ fn check_early_attach(order: AttachScenario) {
     if waiting && matches!(order, AttachScenario::Analysis) {
         // Another workPath cannot take the same base while the first push
         // finishes connecting. Its refusal must not disrupt that push.
-        let other = bench.beside("");
+        let other = bench.beside();
         other.install_client();
         let base = format!("File={}", root.join("dev").display());
         let out = other
@@ -2184,13 +2153,13 @@ fn recreate_from(other: &Bench, owner: &Bench) -> Command {
 
 #[test]
 fn infobase_recreate_stops_the_idle_agent_before_creation() {
-    let owner = Bench::new("");
-    let other = owner.beside("");
-    let (code, payload) = owner.download();
-    assert_eq!(code, 0, "{payload}");
-    if in_a_closed_job(&payload) {
+    if in_a_closed_job() {
         return;
     }
+    let owner = Bench::new();
+    let other = owner.beside();
+    let (code, payload) = owner.download();
+    assert_eq!(code, 0, "{payload}");
     let pid = owner.designer_pid();
     assert!(alive(pid));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2227,8 +2196,11 @@ fn infobase_recreate_stops_the_idle_agent_before_creation() {
 
 #[test]
 fn infobase_recreate_names_the_busy_agent_command() {
-    let owner = Bench::held("");
-    let other = owner.beside("");
+    if in_a_closed_job() {
+        return;
+    }
+    let owner = Bench::held();
+    let other = owner.beside();
     let mut create = recreate_from(&other, &owner);
     let running = owner
         .download_command()
@@ -2240,10 +2212,6 @@ fn infobase_recreate_names_the_busy_agent_command() {
     owner.release_held();
     let download = running.wait_with_output().unwrap();
     assert!(download.status.success());
-    let receipt: Value = serde_json::from_slice(&download.stdout).unwrap();
-    if in_a_closed_job(&receipt) {
-        return;
-    }
     assert!(reached);
     let out = out.unwrap();
     let payload: Value = serde_json::from_slice(&out.stdout).unwrap();

@@ -179,8 +179,7 @@ pub enum Frame {
         holders: Vec<Holder>,
     },
     /// Сессия команды открыта: агент подключён к базе. `messages` — ответ агента на
-    /// подключение, уже с маской секретов: команда пишет его в свой журнал разговора, как с
-    /// разовым агентом. Сторож прежней версии его не шлёт.
+    /// подключение с маской секретов. Команда пишет его в журнал.
     Begun {
         session: String,
         #[serde(default)]
@@ -201,8 +200,7 @@ pub enum Frame {
     /// Сторож снял агента и выходит.
     Stopped,
     /// Ответ на `whereabouts`: ключ сторожа, дом его агента (`workPath/agent/live/<key16>`),
-    /// процесс сторожа и уходит ли он. Уходящий сторож держит канал, пока его агент не ушёл: до
-    /// тех пор он занимает место на пределе.
+    /// процесс сторожа и уходит ли он. Пока агент не ушёл, сторож держит канал.
     Whereabouts {
         key: String,
         home: PathBuf,
@@ -246,8 +244,7 @@ pub enum KeeperError {
 }
 
 /// Отказ агентского пути, перенесённый через канал. Варианты повторяют [`AgentError`] там, где
-/// по ним решают или где от них зависит код ответа: команда получает тот же код, что и с
-/// разовым агентом.
+/// по ним решают или где от них зависит код ответа.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentFailure {
@@ -445,8 +442,7 @@ impl AgentFailure {
             AgentError::Question { message } => Self::Question { message },
             // Сегодня сторож этих отказов не порождает: он служит своему агенту, работу команды
             // не отмечает, а обмен файлами и каталог пользователя агента живут на стороне
-            // команды. Свой вид, а не `Other`, — чтобы и тогда, когда породит, род ответа не
-            // зависел от того, живой агент или разовый.
+            // команды. Передаём вид отказа для сохранения рода ответа.
             AgentError::NotSent { command } => Self::NotSent { command },
             AgentError::Abandoned { command } => Self::Abandoned { command },
             AgentError::Exchange { path, detail } => Self::Exchange { path, detail },
@@ -713,8 +709,7 @@ mod tests {
         assert!(!ttl.same(&process));
     }
 
-    /// Отказ агента переживает канал тем же видом: код ответа команды не зависит от того,
-    /// живой агент или разовый.
+    /// При передаче через канал сохраняется вид отказа.
     #[test]
     fn an_agent_failure_keeps_its_kind_across_the_channel() {
         let cases = [
@@ -946,10 +941,7 @@ mod tests {
         ]
     }
 
-    /// Слой отказа окружения переживает канал хранителя живого агента: живой агент или
-    /// разовый — `error.layer` тот же (`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`).
-    /// Род переживает канал тоже, у каждого вида без исключений: код ответа команды не зависит
-    /// от того, живой агент или разовый.
+    /// Сторож сохраняет род и слой отказа (`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`).
     #[test]
     fn an_environment_layer_and_a_kind_survive_the_keeper_channel() {
         use crate::support::error::AppError;

@@ -1088,27 +1088,22 @@ fn a_cancellation_during_a_language_refusal_stops_the_synonym_forms() {
     assert_eq!(create_commands(&harness).len(), 1, "{payload}");
 }
 
-/// Разовый агент, как до живого: тест проверяет его подъём и снятие на каждую команду.
-/// Конфигурация кончается блоком `tools.designer_agent`, и ключ ложится в него.
-fn one_shot(harness: &Harness) {
-    let config = fs::read_to_string(&harness.config_path).expect("config");
-    fs::write(&harness.config_path, format!("{config}    live: false\n")).expect("live off");
-}
-
-/// Процесс агента, поднятого раннером, после команды снят.
 fn assert_agent_removed(harness: &Harness) {
-    let pid = read_or_empty(&harness.dir.path().join("designer.pid"));
-    let pid = pid.trim();
-    let alive = process_is_alive(pid.parse().expect("designer pid"));
-    if alive {
-        let _ = std::process::Command::new("kill")
-            .args(["-9", pid])
-            .status();
-    }
-    assert!(!alive, "the agent process was left running");
+    let pid = read_or_empty(&harness.dir.path().join("designer.pid"))
+        .trim()
+        .parse()
+        .expect("designer pid");
+    assert!(
+        support::wait_until(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(50),
+            || !process_is_alive(pid)
+        ),
+        "the agent process was left running"
+    );
 }
 
-/// Агента, которого поднял раннер, после работы отпускают `common disconnect-ib` и снимают,
+/// При явной остановке сторож посылает агенту `common disconnect-ib` и снимает его,
 /// не отдавая `common shutdown` и не дожидаясь выхода, — на любой версии. Даже молчащий
 /// `disconnect-ib` держит команду лишь коротким сроком, а не полными сроками закрытия.
 #[test]
@@ -1124,12 +1119,13 @@ fn a_managed_agent_is_released_and_removed_whatever_its_version() {
             &["ru", "en"],
             platform,
         );
-        one_shot(&harness);
+
+        let (code, payload) = run(&harness, &["extensions", "list"]);
+        assert_eq!(code, 0, "{platform}: {payload}");
+        assert!(!started.exists(), "{platform}: disconnected before stop");
 
         let began = std::time::Instant::now();
-        let (code, payload) = run(&harness, &["extensions", "list"]);
-
-        assert_eq!(code, 0, "{platform}: {payload}");
+        support::stop_managed_agent(&harness.config_path);
         assert!(
             started.exists(),
             "{platform}: common disconnect-ib was not sent"
@@ -1168,9 +1164,10 @@ fn a_refused_release_keeps_the_outcome_and_still_removes_the_agent() {
             &["ru", "en"],
             "8.3.27.2342",
         );
-        one_shot(&harness);
 
         let (code, payload) = run(&harness, arguments);
+        assert!(!started.exists(), "{arguments:?}: disconnected before stop");
+        support::stop_managed_agent(&harness.config_path);
 
         assert!(
             started.exists(),

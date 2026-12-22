@@ -227,7 +227,6 @@ pub(crate) fn read_with_record_tool(
                     crate::use_cases::agent_session::connect(
                         context,
                         config,
-                        utilities,
                         v8.as_deref(),
                         log,
                         &wait,

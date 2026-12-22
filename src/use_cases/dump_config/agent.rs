@@ -143,7 +143,6 @@ pub(super) fn run_dump_agent(
     plan: &DumpPlan,
     objects: Option<&[PartialDumpSelector]>,
     location: Option<&UtilityLocation>,
-    utilities: &mut PlatformUtilities,
     version_file: Option<&RunnerVersionFile>,
     early: Option<EarlyAgent>,
 ) -> Result<(PlatformCommandResult, DumpNotes, bool), AppError> {
@@ -159,7 +158,6 @@ pub(super) fn run_dump_agent(
     let mut session = Some(connect(
         context,
         config,
-        utilities,
         location.map(|found| found.path.as_path()),
         transcript.clone(),
         &wait,

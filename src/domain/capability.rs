@@ -729,19 +729,9 @@ impl LiveAgentHolder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LiveAgentReason {
-    /// `tools.designer_agent.live: false`.
-    LiveAgentOff,
-    /// Живых агентов уже `tools.designer_agent.live-max`, и снять простаивающего некого.
-    Limit,
-    /// Раннер в Job, из которого сторож не может выйти.
-    Job,
     /// Команду прервали, пока агент выполнял её запрос.
     Interrupted,
-    /// Живой агент этой рабочей копии ещё служит сессии другой команды: команда работала с
-    /// разовым.
-    Busy,
-    /// Сторож живого агента не поднялся или не ответил (путь канала, отказ запуска, срок):
-    /// команда работала с разовым агентом.
+    /// Сторож не подтвердил завершение сессии.
     KeeperFailed,
     /// Сторож снял агента после команды: его сессия оборвалась, его остановили или ушёл
     /// последний держатель.

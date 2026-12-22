@@ -2644,10 +2644,12 @@ done
             crate::config::model::InfobaseDbmsConfig::new("PostgreSQL", "localhost", "demo")
                 .with_credentials(Some("postgres".to_owned()), Some("pg-secret".to_owned())),
         );
-        // Поддельный Конфигуратор агентом не станет: короткое ожидание вместо двух минут.
-        config.tools.designer_agent.startup_timeout_ms = 200;
-        // Разовый агент: тест о том, что к кластеру не идёт ibcmd, а не о стороже.
-        config.tools.designer_agent.live = Some(false);
+        // Недоступная точка входа прерывает чтение списка расширений до загрузки.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = socket.local_addr().unwrap();
+        config.tools.designer_agent.attach = Some(address.to_string());
+        config.tools.designer_agent.base_dir = Some(root.to_path_buf());
         let request = LoadRequest {
             vendor_name: None,
             dry_run: false,

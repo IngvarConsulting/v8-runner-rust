@@ -238,7 +238,7 @@
 7. После команды сторож [сохраняет подключение живого агента](../../../spec/rules/platform/a-live-agent-stays-connected-between-commands.md).
    На границе `launch` и `test` проверяют занятость агента. Запуск Предприятия сохраняет
    подключение, а перед запуском Конфигуратора [`launch_app`](../../../src/use_cases/launch_app.rs)
-   освобождает базу. Разового агента [отключают и снимают, не дожидаясь выхода](../../../spec/rules/platform/a-managed-agent-is-released-and-removed.md).
+   освобождает базу. При остановке агента [отключают и снимают, не дожидаясь выхода](../../../spec/rules/platform/a-managed-agent-is-released-and-removed.md).
    От чужого агента и от шлюза раннер отключается.
 
 Правила: [готовность — аутентификация](../../../spec/rules/platform/agent-readiness-is-authentication.md),

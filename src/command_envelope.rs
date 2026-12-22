@@ -69,11 +69,7 @@ pub enum ErrorCode {
     NonFastForward,
     /// Пара к роду `untracked_base`: памяти о базе нет.
     UntrackedBase,
-    /// `agent hold`: живых агентов уже `live-max`, и снять некого.
-    AgentLimit,
-    /// `agent hold` при `tools.designer_agent.live: false`.
-    LiveAgentOff,
-    /// `agent hold` в Job, из которого сторож не может выйти.
+    /// Невозможно запустить сторожа, который переживёт закрытие Job.
     LiveAgentJob,
     /// Зарезервировано схемой конверта 12. Состав исходников больше не зависит от Git.
     SourceSetIgnoredByGit,
@@ -146,8 +142,6 @@ impl ErrorCode {
             Self::AgentCommandAbandoned => "agent_command_abandoned",
             Self::NonFastForward => "non_fast_forward",
             Self::UntrackedBase => "untracked_base",
-            Self::AgentLimit => "agent_limit",
-            Self::LiveAgentOff => "live_agent_off",
             Self::LiveAgentJob => "live_agent_job",
             Self::SourceSetIgnoredByGit => "source_set_ignored_by_git",
             Self::TargetExists => "target_exists",
@@ -182,8 +176,6 @@ impl ErrorCode {
         Self::AgentCommandAbandoned,
         Self::NonFastForward,
         Self::UntrackedBase,
-        Self::AgentLimit,
-        Self::LiveAgentOff,
         Self::LiveAgentJob,
         Self::SourceSetIgnoredByGit,
         Self::WorkPathOnAnotherVolume,
@@ -617,12 +609,6 @@ mod schema_tests {
                 UseCaseErrorKind::UntrackedBase,
                 "untracked_base",
                 "untracked_base",
-            ),
-            (UseCaseErrorKind::AgentLimit, "agent_limit", "environment"),
-            (
-                UseCaseErrorKind::LiveAgentOff,
-                "live_agent_off",
-                "capability",
             ),
             (
                 UseCaseErrorKind::LiveAgentJob,

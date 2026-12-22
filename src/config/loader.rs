@@ -2933,42 +2933,30 @@ source-set:
         );
     }
 
-    /// `live-max: 0` — не способ выключить живого агента: для этого `live: false`
-    /// (`INV.CONFIG.A-LIVE-AGENT-IS-ON-UNLESS-TURNED-OFF`).
     #[test]
-    fn live_max_zero_is_refused_and_names_live_false() {
-        let dir = tempdir().expect("tempdir");
-        let config_dir = dir.path().join("project");
-        let config_path = write_minimal_project_config(
-            &config_dir,
-            "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: \"File=build/ib\"\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  designer_agent:\n    live-max: 0\n",
-        );
-        let error = load_config(config_path.to_str(), None, &InfobaseSelector::Default)
-            .map(|loaded| loaded.config)
-            .expect_err("live-max: 0 is refused");
-        let text = error.to_string();
-        assert!(
-            text.contains("live-max must be at least 1") && text.contains("live: false"),
-            "{text}"
-        );
-    }
-
-    /// Живой агент — только у агента, которого поднимает раннер: рядом с `attach` ключи `live`
-    /// и `live-max` — отказ, а не молчаливое неприменение.
-    #[test]
-    fn live_keys_next_to_attach_are_refused() {
-        for key in ["live: false", "live-max: 3"] {
-            let dir = tempdir().expect("tempdir");
-            let config_dir = dir.path().join("project");
-            let config_path = write_minimal_project_config(
-                &config_dir,
-                &format!("workPath: work\nformat: DESIGNER\ninfobase:\n  connection: \"File=build/ib\"\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ntools:\n  designer_agent:\n    attach: 127.0.0.1:1543\n    base-dir: /tmp/agent\n    {key}\n"),
-            );
-            let error = load_config(config_path.to_str(), None, &InfobaseSelector::Default)
-                .map(|loaded| loaded.config)
-                .expect_err("live keys next to attach are refused");
-            let name = key.split(':').next().unwrap();
-            assert!(error.to_string().contains(name), "{key}: {error}");
+    fn removed_agent_settings_are_unknown_in_both_layers() {
+        for field in ["live: false", "live: true", "live-max: 3"] {
+            let settings = format!("tools:\n  designer_agent:\n    {field}\n");
+            let name = field.split_once(':').unwrap().0;
+            for local in [false, true] {
+                let dir = tempdir().expect("tempdir");
+                let config_dir = dir.path().join("project");
+                let path = write_minimal_project_config(
+                    &config_dir,
+                    &minimal_config_without_base_path(if local { "" } else { &settings }),
+                );
+                if local {
+                    std::fs::write(config_dir.join(LOCAL_CONFIG_FILE_NAME), &settings).unwrap();
+                }
+                let error = load_config(path.to_str(), None, &InfobaseSelector::Default)
+                    .map(|loaded| loaded.config)
+                    .expect_err("removed agent setting");
+                let message = error.to_string();
+                assert!(
+                    message.contains("unknown field") && message.contains(name),
+                    "{field}, local={local}: {message}"
+                );
+            }
         }
     }
 

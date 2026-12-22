@@ -243,23 +243,10 @@ fn a_managed_agent_without_a_declared_key_refuses_a_foreign_key_on_its_port() {
         "{message}"
     );
     // Одноразовый ключ уходит вместе с агентом и на пути отказа.
-    let keys = harness
-        .dir
-        .path()
-        .join("work")
-        .join("agent")
-        .join("host-keys");
-    let left = fs::read_dir(&keys)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let key = launched_host_key(&harness);
     assert!(
-        left.is_empty(),
-        "one-time host keys outlived the refusal: {left:?}"
+        !key.exists(),
+        "the one-time host key outlived the refusal: {key:?}"
     );
     assert!(
         commands(&harness).is_empty(),
@@ -268,11 +255,13 @@ fn a_managed_agent_without_a_declared_key_refuses_a_foreign_key_on_its_port() {
     );
 }
 
-/// Разовый агент, как до живого: тест проверяет его подъём и снятие на каждую команду.
-/// Конфигурация кончается блоком `tools.designer_agent`, и ключ ложится в него.
-fn one_shot(harness: &Harness) {
-    let config = fs::read_to_string(&harness.config_path).expect("config");
-    fs::write(&harness.config_path, format!("{config}    live: false\n")).expect("live off");
+fn launched_host_key(harness: &Harness) -> PathBuf {
+    let launch = read_or_empty(&support::fake_agent::launch_request_file(
+        &harness.base_dir_file,
+    ));
+    support::fake_agent::launch_key_path(&launch)
+        .expect("host key argument")
+        .into()
 }
 
 fn run_dump(harness: &Harness, extra: &[&str]) -> (i32, Value) {
@@ -304,7 +293,7 @@ fn commands(harness: &Harness) -> Vec<String> {
 }
 
 #[test]
-fn a_one_shot_agent_relaunches_after_a_foreign_agent_takes_its_automatic_port() {
+fn a_managed_agent_relaunches_after_a_foreign_agent_takes_its_automatic_port() {
     let harness = harness(true, None, false);
     let config = fs::read_to_string(&harness.config_path).expect("config");
     fs::write(
@@ -312,7 +301,6 @@ fn a_one_shot_agent_relaunches_after_a_foreign_agent_takes_its_automatic_port() 
         config.replace(&format!("    port: {}\n", harness.port), ""),
     )
     .expect("automatic port");
-    one_shot(&harness);
     let ports = collide_with_first_managed_launch(FakeAgent::new(
         true,
         harness.commands_log.clone(),
@@ -324,6 +312,7 @@ fn a_one_shot_agent_relaunches_after_a_foreign_agent_takes_its_automatic_port() 
     let (code, payload) = run_dump(&harness, &["--force"]);
 
     assert_eq!(code, 0, "{payload}");
+    support::stop_managed_agent(&harness.config_path);
     let ports: Vec<_> = ports.try_iter().collect();
     let [first, second] = ports.as_slice() else {
         panic!("expected two launches, got {ports:?}");
@@ -342,7 +331,6 @@ fn a_one_shot_agent_relaunches_after_a_foreign_agent_takes_its_automatic_port() 
 #[test]
 fn managed_agent_dumps_through_the_built_in_ssh_client_and_reads_the_result_from_disk() {
     let harness = harness(true, Some(true), false);
-    one_shot(&harness);
 
     let (code, payload) = run_dump(&harness, &["--force"]);
 
@@ -381,24 +369,21 @@ fn managed_agent_dumps_through_the_built_in_ssh_client_and_reads_the_result_from
         );
     }
     assert!(!designer_args.contains("/P "), "{designer_args}");
-    // Ключ хоста не объявлен: раннер создал одноразовый под `workPath` и после сессии его
-    // удалил; ключа платформы (`/AgentSSHHostKeyAuto`) он не берёт.
+    // Одноразовый ключ живёт до явной остановки агента.
     assert!(
         !designer_args.contains("/AgentSSHHostKeyAuto"),
         "{designer_args}"
     );
-    let key_file = designer_args
-        .split("/AgentSSHHostKey ")
-        .nth(1)
-        .and_then(|rest| rest.split(" /").next())
-        .expect("host key argument");
+    let key = launched_host_key(&harness);
     assert!(
-        Path::new(key_file).starts_with(harness.dir.path().join("work").join("agent")),
-        "{key_file}"
+        key.starts_with(harness.dir.path().join("work/agent")),
+        "{key:?}"
     );
+    assert!(key.is_file(), "{key:?}");
+    support::stop_managed_agent(&harness.config_path);
     assert!(
-        !Path::new(key_file).exists(),
-        "the one-time host key outlived its agent: {key_file}"
+        !key.exists(),
+        "the one-time host key outlived its agent: {key:?}"
     );
     let base_dir = read_or_empty(&harness.base_dir_file);
     assert!(
@@ -455,7 +440,7 @@ fn managed_agent_dumps_through_the_built_in_ssh_client_and_reads_the_result_from
         "the generation is recorded under the base: {ledgers:?}"
     );
 
-    // Поднятый процесс не переживает команду.
+    // Команда остановки завершает процесс агента.
     let pid: u32 = read_or_empty(&harness.designer_pid_file)
         .trim()
         .parse()
@@ -464,7 +449,7 @@ fn managed_agent_dumps_through_the_built_in_ssh_client_and_reads_the_result_from
         wait_until(Duration::from_secs(5), Duration::from_millis(50), || {
             !process_is_alive(pid)
         }),
-        "the managed agent must be stopped after the command"
+        "the managed agent must be stopped after agent stop"
     );
 }
 

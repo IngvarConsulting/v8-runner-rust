@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.COMMAND-ENVELOPE
-version: 15
+version: 16
 artifact: docs/schemas/command-envelope.schema.json
 check:
   - tests/cli_infobase_cross_platform.rs::only_file_restore_mode_conflicts_report_target_presence
@@ -19,6 +19,8 @@ check:
 ---
 
 # Конверт ответа команды
+
+**Что изменила версия 16.** Удалены коды `agent_limit` и `live_agent_off`. Код `live_agent_job` относится ко всем командам, которым требуется запустить сторожа.
 
 **Что изменила версия 15.** Только при [конфликте режима восстановления файловой ИБ](../cli/restore-target-is-observed-twice.md)
 отказ `invalid_argument` содержит логическое поле `error.target_present`.
@@ -98,12 +100,9 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 `non_fast_forward` и `untracked_base` и шаг `next` с `source_set` и `keys`; код чужих изменений
 войдёт в неё же, когда появится его производитель.
 
-**Отказы удержания живого агента.** `agent hold` отказывает тремя кодами
-(`INV.CLI.AN-AGENT-HOLD-OVER-THE-LIMIT-IS-REFUSED`): `agent_limit` рода `environment`, код
-выхода 2, — живых агентов учётной записи уже `tools.designer_agent.live-max`, и все они
-удерживаются; `live_agent_off` рода `capability`, код выхода 2, — живой агент
-выключен `tools.designer_agent.live: false`; `live_agent_job` рода `environment`, код выхода
-2, — раннер в Job, из которого сторож не может выйти. Платформу ни один из них не запускает.
+**Запуск сторожа.** Если сторож не может пережить закрытие Windows Job, команда
+возвращает `live_agent_job` рода `environment` с выходом 2 до запуска платформы
+(`INV.PLATFORM.A-CLOSED-JOB-REFUSES-THE-AGENT`).
 
 **Что изменила версия 5.** Код и род отказа `no_memory` называются `untracked_base`: база этой рабочей копией не отслеживается — нет её памяти о базе, как у ветки без слежения в git. Условия отказа и выходы те же. Набор кодов вырос на три кода удержания живого агента: `agent_limit`, `live_agent_off` и `live_agent_job`; рода прежние. У рода `environment` появился и код `platform_release_missing`, а у отказа — необязательное поле `platform_release`, которое заполняет только он. В эту же версию вошёл код `source_set_ignored_by_git` рода `validation`, код выхода 2: правило игнорирования git прячет файл набора, изменения которого берутся у git ([правило](../use-cases/git-does-not-select-sources.md)). Так же, родом `validation` с кодом выхода 2, в неё вошёл код `work_path_on_another_volume`: каталог набора и `workPath` на разных томах, и `pull` не начинается ([правило](../use-cases/the-dump-stage-lies-in-the-work-path-on-the-set-volume.md)). Рода `workspace` прибавили коды `infobase_sessions` и `infobase_designer_busy`, а у отказа — необязательное поле `sessions`, которое заполняют только они. Роду `platform` прибавился код `agent_command_abandoned`, код выхода 4.
 
