@@ -86,8 +86,7 @@ pub enum Request {
     /// Клиент бросает команду, ответа на которую ждёт: строка по подключению `run`.
     Cancel,
     /// Ставит держателя. `credentials` — [`credentials_digest`](super::credentials_digest)
-    /// команды: не тот, с которым поднят агент, — отказ [`KeeperError::CredentialsMismatch`], и
-    /// сторож снимает агента, как при `begin`. Без поля (клиент прежней версии) не сверяется.
+    /// команды. Несовпадение не меняет держателей. У клиента прежней версии поля нет.
     Hold {
         holder: Holder,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,6 +204,9 @@ pub enum Frame {
         key: String,
         home: PathBuf,
         pid: u32,
+        /// Сторож знает базу до старта агента. У прежних версий она только в записи.
+        #[serde(default)]
+        infobase: Option<String>,
         closing: bool,
     },
 }
@@ -222,7 +224,7 @@ impl Frame {
 pub enum KeeperError {
     /// Агент не поднялся.
     Launch { failure: AgentFailure },
-    /// Учётные данные команды не те, с которыми открыта сессия: сторож снимает агента.
+    /// Учётные данные не совпали. Сторож сохраняет действующую сессию.
     CredentialsMismatch,
     /// Сторож снимает агента и новых сессий не берёт.
     Closing,
@@ -573,9 +575,8 @@ impl KeeperError {
     pub fn into_agent(self) -> AgentError {
         match self {
             Self::Launch { failure } | Self::Agent { failure } => failure.into_agent(),
-            Self::CredentialsMismatch => AgentError::LiveAgentGone {
-                detail: "the live agent was opened with other credentials and is removed"
-                    .to_owned(),
+            Self::CredentialsMismatch => AgentError::Keeper {
+                detail: "the live agent was opened with other credentials; run agent stop before changing the password".to_owned(),
             },
             Self::Closing => AgentError::LiveAgentGone {
                 detail: "the live agent is being removed".to_owned(),

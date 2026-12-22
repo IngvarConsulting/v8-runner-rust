@@ -14,7 +14,7 @@ use super::channel::{connect, connect_own, Stream};
 use super::protocol::{read_line, write_line, Frame, Holder, KeeperError, KeeperStatus, Request};
 use super::{credentials_digest, KeeperHome};
 use crate::platform::agent::{AgentError, AgentMessage, AgentReply, AtOpen, WaitPolicy};
-use crate::platform::live_registry::{Registry, RegistryLock};
+use crate::platform::live_registry::{ListedChannel, Registry};
 use crate::platform::process::ProcessInterruptionReason;
 use crate::platform::service::{process_facts, ServiceRequest, ServiceSpawnError};
 use crate::platform::service_record::{
@@ -121,8 +121,6 @@ const WAIT_STEP: Duration = Duration::from_millis(100);
 /// Сколько раз клиент поднимает сторожа заново, если поднятый вышел, не ответив: так бывает,
 /// когда канал ещё держит уходящий сторож того же ключа.
 const RESPAWNS: u32 = 3;
-/// Сколько клиент ждёт, пока поднятый им сторож займёт канал, держа замок учётной записи.
-const BIND_PATIENCE: Duration = Duration::from_secs(5);
 /// Сколько клиент ждёт ответа на `end`: отключение от базы ограничено своим сроком у сторожа.
 const END_PATIENCE: Duration = Duration::from_secs(30);
 /// Сколько клиент ждёт подключения к каналу и ответа на `status`, `hold`, `release`: зависший
@@ -169,9 +167,8 @@ enum Found {
     Live(u32),
     /// Его поднимает другой клиент.
     Starting,
-    /// Его нет: запись «запускается» уже стоит за этим клиентом, а замок учётной записи
-    /// держится, пока поднятый сторож не займёт свой канал.
-    Absent(RegistryLock),
+    /// Своего сторожа нет, этот клиент оставил запись о запуске.
+    Absent,
     /// Записи нет, а канал ключа занят: сторож ещё пишет запись или уходит — в том числе сам,
     /// заметив, что его дом убрали (`git clean`), пока он жил. Его ждут: новый сторож этого
     /// ключа канала не получит, пока старый не ушёл.
@@ -381,6 +378,7 @@ impl KeeperClient {
     /// Открывает сессию команды у агента, взятого без неё ([`Self::start_early`]). Отмена
     /// команды `cancel` прекращает ожидание, как у [`Self::connect_or_start`].
     pub fn begin_session(&mut self, cancel: &CancellationToken) -> Result<(), KeeperStartError> {
+        self.check_identity()?;
         self.begin(&cancel.child_token())
     }
 
@@ -427,8 +425,8 @@ impl KeeperClient {
         Ok(client)
     }
 
-    /// Берёт или поднимает агента и делает с ним `take`. Сторож, который закрывается, отказал
-    /// учётным данным или ещё не принимает подключений, ожидается до ответа или ухода; ушёл —
+    /// Берёт или поднимает агента и делает с ним `take`. Сторож, который закрывается
+    /// или ещё не принимает подключений, ожидается до ответа или ухода; ушёл —
     /// поднимается новый. Ответ — держатели после отметки ([`Take::Hold`]).
     fn obtain(
         &mut self,
@@ -452,12 +450,12 @@ impl KeeperClient {
             if cancel.is_cancelled() || wait.stop.is_cancelled() {
                 return Err(cancelled_waiting());
             }
-            match self.find()? {
+            match self.find(&launch.infobase)? {
                 Found::Live(keeper) => {
                     self.keeper = keeper;
                     match self.take(take, wait.stop) {
                         Ok(holders) => return Ok(holders),
-                        // Сторож закрывается, отказал учётным данным, его канал уже закрыт или
+                        // Сторож закрывается, его канал уже закрыт или
                         // он ещё поднимает агента: ждём, пока он ответит или уйдёт.
                         Err(KeeperStartError::Agent(
                             AgentError::LiveAgentGone { .. } | AgentError::KeeperUnreachable { .. },
@@ -466,7 +464,7 @@ impl KeeperClient {
                     }
                 }
                 Found::Starting | Found::Orphan => {}
-                Found::Absent(account) => {
+                Found::Absent => {
                     self.reused = false;
                     let copy = match program.get_or_insert_with(|| keeper_exe(self.home.live())) {
                         Ok(copy) => Ok(copy.clone()),
@@ -479,15 +477,11 @@ impl KeeperClient {
                     {
                         Ok(pid) => pid,
                         Err(error) => {
-                            drop(account);
                             self.forget_start();
                             return Err(error);
                         }
                     };
                     self.keeper = pid;
-                    // Сторож должен стать видимым для поиска по каналам до освобождения замка.
-                    self.await_channel(pid, deadline.min(Instant::now() + BIND_PATIENCE));
-                    drop(account);
                     match self.await_start(pid, deadline, wait)? {
                         Started::Answered => match self.take(take, wait.stop) {
                             Ok(holders) => return Ok(holders),
@@ -523,14 +517,7 @@ impl KeeperClient {
     /// `status`, `stop` и снятия. Ничего не создаёт: запись читается как есть (она заменяется
     /// атомарно).
     pub fn attach(home: KeeperHome) -> std::io::Result<Option<Self>> {
-        let machine = machine_fingerprint();
-        let observed = observe_service(
-            home.paths(),
-            machine.as_deref(),
-            &process_facts,
-            &|record| adopt_recorded_pid(record, &process_facts, machine.as_deref()),
-        );
-        let Observed::Own(record) = observed else {
+        let Observed::Own(record) = observe_keeper(&home) else {
             return Ok(None);
         };
         let Some(keeper) = record.pid else {
@@ -549,7 +536,7 @@ impl KeeperClient {
         let Some(mut client) = Self::attach(home)? else {
             return Ok(None);
         };
-        let status = client.check_fingerprint()?;
+        let status = client.check_identity()?;
         if !status.attached || status.holds_the_infobase() || status.closing {
             return Ok(None);
         }
@@ -602,7 +589,7 @@ impl KeeperClient {
         take: &Take<'_>,
         stop: &CancellationToken,
     ) -> Result<Vec<Holder>, KeeperStartError> {
-        self.check_fingerprint()?;
+        self.check_identity()?;
         match take {
             Take::Session => {
                 self.begin(stop)?;
@@ -626,24 +613,24 @@ impl KeeperClient {
         }
     }
 
-    /// Под замками учётной записи и ключа ищет сторожа или записывает себя как инициатора
-    /// запуска. При запуске клиент держит замок учётной записи до появления канала сторожа.
-    fn find(&self) -> Result<Found, KeeperStartError> {
+    /// Резервирует запуск ключа. Сторож сам проверит базу ещё раз под замком перед bind.
+    fn find(&self, infobase: &str) -> Result<Found, KeeperStartError> {
         let registry = self.home.registry();
-        let account = registry.lock().map_err(registry_unavailable)?;
-        let held = self.home.lock().map_err(registry_unavailable)?;
+        let _account = registry.lock().map_err(registry_unavailable)?;
+        let _held = self.home.lock().map_err(registry_unavailable)?;
         let paths = self.home.paths();
-        let machine = machine_fingerprint();
-        let observed = observe_service(paths, machine.as_deref(), &process_facts, &|record| {
-            adopt_recorded_pid(record, &process_facts, machine.as_deref())
-        });
-        match observed {
+        match observe_keeper(&self.home) {
             Observed::Own(record) => Ok(record.pid.map_or(Found::Starting, Found::Live)),
             Observed::Starting(_) => Ok(Found::Starting),
-            Observed::Nothing | Observed::Stale => {
+            observed @ (Observed::Nothing | Observed::Stale) => {
                 if registry.has_channel(self.home.key()) {
-                    return Ok(Found::Orphan);
+                    if matches!(observed, Observed::Nothing) && !paths.record().try_exists()? {
+                        return Ok(Found::Orphan);
+                    }
+                    return Err(identity_mismatch(&self.home).into());
                 }
+                self.runtime
+                    .block_on(ensure_unclaimed(&self.home, infobase))?;
                 self.home.prepare()?;
                 let own = std::process::id();
                 let started = process_facts(own).map(|facts| facts.started);
@@ -652,7 +639,7 @@ impl KeeperClient {
                     pid: None,
                     started: None,
                     image: None,
-                    machine,
+                    machine: machine_fingerprint(),
                     starter: started.map(|started| (own, started)),
                     port: 0,
                     explicit: false,
@@ -662,27 +649,9 @@ impl KeeperClient {
                     location: None,
                 };
                 write_json(&paths.record(), &record)?;
-                drop(held);
-                Ok(Found::Absent(account))
+                Ok(Found::Absent)
             }
         }
-    }
-
-    /// Ждёт, пока поднятый сторож `pid` займёт канал или выйдет, не дольше `deadline`: всё это
-    /// время замок учётной записи держится, и сторожа, которого другие команды ещё не видят, они
-    /// не обгонят. Сторож занимает канал первым делом, поэтому срок короткий
-    /// ([`BIND_PATIENCE`]).
-    fn await_channel(&self, pid: u32, deadline: Instant) {
-        while Instant::now() < deadline {
-            if self.home.registry().has_channel(self.home.key()) || process_facts(pid).is_none() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        tracing::warn!(
-            pid,
-            "the keeper did not open its channel before the start deadline"
-        );
     }
 
     /// Снимает свою запись «запускается», когда сторож так и не поднят.
@@ -785,19 +754,36 @@ impl KeeperClient {
         self.forget_start();
     }
 
-    /// Отпечаток ключа хоста, который назвал сторож, — тот же, что в его записи
-    /// (`INV.PLATFORM.A-LIVE-AGENT-IS-TOLD-APART-BY-ITS-RECORD`).
-    fn check_fingerprint(&self) -> Result<KeeperStatus, AgentError> {
-        let status = self.status()?;
-        let recorded = read_json::<ServiceRecord>(&self.home.paths().record())
-            .and_then(|record| record.agent)
-            .and_then(|agent| agent.fingerprint);
-        if recorded.is_some() && recorded != status.fingerprint {
+    /// Повторная проверка перед работой: между поиском и ответом запись могла измениться.
+    fn check_identity(&self) -> Result<KeeperStatus, AgentError> {
+        let status = match self.status() {
+            Err(AgentError::KeeperUnreachable { source, .. })
+                if source.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                return Err(identity_mismatch(&self.home));
+            }
+            other => other?,
+        };
+        let Observed::Own(record) = observe_keeper(&self.home) else {
+            return Err(identity_mismatch(&self.home));
+        };
+        let agent = record.agent.ok_or_else(|| identity_mismatch(&self.home))?;
+        if record.pid != Some(self.keeper)
+            || status.keeper_pid != self.keeper
+            || agent.channel != self.channel
+            || agent.pid != status.agent_pid
+            || !agent
+                .pid
+                .and_then(process_facts)
+                .is_some_and(|facts| Some(facts.started) == agent.started)
+        {
+            return Err(identity_mismatch(&self.home));
+        }
+        if agent.fingerprint.as_deref().is_none_or(str::is_empty)
+            || agent.fingerprint != status.fingerprint
+        {
             return Err(AgentError::Keeper {
-                detail: format!(
-                    "the live agent answers with host key {:?}, its record names {:?}",
-                    status.fingerprint, recorded
-                ),
+                detail: format!("the host key fingerprint is missing or does not match the record of keeper PID {} in {}", self.keeper, self.home.live().display()),
             });
         }
         Ok(status)
@@ -1388,17 +1374,46 @@ fn timed_out(channel: &str, patience: Duration) -> AgentError {
     )
 }
 
-/// Ответ сторожа на `whereabouts`: его ключ, дом агента и процесс.
-struct Whereabouts {
-    key: String,
-    home: PathBuf,
-    pid: u32,
+fn observe_keeper(home: &KeeperHome) -> Observed {
+    let machine = machine_fingerprint();
+    observe_service(
+        home.paths(),
+        machine.as_deref(),
+        &process_facts,
+        &|record| adopt_recorded_pid(record, &process_facts, machine.as_deref()),
+    )
 }
 
-/// Спрашивает сторожа на канале `channel`, где он живёт. Канал должен обслуживать процесс своей
-/// учётной записи, и это тот самый процесс, что назвал себя в ответе: чужой процесс, занявший
-/// имя канала, команде дом не подсунет.
-async fn whereabouts(channel: &str) -> Result<Whereabouts, AgentError> {
+fn identity_mismatch(home: &KeeperHome) -> AgentError {
+    AgentError::Keeper {
+        detail: format!(
+            "live agent process identity does not match the record in {}",
+            home.paths().root().display()
+        ),
+    }
+}
+
+struct Whereabouts {
+    home: KeeperHome,
+    pid: u32,
+    infobase: Option<String>,
+}
+
+impl Whereabouts {
+    fn record(&self) -> Option<ServiceRecord> {
+        match observe_keeper(&self.home) {
+            Observed::Own(record) if record.pid == Some(self.pid) => Some(record),
+            _ => None,
+        }
+    }
+}
+
+/// Сторож называет свой дом и базу. Проверяем владельца канала и его ключ.
+async fn whereabouts(
+    registry: &Registry,
+    listed: &ListedChannel,
+) -> Result<Whereabouts, AgentError> {
+    let channel = &listed.channel;
     let (stream, server) = match tokio::time::timeout(QUERY_PATIENCE, connect_own(channel)).await {
         Ok(Ok(connected)) => connected,
         Ok(Err(source)) => return Err(unreachable_at(channel, source)),
@@ -1411,10 +1426,20 @@ async fn whereabouts(channel: &str) -> Result<Whereabouts, AgentError> {
         .map_err(|source| unreachable_at(channel, source))?;
     match tokio::time::timeout(QUERY_PATIENCE, read_line::<_, Frame>(&mut reader)).await {
         Err(_) => Err(timed_out(channel, QUERY_PATIENCE)),
-        Ok(Ok(Some(Frame::Whereabouts { key, home, pid, .. })))
-            if server.is_none_or(|server| server == pid) =>
-        {
-            Ok(Whereabouts { key, home, pid })
+        Ok(Ok(Some(Frame::Whereabouts {
+            key,
+            home,
+            pid,
+            infobase,
+            ..
+        }))) if server.is_none_or(|server| server == pid) && key.starts_with(&listed.key) => {
+            let home = KeeperHome::found(registry, &key, &home)
+                .map_err(|source| unreachable_at(channel, source))?;
+            Ok(Whereabouts {
+                home,
+                pid,
+                infobase,
+            })
         }
         Ok(Ok(Some(other))) => Err(unexpected(&other)),
         Ok(Ok(None) | Err(_)) => Err(AgentError::LiveAgentGone {
@@ -1423,10 +1448,54 @@ async fn whereabouts(channel: &str) -> Result<Whereabouts, AgentError> {
     }
 }
 
-/// Сторож называет свой дом (`whereabouts`). Берём запись, если её процесс совпадает
+/// Под замком учётной записи только доказанное отсутствие владельца разрешает запуск.
+/// В отличие от списка для status, пропуск занятого, но не ответившего канала здесь опасен.
+pub(super) async fn ensure_unclaimed(home: &KeeperHome, infobase: &str) -> Result<(), AgentError> {
+    let registry = home.registry();
+    let channels = || {
+        registry.try_channels().map_err(|error| AgentError::Keeper {
+            detail: format!("cannot check live agent ownership: {error}"),
+        })
+    };
+    for listed in channels()? {
+        if listed.channel == home.channel() {
+            continue;
+        }
+        let owner = match whereabouts(registry, &listed).await {
+            Ok(owner) => owner,
+            Err(_)
+                if !channels()?
+                    .iter()
+                    .any(|item| item.channel == listed.channel) =>
+            {
+                continue
+            }
+            Err(error) => return Err(error),
+        };
+        // Сторож прежней версии сообщает базу только через проверенную запись.
+        let owned = match owner.infobase.as_deref() {
+            Some(base) => base == infobase,
+            None => {
+                owner
+                    .record()
+                    .and_then(|r| r.agent)
+                    .ok_or_else(|| identity_mismatch(&owner.home))?
+                    .infobase
+                    == infobase
+            }
+        };
+        if owned {
+            return Err(AgentError::Keeper {
+                detail: format!("the infobase already has a live agent with a different key (keeper PID {} in {}); run agent stop in the owning working copy with the original settings and runner build", owner.pid, owner.home.live().display()),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Сторож называет свой дом. Берём запись, если её процесс совпадает
 /// с ответившим.
 fn live_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
-    let machine = machine_fingerprint();
     let Ok(runtime) = runtime() else {
         return Vec::new();
     };
@@ -1434,22 +1503,9 @@ fn live_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
         .channels()
         .into_iter()
         .filter_map(|listed| {
-            let answer = runtime.block_on(whereabouts(&listed.channel)).ok()?;
-            if !crate::platform::live_registry::is_key(&answer.key)
-                || !answer.key.starts_with(&listed.key)
-            {
-                return None;
-            }
-            let home = KeeperHome::found(registry, &answer.key, &answer.home).ok()?;
-            match observe_service(
-                home.paths(),
-                machine.as_deref(),
-                &process_facts,
-                &|record| adopt_recorded_pid(record, &process_facts, machine.as_deref()),
-            ) {
-                Observed::Own(record) if record.pid == Some(answer.pid) => Some((home, record)),
-                _ => None,
-            }
+            let owner = runtime.block_on(whereabouts(registry, &listed)).ok()?;
+            let record = owner.record()?;
+            Some((owner.home, record))
         })
         .collect()
 }
@@ -2082,7 +2138,7 @@ mod tests {
         let home = test_home(state.path(), &key);
         let record = home.paths().record();
         let starter = KeeperClient::detached(home, 0).unwrap();
-        assert!(matches!(starter.find(), Ok(Found::Absent(_))));
+        assert!(matches!(starter.find("base"), Ok(Found::Absent)));
         let old = state.path().join("state/agents").join(key).join("agent");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::rename(record, old.join("record.json")).unwrap();
@@ -2090,12 +2146,12 @@ mod tests {
         let other = test_home(state.path(), &"0b".repeat(16));
         assert!(live_keys(other.registry()).is_empty());
         let client = KeeperClient::detached(other, 0).unwrap();
-        assert!(matches!(client.find(), Ok(Found::Absent(_))));
+        assert!(matches!(client.find("base"), Ok(Found::Absent)));
     }
 
-    /// Занятый канал без записи не мешает запустить агента другого ключа.
+    /// Утраченную запись восстанавливает только уход сторожа, молчание не освобождает базу.
     #[test]
-    fn a_channel_without_a_record_reserves_only_its_own_key() {
+    fn an_unidentified_keeper_blocks_a_second_launch() {
         let state = if cfg!(unix) {
             tempfile::tempdir_in("/tmp").unwrap()
         } else {
@@ -2113,9 +2169,10 @@ mod tests {
             .iter()
             .any(|listed| silent_key.starts_with(&listed.key)));
         let same = KeeperClient::detached(test_home(state.path(), &silent_key), 0).unwrap();
-        assert!(matches!(same.find(), Ok(Found::Orphan)));
+        assert!(matches!(same.find("base"), Ok(Found::Orphan)));
         let other = KeeperClient::detached(test_home(state.path(), &"0b".repeat(16)), 0).unwrap();
-        assert!(matches!(other.find(), Ok(Found::Absent(_))));
+        assert!(other.find("base").is_err());
+        assert!(!other.home.paths().record().exists());
     }
 
     /// Промежуточный кадр сторожа доходит до команды, пока агент ещё работает: сторож пишет

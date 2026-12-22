@@ -323,38 +323,25 @@ pub(crate) enum LiveAgents {
     Remove,
 }
 
-/// Отключает от базы простаивающих живых агентов этой базы, кроме агента ключа `keep` (#644,
-/// `INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`). Единственное место, где команда
-/// снимает подключение живого агента: перед другим исполнителем той же базы, перед работой,
-/// которой база нужна монопольно, и перед своим агентом, если база подключена к агенту другого
-/// ключа. Условие «не занят» сторож проверяет сам: агент, занятый командой или сессией другой
-/// команды, — отказ `infobase_busy`. Сторож, который не ответил, команду не останавливает.
+/// Перед другим исполнителем или монопольной работой освобождает подключение к базе.
+/// Занятость проверяет сторож. Новый управляемый агент не вытесняет старого
+/// (INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS).
 pub(crate) fn release_idle_connections(
     config: &AppConfig,
     command_name: &str,
-    keep: Option<&str>,
 ) -> Result<(), AppError> {
     let infobase = crate::use_cases::agent_session::canonical_infobase(config);
-    release_idle_connections_of(&infobase, command_name, keep)
-}
-
-/// То же для базы `infobase` в каноническом виде: без конфига, для потока раннего подъёма.
-pub(crate) fn release_idle_connections_of(
-    infobase: &str,
-    command_name: &str,
-    keep: Option<&str>,
-) -> Result<(), AppError> {
     let Some(registry) = crate::platform::live_registry::Registry::of_account().ok() else {
         return Ok(());
     };
-    let found = crate::platform::agent_keeper::client::keepers_of(&registry, infobase);
+    let found = crate::platform::agent_keeper::client::keepers_of(&registry, &infobase);
     let busy = |agent_pid: Option<u32>, command: Option<&str>, holders: &[Holder]| {
         AppError::InfobaseBusy(format!(
             "cannot start {command_name}: infobase '{infobase}' is in use: {}; retry when it finishes",
             live_agent_text(agent_pid, command, holders),
         ))
     };
-    disconnect_attached(found, keep, Some(&busy))
+    disconnect_attached(found, Some(&busy))
 }
 
 /// Отключает от баз кластера живых агентов, которые простаивают, подключённые к серверной базе:
@@ -376,13 +363,13 @@ pub(crate) fn release_server_connections() {
             (keeper, status)
         })
         .collect();
-    let _ = disconnect_attached(found, None, None);
+    let _ = disconnect_attached(found, None);
 }
 
 /// Отказ занятого агента: его pid, команда и держатели.
 type BusyRefusal<'a> = &'a dyn Fn(Option<u32>, Option<&str>, &[Holder]) -> AppError;
 
-/// Отключает подключённых простаивающих агентов из `found`, кроме ключа `keep`. Занятый агент
+/// Отключает подключённых простаивающих агентов из `found`. Занятый агент
 /// обход не останавливает: простаивающие отключаются все, а отказ `busy` о первом занятом
 /// приходит после; без `busy` занятый пропускается.
 fn disconnect_attached(
@@ -393,15 +380,11 @@ fn disconnect_attached(
             crate::platform::agent::AgentError,
         >,
     )>,
-    keep: Option<&str>,
     busy: Option<BusyRefusal<'_>>,
 ) -> Result<(), AppError> {
     use crate::platform::agent_keeper::client::Disconnected;
     let mut refusal = None;
     for (keeper, status) in found {
-        if keep == Some(keeper.key.as_str()) {
-            continue;
-        }
         let status = match status {
             Ok(status) => status,
             Err(error) => {

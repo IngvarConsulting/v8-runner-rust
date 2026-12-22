@@ -90,6 +90,10 @@ impl Bench {
     }
 
     fn with_hold(command: Option<(&str, HoldReply)>) -> Self {
+        Self::sharing(Self::state_dir(), command, false)
+    }
+
+    fn state_dir() -> std::rc::Rc<tempfile::TempDir> {
         let state = if cfg!(unix) {
             tempfile::Builder::new()
                 .prefix("v8rp")
@@ -98,7 +102,7 @@ impl Bench {
         } else {
             tempfile::tempdir().expect("state dir")
         };
-        Self::sharing(std::rc::Rc::new(state), command)
+        std::rc::Rc::new(state)
     }
 
     fn held_started(&self) -> PathBuf {
@@ -111,10 +115,28 @@ impl Bench {
 
     /// Другая база и рабочая копия той же учётной записи.
     fn beside(&self) -> Self {
-        Self::sharing(std::rc::Rc::clone(&self.state), None)
+        Self::sharing(std::rc::Rc::clone(&self.state), None, false)
     }
 
-    fn sharing(state: std::rc::Rc<tempfile::TempDir>, held: Option<(&str, HoldReply)>) -> Self {
+    fn beside_same_base(&self) -> Self {
+        let other = self.beside();
+        let config = fs::read_to_string(&other.config_path).unwrap();
+        fs::write(
+            &other.config_path,
+            config.replace(
+                &format!("File={}", other.dir.path().join("dev").display()),
+                &format!("File={}", self.dir.path().join("dev").display()),
+            ),
+        )
+        .unwrap();
+        other
+    }
+
+    fn sharing(
+        state: std::rc::Rc<tempfile::TempDir>,
+        held: Option<(&str, HoldReply)>,
+        any_credentials: bool,
+    ) -> Self {
         let dir = temp_workspace();
         let root = dir.path().to_path_buf();
         let project = root.join("project").join("configuration");
@@ -146,6 +168,7 @@ impl Bench {
             release: marks.join("held.release"),
             reply,
         });
+        agent.any_credentials = any_credentials;
         let fail_connect = agent.fail_connect.clone();
         let port = serve_managed_launches_on_a_reserved_port(agent, None);
         let config_path = root.join("v8project.yaml");
@@ -594,6 +617,209 @@ fn a_second_command_reuses_the_live_agent_on_any_os() {
     );
     assert_eq!(bench.launches(), 1, "one 1cv8 for both commands");
     assert!(alive(bench.designer_pid()), "the agent lives on");
+}
+
+/// Отказ называет владельца базы и подсказывает, как освободить её (#591).
+fn assert_owner_refusal(reply: &Value, owner: &Bench) {
+    let error = reply["error"].to_string();
+    let keeper = owner.records()[0]["pid"].as_u64().expect("keeper pid");
+    assert!(error.contains("agent stop"), "{reply}");
+    assert!(
+        error.contains(&keeper.to_string()) || error.contains(&owner.designer_pid().to_string()),
+        "{reply}"
+    );
+    assert!(!error.contains(AGENT_PASSWORD));
+}
+
+#[test]
+fn a_password_change_requires_an_explicit_stop() {
+    if in_a_closed_job() {
+        return;
+    }
+    let owner = Bench::sharing(Bench::state_dir(), None, true);
+    let (code, first) = owner.download();
+    assert_eq!(code, 0, "{first}");
+    let agent = owner.designer_pid();
+    let commands = owner.agent_commands();
+    let config = fs::read_to_string(&owner.config_path).unwrap();
+    let changed = config.replace(AGENT_PASSWORD, "changed-password");
+    fs::write(&owner.config_path, &changed).unwrap();
+    let (code, refusal) = owner.download();
+    assert_ne!(code, 0, "{refusal}");
+    assert!(
+        refusal["error"].to_string().contains("agent stop"),
+        "{refusal}"
+    );
+    assert!(!refusal.to_string().contains("changed-password"));
+    assert!(!refusal.to_string().contains(AGENT_PASSWORD));
+    assert_eq!(owner.agent_commands(), commands);
+
+    fs::write(&owner.config_path, config).unwrap();
+    let (code, reused) = owner.download();
+    assert_eq!(code, 0, "{reused}");
+    assert_eq!(live(&reused)["reused"], true);
+    assert_eq!(owner.designer_pid(), agent);
+    assert_eq!(owner.launches(), 1);
+
+    fs::write(&owner.config_path, changed).unwrap();
+    let (code, stopped) = owner.run(&["agent", "stop"]);
+    assert_eq!(code, 0, "{stopped}");
+    let (code, fresh) = owner.download();
+    assert_eq!(code, 0, "{fresh}");
+    assert_eq!(live(&fresh)["reused"], false);
+    assert_eq!(owner.launches(), 2);
+}
+
+#[test]
+fn a_different_workspace_or_user_cannot_take_the_base_before_agent_stop() {
+    if in_a_closed_job() {
+        return;
+    }
+    let owner = Bench::new();
+    let other = owner.beside_same_base();
+    let hold = ["agent", "hold", "--ttl", "600"];
+    let (code, first) = owner.download();
+    assert_eq!(code, 0, "{first}");
+    let agent = owner.designer_pid();
+    let commands = owner.agent_commands();
+
+    let (code, refusal) = other.run(&hold);
+    assert_ne!(code, 0, "{refusal}");
+    assert_owner_refusal(&refusal, &owner);
+    assert_eq!(other.launches(), 0);
+    assert_eq!(owner.agent_commands(), commands);
+
+    // Даже в той же рабочей копии смена пользователя меняет ключ агента.
+    let config = fs::read_to_string(&owner.config_path).unwrap();
+    fs::write(
+        &owner.config_path,
+        config.replace("infobase:\n", "infobase:\n  user: Other\n"),
+    )
+    .unwrap();
+    let (code, refusal) = owner.download();
+    fs::write(&owner.config_path, config).unwrap();
+    assert_ne!(code, 0, "{refusal}");
+    assert_owner_refusal(&refusal, &owner);
+    assert_eq!(owner.agent_commands(), commands);
+    assert!(alive(agent));
+
+    let (code, second) = owner.download();
+    assert_eq!(code, 0, "{second}");
+    assert_eq!(live(&second)["reused"], true, "{second}");
+    assert_eq!(owner.designer_pid(), agent);
+    assert_eq!(owner.launches(), 1);
+    assert_eq!(owner.sent("common connect-ib"), 1);
+    assert_eq!(owner.sent("common disconnect-ib"), 0);
+
+    let (code, stopped) = owner.run(&["agent", "stop"]);
+    assert_eq!(code, 0, "{stopped}");
+    let (code, reply) = other.run(&hold);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["data"]["reused"], false, "{reply}");
+    assert_eq!(other.launches(), 1);
+}
+
+/// Удержание не требует подключения к базе. Монополия самой 1С не скроет двойной запуск.
+#[test]
+fn concurrent_holds_from_two_workspaces_start_one_agent_for_the_base() {
+    if in_a_closed_job() {
+        return;
+    }
+    let a = Bench::new();
+    let b = a.beside_same_base();
+    let hold = ["agent", "hold", "--ttl", "600"];
+    let first = a.command(&hold).stdout(Stdio::piped()).spawn().unwrap();
+    let (code, second) = b.run(&hold);
+    let output = first.wait_with_output().unwrap();
+    let first: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(output.status.success(), code == 0, "{first} / {second}");
+    let (owner, other, refusal) = if code == 0 {
+        (&b, &a, first)
+    } else {
+        (&a, &b, second)
+    };
+    assert_eq!(owner.launches(), 1);
+    assert_eq!(other.launches(), 0);
+    assert_owner_refusal(&refusal, owner);
+    let (code, reply) = owner.run(&hold);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["data"]["reused"], true, "{reply}");
+    assert_eq!(owner.launches(), 1);
+}
+
+/// Живой PID без правильного времени старта и неподтверждённый ключ хоста исключают
+/// и повторное взятие, и запуск замены (#591).
+#[test]
+fn a_mismatched_live_record_refuses_reuse_without_replacing_the_agent() {
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
+    let (code, first) = bench.download();
+    assert_eq!(code, 0, "{first}");
+    let agent = bench.designer_pid();
+    let commands = bench.agent_commands();
+    let path = bench.homes()[0].join("record.json");
+    let original = fs::read(&path).unwrap();
+    let record: Value = serde_json::from_slice(&original).unwrap();
+    let keeper = record["pid"].as_u64().unwrap() as u32;
+    // Даже согласованная запись другого живого процесса не подтверждает владельца канала.
+    let other = bench.beside();
+    let (code, first) = other.download();
+    assert_eq!(code, 0, "{first}");
+    let foreign = &other.records()[0];
+    let mut altered = record.clone();
+    for field in ["pid", "started", "image"] {
+        altered[field] = foreign[field].clone();
+    }
+    fs::write(&path, serde_json::to_vec(&altered).unwrap()).unwrap();
+    let started = Instant::now();
+    let (code, refusal) = bench.download();
+    assert_ne!(code, 0, "{refusal}");
+    assert!(
+        refusal["error"].to_string().contains("identity"),
+        "{refusal}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(alive(other.designer_pid()));
+    assert_eq!(other.launches(), 1);
+    for (field, replacement, reason) in [
+        (
+            "/started",
+            json!(record["started"].as_u64().unwrap() + 1),
+            "identity",
+        ),
+        (
+            "/agent/started",
+            json!(record["agent"]["started"].as_u64().unwrap() + 1),
+            "identity",
+        ),
+        (
+            "/agent/fingerprint",
+            json!(fingerprint_of(&random_host_key())),
+            "host key",
+        ),
+        ("/agent/fingerprint", Value::Null, "host key"),
+    ] {
+        let mut altered = record.clone();
+        *altered.pointer_mut(field).unwrap() = replacement;
+        fs::write(&path, serde_json::to_vec(&altered).unwrap()).unwrap();
+        let (code, refusal) = bench.download();
+        assert_ne!(code, 0, "{field}: {refusal}");
+        assert!(
+            refusal["error"].to_string().contains(reason),
+            "{field}: {refusal}"
+        );
+        assert_eq!(bench.agent_commands(), commands, "{field}");
+        assert_eq!(bench.launches(), 1, "{field}");
+        assert!(alive(keeper) && alive(agent), "{field}");
+    }
+    fs::write(path, original).unwrap();
+    let (code, reply) = bench.download();
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(live(&reply)["reused"], true, "{reply}");
+    assert_eq!(bench.designer_pid(), agent);
+    assert_eq!(bench.launches(), 1);
 }
 
 #[test]

@@ -208,12 +208,12 @@ impl Keeper {
     }
 
     fn start_as(bench: &Bench, idle_ms: u64, user: &str, password: &str) -> Self {
-        Self::start_with(bench, idle_ms, user, password, None)
+        Self::start_with(bench, idle_ms, user, password, None, None)
     }
 
     /// Сторож, который поднимает агента без подключения к базе (`at_open: Idle`, #574).
     fn start_idle(bench: &Bench, idle_ms: u64) -> Self {
-        Self::start_with(bench, idle_ms, "", AGENT_PASSWORD, Some("Idle"))
+        Self::start_with(bench, idle_ms, "", AGENT_PASSWORD, Some("Idle"), None)
     }
 
     fn start_with(
@@ -222,6 +222,7 @@ impl Keeper {
         user: &str,
         password: &str,
         at_open: Option<&str>,
+        host_key: Option<&Path>,
     ) -> Self {
         let key = uuid::Uuid::new_v4().simple().to_string();
         let state = bench.state();
@@ -230,7 +231,7 @@ impl Keeper {
                 "v8": bench.designer,
                 "infobase_args": ["/F", bench.root().join("ib")],
                 "port": null,
-                "host_key": null,
+                "host_key": host_key,
                 "startup_timeout_ms": 30000,
                 "infobase": bench.root().join("ib"),
                 "work_path": bench.work(),
@@ -557,6 +558,21 @@ fn ready(keeper: &Keeper) -> Value {
     status["status"].clone()
 }
 
+/// Платформа может прочитать объявленный ключ, даже когда раннер не понимает его формат.
+#[test]
+fn the_record_keeps_the_accepted_host_key_when_the_file_cannot_be_parsed() {
+    let key = support::fake_agent::random_host_key();
+    let expected = support::fake_agent::fingerprint_of(&key);
+    let (bench, ()) = Bench::with_server(false, |agent| serve_managed_launches(agent, Some(key)));
+    let path = bench.root().join("declared-key");
+    fs::write(&path, "platform-specific key format").unwrap();
+    let keeper = Keeper::start_with(&bench, 600_000, "", AGENT_PASSWORD, None, Some(&path));
+    assert_eq!(ready(&keeper)["fingerprint"], expected);
+    let record: Value =
+        serde_json::from_slice(&fs::read(keeper.home().join("record.json")).unwrap()).unwrap();
+    assert_eq!(record["agent"]["fingerprint"], expected);
+}
+
 #[test]
 fn the_keeper_relaunches_after_a_foreign_agent_takes_its_automatic_port() {
     let (bench, ports) = Bench::with_server(false, collide_with_first_managed_launch);
@@ -778,12 +794,11 @@ fn a_ttl_holder_expires_and_takes_the_agent_with_it() {
     );
 }
 
-/// Команда с другими учётными данными агента не получает: сторож снимает агента и отвечает
-/// отказом, по которому команда поднимает нового (`INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY`).
+/// При несовпадении учётных данных задание не передаётся, прежняя сессия доступна.
 #[test]
-fn other_credentials_remove_the_agent() {
+fn other_credentials_leave_the_agent_running() {
     let bench = Bench::new(false);
-    let mut keeper = Keeper::start(&bench, 600_000);
+    let keeper = Keeper::start(&bench, 600_000);
     ready(&keeper);
     let designer = bench.designer_pid();
     let frames = keeper.run_with(
@@ -797,14 +812,8 @@ fn other_credentials_remove_the_agent() {
         "credentials_mismatch",
         "{frames:?}"
     );
-    assert!(
-        keeper.exited_within(GONE_WITHIN),
-        "the keeper removed the agent"
-    );
-    assert!(
-        wait_until(Duration::from_secs(10), || !alive(designer)),
-        "the agent is removed"
-    );
+    keeper.end(keeper.begin());
+    assert!(alive(designer));
     let log = fs::read_to_string(&bench.commands_log).unwrap_or_default();
     assert!(!log.contains("config generation-id"), "{log}");
 }
@@ -1341,12 +1350,11 @@ fn a_streamed_read_on_a_stale_connection_marks_it_for_the_next_session() {
     assert_eq!(log.matches("common connect-ib").count(), 2, "{log}");
 }
 
-/// `attach` с отпечатком других учётных данных агента не подключает: сторож отказывает и снимает
-/// агента, как при `begin` (`INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY`).
+/// Отказ в подключении оставляет агента готовым для его владельца.
 #[test]
-fn an_attach_with_other_credentials_removes_the_agent() {
+fn an_attach_with_other_credentials_leaves_the_agent_idle() {
     let bench = Bench::new(false);
-    let mut keeper = Keeper::start_idle(&bench, 600_000);
+    let keeper = Keeper::start_idle(&bench, 600_000);
     ready(&keeper);
     let refused = keeper.last(json!({
         "op": "attach",
@@ -1356,10 +1364,7 @@ fn an_attach_with_other_credentials_removes_the_agent() {
         refused["error"]["error"], "credentials_mismatch",
         "{refused}"
     );
-    assert!(
-        keeper.exited_within(GONE_WITHIN),
-        "the keeper removed the agent"
-    );
+    assert_eq!(ready(&keeper)["attached"], false);
     let log = fs::read_to_string(&bench.commands_log).unwrap_or_default();
     assert!(!log.contains("common connect-ib"), "{log}");
 }
@@ -1446,12 +1451,11 @@ fn a_conditional_stop_spares_an_agent_in_use() {
     assert!(keeper.exited_within(GONE_WITHIN));
 }
 
-/// `hold` с отпечатком других учётных данных агента не держит: сторож отказывает и снимает
-/// агента, как при `begin`, и `agent hold` поднимет нового (`INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY`).
+/// Отказ в удержании сохраняет агента и не добавляет держателя.
 #[test]
-fn a_hold_with_other_credentials_removes_the_agent() {
+fn a_hold_with_other_credentials_leaves_the_agent_unheld() {
     let bench = Bench::new(false);
-    let mut keeper = Keeper::start(&bench, 600_000);
+    let keeper = Keeper::start(&bench, 600_000);
     ready(&keeper);
     let refused = keeper.last(json!({
         "op": "hold",
@@ -1462,10 +1466,8 @@ fn a_hold_with_other_credentials_removes_the_agent() {
         refused["error"]["error"], "credentials_mismatch",
         "{refused}"
     );
-    assert!(
-        keeper.exited_within(GONE_WITHIN),
-        "the keeper removed the agent"
-    );
+    assert_eq!(ready(&keeper)["holders"], json!([]));
+    keeper.end(keeper.begin());
 }
 
 /// Агента, которого уже решили снять, отметка не удерживает: `hold` отказывает `closing`, и

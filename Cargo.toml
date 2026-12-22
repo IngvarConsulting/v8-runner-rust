@@ -50,6 +50,9 @@ russh = { version = "0.63", default-features = false, features = ["ring", "rsa"]
 unicode-casefold = "0.2"
 unicode-normalization = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+mio = { version = "1", default-features = false, features = ["net", "os-poll"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }

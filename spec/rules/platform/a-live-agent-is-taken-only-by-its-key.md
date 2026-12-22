@@ -1,10 +1,15 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY
 check:
+  - src/platform/live_registry.rs::a_full_socket_queue_still_reserves_the_channel
+  - tests/cli_live_agent_portable.rs::a_different_workspace_or_user_cannot_take_the_base_before_agent_stop
+  - tests/cli_live_agent_portable.rs::concurrent_holds_from_two_workspaces_start_one_agent_for_the_base
+  - src/platform/agent_keeper/client.rs::an_unidentified_keeper_blocks_a_second_launch
   - tests/cli_live_agent_portable.rs::extensions_list_takes_the_live_agent_and_reports_no_prefix
-  - tests/agent_keeper.rs::other_credentials_remove_the_agent
-  - tests/agent_keeper.rs::a_hold_with_other_credentials_removes_the_agent
-  - tests/agent_keeper.rs::an_attach_with_other_credentials_removes_the_agent
+  - tests/agent_keeper.rs::other_credentials_leave_the_agent_running
+  - tests/agent_keeper.rs::a_hold_with_other_credentials_leaves_the_agent_unheld
+  - tests/agent_keeper.rs::an_attach_with_other_credentials_leaves_the_agent_idle
+  - tests/cli_live_agent_portable.rs::a_password_change_requires_an_explicit_stop
   - src/use_cases/agent_session.rs::a_live_agent_of_another_build_has_another_key
   - tests/cli_live_agent_portable.rs::agent_stop_removes_the_live_agent_and_status_lists_it
   - tests/cli_live_agent_portable.rs::the_live_agent_lives_in_the_working_copy_and_comes_back_when_its_home_is_gone
@@ -19,11 +24,20 @@ check:
 другим протоколом, и команда его не берёт. Команда берёт живого агента, только если
 совпали все части ключа. Ключ — это HMAC с солью рабочей копии, а соль лежит в
 `localPath/agent`, в каталоге, доступном только учётной записи. В открытом виде ключ не
-хранится, потому что в строке подключения бывает пароль. Пароль базы в ключ не входит. Учётные данные команда передаёт сторожу с каждым
-запросом. Если они не совпали с теми, с которыми открыта сессия, сторож снимает агента, и
-команда поднимает нового.
+хранится, потому что в строке подключения бывает пароль. Пароль базы в ключ не входит.
+Сторож проверяет отпечаток учётных данных. При несовпадении он отказывает в работе,
+подключении и удержании, сохраняя процесс и действующую сессию. Для смены пароля
+владелец выполняет `v8-runner agent stop`.
 
-Поскольку `workPath` входит в ключ, у каждой рабочей копии свой агент. Его запись,
+На одной машине в пределах учётной записи ОС база может принадлежать только одному
+управляемому агенту. Перед запуском сторож под замком учётной записи проверяет каналы
+других ключей и открывает свой канал. Если владелец уже есть, другой ключ, в том числе
+из-за отличия `workPath`, означает отказ с указанием владельца. Чтобы сменить рабочую
+копию, сначала выполняют `v8-runner agent stop` в прежней. Отключение от базы командой
+`agent release` владельца не меняет. Если база действующего сторожа неизвестна, запуск
+запрещён до выяснения владельца.
+
+Агент привязан к рабочей копии. Его запись,
 `AgentBaseDir`, текущий каталог и ключ хоста лежат в его доме в рабочей копии,
 `workPath/agent/live/<первые 16 знаков ключа>`
 (`INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY`). Каталог состояния учётной записи
@@ -36,8 +50,8 @@ check:
 поэтому для файла раннер создаёт настоящий каталог в каталоге агента и потом переносит файл в
 `workPath`. Файлы агента не попадают в исходники проекта
 (`INV.PLATFORM.A-MANAGED-AGENT-RUNS-IN-ITS-OWN-DIRECTORY`). Запись хранит путь базы в
-каноническом виде. Живых агентов одной базы из разных рабочих копий находят по каналам их
-сторожей: каждый сторож называет свой дом, и там читается его запись.
+каноническом виде. Сторож называет базу и свой дом по каналу ещё до готовности агента.
+Для прежней версии базу определяют по записи, если подтверждена принадлежность сторожа.
 При опросе ИБ и чтении расширений без замка рабочего каталога в ключ входит исходный `workPath`.
 Сессию по-прежнему занимает одна команда
 (`INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK`).

@@ -196,7 +196,7 @@ mod imp {
             }
             let path = PathBuf::from(name);
             if path.exists() {
-                if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+                if crate::platform::live_registry::socket_answers(&path) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::AddrInUse,
                         format!("another keeper serves {name}"),
