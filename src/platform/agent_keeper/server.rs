@@ -35,7 +35,7 @@ use super::protocol::{
 };
 use super::{idle_limit, KeeperHome};
 use crate::platform::agent::{
-    AgentError, AgentErrorType, AgentLaunch, AgentMessage, AgentMessageType, AtOpen,
+    AgentError, AgentErrorType, AgentLaunch, AgentMessage, AgentMessageType, AtOpen, Attempt,
     HostKeyExpectation, ManagedAgent, WaitPolicy, CONNECT_COMMAND, DISCONNECT_COMMAND,
 };
 use crate::platform::live_registry::Registry;
@@ -377,7 +377,10 @@ fn breaks_the_session(error: &AgentError) -> bool {
         error,
         AgentError::SessionClosed { .. }
             | AgentError::Transport { .. }
-            | AgentError::InvalidReply { .. }
+            | AgentError::InvalidReply {
+                restored: false,
+                ..
+            }
             | AgentError::Cancelled { .. }
             | AgentError::TimedOut { .. }
     )
@@ -746,9 +749,11 @@ fn run_command(
     let heal = first_on_kept && !critical;
     let mut held: Option<Vec<AgentMessage>> = None;
     let mut forwarded = false;
-    let mut result = agent
-        .session()
-        .run_streaming(&command, &policy, &mut |batch| {
+    let mut attempt = Attempt::First;
+    let mut result = agent.session().run_recovering(
+        &command,
+        &policy,
+        &mut |batch| {
             if heal && !forwarded && held.is_none() && batch.iter().any(AgentMessage::is_terminal) {
                 held = Some(batch.to_vec());
                 return;
@@ -758,7 +763,9 @@ fn run_command(
             }
             forwarded = true;
             forward(batch);
-        });
+        },
+        &mut attempt,
+    );
     let failure = result.as_ref().ok().and_then(|reply| {
         reply
             .messages
@@ -782,16 +789,19 @@ fn run_command(
             _ => false,
         };
     let stale = stale && running();
-    if heal && !forwarded && stale {
+    if heal && !forwarded && stale && attempt == Attempt::First {
         warn!(%command, "the first command on the kept connection failed: the agent reconnects to the infobase and repeats it once");
         drop_connection(shared, agent);
         if running() {
             match connect(shared, agent) {
                 Ok(_) if running() => {
                     held = None;
-                    result = agent
-                        .session()
-                        .run_streaming(&command, &policy, &mut |batch| forward(batch));
+                    result = agent.session().run_recovering(
+                        &command,
+                        &policy,
+                        &mut |batch| forward(batch),
+                        &mut Attempt::Retry,
+                    );
                 }
                 Err(error) if running() => {
                     let mut state = shared.lock();

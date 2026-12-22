@@ -1,6 +1,13 @@
 ---
 id: INV.PLATFORM.AN-AGENT-REPLY-IS-READ-ONLY-AS-JSON
 check:
+  - src/platform/agent.rs::json_stream_accepts_whitespace_and_split_arrays_but_never_skips_prose
+  - src/platform/agent.rs::protocol_replay_is_limited_to_reads_without_output_files
+  - tests/cli_external_full_pull.rs::agent_json_recovery_during_setup_is_not_recursive
+  - tests/cli_external_full_pull.rs::agent_json_recovery_replays_one_read_in_a_new_session
+  - tests/cli_external_full_pull.rs::agent_json_recovery_stops_after_a_failed_reconnect_or_another_bad_reply
+  - tests/cli_external_full_pull.rs::agent_json_recovery_never_replays_a_partially_delivered_read
+  - tests/cli_external_full_pull.rs::agent_json_recovery_never_repeats_the_load_or_applies_it
   - src/platform/agent.rs::reply_outcome_is_decided_by_type_and_error_type_not_by_prose
   - src/platform/agent.rs::prose_in_place_of_a_message_array_is_an_invalid_reply
   - src/platform/agent.rs::prose_without_an_array_is_not_a_reply
@@ -16,15 +23,29 @@ check:
 
 # Ответ агента читается только как JSON
 
-Итог команды агента решают поля его JSON-массива: тип итогового сообщения и `error-type`.
-Текст `message` и проза вне массива итога не решают. Проза без скобки, пока сессия открыта,
-ответом не считается: успехом она не становится, и команда ждёт массива дальше.
+Итог команды определяют тип итогового сообщения и поле `error-type`.
+Текст `message` не определяет исход. До включения JSON допустимы баннер и
+приглашение shell. Закрытие сессии на баннере означает `platform_failure`.
 
-Нечитаемый ответ — неверный вывод инструмента, род и код `invalid_output`, а не успех: проза
-со скобкой, за которой не JSON, сообщение неизвестного типа или без типа, оборванный массив,
-на котором сессия кончилась, и проза, на которой она кончилась после первого JSON-массива.
-Проза до первого массива — баннер и приглашение shell: конец сессии после неё — закрытая
-сессия, `platform_failure`. Сделанное агентом в цель при нечитаемом ответе не переносится.
+После успешного включения JSON допустимы только массивы сообщений и пробельные
+символы JSON между ними. Массив может прийти частями, несколько массивов — вместе.
+При первом постороннем байте вместо начала массива чтение прекращается сразу,
+даже если дальше в том же фрагменте есть массив или канал остаётся открытым
+без срока ожидания. Уже полученный посторонний текст после итогового массива
+проверяется до выдачи результата. Некорректный JSON, сообщение неизвестного типа или без типа
+и оборванный при закрытии канала массив также нарушают протокол.
+
+При нарушении протокола во время команды раннер закрывает повреждённую
+SSH-сессию. Он один раз открывает новую, включает JSON и восстанавливает
+подключение к ИБ, если оно требовалось. При отмене или исчерпанной попытке
+повторного восстановления нет. Только получение поколения и чтение свойств
+расширений можно повторить один раз и только до передачи части ответа.
+
+Загрузку, обновление БД, восстановление, команды с файловым результатом и
+операции с неизвестными последствиями не повторяют. При записи раннер сообщает,
+что результат отправленной команды неизвестен. Если повтор недопустим, связь
+не восстановлена или ответ снова нарушил протокол, род и код отказа —
+`invalid_output`. Результат повреждённого ответа в цель не переносят.
 
 Ответ `error` с `error-type: AdministrationAccessRightRequired` означает, что пользователю
 базы нужны административные права, в том числе при настройке прогресса. Это

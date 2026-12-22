@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use support::fake_agent::{
     collide_with_first_managed_launch, serve_managed_launches, FakeAgent, Hold, HoldReply,
-    AGENT_PASSWORD,
+    Recovery, AGENT_PASSWORD,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -1134,6 +1134,55 @@ fn a_disconnect_spares_a_session_and_releases_an_idle_agent() {
     assert_eq!(log.matches("common connect-ib").count(), 2, "{log}");
     assert_eq!(log.matches("common disconnect-ib").count(), 1, "{log}");
     assert_eq!(bench.launches(), 1, "the agent itself stays");
+}
+
+#[test]
+fn agent_json_recovery_on_a_kept_connection_spends_at_most_one_retry() {
+    const READ: &str = "config generation-id";
+    for (text, next) in [
+        (r#"prose[{"type":"success"}]"#, Recovery::StaleConnection),
+        (
+            r#"[{"type":"log","message":"started"}]prose[{"type":"success"}]"#,
+            Recovery::Normal,
+        ),
+    ] {
+        let (bench, ()) = Bench::with_server(true, |mut agent| {
+            let hold = agent.hold.as_mut().unwrap();
+            hold.command = READ.to_owned();
+            hold.reply = HoldReply::BrokenJson { text, next };
+            fs::write(&hold.release, "").unwrap();
+            serve_managed_launches(agent, None);
+        });
+        let keeper = Keeper::start(&bench, 600_000);
+        ready(&keeper);
+        let warm = keeper.once("config extensions properties get --all-extensions");
+        assert_eq!(warm.last().unwrap()["frame"], "done", "{warm:?}");
+        let frames = keeper.once(READ);
+        if next == Recovery::StaleConnection {
+            // Повтор уже был, отказ устаревшей ИБ доходит до команды.
+            assert_eq!(
+                frames[0]["messages"][0]["error-type"], "DesignerNotConnectedToInfoBase",
+                "{frames:?}"
+            );
+            assert_eq!(frames.last().unwrap()["frame"], "done", "{frames:?}");
+        } else {
+            // Часть ответа уже передана. Восстановленной сессией пользуется следующая команда.
+            assert_eq!(frames[0]["messages"][0]["type"], "log", "{frames:?}");
+            let failure = &frames.last().unwrap()["error"]["failure"];
+            assert_eq!(failure["kind"], "invalid_reply", "{frames:?}");
+            assert_eq!(failure["restored"], true, "{frames:?}");
+            let status = ready(&keeper);
+            assert_eq!(status["connected"], false, "{status}");
+            assert_eq!(status["attached"], true, "{status}");
+            let read = keeper.once(READ);
+            assert_eq!(read[0]["messages"][0]["type"], "success", "{read:?}");
+        }
+        let log = fs::read_to_string(&bench.commands_log).unwrap();
+        assert_eq!(log.matches(READ).count(), 2, "{log}");
+        assert_eq!(log.matches("SSH session").count(), 2, "{log}");
+        assert_eq!(log.matches("common connect-ib").count(), 2, "{log}");
+        assert_eq!(bench.launches(), 1);
+    }
 }
 
 /// Подключение, которое устарело между командами (сеанс завершили, сервер перезапустили),

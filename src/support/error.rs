@@ -816,6 +816,7 @@ mod tests {
     fn an_unreadable_agent_reply_is_invalid_output_and_an_agent_refusal_is_a_platform_failure() {
         use crate::platform::agent::AgentErrorType;
         let invalid = AppError::from(AgentError::InvalidReply {
+            restored: false,
             detail: "expected value".to_owned(),
             head: "Успешно".to_owned(),
         });

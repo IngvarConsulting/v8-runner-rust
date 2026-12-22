@@ -197,10 +197,18 @@ const LABELS_NOT_VERDICTS: &[(&str, &str)] = &[
 
 /// Sites where the literal is ours by construction, so no tool can reword it.
 ///
-/// Both are the header the runner itself writes into a generated `v8project.yaml` and then
-/// looks for to avoid writing it twice. Keep this list short and argued: it is the guard's
-/// blind spot, not an escape hatch.
+/// Keep this list short and justify each entry. The guard cannot inspect data flow.
 const NOT_TOOL_OUTPUT: &[(&str, &str)] = &[
+    // The runner tracks connection state and decides whether it can replay a request
+    // by matching the command it sent. It reads the outcome from the JSON reply.
+    ("src/platform/agent.rs", "common connect-ib"),
+    ("src/platform/agent.rs", "common disconnect-ib"),
+    ("src/platform/agent.rs", "config generation-id --extension="),
+    (
+        "src/platform/agent.rs",
+        "config extensions properties get --extension=",
+    ),
+    // The runner checks for its own header in a generated v8project.yaml to avoid writing it twice.
     (
         "src/use_cases/config_init.rs",
         "# yaml-language-server: $schema=",

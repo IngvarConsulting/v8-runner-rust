@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use support::command_data::assert_full_pull_publication_contract;
-use support::fake_agent::{start_fake_agent, FakeAgent, Hold, HoldReply, AGENT_PASSWORD};
+use support::fake_agent::{start_fake_agent, FakeAgent, Hold, HoldReply, Recovery, AGENT_PASSWORD};
 
 fn assert_ready_receipt(ready: &Value, extension: bool) {
     assert_eq!(ready["command"], "pull");
@@ -539,6 +539,9 @@ impl AttachedAgent {
         let mut config: Value =
             serde_yaml::from_slice(&fs::read(&project.config).unwrap()).unwrap();
         config["providers"] = json!({"push": "agent", "pull": "agent"});
+        if matches!(command, LIST | PROGRESS_SETUP | CONNECT_IB) {
+            config["providers"]["extensions"] = json!("agent");
+        }
         config["tools"]["designer_agent"] = json!({
             "attach": endpoint,
             "base-dir": base
@@ -1021,6 +1024,143 @@ fn the_terminal_frame_ignores_an_obsolete_marker() {
         "{terminal}"
     );
     assert_eq!(fs::read_to_string(&marker).expect("marker"), foreign);
+}
+
+const LIST: &str = "config extensions properties get --all-extensions";
+const PROGRESS_SETUP: &str = "options set --notify-progress=yes";
+const CONNECT_IB: &str = "common connect-ib";
+const LOAD: &str = "config load-config-from-files";
+
+fn broken_agent_reply(command: &str, text: &'static str, next: Recovery, sends: usize) -> Value {
+    let project = Project::new("designer", false);
+    let agent = AttachedAgent::with_reply(
+        &project,
+        true,
+        ("", AGENT_PASSWORD),
+        command,
+        HoldReply::BrokenJson { text, next },
+    );
+    fs::write(&agent.disconnect_release, []).unwrap();
+    let args: &[&str] = match command {
+        LIST | PROGRESS_SETUP | CONNECT_IB => &["extensions", "list"],
+        LOAD => &["push", "main", "--force"],
+        _ => unreachable!(),
+    };
+    let output = project.config.with_file_name("response.json");
+    let mut runner = support::RunnerGuard(
+        project
+            .command()
+            .arg("--json-message")
+            .args(args)
+            .stdout(fs::File::create(&output).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    // The agent leaves the channel open. Bound even a non-abortable operation externally.
+    let finished = support::wait_until(Duration::from_secs(15), Duration::from_millis(20), || {
+        runner.0.try_wait().unwrap().is_some()
+    });
+    let calls = fs::read_to_string(&agent.calls).unwrap_or_default();
+    assert!(finished, "runner waited for EOF: {calls}");
+    let payload: Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    const JSON_MODE: &str = "options set --show-prompt=no --output-format=json";
+    let sessions: Vec<_> = calls.split("SSH session").skip(1).collect();
+    assert_eq!(sessions.len(), 2, "{calls} {payload}");
+    assert!(
+        sessions[0]
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with(command),
+        "another request reached the damaged SSH session: {calls}"
+    );
+    for (index, session) in sessions.iter().enumerate() {
+        let steps: Vec<_> = session
+            .lines()
+            .filter_map(|line| match line {
+                JSON_MODE | PROGRESS_SETUP | CONNECT_IB | LIST => Some(line),
+                _ if line.starts_with(LOAD) => Some(LOAD),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![JSON_MODE, PROGRESS_SETUP];
+        if command != PROGRESS_SETUP || (index == 1 && next == Recovery::Normal) {
+            expected.push(CONNECT_IB);
+        }
+        if matches!(command, PROGRESS_SETUP | CONNECT_IB) {
+            if index == 1 && next == Recovery::Normal {
+                expected.push(LIST);
+            }
+        } else if index < sends {
+            expected.push(command);
+        }
+        assert_eq!(steps, expected, "{calls} {payload}");
+    }
+    assert!(!calls.contains("config update-db-cfg"), "{calls}");
+    if next == Recovery::Normal && sends == 2 {
+        assert!(runner.0.wait().unwrap().success(), "{payload}");
+        assert_eq!(
+            payload["data"]["extensions"][0]["name"], "Зонд",
+            "{payload}"
+        );
+    } else {
+        assert_eq!(runner.0.wait().unwrap().code(), Some(4), "{payload}");
+        assert_eq!(payload["error"]["code"], "invalid_output", "{payload}");
+    }
+    payload
+}
+
+#[test]
+fn agent_json_recovery_replays_one_read_in_a_new_session() {
+    broken_agent_reply(LIST, "unexpected prose", Recovery::Normal, 2);
+    broken_agent_reply(
+        LIST,
+        r#"[{"type":"success"}] unexpected prose"#,
+        Recovery::Normal,
+        2,
+    );
+}
+
+#[test]
+fn agent_json_recovery_during_setup_is_not_recursive() {
+    for command in [PROGRESS_SETUP, CONNECT_IB] {
+        broken_agent_reply(command, "unexpected prose", Recovery::Normal, 2);
+        broken_agent_reply(command, "unexpected prose", Recovery::BrokenAgain, 2);
+    }
+}
+
+#[test]
+fn agent_json_recovery_stops_after_a_failed_reconnect_or_another_bad_reply() {
+    broken_agent_reply(LIST, "unexpected prose", Recovery::RefuseInfobase, 1);
+    broken_agent_reply(LIST, "unexpected prose", Recovery::BrokenAgain, 2);
+}
+
+#[test]
+fn agent_json_recovery_never_replays_a_partially_delivered_read() {
+    broken_agent_reply(
+        LIST,
+        r#"[{"type":"log","message":"started"}]unexpected prose"#,
+        Recovery::Normal,
+        1,
+    );
+}
+
+#[test]
+fn agent_json_recovery_never_repeats_the_load_or_applies_it() {
+    for text in [
+        "unexpected prose",
+        r#"[{"type":"success"}] unexpected prose"#,
+    ] {
+        let payload = broken_agent_reply(LOAD, text, Recovery::Normal, 1);
+        assert!(
+            payload["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("outcome is unknown"),
+            "{payload}"
+        );
+    }
 }
 
 /// The first progress request proves that both SSH credentials arrived unchanged.

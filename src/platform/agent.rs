@@ -195,6 +195,17 @@ impl AgentMessage {
 }
 
 impl AgentReply {
+    fn connection_outcome(&self) -> Result<(), AgentError> {
+        match self.outcome() {
+            Ok(_)
+            | Err(AgentError::Command {
+                error_type: AgentErrorType::DesignerAlreadyConnectedToInfoBase,
+                ..
+            }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Итог команды: успех с телом или типизированный отказ. Прогресс и журнал итогом
     /// не являются; вопрос агента — отказ, раннер на вопросы не отвечает.
     pub fn outcome(&self) -> Result<Option<&serde_json::Value>, AgentError> {
@@ -368,7 +379,11 @@ pub enum AgentError {
     NotSent { command: String },
 
     #[error("agent reply is not a JSON message array: {detail}; head: {head}")]
-    InvalidReply { detail: String, head: String },
+    InvalidReply {
+        detail: String,
+        head: String,
+        restored: bool,
+    },
 
     #[error("agent reply has {count} messages and no terminal one")]
     NoTerminalMessage { count: usize },
@@ -925,6 +940,13 @@ pub enum AtOpen {
     Idle,
 }
 
+/// У обрыва протокола и устаревшего подключения к ИБ один общий повтор.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Attempt {
+    First,
+    Retry,
+}
+
 /// Открытая сессия: соединение, канал shell и накопленный, ещё не разобранный ответ.
 pub struct AgentSession {
     runtime: tokio::runtime::Runtime,
@@ -935,10 +957,10 @@ pub struct AgentSession {
     sftp: Option<SftpClient<russh::ChannelStream<client::Msg>>>,
     pending: Vec<u8>,
     stderr: Vec<u8>,
-    endpoint: AgentEndpoint,
+    request: AgentSessionRequest,
+    infobase: AtOpen,
     ownership: AgentOwnership,
     transcript: Option<std::fs::File>,
-    known_secrets: Vec<String>,
     ended: bool,
     /// Прерывание, защёлкнутое в критической фазе за время сессии; первое побеждает.
     /// Сессия помнит его, потому что результат платформы собирают после её закрытия.
@@ -952,9 +974,8 @@ pub struct AgentSession {
     /// Бросил ли второй сигнал команду этой сессии: агент, возможно, ещё пишет в свой
     /// каталог, и убирать за ним след нельзя.
     abandoned: bool,
-    /// Пришёл ли от агента хоть один JSON-массив. До него проза — баннер и приглашение
-    /// shell, а не ответ: конец сессии после неё — закрытая сессия, а не неверный ответ.
-    json_seen: bool,
+    /// Только до успешного включения JSON допускаются баннер и приглашение shell.
+    json_ready: bool,
     /// Опция привязана к shell. Терминальный отказ оставляет фазовый прогресс.
     progress_option_checked: bool,
 }
@@ -982,6 +1003,19 @@ impl AgentSession {
         handshake: Option<Duration>,
         at_open: AtOpen,
     ) -> Result<Self, AgentError> {
+        let mut session = Self::open_shell(request, policy, ownership, handshake)?;
+        if at_open == AtOpen::Connect {
+            session.connect_infobase_reporting(policy, &mut |_| {})?;
+        }
+        Ok(session)
+    }
+
+    fn open_shell(
+        request: &AgentSessionRequest,
+        policy: &WaitPolicy,
+        ownership: AgentOwnership,
+        handshake: Option<Duration>,
+    ) -> Result<Self, AgentError> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -989,52 +1023,64 @@ impl AgentSession {
                 path: PathBuf::from("<tokio runtime>"),
                 source,
             })?;
-        let endpoint = request.endpoint.clone();
+        let endpoint = &request.endpoint;
         let named = endpoint.to_string();
         // Имя пользователя базы в журнал не идёт, как и у Конфигуратора (`/N ***`): журнал
         // действий читают те, кому учётных данных базы не давали.
         debug!(endpoint = %named, "opening agent session");
 
         let disconnect = Arc::<OnceLock<SshEnd>>::default();
-        let session = runtime.block_on(async {
-            let mut connection =
-                connect_ssh(&endpoint, &request.host_key, handshake, disconnect.clone()).await?;
-            let auth = connection
-                .authenticate_password(request.user.clone(), request.password.clone())
-                .await
-                .map_err(|source| AgentError::Handshake {
-                    endpoint: named.clone(),
-                    source,
-                })?;
-            if !auth.success() {
-                if lost_auth_reply(&auth, connection.is_closed(), disconnect.get()) {
-                    return Err(AgentError::Handshake {
+        let started = Instant::now();
+        let open =
+            async {
+                let mut connection =
+                    connect_ssh(endpoint, &request.host_key, handshake, disconnect.clone()).await?;
+                let auth = connection
+                    .authenticate_password(request.user.clone(), request.password.clone())
+                    .await
+                    .map_err(|source| AgentError::Handshake {
                         endpoint: named.clone(),
-                        source: russh::Error::Disconnect,
+                        source,
+                    })?;
+                if !auth.success() {
+                    if lost_auth_reply(&auth, connection.is_closed(), disconnect.get()) {
+                        return Err(AgentError::Handshake {
+                            endpoint: named.clone(),
+                            source: russh::Error::Disconnect,
+                        });
+                    }
+                    return Err(AgentError::AuthenticationRejected {
+                        endpoint: named.clone(),
+                        user: request.user.clone(),
                     });
                 }
-                return Err(AgentError::AuthenticationRejected {
-                    endpoint: named.clone(),
-                    user: request.user.clone(),
-                });
-            }
-            let channel =
-                connection
-                    .channel_open_session()
+                let channel = connection.channel_open_session().await.map_err(|source| {
+                    AgentError::Channel {
+                        endpoint: named.clone(),
+                        source,
+                    }
+                })?;
+                // Без псевдотерминала: с ним агент рвёт сессию (замер 13.09.2026).
+                channel
+                    .request_shell(true)
                     .await
                     .map_err(|source| AgentError::Channel {
                         endpoint: named.clone(),
                         source,
                     })?;
-            // Без псевдотерминала: с ним агент рвёт сессию (замер 13.09.2026).
-            channel
-                .request_shell(true)
-                .await
-                .map_err(|source| AgentError::Channel {
-                    endpoint: named.clone(),
-                    source,
-                })?;
-            Ok((connection, channel))
+                Ok((connection, channel))
+            };
+        // При восстановлении тот же срок ограничивает и аутентификацию, и открытие shell.
+        let session = runtime.block_on(async {
+            match policy.deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline.into(), open)
+                    .await
+                    .map_err(|_| AgentError::TimedOut {
+                        command: JSON_MODE_COMMAND.to_owned(),
+                        timeout_ms: started.elapsed().as_millis() as u64,
+                    })?,
+                None => open.await,
+            }
         });
         let (connection, channel) = session.map_err(|error| {
             with_ssh_reason(error, disconnect.get(), &[&request.user, &request.password])
@@ -1062,29 +1108,25 @@ impl AgentSession {
             sftp: None,
             pending: Vec::new(),
             stderr: Vec::new(),
-            endpoint,
+            request: request.clone(),
+            infobase: AtOpen::Idle,
             ownership,
             transcript,
-            known_secrets: [&request.user, &request.password]
-                .into_iter()
-                .filter(|value| !value.is_empty())
-                .cloned()
-                .collect(),
             ended: false,
             deferred_interruption: None,
             command_deferral: None,
             awaited_interruption: None,
             abandoned: false,
-            json_seen: false,
+            json_ready: false,
             progress_option_checked: false,
         };
         // Режим ответа и подключение к базе — служебные команды открытия сессии: работы
         // команды они не отмечают.
         let service = policy.without_work();
-        session.run(JSON_MODE_COMMAND, &service)?.outcome()?;
-        if at_open == AtOpen::Connect {
-            session.connect_infobase(&service)?;
-        }
+        session
+            .run_once(JSON_MODE_COMMAND, &service, &mut |_| {})?
+            .outcome()?;
+        session.json_ready = true;
         Ok(session)
     }
 
@@ -1092,20 +1134,35 @@ impl AgentSession {
     /// (`DesignerAlreadyConnectedToInfoBase`) — тоже подключение: так отвечает агент, которого
     /// подключили раньше (`INV.PLATFORM.A-MANAGED-AGENT-OUTLIVES-THE-COMMAND`). Служебная
     /// команда работы команды не отмечает.
-    pub fn connect_infobase(&mut self, policy: &WaitPolicy) -> Result<(), AgentError> {
-        self.connect_infobase_reporting(policy, &mut |_| {})
+    /// Сторож передаёт сообщения о подключении в журнал команды.
+    pub fn connect_infobase_reporting(
+        &mut self,
+        policy: &WaitPolicy,
+        on_batch: &mut dyn FnMut(&[AgentMessage]),
+    ) -> Result<(), AgentError> {
+        let result = self.connect_once(policy, on_batch);
+        if matches!(result, Err(AgentError::InvalidReply { .. })) {
+            self.disconnect();
+            if !policy.cancellation.is_cancelled()
+                && self.restore_session(policy, AtOpen::Connect).is_ok()
+            {
+                return Ok(());
+            }
+        }
+        result
     }
 
-    /// То же, что `connect_infobase`, но ответ агента на подключение, уже с маской секретов,
-    /// отдаётся `on_batch`: сторож живого агента передаёт его в журнал команды.
-    pub fn connect_infobase_reporting(
+    fn connect_once(
         &mut self,
         policy: &WaitPolicy,
         on_batch: &mut dyn FnMut(&[AgentMessage]),
     ) -> Result<(), AgentError> {
         let service = policy.without_work();
         if !self.progress_option_checked {
-            match self.run(ENABLE_PROGRESS_COMMAND, &service)?.outcome() {
+            match self
+                .run_once(ENABLE_PROGRESS_COMMAND, &service, &mut |_| {})?
+                .outcome()
+            {
                 Err(
                     error @ AgentError::Command {
                         error_type: AgentErrorType::AdministrationAccessRightRequired,
@@ -1116,23 +1173,14 @@ impl AgentSession {
                 Err(error) => return Err(error),
             }
         }
-        match self
-            .run_streaming(CONNECT_COMMAND, &service, on_batch)?
-            .outcome()
-        {
-            Ok(_)
-            | Err(AgentError::Command {
-                error_type: AgentErrorType::DesignerAlreadyConnectedToInfoBase,
-                ..
-            }) => Ok(()),
-            Err(error) => Err(error),
-        }
+        self.run_once(CONNECT_COMMAND, &service, on_batch)?
+            .connection_outcome()
     }
 
     /// Отключает агента от базы (`common disconnect-ib`), не закрывая сессии: так живой агент
     /// отпускает базу другому исполнителю (#644). Служебная команда работы команды не отмечает.
     pub fn disconnect_infobase(&mut self, policy: &WaitPolicy) -> Result<(), AgentError> {
-        self.run(DISCONNECT_COMMAND, &policy.without_work())?
+        self.run_once(DISCONNECT_COMMAND, &policy.without_work(), &mut |_| {})?
             .outcome()
             .map(|_| ())
     }
@@ -1141,13 +1189,87 @@ impl AgentSession {
     /// сообщением: долгие команды шлют прогресс и журнал отдельными массивами
     /// (замер 15.09.2026: `load-config-from-files` — `progress`, `progress`, …, `success`).
     /// Команду запроса после отмены не отправляет: отказ `NotSent`.
-    pub fn run(&mut self, command: &str, policy: &WaitPolicy) -> Result<AgentReply, AgentError> {
+    #[cfg(test)]
+    fn run(&mut self, command: &str, policy: &WaitPolicy) -> Result<AgentReply, AgentError> {
         self.run_streaming(command, policy, &mut |_| {})
     }
 
-    /// То же, что `run`, но каждый массив ответа, уже с маской секретов, сначала отдаётся
+    /// Каждый массив ответа, уже с маской секретов, сначала отдаётся
     /// `on_batch`: сторож живого агента передаёт их команде по мере прихода.
     pub fn run_streaming(
+        &mut self,
+        command: &str,
+        policy: &WaitPolicy,
+        on_batch: &mut dyn FnMut(&[AgentMessage]),
+    ) -> Result<AgentReply, AgentError> {
+        self.run_recovering(command, policy, on_batch, &mut Attempt::First)
+    }
+
+    pub(super) fn run_recovering(
+        &mut self,
+        command: &str,
+        policy: &WaitPolicy,
+        on_batch: &mut dyn FnMut(&[AgentMessage]),
+        attempt: &mut Attempt,
+    ) -> Result<AgentReply, AgentError> {
+        let mut delivered = false;
+        let result = self.run_once(command, policy, &mut |batch| {
+            delivered = true;
+            on_batch(batch);
+        });
+        let Err(AgentError::InvalidReply {
+            mut detail, head, ..
+        }) = result
+        else {
+            return result;
+        };
+
+        // Даже после успешного открытия новой сессии исход записи неизвестен.
+        // В старый канал нельзя посылать даже disconnect-ib.
+        self.disconnect();
+        let safe = safe_to_replay(command)
+            && !matches!(
+                policy.safety,
+                ProcessInterruptionSafety::CriticalNonAbortable
+            );
+        if !safe {
+            detail.push_str(". The command outcome is unknown");
+        }
+        let restored = *attempt == Attempt::First
+            && !policy.cancellation.is_cancelled()
+            && self.restore_session(policy, self.infobase).is_ok();
+        if !restored || !safe || delivered || policy.cancellation.is_cancelled() {
+            return Err(AgentError::InvalidReply {
+                detail,
+                head,
+                restored,
+            });
+        }
+
+        *attempt = Attempt::Retry;
+        let retry = self.run_once(command, policy, on_batch);
+        if matches!(retry, Err(AgentError::InvalidReply { .. })) {
+            self.disconnect();
+        }
+        retry
+    }
+
+    /// Служебные шаги восстановления выполняются по одному разу, без рекурсии.
+    fn restore_session(&mut self, policy: &WaitPolicy, infobase: AtOpen) -> Result<(), AgentError> {
+        let recovery = policy.cleanup().without_work();
+        let mut fresh = Self::open_shell(&self.request, &recovery, self.ownership, None)?;
+        if infobase == AtOpen::Connect {
+            fresh.connect_once(&recovery, &mut |_| {})?;
+        }
+        fresh.deferred_interruption = self.deferred_interruption;
+        fresh.command_deferral = self.command_deferral;
+        fresh.abandoned = self.abandoned;
+        *self = fresh;
+        Ok(())
+    }
+
+    /// Настройка новой сессии и повтор запроса не запускают восстановление заново.
+    fn run_once(
         &mut self,
         command: &str,
         policy: &WaitPolicy,
@@ -1175,7 +1297,7 @@ impl AgentSession {
         loop {
             let raw = self.read_reply(command, policy)?;
             let mut batch = parse_batch(&raw)?;
-            let secrets: Vec<&str> = self.known_secrets.iter().map(String::as_str).collect();
+            let secrets = [self.request.user.as_str(), self.request.password.as_str()];
             if let Some(log) = self.transcript.as_mut() {
                 let mut display = serde_json::to_value(&batch).expect("agent messages serialize");
                 mask_agent_display(&mut display, &secrets);
@@ -1186,15 +1308,27 @@ impl AgentSession {
                     *text = crate::platform::secrets::mask_text(text, &secrets);
                 }
             }
-            on_batch(&batch);
             let done = batch.iter().any(AgentMessage::is_terminal);
+            if done {
+                // Уже полученная проза относится к этой команде. Нельзя выдавать
+                // успех и обнаруживать её только после отправки следующей команды.
+                check_array_prefix(&mut self.pending)?;
+            }
+            on_batch(&batch);
             messages.extend(batch);
             if done {
                 break;
             }
         }
         let reply = AgentReply { messages };
-        let secrets: Vec<&str> = self.known_secrets.iter().map(String::as_str).collect();
+        match command {
+            CONNECT_COMMAND if reply.connection_outcome().is_ok() => {
+                self.infobase = AtOpen::Connect
+            }
+            DISCONNECT_COMMAND if reply.outcome().is_ok() => self.infobase = AtOpen::Idle,
+            _ => {}
+        }
+        let secrets = [self.request.user.as_str(), self.request.password.as_str()];
         drop(timing);
         log_reply(command, &secrets, &reply, started.elapsed());
         if let Some((reason, observed)) = self.awaited_interruption {
@@ -1220,7 +1354,7 @@ impl AgentSession {
 
     /// Точка входа, к которой сессия подключена.
     pub fn endpoint(&self) -> &AgentEndpoint {
-        &self.endpoint
+        &self.request.endpoint
     }
 
     /// Прерывание, которое отложила последняя команда, — и тогда, когда её ответ не
@@ -1240,7 +1374,8 @@ impl AgentSession {
 
     fn release_under(mut self, cleanup: &WaitPolicy) {
         self.discard_stale();
-        if let Err(error) = self.run(DISCONNECT_COMMAND, &cleanup.without_work()) {
+        if let Err(error) = self.run_once(DISCONNECT_COMMAND, &cleanup.without_work(), &mut |_| {})
+        {
             debug!(%error, "agent did not confirm common disconnect-ib");
         }
         self.disconnect();
@@ -1541,7 +1676,7 @@ impl AgentSession {
     fn send(&mut self, command: &str) -> Result<(), AgentError> {
         if self.ended {
             return Err(AgentError::SessionClosed {
-                endpoint: self.endpoint.to_string(),
+                endpoint: self.request.endpoint.to_string(),
                 stderr: self.stderr_text(),
             });
         }
@@ -1554,7 +1689,7 @@ impl AgentSession {
         self.runtime
             .block_on(async { channel.data_bytes(payload.into_bytes()).await })
             .map_err(|source| {
-                let endpoint = self.endpoint.to_string();
+                let endpoint = self.request.endpoint.to_string();
                 if self.disconnect.get().is_some() {
                     AgentError::SessionClosed {
                         endpoint,
@@ -1587,8 +1722,8 @@ impl AgentSession {
         self.deferred_interruption.get_or_insert(reason);
     }
 
-    /// Читает канал до первого полного JSON-массива. Всё до открывающей скобки — не
-    /// ответ (баннер или приглашение до JSON-режима); в журнал идёт только его размер.
+    /// Читает канал до полного массива. Баннер допустим только во время настройки JSON.
+    /// В журнал попадает только размер пропущенных байтов.
     fn read_reply(&mut self, command: &str, policy: &WaitPolicy) -> Result<Vec<u8>, AgentError> {
         let started = Instant::now();
         // Критическая фаза меняет базу, и бросать её на полпути дороже, чем ждать
@@ -1679,34 +1814,38 @@ impl AgentSession {
     }
 
     fn take_complete_array(&mut self) -> Result<Option<Vec<u8>>, AgentError> {
-        let skipped = skip_to_array(&mut self.pending);
-        if let Some(log) = self.transcript.as_mut() {
-            if !skipped.is_empty() {
-                let _ = writeln!(log, "[agent banner omitted: {} bytes]", skipped.len());
+        if !self.json_ready {
+            let skipped = skip_to_array(&mut self.pending);
+            if let Some(log) = self.transcript.as_mut() {
+                if !skipped.is_empty() {
+                    let _ = writeln!(log, "[agent banner omitted: {} bytes]", skipped.len());
+                }
+            }
+            if self.pending.first() != Some(&b'[') {
+                return Ok(None);
             }
         }
-        let reply = take_array(&mut self.pending)?;
-        self.json_seen |= reply.is_some();
-        Ok(reply)
+        take_array(&mut self.pending)
     }
 
     /// Канал кончился, а полного массива нет. Недочитанные байты — проза вместо массива или
     /// оборванный массив — неверный ответ; без них сессия просто закрылась.
     fn ended_without_reply(&self) -> AgentError {
-        match unread_reply(&self.pending, self.json_seen) {
+        match unread_reply(&self.pending, self.json_ready) {
             Some(detail) => AgentError::InvalidReply {
+                restored: false,
                 detail: detail.to_owned(),
                 head: omitted_output(&self.pending),
             },
             None => AgentError::SessionClosed {
-                endpoint: self.endpoint.to_string(),
+                endpoint: self.request.endpoint.to_string(),
                 stderr: self.stderr_text(),
             },
         }
     }
 
     fn display_command(&self, command: &str) -> String {
-        let secrets: Vec<&str> = self.known_secrets.iter().map(String::as_str).collect();
+        let secrets = [self.request.user.as_str(), self.request.password.as_str()];
         crate::platform::secrets::mask_text(command, &secrets)
     }
 
@@ -1728,6 +1867,18 @@ impl Drop for AgentSession {
     }
 }
 
+/// Запросы без записи в базу или файлы. Неизвестные команды повторять нельзя.
+fn safe_to_replay(command: &str) -> bool {
+    if command.contains(['\n', '\r']) {
+        return false;
+    }
+    matches!(
+        command,
+        "config generation-id" | "config extensions properties get --all-extensions"
+    ) || command.starts_with("config generation-id --extension=")
+        || command.starts_with("config extensions properties get --extension=")
+}
+
 /// Снимает с начала буфера всё до открывающей скобки. Эти байты — не ответ (баннер или
 /// приглашение до JSON-режима): в журнал идёт их размер, итогом команды они не становятся.
 /// Без скобки буфер остаётся как есть: массив может прийти следующим пакетом.
@@ -1738,12 +1889,29 @@ fn skip_to_array(pending: &mut Vec<u8>) -> Vec<u8> {
     }
 }
 
-/// Снимает с буфера, начатого скобкой, первый полный JSON-массив. Скобка, за которой не
-/// JSON, — неверный ответ, а не повод читать дальше.
-fn take_array(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>, AgentError> {
-    if pending.first() != Some(&b'[') {
-        return Ok(None);
+/// Между массивами допустимы только четыре пробельных символа JSON.
+fn check_array_prefix(pending: &mut Vec<u8>) -> Result<(), AgentError> {
+    let start = pending
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\r' | b'\n' | b'\t'));
+    let Some(start) = start else {
+        pending.clear();
+        return Ok(());
+    };
+    if pending[start] != b'[' {
+        return Err(AgentError::InvalidReply {
+            restored: false,
+            detail: "expected a JSON array after enabling JSON output".to_owned(),
+            head: omitted_output(pending),
+        });
     }
+    pending.drain(..start);
+    Ok(())
+}
+
+/// Снимает первый полный массив, оставляя незавершённый до следующего фрагмента.
+fn take_array(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>, AgentError> {
+    check_array_prefix(pending)?;
     let mut stream =
         serde_json::Deserializer::from_slice(pending).into_iter::<serde::de::IgnoredAny>();
     match stream.next() {
@@ -1753,6 +1921,7 @@ fn take_array(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>, AgentError> {
         }
         Some(Err(error)) if error.is_eof() => Ok(None),
         Some(Err(error)) => Err(AgentError::InvalidReply {
+            restored: false,
             detail: safe_json_error(&error),
             head: omitted_output(pending),
         }),
@@ -1761,14 +1930,14 @@ fn take_array(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>, AgentError> {
 }
 
 /// Что осталось в буфере, когда канал кончился: оборванный массив — неверный ответ, проза —
-/// тоже, но только после первого JSON-массива сессии (`json_seen`): до него это баннер и
+/// тоже, но только после включения JSON. До него это баннер и
 /// приглашение shell. Пустота и пробельные байты ответом не были.
-fn unread_reply(pending: &[u8], json_seen: bool) -> Option<&'static str> {
+fn unread_reply(pending: &[u8], json_ready: bool) -> Option<&'static str> {
     if pending.iter().all(u8::is_ascii_whitespace) {
         None
     } else if pending.first() == Some(&b'[') {
         Some("the reply was cut off when the session ended")
-    } else if json_seen {
+    } else if json_ready {
         Some("the session ended after text that is not a message array")
     } else {
         None
@@ -1778,6 +1947,7 @@ fn unread_reply(pending: &[u8], json_seen: bool) -> Option<&'static str> {
 /// Массив ответа — только массив сообщений известного типа: всё иное — неверный ответ.
 fn parse_batch(raw: &[u8]) -> Result<Vec<AgentMessage>, AgentError> {
     serde_json::from_slice(raw).map_err(|error| AgentError::InvalidReply {
+        restored: false,
         detail: safe_json_error(&error),
         head: omitted_output(raw),
     })
@@ -2171,8 +2341,8 @@ impl ManagedAgent {
             }
             thread::sleep(RETRY_INTERVAL);
         };
-        // Ключ вне рабочей копии агент уже прочёл: сессия с ним открыта, а других сессий раннер
-        // этому процессу агента не открывает. Файл уходит сразу
+        // Агент уже прочёл ключ. При восстановлении SSH раннер сверит сохранённый
+        // отпечаток без повторного чтения файла. Файл уходит сразу
         // (`INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY`); отпечаток остаётся.
         let mut host_key = host_key;
         if let LaunchHostKey::OneTime(key) = &mut host_key {
@@ -2760,7 +2930,7 @@ mod tests {
         }
     }
 
-    /// Проза без массива ответом не становится: она уходит в журнал, а итога нет.
+    /// После перехода в JSON посторонний текст отклоняется без ожидания скобки.
     #[test]
     fn prose_without_an_array_is_not_a_reply() {
         for prose in [
@@ -2770,8 +2940,13 @@ mod tests {
         ] {
             let mut pending = prose.as_bytes().to_vec();
             assert!(skip_to_array(&mut pending).is_empty(), "{prose:?}");
-            let reply = take_array(&mut pending).expect("no bracket, no verdict");
-            assert!(reply.is_none(), "{prose:?}");
+            assert!(
+                matches!(
+                    take_array(&mut pending),
+                    Err(AgentError::InvalidReply { .. })
+                ),
+                "{prose:?}"
+            );
         }
 
         let mut pending = b"designer> Success\n[{\"type\":\"error\"}]".to_vec();
@@ -2785,16 +2960,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn json_stream_accepts_whitespace_and_split_arrays_but_never_skips_prose() {
+        let input = b" \n\t[1]\r\n[2][3] ";
+        for split in 0..=input.len() {
+            let mut pending = Vec::new();
+            let mut arrays = Vec::new();
+            for chunk in [&input[..split], &input[split..]] {
+                pending.extend_from_slice(chunk);
+                while let Some(array) = take_array(&mut pending).unwrap() {
+                    arrays.push(array);
+                }
+            }
+            assert_eq!(arrays, [b"[1]", b"[2]", b"[3]"], "split {split}");
+            assert!(pending.is_empty());
+        }
+
+        let input = b"\n private-error [1]";
+        for split in 0..=input.len() {
+            let mut pending = input[..split].to_vec();
+            let result = take_array(&mut pending);
+            let error = if split <= 2 {
+                assert!(result.unwrap().is_none());
+                pending.extend_from_slice(&input[split..]);
+                take_array(&mut pending).unwrap_err()
+            } else {
+                result.unwrap_err()
+            };
+            assert!(matches!(error, AgentError::InvalidReply { .. }));
+            assert!(!error.to_string().contains("private-error"));
+        }
+    }
+
+    #[test]
+    fn protocol_replay_is_limited_to_reads_without_output_files() {
+        for read in [
+            "config generation-id",
+            "config generation-id --extension=X",
+            "config extensions properties get --all-extensions",
+            "config extensions properties get --extension=X",
+        ] {
+            assert!(safe_to_replay(read), "{read}");
+        }
+        for other in [
+            "config load-config-from-files",
+            "config update-db-cfg",
+            "infobase-tools restore-ib",
+            "config dump-config-to-files",
+            "config generation-id-new",
+            "config extensions properties set",
+            "config generation-id --extension=X\nconfig update-db-cfg",
+            "unknown",
+        ] {
+            assert!(!safe_to_replay(other), "{other}");
+        }
+    }
+
     /// Конец канала посреди массива или после прозы, пришедшей вслед за JSON, — неверный
     /// ответ; пустой конец и баннер до первого массива — закрытая сессия.
     #[test]
     fn a_reply_cut_off_or_left_as_prose_at_the_end_of_the_session_is_an_invalid_reply() {
         let cut_off = br#"[{"type":"progress"},{"type":"succ"#;
         let prose = "Выгрузка успешно завершена\n".as_bytes();
-        for json_seen in [false, true] {
-            assert_eq!(unread_reply(b"", json_seen), None);
-            assert_eq!(unread_reply(b" \r\n", json_seen), None);
-            assert!(unread_reply(cut_off, json_seen).is_some());
+        for json_ready in [false, true] {
+            assert_eq!(unread_reply(b"", json_ready), None);
+            assert_eq!(unread_reply(b" \r\n", json_ready), None);
+            assert!(unread_reply(cut_off, json_ready).is_some());
         }
         assert!(unread_reply(prose, true).is_some());
     }
