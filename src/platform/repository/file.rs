@@ -80,12 +80,10 @@ fn name(bytes: &[u8]) -> Result<String> {
     let used = body
         .get(..usize::from(u16::from_le_bytes(*count)) * 2)
         .ok_or(BAD)?;
-    let text = char::decode_utf16(
-        used.chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
-    )
-    .collect::<std::result::Result<String, _>>()
-    .map_err(|_| BAD)?;
+    let (units, _) = used.as_chunks::<2>();
+    let text = char::decode_utf16(units.iter().copied().map(u16::from_le_bytes))
+        .collect::<std::result::Result<String, _>>()
+        .map_err(|_| BAD)?;
     if text.trim().is_empty() || text.contains(char::is_control) {
         return Err(BAD);
     }

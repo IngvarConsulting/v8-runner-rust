@@ -133,6 +133,7 @@ impl<'a> Container<'a> {
             directory.extend(self.page(p)?)
         }
         directory.truncate(length);
+        let (blocks, _) = directory.as_chunks::<256>();
         let mut used = HashSet::new();
         let mut blob = |mut id: u32| -> Result<Vec<u8>> {
             let mut data = Vec::new();
@@ -140,7 +141,7 @@ impl<'a> Container<'a> {
                 if !used.insert(id) {
                     return Err(BAD);
                 }
-                let block = directory.chunks_exact(256).nth(id as usize).ok_or(BAD)?;
+                let block = blocks.get(id as usize).ok_or(BAD)?;
                 let n = u16::from_le_bytes([block[4], block[5]]) as usize;
                 data.extend_from_slice(block.get(6..6 + n).ok_or(BAD)?);
                 id = word(block, 0)?;

@@ -44,7 +44,8 @@ fn fixture() -> Vec<u8> {
 
     let mut directory = [0; 5 * 256];
     let mut root = [0; 48];
-    for (word, value) in root[32..].chunks_exact_mut(4).zip([3u32, 2, 3, 4]) {
+    let (words, _) = root[32..].as_chunks_mut::<4>();
+    for (word, value) in words.iter_mut().zip([3u32, 2, 3, 4]) {
         word.copy_from_slice(&value.to_le_bytes());
     }
     block(&mut directory, 1, &root);
