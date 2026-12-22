@@ -658,7 +658,7 @@ fn spawn_recorded_debugger(
     let pid = match host.spawn(&request, context.work()) {
         Ok(pid) => pid,
         Err(error) => {
-            // Job, из которого нельзя выйти, — дело окружения: сервер умер бы с командой.
+            // Запрет на полный выход из Windows Job — ограничение окружения.
             let error = match error {
                 ServiceSpawnError::Io(_) => UseCaseError::new(
                     UseCaseErrorKind::Platform,

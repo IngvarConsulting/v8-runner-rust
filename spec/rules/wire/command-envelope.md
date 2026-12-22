@@ -100,7 +100,7 @@ generated_envelope_schema_is_current`. Руками её не правят — �
 `non_fast_forward` и `untracked_base` и шаг `next` с `source_set` и `keys`; код чужих изменений
 войдёт в неё же, когда появится его производитель.
 
-**Запуск сторожа.** Если сторож не может пережить закрытие Windows Job, команда
+**Запуск сторожа.** Если сторож не может выйти из всех Windows Job, команда
 возвращает `live_agent_job` рода `environment` с выходом 2 до запуска платформы
 (`INV.PLATFORM.A-CLOSED-JOB-REFUSES-THE-AGENT`).
 

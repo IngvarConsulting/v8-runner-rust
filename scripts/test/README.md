@@ -179,6 +179,15 @@ bash scripts/test/ci-designer-config.sh
 V8_RUNNER_CI_SCOPE=happy-path bash scripts/test/ci-rust.sh
 ```
 
+The Windows contract runs the nested Job test in a separate PowerShell step.
+Use the commands in `Verify nested Windows Jobs` in `.github/workflows/ci.yml`
+to run it locally. They start the test executable directly, outside Cargo.
+All seven cases run. Before assigning each pair of Jobs, the test checks whether
+the launcher is still in an enclosing Job after requesting breakaway. If so,
+even the pair that allows breakaway at both levels must refuse the launch.
+Otherwise that pair must produce a service that survives closing both Jobs.
+Every refusal must leave no running or suspended service.
+
 The named Windows regressions also exercise staged `pull` with native Designer and
 `ibcmd` fixtures. They cover replacement, refusal, preservation of the previous version
 file after an overlay failure, and mode selection without an installed 1C platform.
