@@ -536,6 +536,28 @@ impl<'a> DesignerDsl<'a> {
         self.run_once(&args, log, policy, workdir)
     }
 
+    /// One invocation produces either a full distribution or an update for all prior releases.
+    pub fn create_distribution_files(
+        &self,
+        output: &Path,
+        from: &[PathBuf],
+    ) -> Result<PlatformCommandResult, DesignerError> {
+        let mut args = self.base_args();
+        args.push("/CreateDistributionFiles".to_owned());
+        let option = if from.is_empty() {
+            "-cffile"
+        } else {
+            "-cfufile"
+        };
+        args.push(option.to_owned());
+        args.push(output.display().to_string());
+        for previous in from {
+            args.push("-f".to_owned());
+            args.push(previous.display().to_string());
+        }
+        self.run(&args)
+    }
+
     /// `/DumpCfg <file> [-Extension <name>]`
     pub fn dump_cfg(
         &self,

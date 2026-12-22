@@ -3,6 +3,7 @@ use crate::use_cases::staged_publication::publication_warnings;
 use std::io::ErrorKind;
 mod agent;
 mod all;
+pub mod dist;
 
 pub use self::all::execute_configuration_export_all;
 
@@ -502,15 +503,19 @@ pub(crate) fn validate_restore_request(
 }
 
 pub(crate) fn validate_transfer_input(input: &Path) -> Result<(), AppError> {
+    validate_input_file(input, "--input")
+}
+
+fn validate_input_file(input: &Path, option: &str) -> Result<(), AppError> {
     let metadata = std::fs::symlink_metadata(input).map_err(|error| {
         AppError::Validation(format!(
-            "--input '{}' is not readable: {error}",
+            "{option} '{}' is not readable: {error}",
             input.display()
         ))
     })?;
     if !metadata.file_type().is_file() || metadata.len() == 0 {
         return Err(AppError::Validation(format!(
-            "--input '{}' is not a non-empty regular file",
+            "{option} '{}' is not a non-empty regular file",
             input.display()
         )));
     }
@@ -1039,6 +1044,7 @@ pub fn preview_infobase_snapshot(
 #[derive(Debug, Clone, Copy)]
 enum InfobaseTransferIntent {
     Configuration { state: ConfigurationState },
+    Distribution { dry_run: bool },
     Snapshot,
     SnapshotRestore { expects_absent_target: bool },
 }
@@ -1047,6 +1053,7 @@ impl InfobaseTransferIntent {
     const fn operation(self) -> Operation {
         match self {
             Self::Configuration { .. } => Operation::ConfigurationExport,
+            Self::Distribution { .. } => Operation::Dist,
             Self::Snapshot => Operation::InfobaseDump,
             Self::SnapshotRestore { .. } => Operation::InfobaseRestore,
         }
@@ -1055,7 +1062,7 @@ impl InfobaseTransferIntent {
     const fn configuration_state(self) -> Option<ConfigurationState> {
         match self {
             Self::Configuration { state } => Some(state),
-            Self::Snapshot | Self::SnapshotRestore { .. } => None,
+            Self::Distribution { .. } | Self::Snapshot | Self::SnapshotRestore { .. } => None,
         }
     }
 }
@@ -1099,6 +1106,7 @@ fn select_provider(
         InfobaseTransferIntent::Configuration {
             state: ConfigurationState::Working,
         }
+        | InfobaseTransferIntent::Distribution { .. }
         | InfobaseTransferIntent::Snapshot
         | InfobaseTransferIntent::SnapshotRestore { .. } => (plan, Vec::new()),
     };
@@ -1161,9 +1169,14 @@ fn select_provider(
                         return Err((AppError::from(error), plan.receipt_for_nobody(skipped)));
                     }
                 }
-                crate::use_cases::provider_selection::release_for_another_executor(
-                    config, operation, provider,
-                );
+                if !matches!(
+                    intent,
+                    InfobaseTransferIntent::Distribution { dry_run: true }
+                ) {
+                    crate::use_cases::provider_selection::release_for_another_executor(
+                        config, operation, provider,
+                    );
+                }
                 let receipt = plan.receipt_for(provider, skipped);
                 return Ok(PreparedTransferProvider {
                     receipt,

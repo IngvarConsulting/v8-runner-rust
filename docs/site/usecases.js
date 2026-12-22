@@ -7,6 +7,9 @@ window.RUNNER_ARTEFACTS = {
   ib:      { label: 'информационная база', kind: 'store' },
   dt:      { label: 'файл .dt', kind: 'data' },
   cf:      { label: '.cf или .cfe', kind: 'data' },
+  dist:    { label: 'поставка .cf', kind: 'data' },
+  earlier: { label: 'предыдущие поставки .cf', kind: 'data' },
+  cfu:     { label: 'обновление .cfu', kind: 'data' },
   epf:     { label: '.epf и .erf', kind: 'data' },
   reports: { label: 'отчёты тестов', kind: 'data' },
   issues:  { label: 'замечания', kind: 'data' },
@@ -60,7 +63,15 @@ window.RUNNER_USECASES = [
       { id: 'check', in: ['ib'], out: ['issues'], note: 'проверка после слияния' }
     ] },
 
-  { id: 'release', title: 'Собрать поставку',
+  { id: 'distribution', title: 'Выпустить поставку и обновление для двух версий',
+    who: 'поставщик конфигурации',
+    pre: 'в базе применена версия 2, сохранены поставки версий 1 и 1.1',
+    steps: [
+      { id: 'dist', cmd: 'v8-runner dist --output v2.cf', in: ['ib'], out: ['dist'], note: 'сохраните поставку для новых установок и следующих обновлений' },
+      { id: 'dist', cmd: 'v8-runner dist --from v1.cf --from v1.1.cf --output v2.cfu', in: ['ib', 'earlier'], out: ['cfu'], note: 'единый файл обновит каждую из двух исходных версий до версии 2' }
+    ] },
+
+  { id: 'release', title: 'Собрать пакеты из исходников или выгрузить конфигурацию базы',
     who: 'релиз-инженер',
     pre: 'сборка прошла',
     steps: [

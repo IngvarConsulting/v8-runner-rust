@@ -51,6 +51,7 @@
     <a class="cli-operation" data-cli-group="Конфигурация" href="cli-download.html#op-download">download</a>
     <a class="cli-operation" data-cli-group="Конфигурация" href="cli-extensions.html#op-extensions">extensions</a>
     <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-make.html#op-make">make</a>
+    <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-dist.html#op-dist">dist</a>
     <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-check.html#op-check">check</a>
     <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-test.html#op-test">test</a>
     <a class="cli-operation" data-cli-group="Сборка и проверки" href="cli-convert.html#op-convert">convert</a>
@@ -119,6 +120,7 @@ artifact: build/main.cf</code></pre>
 <h2 class="command-variant" id="upload-vendor-update">upload --mode update</h2>
 <pre data-output-command><code>v8-runner upload dist/vendor.cfu --mode update --settings update.xml</code></pre>
 <p>Обновляет основную конфигурацию на поддержке файлом поставки <code>.cf</code> или обновлением <code>.cfu</code>. Раннер проверяет обязательный XML-файл <code>--settings</code> и вызывает <code>/UpdateDBCfg</code> после подтверждённой смены версии рабочей конфигурации.</p>
+<p>Чтобы выпустить поставку или обновление в базе поставщика, используйте <a href="cli-dist.html#op-dist">dist</a>.</p>
 <p>Для расширения используйте <code>upload &lt;файл.cfe&gt; --mode combine --settings &lt;файл&gt; --ref &lt;имя&gt;</code>.</p>
 <h2 class="command-variant" id="upload-preview">upload build/main.cf --dry-run</h2>
 <pre data-output-command><code>v8-runner upload build/main.cf --dry-run</code></pre>

@@ -92,6 +92,8 @@ pub enum Operation {
     Diff,
     #[serde(rename = "upload", alias = "load")]
     Load,
+    #[serde(rename = "dist")]
+    Dist,
     #[serde(rename = "pull", alias = "dump")]
     Dump,
     #[serde(rename = "extensions")]
@@ -113,13 +115,14 @@ pub enum Operation {
 }
 
 impl Operation {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Init,
         Self::Build,
         Self::Apply,
         Self::Reset,
         Self::Diff,
         Self::Load,
+        Self::Dist,
         Self::Dump,
         Self::Extensions,
         Self::ConfigurationExport,
@@ -131,7 +134,7 @@ impl Operation {
         Self::Publish,
     ];
 
-    /// Открывает ли операция базу проекта: сравнение, перевод, сборка поставки и публикация её
+    /// Открывает ли операция базу проекта: сравнение, перевод, сборка из исходников и публикация её
     /// не открывают (#644: им незачем отключать живого агента).
     pub const fn opens_the_infobase(self) -> bool {
         match self {
@@ -140,6 +143,7 @@ impl Operation {
             | Self::Apply
             | Self::Reset
             | Self::Load
+            | Self::Dist
             | Self::Dump
             | Self::Extensions
             | Self::ConfigurationExport
@@ -159,6 +163,7 @@ impl Operation {
             Self::Reset => "reset",
             Self::Diff => "diff",
             Self::Load => "upload",
+            Self::Dist => "dist",
             Self::Dump => "pull",
             Self::Extensions => "extensions",
             Self::ConfigurationExport => "download",
@@ -297,7 +302,7 @@ pub fn capabilities(operation: Operation, target: TargetKind) -> &'static [Capab
     // регистрирует базу и создаёт базу данных одной командой (замер #181, 06.10.2026,
     // 8.5.4.1878). `ibcmd` о кластере не знает и строки не имеет; запасной путь `rac` — не
     // исполнитель матрицы и ещё не реализован (#213).
-    const CREATE_CLUSTER: &[Capability] = &[implemented(Designer, ArgvTested)];
+    const DESIGNER_ARGV: &[Capability] = &[implemented(Designer, ArgvTested)];
     // Агент стоит первым у файловой базы и у кластера: порядок назначил владелец (#206).
     // Путь раннера через агента прогнан вживую 15.09.2026 на 8.3.27.2074: полная и
     // частичная загрузка с `update-db-cfg` в одной сессии, полная выгрузка через staging,
@@ -386,7 +391,7 @@ pub fn capabilities(operation: Operation, target: TargetKind) -> &'static [Capab
 
     match (operation, target) {
         (Operation::Init, TargetKind::File) => CREATE_FILE,
-        (Operation::Init, TargetKind::Cluster) => CREATE_CLUSTER,
+        (Operation::Init | Operation::Dist, TargetKind::Cluster) => DESIGNER_ARGV,
         // `apply` применяет тем, чем `push` загружает: строка та же у каждой цели.
         (Operation::Build | Operation::Apply | Operation::Dump, TargetKind::File) => {
             AGENT_DESIGNER_IBCMD
@@ -398,9 +403,8 @@ pub fn capabilities(operation: Operation, target: TargetKind) -> &'static [Capab
         (Operation::Reset, TargetKind::Cluster) => ROLLBACK_SERVER,
         (Operation::Diff, TargetKind::File) => DIFF_FILE,
         (Operation::Diff, TargetKind::Cluster | TargetKind::Standalone) => DIFF_SERVER,
-        (Operation::Load | Operation::Syntax, TargetKind::File | TargetKind::Cluster) => {
-            DESIGNER_ONLY
-        }
+        (Operation::Load | Operation::Syntax, TargetKind::File | TargetKind::Cluster)
+        | (Operation::Dist, TargetKind::File) => DESIGNER_ONLY,
         (Operation::Make, _) => MAKE,
         (Operation::Convert, _) => CONVERT,
         (Operation::Extensions, TargetKind::File) => EXTENSIONS_FILE,
@@ -424,6 +428,7 @@ pub fn capabilities(operation: Operation, target: TargetKind) -> &'static [Capab
         ) => GATE_THEN_DIRECT,
         (
             Operation::Load
+            | Operation::Dist
             | Operation::Reset
             | Operation::Syntax
             | Operation::InfobaseDump
@@ -470,6 +475,7 @@ pub const fn serves_project(operation: Operation, provider: Provider, shape: Pro
             | Operation::Diff
             | Operation::Init
             | Operation::Load
+            | Operation::Dist
             | Operation::Extensions
             | Operation::ConfigurationExport
             | Operation::InfobaseDump

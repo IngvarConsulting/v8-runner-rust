@@ -12,7 +12,7 @@ Keep this file as the decision entrypoint. Load only the reference file that mat
 - `references/command-selection.md` for choosing the right command sequence.
 - `references/config-and-backends.md` for `v8project.yaml`, source sets, formats, per-operation providers, and backend limits.
 - `references/project-workflows.md` for common push, check, pull, launch, and source sync workflows across Designer and EDT projects.
-- `references/file-and-artifact-workflows.md` for pull, convert, upload, make/artifacts, and staged publication.
+- `references/file-and-artifact-workflows.md` for pull, convert, upload, dist, make/artifacts, and staged publication.
 - `references/testing.md` for YaXUnit, Vanessa Automation, syntax checks, and artifacts.
 - `references/troubleshooting.md` for setup failures, stale state, and environment diagnostics.
 
@@ -80,7 +80,7 @@ infobases:
     connection: "File=/absolute/path/to/ib"
 ```
 
-A standalone server (`ibsrv`) is declared by an `infobases.<name>.standalone` section; the runner never starts or creates it. Declare its direct gate `connection: 'Srvr=<host>:<--direct-regport, 1541>;Ref=<--name>'` (with `standalone: {}` when there is no SSH gate): the Designer then serves `push`, `pull`, `download` (also `--state db`), `upload`, `check`, `infobase dump|restore` with files on the runner's side. `standalone.gate: host:port` adds the agent through the SSH gate (first with an exchange channel, the only one for `extensions`) and needs `standalone.exchange` (`sftp` or `{ dir: … }`) when no direct gate is declared. An operation with no declared way is refused as `validation` naming the key to add.
+A standalone server (`ibsrv`) is declared by an `infobases.<name>.standalone` section; the runner never starts or creates it. Declare its direct gate `connection: 'Srvr=<host>:<--direct-regport, 1541>;Ref=<--name>'` (with `standalone: {}` when there is no SSH gate): the Designer then serves `push`, `pull`, `download` (also `--state db`), `upload`, `dist`, `check`, `infobase dump|restore` with files on the runner's side. `standalone.gate: host:port` adds the agent through the SSH gate (first with an exchange channel, the only one for `extensions`) and needs `standalone.exchange` (`sftp` or `{ dir: … }`) when no direct gate is declared. An operation with no declared way is refused as `validation` naming the key to add.
 
 `infobase:` in either file is a one-cycle synonym for `infobases.origin` and warns. `init` in a project whose `v8project.yaml` still has `infobase:` treats it as the declared `origin` (merged field by field with the local one) and never edits the project file; `--infobase` moves that effective section to `upstream` in the local layer and warns (key names only) when the project section has fields besides `connection`, since the loader still merges them into the new `origin`: move `infobase:` to `v8project.local.yaml`.
 
@@ -329,6 +329,9 @@ v8-runner infobase create
 - Source files need conversion between Designer and EDT, a set into a `.cf`/`.cfe` (`convert <SET> --to package`) or a package into XML (`convert main.cf --to xml`): use `v8-runner convert`; it never selects the project infobase (`--infobase` is refused) and uses `ibcmd` for package directions. Source-to-package shares the `make` build infobase. Package-to-XML uses a throwaway infobase.
 - To inspect a binary EPF/ERF, run `convert ./<file> --to xml --output <new-directory-outside-project>`. Add `--dry-run` for paths, Designer and `input_sha256`. The live receipt includes descriptor, object identity and a sorted SHA-256 inventory in `outputs[0].dump`. A bare filename matching a declared set selects the set. Check `warning_details`: `external_reference_types_may_change` means empty-base Designer can substitute `xs:string` for configuration reference types.
 - EDT-to-XML may recover in a separate workspace if EDT confirms a missing convert stage. Use `data.workspace_path` to locate the last export attempt. For a live name conflict, the error identifies the source and the registered project.
+- Create a vendor distribution from an already applied database with `dist --output v3.cf`.
+  For a single update covering two releases, use `dist --from v1.cf --from v2.cf --output v3.cfu`.
+  Supply previous distributions as inputs. Check `data.published` before consuming the output.
 - Apply packages with `v8-runner upload <FILE>`. For an extension, `--ref <NAME>` is the
   extension name in the base: an extension source-set is named by its set name, as in `push`.
   In `--mode load`, match the CFE's internal name exactly, including case. A mismatch is

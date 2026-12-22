@@ -37,7 +37,7 @@ for arg in "$@"; do
   fi
   if [ "$previous" = '/Out' ]; then out="$arg"; fi
   if [ "$previous" = '/DumpConfigToFiles' ]; then target="$arg"; fi
-  case "$previous" in /DumpDBCfg|/DumpCfg|/DumpIB) file="$arg" ;; esac
+  case "$previous" in /DumpDBCfg|/DumpCfg|/DumpIB|-cffile) file="$arg" ;; esac
   previous="$arg"
 done
 case "$*" in
@@ -180,6 +180,22 @@ fn assert_every_call_goes_to_the_direct_gate(calls: &[String]) {
             "{call}"
         );
     }
+}
+
+#[test]
+fn dist_uses_the_direct_gate_to_create_the_distribution() {
+    let project = Project::direct_gate_only();
+    let output = project.root().join("release.cf");
+    succeeded(&project.run(&["dist", "--output", output.to_str().expect("path")]));
+    let calls = project.calls();
+    assert_every_call_goes_to_the_direct_gate(&calls);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].contains("/GetConfigGenerationID"), "{calls:?}");
+    assert!(
+        calls[1].contains("/CreateDistributionFiles -cffile"),
+        "{calls:?}"
+    );
+    assert!(output.is_file());
 }
 
 #[test]

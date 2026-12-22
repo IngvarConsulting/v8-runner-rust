@@ -25,6 +25,7 @@ include!(concat!(
 const SUCCEEDS_HERE: &[&str] = &[
     "clone",
     "push",
+    "dist",
     "upload",
     "pull",
     "infobase create",

@@ -242,6 +242,7 @@ fn rows(dir: &Path) -> Vec<Dispatching> {
         // A zero exit without a report is invalid output after Designer got work.
         given(&["diff", "--against", "db"], "diff"),
         given(&["load", "--path", &artifact], "upload"),
+        given(&["dist", "--output", &exported], "dist"),
         // Формы выгрузки несут признак только в превью: боевой ответ его не называет,
         // хотя работу исполнитель получил.
         given(

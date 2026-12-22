@@ -8,7 +8,7 @@ use tracing::info;
 use crate::cli::args::SessionsMode;
 use crate::cli::args::{
     ArtifactsArgs, BuildArgs, Command, ConvertArgs, DesignerConfigSyntaxArgs,
-    DesignerModulesSyntaxArgs, DirectLaunchOptionsArgs, DumpArgs, ExtensionsArgs,
+    DesignerModulesSyntaxArgs, DirectLaunchOptionsArgs, DistArgs, DumpArgs, ExtensionsArgs,
     ExtensionsCommand, InfobaseArgs, InfobaseCommand, InfobaseConfigurationCommand,
     InfobaseConfigurationExportArgs, InfobaseRestoreArgs, LaunchArgs, LaunchOptionsArgs, LoadArgs,
     PreviousDumpMode, SyntaxArgs, SyntaxTarget, TestArgs, TestLaunchOptionsArgs, TestRunner,
@@ -36,10 +36,11 @@ use crate::domain::execution::{
     ExecutionInterruptionPhase, ExecutionOutcome, ExecutionStepStatus, StepResult,
 };
 use crate::domain::infobase_export::{
-    ConfigurationState, ConfigurationSubject, DownloadAllResult, ExportConfigurationPackageRequest,
-    ExportConfigurationPackageResult, ExportInfobaseSnapshotRequest, ExportInfobaseSnapshotResult,
-    InfobaseTransferPhase, RestoreInfobaseSnapshotRequest, RestoreInfobaseSnapshotResult,
-    RestoreTargetMode, TransferArtifactKind,
+    ConfigurationState, ConfigurationSubject, DistRequest, DistResult, DownloadAllResult,
+    ExportConfigurationPackageRequest, ExportConfigurationPackageResult,
+    ExportInfobaseSnapshotRequest, ExportInfobaseSnapshotResult, InfobaseTransferPhase,
+    RestoreInfobaseSnapshotRequest, RestoreInfobaseSnapshotResult, RestoreTargetMode,
+    TransferArtifactKind,
 };
 use crate::domain::init::{InitResult, InitStep, InitStepStatus};
 use crate::domain::issue::{Issue, IssueSeverity};
@@ -135,6 +136,7 @@ pub fn execute_command(
             execute_reset(config, args, command_line, presenter, dry_run, cancellation)
         }
         Command::Diff(args) => execute_diff(config, args, presenter, cancellation),
+        Command::Dist(args) => execute_dist(config, args, presenter, dry_run, cancellation),
         Command::Load(args) => execute_load(config, args, presenter, dry_run, cancellation),
         Command::Test(args) => execute_test(config, args, presenter, cancellation),
         Command::Dump(args) => {
@@ -659,6 +661,7 @@ pub fn command_name(command: &Command) -> CommandName {
         Command::Reset(_) => CommandName::Reset,
         Command::Diff(_) => CommandName::Diff,
         Command::Load(_) => CommandName::Load,
+        Command::Dist(_) => CommandName::Dist,
         Command::Test(_) => CommandName::Test,
         Command::Dump(_) => CommandName::Dump,
         Command::Infobase(args) => infobase_command_name(args),
@@ -717,6 +720,7 @@ pub fn infobase_transfer_operation(
 ) -> Option<crate::domain::capability::Operation> {
     use crate::domain::capability::Operation;
     match command {
+        Command::Dist(_) => Some(Operation::Dist),
         Command::Infobase(InfobaseArgs { command }) => match command {
             InfobaseCommand::Configuration(crate::cli::args::InfobaseConfigurationArgs {
                 command: InfobaseConfigurationCommand::Export(_),
@@ -2758,6 +2762,50 @@ fn execute_test(
     )
 }
 
+fn execute_dist(
+    config: &AppConfig,
+    args: &DistArgs,
+    presenter: &Presenter,
+    dry_run: bool,
+    cancellation: CancellationToken,
+) -> Result<(), UseCaseError> {
+    let command = CommandName::Dist;
+    let context = cli_context(config, command, cancellation);
+    let request = DistRequest {
+        output: PathBuf::from(&args.output),
+        from: args.from.iter().map(PathBuf::from).collect(),
+        dry_run,
+    };
+    with_cli_workspace_lock(
+        config,
+        presenter,
+        command,
+        BaseAccess::Reads,
+        dry_run,
+        || {
+            let outcome = infobase_export::dist::execute(&context, config, &request);
+            if let Ok(result) = &outcome {
+                presenter.note_leading_warnings(command.as_str(), &result.warnings);
+            }
+            present_outcome(
+                presenter,
+                command,
+                outcome,
+                |result, presenter, succeeded| {
+                    if succeeded {
+                        let action = if result.published {
+                            "created"
+                        } else {
+                            "planned"
+                        };
+                        presenter.print_bare(&format!("{action}: {}", result.output.display()));
+                    }
+                },
+            )
+        },
+    )
+}
+
 fn execute_load(
     config: &AppConfig,
     args: &LoadArgs,
@@ -2890,7 +2938,7 @@ fn execute_dump(
     )
 }
 
-/// Исход `pull`, `pull --all` и `download` без набора: конверт с формой ответа в JSON,
+/// Исход `dist`, `pull`, `pull --all` и `download` без набора: конверт с формой ответа в JSON,
 /// лента `render` в тексте. Отказ несёт то, что сценарий успел, — в JSON конвертом отказа с
 /// формой, в тексте лентой перед строкой ошибки.
 fn present_outcome<T: WireForm>(
@@ -2955,7 +3003,7 @@ macro_rules! wire_form_is_itself {
     };
 }
 
-wire_form_is_itself!(DumpResult, PullAllResult, DownloadAllResult);
+wire_form_is_itself!(DumpResult, PullAllResult, DownloadAllResult, DistResult);
 
 impl WireForm for MakeAllResult {
     fn duration_ms(&self) -> u64 {
@@ -7840,6 +7888,7 @@ mod tests {
         for (command, expected) in [
             (CommandName::Build, "push"),
             (CommandName::Load, "upload"),
+            (CommandName::Dist, "dist"),
             (CommandName::Dump, "pull"),
             (CommandName::Test, "test"),
             (CommandName::Artifacts, "make"),

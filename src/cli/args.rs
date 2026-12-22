@@ -113,6 +113,8 @@ pub enum Command {
     /// Upload a configuration package into the infobase
     #[command(name = "upload", alias = "load")]
     Load(LoadArgs),
+    /// Create a CF distribution or a CFU update from an already applied configuration
+    Dist(DistArgs),
     /// Run YaXUnit or Vanessa Automation tests on a prepared infobase
     Test(TestArgs),
     /// Pull infobase state back into project files
@@ -735,6 +737,18 @@ pub struct DiffArgs {
     /// Compare the working configuration with db, vendor:<name>, or a package file
     #[arg(long, value_name = "TARGET")]
     pub against: Option<String>,
+}
+
+#[derive(Args, Debug)]
+#[command(next_help_heading = "Command options")]
+pub struct DistArgs {
+    /// Distribution (.cf) or update (.cfu) to create. Apply the configuration to the database first
+    #[arg(long, value_name = "FILE")]
+    pub output: String,
+
+    /// Previous distribution (.cf). Required for .cfu only, repeat for each supported version
+    #[arg(long, value_name = "FILE")]
+    pub from: Vec<String>,
 }
 
 /// Файл пакета обязателен: позиционно или прежним ключом `--path`, но не обоими сразу.

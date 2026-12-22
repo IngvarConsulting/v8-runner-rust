@@ -618,6 +618,7 @@ carries_dispatch!(
     crate::domain::reset::ResetResult,
     crate::domain::diff::DiffResult,
     crate::domain::load::LoadResult,
+    crate::domain::infobase_export::DistResult,
     crate::domain::launch::LaunchResult,
     crate::domain::publish::PublishResult,
     crate::use_cases::full_pull_publication::FullPullReady<'_>,

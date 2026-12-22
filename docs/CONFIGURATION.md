@@ -531,6 +531,10 @@ providers:
 - ключ разрешён и в `v8project.local.yaml` — для машинно-локального эксперимента; в
   квитанции ответа видно, из какого файла он пришёл.
 
+`dist` работает с выбранной базой независимо от формата исходников. Она использует
+`--infobase` или `origin`. Единственный исполнитель — Конфигуратор, поэтому
+`providers.dist` задавать нельзя. Примените конфигурацию к БД до создания поставки.
+
 Загрузчик отклоняет `providers.syntax`, `providers.publish`, `providers.check` и
 `providers.sessions` как неизвестные поля в обоих конфигурационных файлах.
 
@@ -832,7 +836,7 @@ sudoers для `webinst` фактически даёт пользователю 
 | --- | --- |
 | `push`, `apply`, `pull`, `download` | `agent` по SSH-шлюзу → `designer` по прямому шлюзу |
 | `download --state db` | `designer` по прямому шлюзу: у агента команды для конфигурации базы данных нет |
-| `upload`, `check`, `reset`, `diff`, `infobase dump`, `infobase restore` | `designer` по прямому шлюзу |
+| `upload`, `dist`, `check`, `reset`, `diff`, `infobase dump`, `infobase restore` | `designer` по прямому шлюзу |
 | `extensions` | `agent` по SSH-шлюзу |
 
 Исполнитель, путь которого не объявлен, в цепочку не входит; ключ `providers.*`, назначивший

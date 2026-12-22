@@ -119,6 +119,14 @@ It is not a `pull` alias:
 - without `--output`, results go under `workPath/convert/out/<sourceSetName>/<designer|edt>/`, packages under `workPath/convert/out/packages/`, a package file's XML under `workPath/convert/out/from-package/<file name>/`;
 - `--output` is a target root and mirrors `source-set.path` relative to the primary config directory; with `--to package` it reads like `make`: without a set a directory for `<SET>.cf|.cfe` (a file path is refused with `next`), with a set the package file itself or its directory; for a package file `--output` is the XML directory itself.
 
+## Vendor distributions
+
+Use `dist --output release.cf` on a database with the intended configuration already applied.
+For an update, pass `--output release.cfu` and repeat `--from previous.cf` for each supported
+distribution. Use files from `dist` or `/CreateDistributionFiles`. Ordinary configuration files
+from `download` or `make` do not carry the distribution information. Use `--dry-run` to check
+the plan. A previous output file can survive failure, so check `ok` and `data.published` in CI.
+
 ## Upload
 
 `upload` applies existing `.cf` or `.cfe` artifacts and installs vendor updates in a supported main configuration.

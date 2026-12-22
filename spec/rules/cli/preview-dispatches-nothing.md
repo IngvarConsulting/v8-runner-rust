@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.PREVIEW-DISPATCHES-NOTHING
 check:
+  - tests/cli_dist.rs::dist_preview_names_the_update_and_sources_without_creating_files
   - tests/cli_build.rs::build_dry_run_plans_every_source_set_without_dispatching_designer
   - tests/cli_artifacts.rs::artifacts_dry_run_plans_the_package_without_building_it
   - tests/cli_convert.rs::convert_dry_run_plans_every_source_set_without_dispatching_the_edt_cli
