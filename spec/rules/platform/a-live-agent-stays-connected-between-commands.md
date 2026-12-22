@@ -1,6 +1,7 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS
 check:
+  - tests/cli_live_agent.rs::another_workspace_cannot_start_an_agent_while_the_owner_is_busy_or_idle
   - tests/agent_keeper.rs::agent_json_recovery_on_a_kept_connection_spends_at_most_one_retry
   - src/use_cases/agent_session.rs::a_failed_request_names_its_own_reason
   - tests/cli_live_agent_portable.rs::full_ibcmd_pull_uses_only_an_already_connected_generation_agent
@@ -56,16 +57,16 @@ check:
   обращение использует новое подключение. После отказа следующая сессия
   подключается заново.
 - когда его снимают: он без держателя и простоял 15 минут
-  (`INV.PLATFORM.A-LIVE-AGENT-CLOSES-WHEN-NOBODY-HOLDS-IT`), его сняли `agent stop` или
-  предел, прервали команду;
+  (`INV.PLATFORM.A-LIVE-AGENT-CLOSES-WHEN-NOBODY-HOLDS-IT`),
+  прервали команду либо его сняли командой `agent stop`;
 - когда команда ушла, не закрыв сессии: в каком состоянии она оставила агента, неизвестно;
 - по `v8-runner agent release`: он снимает отметку держателя и отключает агента, если тот не
   занят командой. Это выход для чужого Конфигуратора и чужой монопольной операции: агент
   держит сеанс Конфигуратора базы, у файловой базы — `1Cv8.cgr`, и сеанс лицензии;
 - когда базой займётся не он. Команда, выбравшая для операции другого исполнителя (пакетный
   Конфигуратор, `ibcmd`, подключённый агент), и `launch designer` перед запуском
-  Конфигуратора отключают от базы её простаивающих живых агентов. Свой живой агент отключает
-  агентов этой базы с другим ключом. `infobase restore` и
+  Конфигуратора отключают от базы простаивающего живого агента. Запрос управляемого
+  агента с другим ключом сохраняет подключение владельца. `infobase restore` и
   пересоздание базы снимают простаивающих агентов, подключённых или нет. Остановка и
   перезапуск кластера раннера и его СУБД отключают агентов серверных баз. Так отключаются и
   обновление с реструктуризацией другим исполнителем, и `--sessions force`, и `reset`.

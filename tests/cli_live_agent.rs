@@ -341,11 +341,10 @@ fn an_interrupted_command_removes_the_live_agent() {
     );
 }
 
-/// Агент, подключённый к базе сессией команды, — отказ `infobase_busy` команде другой рабочей
-/// копии на той же базе; простаивающий агент к базе не подключён и не мешает
-/// (`INV.PLATFORM.ANOTHER-LAUNCH-MODE-WAITS-ONLY-FOR-A-BUSY-AGENT`).
+/// Пока идёт команда, другая копия видит занятую базу. После команды база по-прежнему
+/// закреплена за первым агентом до явного `agent stop` (#591).
 #[test]
-fn a_busy_live_agent_holds_the_infobase_and_an_idle_one_does_not() {
+fn another_workspace_cannot_start_an_agent_while_the_owner_is_busy_or_idle() {
     let state = State::new();
     let marks = temp_workspace();
     let hold = Hold {
@@ -394,11 +393,23 @@ fn a_busy_live_agent_holds_the_infobase_and_an_idle_one_does_not() {
 
     drop(guard);
     assert!(running.wait().expect("owner").success());
+    let commands = owner.commands();
+    let agent = owner.designer_pid();
     let (code, payload) = other.download();
-    assert_eq!(
-        code, 0,
-        "an idle live agent does not hold the infobase: {payload}"
+    assert_ne!(code, 0, "{payload}");
+    assert!(
+        payload["error"].to_string().contains("agent stop"),
+        "{payload}"
     );
+    assert_eq!(other.launches(), 0);
+    assert_eq!(owner.commands(), commands);
+    assert!(process_is_alive(agent));
+
+    let stopped = owner.command(&["agent", "stop"]).output().expect("stop");
+    assert!(stopped.status.success(), "{stopped:?}");
+    let (code, payload) = other.download();
+    assert_eq!(code, 0, "{payload}");
+    assert_eq!(other.launches(), 1);
 }
 
 /// Команды двух баз одной учётной записи независимо берут своих агентов.

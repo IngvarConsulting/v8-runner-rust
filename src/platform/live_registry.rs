@@ -11,8 +11,8 @@
 //!   no data). The live keepers of the account are the channels that exist now: on Windows they
 //!   are listed by name, a busy keeper still counts, and a pipe served by another account (pipe
 //!   names are shared by the machine) does not.
-//! - **Lock.** [`Registry::lock`] is the account-wide lock under which a command counts keepers
-//!   and starts one: on Windows a named pipe created as the first and only instance (it exists
+//! - **Lock.** Under the account lock a keeper checks the infobase and binds its channel
+//!   atomically. On Windows this is a named pipe created as the first and only instance (it exists
 //!   while held and goes with its holder's process), on Unix a file lock next to the sockets.
 
 use std::path::{Path, PathBuf};
@@ -94,10 +94,18 @@ impl Registry {
     /// the whole machine) is not one of this account's keepers. A busy keeper still counts. On
     /// Unix a socket counts while it accepts a connection.
     pub fn channels(&self) -> Vec<ListedChannel> {
+        self.try_channels().unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot list the live agent channels");
+            Vec::new()
+        })
+    }
+
+    /// Admission must distinguish an empty registry from an unreadable one.
+    pub(super) fn try_channels(&self) -> std::io::Result<Vec<ListedChannel>> {
         #[cfg(windows)]
         {
             let prefix = format!("{KEEPER_PIPE_PREFIX}{}-", self.scope);
-            pipe_names()
+            Ok(pipe_names()?
                 .into_iter()
                 .filter_map(|name| {
                     let key = name.strip_prefix(&prefix)?.to_owned();
@@ -105,7 +113,7 @@ impl Registry {
                     (is_key(&key) && pipe_owner(&channel) != PipeOwner::Foreign)
                         .then_some(ListedChannel { channel, key })
                 })
-                .collect()
+                .collect())
         }
         #[cfg(unix)]
         {
@@ -113,7 +121,7 @@ impl Registry {
         }
         #[cfg(not(any(unix, windows)))]
         {
-            Vec::new()
+            Ok(Vec::new())
         }
     }
 
@@ -125,7 +133,7 @@ impl Registry {
         #[cfg(windows)]
         {
             let name = channel.trim_start_matches(r"\\.\pipe\");
-            pipe_names().iter().any(|listed| listed == name)
+            pipe_names().is_ok_and(|names| names.iter().any(|listed| listed == name))
         }
         #[cfg(unix)]
         {
@@ -139,7 +147,7 @@ impl Registry {
     }
 
     /// Takes the account lock, waiting for another holder up to [`LOCK_PATIENCE`]. The lock is
-    /// not reentrant: callers hold it only to count keepers, start one or ask the agents of one
+    /// not reentrant: callers hold it only to locate keepers, start one or ask the agents of one
     /// infobase, never across a command, and take a keeper's home lock only after it.
     pub fn lock(&self) -> std::io::Result<RegistryLock> {
         #[cfg(windows)]
@@ -238,40 +246,41 @@ pub fn is_key(key: &str) -> bool {
 
 /// Names of the Windows named pipes that exist now, without the `\\.\pipe\` prefix.
 #[cfg(windows)]
-fn pipe_names() -> Vec<String> {
-    match std::fs::read_dir(r"\\.\pipe\") {
-        Ok(entries) => entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect(),
-        Err(error) => {
-            tracing::warn!(%error, "the named pipes of this machine cannot be listed");
-            Vec::new()
+fn pipe_names() -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(r"\\.\pipe\")? {
+        if let Ok(name) = entry?.file_name().into_string() {
+            names.push(name);
         }
     }
+    Ok(names)
 }
 
 /// Sockets in `dir` whose keeper answers.
 #[cfg(unix)]
-fn sockets_in(dir: &Path) -> Vec<ListedChannel> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+fn sockets_in(dir: &Path) -> std::io::Result<Vec<ListedChannel>> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result?,
     };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let key = path
-                .file_name()?
-                .to_str()?
-                .strip_suffix(".sock")?
-                .to_owned();
-            (is_key(&key) && socket_answers(&path)).then(|| ListedChannel {
-                key,
+    let mut channels = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let Some(key) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".sock"))
+        else {
+            continue;
+        };
+        if is_key(key) && socket_answers(&path) {
+            channels.push(ListedChannel {
+                key: key.to_owned(),
                 channel: path.display().to_string(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    Ok(channels)
 }
 
 /// Whether a keeper listens on the socket `path`. A socket that refuses a connection was left
@@ -279,8 +288,9 @@ fn sockets_in(dir: &Path) -> Vec<ListedChannel> {
 /// (removing it here could race that bind). Another refusal (a full backlog) may be a live
 /// keeper, and it counts.
 #[cfg(unix)]
-fn socket_answers(path: &Path) -> bool {
-    match std::os::unix::net::UnixStream::connect(path) {
+pub(super) fn socket_answers(path: &Path) -> bool {
+    // A blocking connect could wait indefinitely under the account lock on a full queue.
+    match mio::net::UnixStream::connect(path) {
         Ok(_) => true,
         Err(error)
             if matches!(
@@ -399,6 +409,24 @@ pub(crate) fn own_pipe_sddl() -> std::io::Result<String> {
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_socket_queue_still_reserves_the_channel() {
+        let state = tempfile::tempdir_in("/tmp").unwrap();
+        let path = state.path().join("full.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is a live listening socket owned by this test.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let _first = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || tx.send(socket_answers(&path)));
+        let answer = rx.recv_timeout(Duration::from_secs(2));
+        drop(listener);
+        probe.join().unwrap().unwrap();
+        assert_eq!(answer, Ok(true));
+    }
 
     /// The account lock has one holder at a time, and a holder that lets go frees it.
     #[test]

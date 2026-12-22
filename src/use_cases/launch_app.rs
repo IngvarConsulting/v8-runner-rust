@@ -233,7 +233,7 @@ fn run_launch(
     }
 
     if args.target == LaunchTargetRequest::Designer {
-        super::infobase_lock::release_idle_connections(config, context.command().as_str(), None)
+        super::infobase_lock::release_idle_connections(config, context.command().as_str())
             .map_err(UseCaseFailure::without_payload)?;
         if let Some(error) =
             super::interruption::pending_interruption_error(context, "before launching Designer")

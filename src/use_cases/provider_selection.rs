@@ -185,7 +185,7 @@ pub(crate) fn release_for_another_executor(
     provider: Provider,
 ) {
     if provider != Provider::Agent && operation.opens_the_infobase() {
-        crate::use_cases::agent_session::release_live_connections(config, operation.as_str(), None);
+        crate::use_cases::agent_session::release_live_connections(config, operation.as_str());
     }
 }
 

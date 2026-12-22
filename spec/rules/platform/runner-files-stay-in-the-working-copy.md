@@ -7,7 +7,7 @@ check:
   - tests/cli_live_agent_portable.rs::the_live_agent_lives_in_the_working_copy_and_comes_back_when_its_home_is_gone
   - tests/cli_live_agent_portable.rs::starting_a_live_agent_leaves_the_former_registry_untouched
   - src/platform/agent_keeper/client.rs::a_former_registry_record_is_ignored
-  - src/platform/agent_keeper/client.rs::a_channel_without_a_record_reserves_only_its_own_key
+  - src/platform/agent_keeper/client.rs::an_unidentified_keeper_blocks_a_second_launch
   - tests/agent_keeper.rs::stop_releases_and_removes_the_agent_and_its_record
   - tests/agent_keeper.rs::a_keeper_whose_home_is_gone_closes_itself
   - tests/agent_keeper.rs::the_keeper_names_its_home_in_the_working_copy

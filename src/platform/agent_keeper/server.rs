@@ -199,6 +199,7 @@ enum Connection {
 }
 
 struct Shared {
+    infobase: String,
     home: KeeperHome,
     digest: String,
     state: Mutex<State>,
@@ -260,7 +261,6 @@ impl Shared {
     ) -> Result<(), KeeperError> {
         self.ready().await?;
         if credentials != self.digest {
-            self.request_close("a command came with other credentials");
             return Err(KeeperError::CredentialsMismatch);
         }
         let state = self.lock();
@@ -278,12 +278,21 @@ async fn keep(home: KeeperHome, start: KeeperStart, digest: String) -> Result<()
     home.registry()
         .prepare()
         .map_err(|error| format!("cannot prepare the keeper channel: {error}"))?;
-    let mut listener = Listener::bind(&home.channel()).map_err(|error| error.to_string())?;
+    // Даже если инициатор умер до открытия канала, другой сторож не займёт ту же базу.
+    // До bind у этого runtime нет других задач. Подъём 1С проходит уже без замка.
+    let mut listener = {
+        let _account = home.registry().lock().map_err(|error| error.to_string())?;
+        super::client::ensure_unclaimed(&home, &start.launch.infobase)
+            .await
+            .map_err(|error| error.to_string())?;
+        Listener::bind(&home.channel()).map_err(|error| error.to_string())?
+    };
     write_record(&home, 0, None).map_err(|error| format!("cannot write the record: {error}"))?;
     let (jobs, queue) = std::sync::mpsc::channel();
     let (readiness, _) = watch::channel(Readiness::Launching);
     let (stopped, _) = watch::channel(false);
     let shared = Arc::new(Shared {
+        infobase: start.launch.infobase.clone(),
         home,
         digest,
         state: Mutex::new(State {
@@ -383,7 +392,6 @@ fn breaks_the_session(error: &AgentError) -> bool {
 
 /// Поток агента: поднимает агента и выполняет работу по одной, затем отпускает и снимает его.
 fn work(shared: &Shared, start: KeeperStart, queue: &std::sync::mpsc::Receiver<Job>) {
-    let infobase = start.launch.infobase.clone();
     let work_path = Some(start.launch.work_path.display().to_string());
     let at_open = start.at_open;
     let managed_sessions = start.launch.managed_sessions.clone();
@@ -396,7 +404,9 @@ fn work(shared: &Shared, start: KeeperStart, queue: &std::sync::mpsc::Receiver<J
             let failure = KeeperError::Launch {
                 failure: AgentFailure::from_agent(error),
             };
-            let _ = shared.readiness.send(Readiness::Failed(failure.clone()));
+            shared
+                .readiness
+                .send_replace(Readiness::Failed(failure.clone()));
             for job in queue {
                 match job {
                     Job::Begin { reply, .. } => {
@@ -437,11 +447,19 @@ fn work(shared: &Shared, start: KeeperStart, queue: &std::sync::mpsc::Receiver<J
         started: agent_started,
         fingerprint: fingerprint.clone(),
         channel: shared.home.channel(),
-        infobase,
+        infobase: shared.infobase.clone(),
         work_path,
     };
     if let Err(error) = write_record(&shared.home, agent.endpoint().port, Some(facts)) {
-        warn!(%error, "cannot write the live agent record");
+        let failure = KeeperError::Launch {
+            failure: AgentFailure::from_agent(AgentError::Keeper {
+                detail: format!("cannot write the live agent record: {error}"),
+            }),
+        };
+        shared.readiness.send_replace(Readiness::Failed(failure));
+        agent.release_and_remove();
+        shared.shutdown.cancel();
+        return;
     }
     {
         let mut state = shared.lock();
@@ -450,7 +468,7 @@ fn work(shared: &Shared, start: KeeperStart, queue: &std::sync::mpsc::Receiver<J
         state.ever_connected = at_open == AtOpen::Connect;
         state.attached = at_open == AtOpen::Connect;
     }
-    let _ = shared.readiness.send(Readiness::Ready {
+    shared.readiness.send_replace(Readiness::Ready {
         agent_pid,
         agent_started,
         fingerprint,
@@ -998,6 +1016,7 @@ async fn handle(shared: Arc<Shared>, stream: Stream) {
                 key: shared.home.key().to_owned(),
                 home: shared.home.paths().root().to_path_buf(),
                 pid: std::process::id(),
+                infobase: Some(shared.infobase.clone()),
                 closing: state.close_requested
                     || state.stop_requested
                     || shared.shutdown.is_cancelled(),
@@ -1136,15 +1155,13 @@ fn stop(shared: &Shared, only_idle: bool, only_unheld: bool) -> Option<Frame> {
     None
 }
 
-/// `hold`: процесс, которого нет, держателем не становится. Учётные данные не те, с которыми
-/// поднят агент, — отказ, и агента снимают, как при `begin`; агента, которого уже снимают,
-/// отметка не удержит — отказ [`KeeperError::Closing`], и клиент ждёт нового сторожа.
+/// Несовпадение учётных данных не меняет владельца и состав держателей.
+/// Нельзя поставить отметку за ушедший процесс или удержать уходящего агента.
 async fn hold(shared: &Shared, holder: Holder, credentials: Option<&str>) -> Frame {
     if let Err(error) = shared.ready().await {
         return Frame::Error { error };
     }
     if credentials.is_some_and(|credentials| credentials != shared.digest) {
-        shared.request_close("a hold came with other credentials");
         return Frame::Error {
             error: KeeperError::CredentialsMismatch,
         };

@@ -60,7 +60,7 @@ pub fn execute(
     let delivered = Cell::new(false);
     let named = endpoint.to_string();
     let exchange = async {
-        let mut connection = connect_ssh(endpoint, expected, None, Default::default()).await?;
+        let (mut connection, _) = connect_ssh(endpoint, expected, None, Default::default()).await?;
         let auth = if user.is_empty() && password.is_empty() {
             connection.authenticate_none("").await
         } else {

@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -798,7 +798,7 @@ pub(super) struct ClientEvents {
 
     /// Куда лечь увиденному ключу. Обработчик уезжает в `connect` по значению, а
     /// разбираться с отказом приходится снаружи — иначе причина осталась бы внутри.
-    presented: Arc<Mutex<Option<String>>>,
+    presented: Arc<OnceLock<Fingerprint>>,
     /// Сообщение SSH_MSG_DISCONNECT доступно только в обработчике SSH.
     disconnect: Arc<OnceLock<SshEnd>>,
 }
@@ -809,10 +809,10 @@ pub(super) async fn connect_ssh(
     expectation: &HostKeyExpectation,
     handshake: Option<Duration>,
     disconnect: Arc<OnceLock<SshEnd>>,
-) -> Result<client::Handle<ClientEvents>, AgentError> {
+) -> Result<(client::Handle<ClientEvents>, Fingerprint), AgentError> {
     let named = endpoint.to_string();
     let host = endpoint.host.to_string();
-    let presented = Arc::new(Mutex::new(None));
+    let presented = Arc::new(OnceLock::new());
     let connect = client::connect(
         Arc::new(ssh_client_config()),
         (host.as_str(), endpoint.port),
@@ -836,7 +836,7 @@ pub(super) async fn connect_ssh(
         }
         None => connect.await,
     };
-    connected.map_err(|error| match error {
+    let connection = connected.map_err(|error| match error {
         russh::Error::IO(source) => AgentError::Unreachable {
             endpoint: named.clone(),
             source,
@@ -849,16 +849,24 @@ pub(super) async fn connect_ssh(
                 HostKeyExpectation::Unpinned => "any public key".to_owned(),
             },
             presented: presented
-                .lock()
-                .expect("host key slot")
-                .clone()
-                .unwrap_or_else(|| "nothing".to_owned()),
+                .get()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "a host certificate".to_owned()),
         },
         source => AgentError::Handshake {
             endpoint: named.clone(),
             source,
         },
-    })
+    })?;
+    let fingerprint = presented
+        .get()
+        .copied()
+        .ok_or_else(|| AgentError::HostKeyRejected {
+            endpoint: named,
+            expected: "a host key".to_owned(),
+            presented: "nothing".to_owned(),
+        })?;
+    Ok((connection, fingerprint))
 }
 
 impl client::Handler for ClientEvents {
@@ -896,8 +904,6 @@ impl client::Handler for ClientEvents {
             // центр, срок и principals, которых раннер не смотрит. Агент сертификатов
             // и не предъявляет.
             russh::keys::PublicKeyOrCertificate::Certificate(_) => {
-                *self.presented.lock().expect("host key slot") =
-                    Some("a host certificate".to_owned());
                 return Ok(false);
             }
         };
@@ -905,7 +911,7 @@ impl client::Handler for ClientEvents {
         match &self.expectation {
             HostKeyExpectation::Unpinned => {
                 let presented = key.fingerprint(HashAlg::Sha256);
-                *self.presented.lock().expect("host key slot") = Some(presented.to_string());
+                let _ = self.presented.set(presented);
                 warn!(
                     fingerprint = %presented,
                     "the agent host key is not checked because none was declared; \
@@ -918,7 +924,7 @@ impl client::Handler for ClientEvents {
                 // алгоритмов не равны никогда, и `SHA512:` сверялся бы с `SHA256:` вечно
                 // не сходясь — то есть объявленный ключ читался бы как подменённый.
                 let presented = key.fingerprint(expected.algorithm());
-                *self.presented.lock().expect("host key slot") = Some(presented.to_string());
+                let _ = self.presented.set(presented);
                 Ok(*expected == presented)
             }
         }
@@ -1033,7 +1039,7 @@ impl AgentSession {
         let started = Instant::now();
         let open =
             async {
-                let mut connection =
+                let (mut connection, fingerprint) =
                     connect_ssh(endpoint, &request.host_key, handshake, disconnect.clone()).await?;
                 let auth = connection
                     .authenticate_password(request.user.clone(), request.password.clone())
@@ -1068,7 +1074,7 @@ impl AgentSession {
                         endpoint: named.clone(),
                         source,
                     })?;
-                Ok((connection, channel))
+                Ok((connection, channel, fingerprint))
             };
         // При восстановлении тот же срок ограничивает и аутентификацию, и открытие shell.
         let session = runtime.block_on(async {
@@ -1082,7 +1088,7 @@ impl AgentSession {
                 None => open.await,
             }
         });
-        let (connection, channel) = session.map_err(|error| {
+        let (connection, channel, fingerprint) = session.map_err(|error| {
             with_ssh_reason(error, disconnect.get(), &[&request.user, &request.password])
         })?;
 
@@ -1100,6 +1106,11 @@ impl AgentSession {
             None => None,
         };
 
+        let mut request = request.clone();
+        if ownership == AgentOwnership::Managed {
+            // Запись сторожа и восстановление SSH опираются на ключ открытой сессии.
+            request.host_key = HostKeyExpectation::Pinned(fingerprint);
+        }
         let mut session = Self {
             runtime,
             connection,
@@ -1108,7 +1119,7 @@ impl AgentSession {
             sftp: None,
             pending: Vec::new(),
             stderr: Vec::new(),
-            request: request.clone(),
+            request,
             infobase: AtOpen::Idle,
             ownership,
             transcript,
@@ -2144,7 +2155,7 @@ pub struct ManagedAgent {
     process: Option<crate::platform::process::ManagedSpawnResult>,
     session: Option<AgentSession>,
     /// Ключ хоста этого запуска: одноразовый файл живёт, пока жив агент.
-    host_key: LaunchHostKey,
+    _host_key: LaunchHostKey,
 }
 
 impl ManagedAgent {
@@ -2312,7 +2323,7 @@ impl ManagedAgent {
         Ok(Self {
             process: Some(process),
             session: Some(opened),
-            host_key,
+            _host_key: host_key,
         })
     }
 
@@ -2334,8 +2345,13 @@ impl ManagedAgent {
     }
 
     /// Ожидание ключа хоста, на котором закреплена сессия: отпечаток идёт в запись живого агента.
-    pub fn host_key_expectation(&self) -> HostKeyExpectation {
-        self.host_key.expectation()
+    pub fn host_key_expectation(&self) -> &HostKeyExpectation {
+        &self
+            .session
+            .as_ref()
+            .expect("session lives with the agent")
+            .request
+            .host_key
     }
 
     /// Закрывает соединение агента с базой (`common disconnect-ib`) и сессию и снимает процесс,

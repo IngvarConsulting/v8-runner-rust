@@ -3511,6 +3511,7 @@ dependencies = [
  "jsonschema",
  "junction",
  "libc",
+ "mio",
  "portable-pty",
  "predicates",
  "process-wrap",

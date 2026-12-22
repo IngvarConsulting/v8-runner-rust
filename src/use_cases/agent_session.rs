@@ -402,10 +402,6 @@ impl EarlyAgent {
             launch,
             credentials,
         } = live_target(config, v8, port).ok()?;
-        // Базу, подключённую к живому агенту другого ключа, свой агент не получит: тот
-        // отключается до раннего подключения (#644) — в потоке подъёма, не задерживая разбор.
-        let infobase = canonical_infobase(config);
-        let command = context.command().as_str();
         let cancel = context.cancellation();
         // Отмена команды и отказ подготовки останавливают оба ожидания. Успешный
         // пропуск останавливает только подъём, пока Attach ещё не передан.
@@ -419,14 +415,6 @@ impl EarlyAgent {
             .name("live-agent-start".to_owned())
             .spawn(move || {
                 span.in_scope(|| {
-                    crate::use_cases::infobase_lock::release_idle_connections_of(
-                        &infobase,
-                        command,
-                        Some(&thread_key),
-                    )
-                    .unwrap_or_else(|error| {
-                        tracing::warn!(%error, "a live agent of this infobase stays connected to it");
-                    });
                     tracing::debug!(session = ?session, "starting the live agent while the command prepares");
                     KeeperClient::start_early(
                         &thread_key,
@@ -516,13 +504,13 @@ impl Drop for EarlyAgent {
     }
 }
 
-/// Базой займётся другой исполнитель или подключённый агент. Отключаем агентов этой базы,
-/// кроме агента ключа `keep` (#644, `INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`).
+/// Перед работой другого исполнителя или явным attach освобождаем подключение к базе
+/// (#644, `INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`).
 /// Агент, занятый другой командой, не отключается: исполнитель получит отказ платформы, а отказ
 /// «базу держат» назовёт агента ([`crate::use_cases::infobase_lock::attached_live_agents_hint`]).
-pub(crate) fn release_live_connections(config: &AppConfig, command_name: &str, keep: Option<&str>) {
+pub(crate) fn release_live_connections(config: &AppConfig, command_name: &str) {
     if let Err(error) =
-        crate::use_cases::infobase_lock::release_idle_connections(config, command_name, keep)
+        crate::use_cases::infobase_lock::release_idle_connections(config, command_name)
     {
         tracing::warn!(%error, "a live agent of this infobase stays connected to it");
     }
@@ -641,7 +629,7 @@ fn open_handle(
     let mode = agent.mode().map_err(AppError::Validation)?;
     match mode {
         DesignerAgentMode::Attached { host, port } => {
-            release_live_connections(config, context.command().as_str(), None);
+            release_live_connections(config, context.command().as_str());
             let base_dir = agent.base_dir.clone().ok_or_else(|| {
                 AppError::capability(
                     "working through an attached agent exchanges files through its base dir and needs tools.designer_agent.base-dir".to_owned(),
@@ -853,7 +841,6 @@ pub(crate) fn take_attached(
     else {
         return Ok(None);
     };
-    release_live_connections(config, context.command().as_str(), Some(client.key()));
     let transcript = transcript_log(config, "pull-generation").inspect_err(|_| {
         // До перехода к ibcmd сессия должна быть закрыта, иначе сторож
         // ещё может держать базу в момент запуска процесса.
@@ -882,9 +869,6 @@ fn open_live(
         launch,
         credentials,
     } = live_target(config, v8, port)?;
-    // База, подключённая к живому агенту другого ключа (другая рабочая копия, платформа или
-    // версия раннера), своему агенту не дастся: тот отключается.
-    release_live_connections(config, context.command().as_str(), Some(&key));
     let connect_or_start =
         || KeeperClient::connect_or_start(&key, &launch, &credentials, &context.cancellation());
     // Агент, поднятый заранее, без сессии подключается к базе здесь, когда команде нужна

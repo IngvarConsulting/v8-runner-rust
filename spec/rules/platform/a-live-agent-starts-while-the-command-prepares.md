@@ -8,7 +8,7 @@ check:
   - tests/agent_keeper.rs::an_agent_started_idle_connects_only_when_a_session_begins
   - tests/cli_build_agent.rs::a_push_with_nothing_to_load_leaves_the_early_agent_connected_without_work
   - tests/agent_keeper.rs::an_attach_connects_without_a_session_and_the_session_takes_it
-  - tests/agent_keeper.rs::an_attach_with_other_credentials_removes_the_agent
+  - tests/agent_keeper.rs::an_attach_with_other_credentials_leaves_the_agent_idle
   - tests/cli_live_agent.rs::a_live_agent_pulls_into_an_existing_directory
   - src/use_cases/agent_session.rs::an_early_agent_the_command_did_not_take_is_let_go_at_once
   - src/use_cases/agent_session.rs::an_early_agent_of_another_key_is_not_taken
