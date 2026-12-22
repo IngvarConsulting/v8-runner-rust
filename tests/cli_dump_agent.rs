@@ -298,7 +298,9 @@ fn a_managed_agent_relaunches_after_a_foreign_agent_takes_its_automatic_port() {
     let config = fs::read_to_string(&harness.config_path).expect("config");
     fs::write(
         &harness.config_path,
-        config.replace(&format!("    port: {}\n", harness.port), ""),
+        config
+            .strip_suffix(&format!("  designer_agent:\n    port: {}\n", harness.port))
+            .expect("the managed agent only sets its port"),
     )
     .expect("automatic port");
     let ports = collide_with_first_managed_launch(FakeAgent::new(
