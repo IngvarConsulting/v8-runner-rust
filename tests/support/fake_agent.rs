@@ -1432,7 +1432,7 @@ pub fn collide_with_first_managed_launch(agent: FakeAgent) -> std::sync::mpsc::R
                 .expect("first fake 1cv8 pid");
             let mut foreign = agent.clone();
             foreign.commands_log = foreign_log.clone();
-            let (_, stop) = start_stoppable_fake_agent_on(foreign, random_host_key(), port)
+            let (_, stop) = start_stoppable_fake_agent_on(foreign, random_host_key(), port, None)
                 .expect("bind foreign SSH server before the first fake agent");
             first = Some((key_path, pid, stop));
         }
@@ -1459,11 +1459,9 @@ fn serve_managed_launches_with(
                     .and_then(|line| line.trim().parse().ok())
                     .expect("fake 1cv8 names /AgentPort");
                 let key = presented.clone().unwrap_or_else(|| launch_key(&text));
-                if let Some(stop) = running.remove(&port) {
-                    let _ = stop.send(());
-                }
                 before_bind(&agent, port, &text);
-                match start_stoppable_fake_agent_on(agent.clone(), key, port) {
+                match start_stoppable_fake_agent_on(agent.clone(), key, port, running.remove(&port))
+                {
                     Ok((port, stop)) => {
                         running.insert(port, stop);
                     }
@@ -1613,7 +1611,8 @@ pub fn managed_agent_double() -> ManagedAgentDouble {
 
 /// Поднимает двойника на данном порту (`0` — на свободном) и возвращает порт.
 fn start_fake_agent_on(agent: FakeAgent, key: russh::keys::PrivateKey, port: u16) -> u16 {
-    let (port, stop) = start_stoppable_fake_agent_on(agent, key, port).expect("bind fake agent");
+    let (port, stop) =
+        start_stoppable_fake_agent_on(agent, key, port, None).expect("bind fake agent");
     // Двойник живёт до конца процесса теста: сброшенный отправитель остановил бы сервер.
     std::mem::forget(stop);
     port
@@ -1625,7 +1624,11 @@ fn start_stoppable_fake_agent_on(
     agent: FakeAgent,
     key: russh::keys::PrivateKey,
     port: u16,
+    previous: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> std::io::Result<(u16, tokio::sync::oneshot::Sender<()>)> {
+    // Ждём только свой уходящий сервер. Повторы на чужом порту мешают
+    // вовремя прочитать запрос следующего запуска и занять его новый порт.
+    let replacing = previous.is_some_and(|stop| stop.send(()).is_ok());
     let (port_tx, port_rx) = std::sync::mpsc::channel();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
@@ -1634,14 +1637,16 @@ fn start_stoppable_fake_agent_on(
             .build()
             .expect("fake agent runtime");
         runtime.block_on(async move {
-            // Порт прежнего запуска освобождается не мгновенно: привязка повторяется.
             let mut attempts = 0;
             let listener = loop {
                 match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
                     Ok(listener) => break listener,
-                    Err(error) if attempts < 200 => {
+                    Err(error)
+                        if replacing
+                            && error.kind() == std::io::ErrorKind::AddrInUse
+                            && attempts < 200 =>
+                    {
                         attempts += 1;
-                        let _ = error;
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     Err(error) => {
