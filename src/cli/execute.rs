@@ -79,7 +79,7 @@ use crate::use_cases::interruption::record_cancellation;
 use crate::use_cases::launch_app;
 use crate::use_cases::load_artifact;
 use crate::use_cases::request::{
-    effective_test_timeouts, ArtifactsModeRequest, ArtifactsRequest, BuildRequest,
+    effective_test_timeouts, ApplyPolicy, ArtifactsModeRequest, ArtifactsRequest, BuildRequest,
     ClientMcpAddonRequest, ClientMcpMode, ClientMcpOptionsRequest, ConfigureExtensionsRequest,
     ConvertRequest, ConvertScopeRequest, DesignerClientScope, DesignerClientScopes,
     DesignerConfigCheck, DesignerConfigChecks, DesignerConfigSyntaxRequest, DownloadAllRequest,
@@ -4490,11 +4490,15 @@ fn map_build_request(args: &BuildArgs, dry_run: bool) -> BuildRequest {
             PushMode::Changes
         },
         source_set: args.source_set.name().map(str::to_owned),
-        apply: if args.no_apply {
-            crate::use_cases::request::ApplyPolicy::Defer
-        } else {
-            crate::use_cases::request::ApplyPolicy::Apply
-        },
+        apply: apply_policy(args.no_apply),
+    }
+}
+
+fn apply_policy(no_apply: bool) -> ApplyPolicy {
+    if no_apply {
+        ApplyPolicy::Defer
+    } else {
+        ApplyPolicy::Apply
     }
 }
 
@@ -4832,6 +4836,7 @@ fn cli_context(
 fn map_load_request(args: &LoadArgs, dry_run: bool) -> Result<LoadRequest, UseCaseError> {
     Ok(LoadRequest {
         dry_run,
+        apply: apply_policy(args.no_apply),
         mode: match args.mode.as_str() {
             "load" => LoadMode::Load,
             "combine" | "merge" => LoadMode::Merge,
@@ -5502,6 +5507,11 @@ fn load_message(result: &LoadResult, requested: Requested) -> Option<String> {
             "{mode} {} previewed; nothing applied",
             result.artifact_path.display()
         )
+    } else if metadata.applied && !metadata.update_db_cfg_ran {
+        format!(
+            "loaded {} without updating the database configuration",
+            result.artifact_path.display()
+        )
     } else if result.mode == LoadMode::Update {
         format!(
             "{mode} {} applied successfully",
@@ -6089,6 +6099,9 @@ fn render_load_text(
                 .as_deref()
                 .map(|path| format!("[diagnostic] platform log -> {}", path.display())),
         );
+    }
+    if succeeded && metadata.is_some_and(|data| data.applied && !data.update_db_cfg_ran) {
+        details.push("database configuration unchanged (--no-apply)".to_owned());
     }
     if result.mode == LoadMode::Update && succeeded && !show_signals {
         append_diagnostics(&mut details, &result.execution.diagnostics);
@@ -7222,6 +7235,7 @@ mod tests {
         );
         let load = map_load_request(
             &LoadArgs {
+                no_apply: false,
                 file: Some("dist/main.cf".to_owned()),
                 path: None,
                 mode: "merge".to_owned(),
@@ -7403,6 +7417,7 @@ mod tests {
     fn rejects_invalid_load_mode_mapping() {
         let error = map_load_request(
             &LoadArgs {
+                no_apply: false,
                 file: Some("dist/main.cf".to_owned()),
                 path: None,
                 mode: "garbage".to_owned(),
@@ -7521,6 +7536,7 @@ mod tests {
         );
         assert_eq!(
             command_name(&Command::Load(LoadArgs {
+                no_apply: false,
                 file: Some("dist/main.cf".to_owned()),
                 path: None,
                 mode: "load".to_owned(),
@@ -7849,9 +7865,8 @@ mod tests {
         assert_eq!(json["error"]["code"], "invalid_argument");
     }
 
-    #[test]
-    fn load_json_message_preserves_success_text_and_all_diagnostics() {
-        let result = LoadResult {
+    fn loaded_cf(execution: ExecutionOutcome<LoadExecutionMetadata>, updated: bool) -> LoadResult {
+        LoadResult {
             provider: None,
             provider_dispatched: true,
             mode: LoadMode::Load,
@@ -7859,18 +7874,65 @@ mod tests {
             artifact_type: UploadArtifactType::Package(ArtifactBuildMode::ConfigurationCf),
             extension: None,
             duration_ms: 17,
-            execution: ExecutionOutcome::new(ExecutionStatus::Succeeded)
-                .with_diagnostics(vec![
-                    "deferred cancellation during apply".to_owned(),
-                    "deferred timeout during update_db_cfg".to_owned(),
-                ])
-                .with_payload(LoadExecutionMetadata {
-                    applied: true,
-                    target_kind: LoadTargetKind::Configuration,
-                    compatibility_state: CompatibilityState::NotEstablished,
-                    update_db_cfg_ran: true,
-                }),
-        };
+            execution: execution.with_payload(LoadExecutionMetadata {
+                applied: true,
+                target_kind: LoadTargetKind::Configuration,
+                compatibility_state: CompatibilityState::NotEstablished,
+                update_db_cfg_ran: updated,
+            }),
+        }
+    }
+
+    #[test]
+    fn upload_json_distinguishes_deferred_success_from_cancellation_after_load() {
+        use crate::domain::execution::ExecutionInterruptionPhase;
+        use crate::support::error::CancelledAt;
+        use crate::use_cases::interruption::cancelled_outcome;
+
+        let success = loaded_cf(ExecutionOutcome::new(ExecutionStatus::Succeeded), false);
+        let cancelled = loaded_cf(
+            cancelled_outcome(
+                CancelledAt::Boundary,
+                ExecutionInterruptionPhase::Apply,
+                "cancelled after loading the package",
+            ),
+            false,
+        );
+        for (result, ok, status, message) in [
+            (
+                success,
+                true,
+                "succeeded",
+                "loaded main.cf without updating the database configuration",
+            ),
+            (
+                cancelled,
+                false,
+                "cancelled",
+                "cancelled after loading the package",
+            ),
+        ] {
+            let json = serde_json::to_value(build_load_envelope(&result, super::Requested::Apply))
+                .expect("json");
+            assert_eq!(json["ok"], ok);
+            let data = &json["data"];
+            assert_eq!(data["ok"], ok);
+            assert_eq!(data["message"], message);
+            assert_eq!(data["execution"]["status"], status);
+            assert_eq!(data["execution"]["payload"]["applied"], true);
+            assert_eq!(data["execution"]["payload"]["update_db_cfg_ran"], false);
+        }
+    }
+
+    #[test]
+    fn load_json_message_preserves_success_text_and_all_diagnostics() {
+        let result = loaded_cf(
+            ExecutionOutcome::new(ExecutionStatus::Succeeded).with_diagnostics(vec![
+                "deferred cancellation during apply".to_owned(),
+                "deferred timeout during update_db_cfg".to_owned(),
+            ]),
+            true,
+        );
 
         let json = serde_json::to_value(build_load_envelope(&result, super::Requested::Apply))
             .expect("json");

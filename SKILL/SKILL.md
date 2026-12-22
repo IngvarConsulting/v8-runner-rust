@@ -333,6 +333,9 @@ v8-runner infobase create
   extension name in the base: an extension source-set is named by its set name, as in `push`.
   In `--mode load`, match the CFE's internal name exactly, including case. A mismatch is
   rejected before loading into the target infobase.
+  Only in `load` mode, add `--no-apply` to defer the database update. Follow with
+  `apply <SET>` or discard pending changes with `reset <SET>`. For CFE, select a declared set
+  whose `Configuration.xml` has `Name` equal to `--ref`.
   Vendor distribution `.cf` and update `.cfu` use `--mode update --settings <FILE>`.
 - EDT external sets may nest. Declare each root separately. Only direct child projects belong to a set, and a project can belong to only one set.
 - Release artifacts need to be built or external artifacts published: use `v8-runner make ...` or the `artifacts` alias. `make` builds from the sources in the persistent build infobase (Designer, then `ibcmd`) and never opens the project base: no `origin` needed, `--infobase` and `providers.make: agent` are refused. Use `make --full` to recreate it. Unexported Designer edits do not reach the package: `pull` first, or take the base's package with `download`.

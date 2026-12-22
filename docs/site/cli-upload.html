@@ -83,11 +83,13 @@
 <pre data-output-command><code>v8-runner upload build/main.cf</code></pre>
 <p>целиком заменяет основную конфигурацию пакетом <code>.cf</code> или загружает расширение пакетом <code>.cfe</code> с <code>--ref &lt;имя&gt;</code> <span class="ref">(<a href="platform.html#t11">11</a>)</span></p>
 <p>Имя в <code>--ref</code> — имя расширения в базе. Набор <code>EXTENSION</code> называет расширение своим именем, как у <code>push</code>.</p>
+<p>По умолчанию команда загружает пакет и обновляет конфигурацию БД. Чтобы отложить обновление, выполните <code>v8-runner upload main.cf --no-apply</code> или <code>v8-runner upload Sales.cfe --ref Sales --no-apply</code>. Ключ доступен только в режиме <code>load</code>, который используется по умолчанию.</p>
+<p>Для последующего применения или отката CFE выберите объявленный набор, у которого <code>Name</code> в <code>Configuration.xml</code> совпадает с <code>--ref</code>. Если и набор, и расширение называются <code>Sales</code>, команда <code>apply Sales</code> применит изменения этого расширения, а <code>reset Sales</code> отбросит их.</p>
 <h3 id="response-classes">Классы ответов</h3>
 <p>Классы относятся ко всем вариантам этой команды; условия отдельных ключей указаны в строках. Примеры ниже показывают форму ответа, а не все сочетания настроек.</p>
 <div class="tablewrap"><table class="response-classes">
 <thead><tr><th>Класс</th><th>Когда возникает и что означает</th></tr></thead>
-<tbody><tr data-response-class="success"><td>Пакет загружен</td><td><code>execution.payload.applied: true</code>. <code>update_db_cfg_ran</code> отдельно сообщает о применении к конфигурации БД.</td></tr>
+<tbody><tr data-response-class="success"><td>Пакет загружен</td><td>При успешной загрузке с <code>--no-apply</code> ответ содержит <code>ok: true</code>, а в <code>data.execution.payload</code> указаны <code>applied: true</code> и <code>update_db_cfg_ran: false</code>. Без ключа оба поля равны <code>true</code>.</td></tr>
 <tr data-response-class="preview"><td>План подготовлен</td><td><code>applied: false</code>; совместимость может оставаться <code>not_probed</code>.</td></tr>
 <tr data-response-class="refusal"><td>Пакет или режим не подходят</td><td>Неверный пакет или файл настроек, не указано расширение, режим не поддерживает этот пакет или совместимость не подтверждена.</td></tr>
 <tr data-response-class="failure"><td>Загрузка не завершилась</td><td>execution.status — failed; пакет мог быть загружен до ошибки следующего шага. <code>applied</code> отражает выполненную загрузку, <code>update_db_cfg_ran</code> — выполнение обновления конфигурации базы данных. Ошибка следующего шага не отменяет уже выполненные изменения. Если <code>/UpdateCfg</code> вернул 0, а рабочая версия осталась прежней, результат остаётся неподтверждённым, <code>applied</code> и <code>update_db_cfg_ran</code> равны <code>false</code>.</td></tr>

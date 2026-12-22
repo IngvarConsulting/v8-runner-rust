@@ -3,10 +3,13 @@ id: CTR.WIRE.UPLOAD-DATA
 version: 8
 artifact: docs/schemas/command-data/upload.schema.json
 check:
+  - src/cli/execute.rs::upload_json_distinguishes_deferred_success_from_cancellation_after_load
   - src/command_data.rs::generated_command_data_schemas_are_current
   - src/use_cases/load_artifact.rs::execute_reports_cancelled_status_before_load_probe
   - src/use_cases/load_artifact.rs::execute_reports_cancelled_status_at_update_db_cfg_safe_point
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
+  - tests/cli_load.rs::upload_defers_only_the_database_update_for_cf_and_cfe
+  - src/use_cases/load_artifact.rs::deferred_upload_reports_cancellation_after_loading_the_package
   - tests/cli_load.rs::upload_update_failure_preserves_the_completed_load_receipt
   - tests/cli_load.rs::upload_ref_names_an_extension_set_by_the_set_name_like_push
   - tests/cli_load.rs::upload_rejects_a_cfe_name_mismatch_before_loading_the_target
@@ -40,13 +43,19 @@ check:
 Вложенный `execution` несёт машинную часть исхода: статус, ошибки с кодами и полезную
 нагрузку сценария.
 
+Успешный `upload --no-apply` в режиме `load` возвращает `ok: true` и
+`execution.status: succeeded`. В `execution.payload` поле `applied: true` подтверждает
+загрузку пакета в рабочую конфигурацию, а `update_db_cfg_ran: false` означает, что
+обновление пропущено. В превью оба поля равны `false`. Отмена после загрузки
+сохраняет сведения о загрузке, но даёт `ok: false` и `execution.status: cancelled`.
+
 После успешной загрузки `.cf` или `.cfe` отказ `/UpdateDBCfg` оставляет общий
 `ok: false`, но `execution.payload.applied: true`: рабочая конфигурация уже
 изменилась. Если платформа вернула ошибку обновления, `update_db_cfg_ran: true`;
 отказ до подтверждённого результата этого вызова оставляет `false`. Эти поля
 не утверждают, что конфигурация базы данных успешно обновлена.
 
-Остановка на безопасной точке — перед пробой или перед `/UpdateDBCfg` — называется
+Остановка на безопасной точке — перед пробой или после загрузки пакета — называется
 `command_boundary`. Если отмену до этого отложила загрузка, её запись `apply` с
 `deferred: true` идёт перед `command_boundary`.
 

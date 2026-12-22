@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use support::command_data::assert_data_matches_its_command_form;
 use support::{temp_workspace, v8_runner_command, write_shell_script as write_script};
 
 const V8_CONFIGURATION_NATURE: &str = "com._1c.g5.v8.dt.core.V8ConfigurationNature";
@@ -349,6 +350,109 @@ fn load_cf_json_success_loads_and_updates_without_asking() {
 }
 
 #[test]
+fn upload_defers_only_the_database_update_for_cf_and_cfe() {
+    for file in ["release.cf", "release.cfe"] {
+        for (defer, preview) in [(false, false), (true, false), (true, true)] {
+            let (_dir, config, designer, base, calls) = setup_project();
+            let package = base.join(file);
+            let bytes = b"package\0\xff";
+            fs::write(&package, bytes).expect("artifact");
+            let mut command = v8_runner_command();
+            command
+                .arg("--config")
+                .arg(config)
+                .args(["--json-message", "upload", file]);
+            let extension = file.ends_with(".cfe");
+            if extension {
+                write_cfe_probe_designer(&designer, &calls, "ExistingExt");
+                command.args(["--ref", "ExistingExt", "--mode", "load"]);
+            }
+            if defer {
+                command.arg("--no-apply");
+            }
+            if preview {
+                command.arg("--dry-run");
+            }
+
+            let output = command.output().expect("upload");
+            let response: Value = serde_json::from_slice(&output.stdout).expect("json");
+            assert!(output.status.success(), "{response}");
+            assert_data_matches_its_command_form(&response, file);
+            assert_eq!(response["ok"], true);
+            let data = &response["data"];
+            assert_eq!(data["provider_dispatched"], !preview);
+            assert_eq!(data["execution"]["status"], "succeeded");
+            let receipt = &data["execution"]["payload"];
+            assert_eq!(receipt["applied"], !preview);
+            assert_eq!(receipt["update_db_cfg_ran"], !preview && !defer);
+            assert_eq!(fs::read(package).expect("input package"), bytes);
+            if preview {
+                assert_eq!(data["compatibility_state"], "not_probed");
+                assert!(!calls.exists());
+                continue;
+            }
+
+            let log = fs::read_to_string(calls).expect("calls");
+            let writes: Vec<_> = log
+                .lines()
+                .filter(|line| {
+                    (line.contains("/LoadCfg ") && !line.contains("-Extension UploadPackageProbe"))
+                        || line.contains("/UpdateDBCfg")
+                })
+                .collect();
+            assert_eq!(writes.len(), if defer { 1 } else { 2 }, "{log}");
+            assert!(writes[0].contains("/LoadCfg "), "{log}");
+            if !defer {
+                assert!(writes[1].contains("/UpdateDBCfg"), "{log}");
+            }
+            for write in writes {
+                if extension {
+                    assert!(write.contains("-Extension ExistingExt"), "{write}");
+                } else {
+                    assert!(!write.contains("-Extension "), "{write}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn upload_no_apply_rejects_combine_and_update_before_dispatch() {
+    for mode in ["combine", "merge", "update"] {
+        for preview in [false, true] {
+            let (_dir, config, _designer, base, calls) = setup_project();
+            fs::write(base.join("release.cf"), "cf").expect("artifact");
+            let mut command = v8_runner_command();
+            command.arg("--config").arg(config).args([
+                "--json-message",
+                "upload",
+                "release.cf",
+                "--mode",
+                mode,
+                "--no-apply",
+            ]);
+            if preview {
+                command.arg("--dry-run");
+            }
+            let output = command.output().expect("upload");
+            let response: Value = serde_json::from_slice(&output.stdout).expect("json");
+            assert_eq!(output.status.code(), Some(2), "{response}");
+            assert_eq!(response["ok"], false);
+            let data = &response["data"];
+            assert!(
+                data["message"]
+                    .as_str()
+                    .expect("message")
+                    .contains("--no-apply"),
+                "{response}"
+            );
+            assert_eq!(data["provider_dispatched"], false);
+            assert!(!calls.exists());
+        }
+    }
+}
+
+#[test]
 fn upload_update_failure_preserves_the_completed_load_receipt() {
     let (_dir, config_path, binary_path, base_path, calls_log) = setup_project();
     fs::write(base_path.join("release.cf"), "cf").expect("artifact");
@@ -383,6 +487,7 @@ fn upload_update_failure_preserves_the_completed_load_receipt() {
     let data = &payload["data"];
     assert_eq!(data["provider"]["selected"], "designer");
     assert_eq!(data["provider_dispatched"], true);
+    assert_data_matches_its_command_form(&payload, "upload: failed database update");
     assert_eq!(data["execution"]["status"], "failed");
     assert_eq!(data["execution"]["payload"]["applied"], true);
     assert_eq!(data["execution"]["payload"]["update_db_cfg_ran"], true);

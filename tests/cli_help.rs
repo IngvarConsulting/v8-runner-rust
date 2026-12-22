@@ -491,6 +491,7 @@ fn upload_help_shows_the_package_file_as_required_positional() {
     );
     assert!(!stdout.contains("--path"), "{stdout}");
     assert!(stdout.contains("--ref <NAME>"), "{stdout}");
+    assert!(stdout.contains("--no-apply"), "{stdout}");
     assert!(!stdout.contains("--extension"), "{stdout}");
 }
 
