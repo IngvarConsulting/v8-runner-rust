@@ -1,5 +1,4 @@
 //! Interpret only the CRS response sections needed by an explicit lock query.
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -10,7 +9,7 @@ use super::{Failure, Lock};
 #[serde(rename_all = "snake_case")]
 enum Response {
     CallReturn(Box<Reply>),
-    CallException(Exception),
+    CallException(serde::de::IgnoredAny),
 }
 
 #[derive(Deserialize)]
@@ -86,45 +85,20 @@ struct Identity {
     id: Value,
 }
 
-impl Exception {
-    // The same exception class covers both a missing repository and a bad login.
-    // Classify known messages locally. Never put the server payload in a diagnostic.
-    fn failure(&self) -> Failure {
-        let encoded: String = self.value.split_ascii_whitespace().collect();
-        let message = STANDARD
-            .decode(encoded)
-            .ok()
-            .and_then(|s| String::from_utf8(s).ok());
-        let text = message.as_deref().unwrap_or(&self.value).to_lowercase();
-        if text.contains("ошибка аутентификации в хранилище")
-            || text.contains("authentication failed")
-            || text.contains("repository authentication error")
-        {
-            Failure::Authentication
-        } else if text.contains("недостаточно прав")
-            || text.contains("access denied")
-            || text.contains("insufficient permissions")
-        {
-            Failure::Forbidden
-        } else {
-            Failure::Rejected
-        }
-    }
-}
-
 fn decode(body: &[u8]) -> Result<Box<Reply>, Failure> {
     let response: Response = quick_xml::de::from_reader(body).map_err(|_| Failure::Invalid)?;
     let reply = match response {
         Response::CallReturn(reply) => reply,
-        Response::CallException(exception) => return Err(exception.failure()),
+        // CRS uses the same exception for different causes. Only transport status is specific.
+        Response::CallException(_) => return Err(Failure::Rejected),
     };
-    if let Some(exception) = reply
+    if reply
         .exc
         .iter()
         .chain(&reply.exception)
-        .find(|e| !e.value.trim().is_empty())
+        .any(|e| !e.value.trim().is_empty())
     {
-        return Err(exception.failure());
+        return Err(Failure::Rejected);
     }
     if reply
         .ok

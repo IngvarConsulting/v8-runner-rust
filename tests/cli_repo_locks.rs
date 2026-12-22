@@ -230,32 +230,29 @@ fn empty_and_failures_are_distinct_on_both_transports() {
             vec![(200, format!("<call_exception>{PASSWORD}</call_exception>"))],
         );
         assert_eq!(unknown["error"]["code"], "platform_failure");
-        let denied = run(
-            scheme,
-            vec![
-                (200, xml("<info/>")),
-                (
-                    200,
-                    "<call_exception>Access denied</call_exception>".to_string(),
-                ),
-            ],
-        );
+        for response in [
+            "<call_exception>Access denied</call_exception>".to_owned(),
+            xml("<exc value=\"Authentication failed\"/><statMap/>"),
+            xml("<exception>Недостаточно прав</exception><statMap/>"),
+            "<call_return><ok value=\"false\"/><statMap/></call_return>".to_owned(),
+        ] {
+            let rejected = run(scheme, vec![(200, xml("<info/>")), (200, response)]);
+            assert_eq!(rejected["error"], unknown["error"], "{rejected}");
+            assert!(rejected["data"].get("locks").is_none());
+        }
+        let denied = run(scheme, vec![(403, PASSWORD.to_owned())]);
         assert_eq!(denied["error"]["code"], "platform_failure");
         assert!(denied["error"]["message"]
             .as_str()
             .unwrap()
             .contains("denied"));
-        for (status, code) in [
-            (401, "credentials_rejected"),
-            (403, "platform_failure"),
-            (503, "connection_failed"),
-        ] {
+        for (status, code) in [(401, "credentials_rejected"), (503, "connection_failed")] {
             let result = run(scheme, vec![(status, PASSWORD.to_owned())]);
             assert_eq!(result["error"]["code"], code, "{result}");
         }
         let result = run(
             scheme,
-            vec![(200, xml("<info/>")), (200, xml("<statMap/>"))],
+            vec![(200, xml("<info/>")), (200, xml("<exc/><statMap/>"))],
         );
         assert_eq!(result["data"]["locks"], serde_json::json!([]), "{result}");
         for response in [
