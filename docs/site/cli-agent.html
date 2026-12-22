@@ -181,8 +181,8 @@ the live agent 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c 
 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\erp: busy with 'pull', holders: until 2026-11-16T10:30:00Z</code></pre>
 <h2 id="agent-errors">Ошибки и отказы</h2>
 <h4 id="agent-hold-job" data-response-class="refusal">Раннер в Job</h4>
-<p>Если для команды нужно запустить сторожа, а Windows Job завершает процессы при закрытии и не позволяет выйти, команда завершается до запуска платформы. Код <a href="glossary.html#response-live_agent_job"><code>live_agent_job</code></a>, выход 2. Запускайте команду вне такого Job.</p>
-<pre data-output-example="hold-job" data-output-schema="refusal"><code>ERROR: live agent impossible in this job: the runner runs in a Job that kills its processes on close and forbids leaving it</code></pre>
+<p>На Windows новый сторож должен выйти из всех Job. Если хотя бы один Job запрещает выход, <a href="#op-agent-hold">agent hold</a> и другие команды, которым нужен новый сторож, завершаются до запуска платформы. Код <a href="glossary.html#response-live_agent_job"><code>live_agent_job</code></a>, выход 2. Запустите команду вне Job или разрешите выход на каждом уровне вложенности.</p>
+<pre data-output-example="hold-job" data-output-schema="refusal"><code>ERROR: live agent impossible in this job: the keeper cannot start outside all Windows Jobs</code></pre>
 <h4 id="agent-hold-holder" data-response-class="refusal">Держатель не подходит</h4>
 <p>Для <a href="#op-agent-hold">agent hold --holder-pid</a>: процесс не запущен, работает под другой учётной записью ОС или стартовал не в <code>--holder-started-at</code> — номер уже у другого процесса. Код <a href="glossary.html#response-invalid_argument"><code>invalid_argument</code></a>, выход 2. Назовите свой работающий процесс.</p>
 <pre data-output-example="hold-holder" data-output-schema="refusal"><code>ERROR: validation error: process 4242 is not running: it cannot hold the live agent</code></pre>
@@ -468,14 +468,14 @@ the live agent 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c 
     "command": "agent hold",
     "duration_ms": 0,
     "data": {
-      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it"
+      "message": "the keeper cannot start outside all Windows Jobs"
     },
     "warnings": [],
     "steps": [],
     "error": {
       "code": "live_agent_job",
       "kind": "environment",
-      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it"
+      "message": "the keeper cannot start outside all Windows Jobs"
     }
   },
   "hold-holder": {

@@ -77,6 +77,14 @@ case "$CI_SCOPE" in
           "use_cases::dump_config::tests::ibcmd_dump_incremental_goes_by_the_runner_copy_through_a_stage"
           "platform::interactive::tests::closed_streams_on_windows_answer_with_the_exit_code_seen_after_them"
         )
+        # Cargo может удерживать тесты в собственном закрытом Job. Матрице #704
+        # нужен запуск без него, в том числе для проверки полного отделения.
+        cargo test --locked --bin v8-runner --no-run --message-format=json | python -c '
+import json, subprocess, sys
+[exe] = [item["executable"] for item in map(json.loads, sys.stdin)
+         if item.get("executable") and item["profile"]["test"]]
+subprocess.run([exe, "--exact", "platform::service::imp::tests::a_service_must_leave_every_job_before_running", "--nocapture"], check=True)
+' | grep -F "service survived both Jobs"
         listed_tests="$(cargo test --locked -- --list)"
         for test_name in "${windows_contract_tests[@]}"; do
           if ! grep -Fxq "$test_name: test" <<<"$listed_tests"; then

@@ -88,8 +88,8 @@ fn connect_at_open() -> AtOpen {
 /// Сторож не поднят или агент не взят.
 #[derive(Debug, thiserror::Error)]
 pub enum KeeperStartError {
-    /// В Job с kill-on-close без права выхода сторож не переживёт команду.
-    #[error("the runner runs in a Job that kills its processes on close and forbids leaving it")]
+    /// Сторож должен выйти из всей цепочки Windows Job.
+    #[error("the keeper cannot start outside all Windows Jobs")]
     Job,
     /// Живой агент этого ключа ещё служит сессии другой команды.
     #[error("the live agent still serves another command{}", .command.as_deref().map(|command| format!(": {command}")).unwrap_or_default())]

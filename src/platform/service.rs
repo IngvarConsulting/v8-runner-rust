@@ -26,14 +26,14 @@ pub struct ServiceRequest {
     pub stdin: Option<String>,
 }
 
-/// Служба не переживёт выход раннера.
+/// Ошибка запуска службы.
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceSpawnError {
     #[cfg_attr(
         not(windows),
         allow(dead_code, reason = "читает только запуск на Windows")
     )]
-    #[error("the runner runs in a Job that kills its processes on close and forbids leaving it: the service would not outlive the command")]
+    #[error("the service cannot start outside all Windows Jobs")]
     WouldNotSurvive,
     #[cfg(not(any(unix, windows)))]
     #[error("services run on Windows and Unix only")]
@@ -988,20 +988,17 @@ mod imp {
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
-    use windows_sys::Win32::System::JobObjects::{
-        IsProcessInJob, JobObjectExtendedLimitInformation, QueryInformationJobObject,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
-    };
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetProcessTimes,
-        InitializeProcThreadAttributeList, OpenProcess, QueryFullProcessImageNameW,
-        UpdateProcThreadAttribute, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB,
-        CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-        LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESHOWWINDOW,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        InitializeProcThreadAttributeList, OpenProcess, QueryFullProcessImageNameW, ResumeThread,
+        TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_SUSPENDED,
+        CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
+        STARTUPINFOEXW,
     };
 
     use super::{image_name, ProcessFacts, ServiceRequest, ServiceSpawnError};
@@ -1037,45 +1034,13 @@ mod imp {
     const SW_HIDE: u16 = 0;
     const AF_INET: u32 = 2;
 
-    /// Как выйти из Job раннера. Замер #534: Job с kill-on-close снимает службу вместе с раннером,
-    /// а отделиться без `BREAKAWAY_OK` нельзя: `CreateProcess` отвечает ошибкой 5.
-    fn breakaway_flag() -> Result<u32, ServiceSpawnError> {
-        let mut in_job = FALSE;
-        // SAFETY: псевдодескриптор текущего процесса и указатель на живую переменную.
-        if unsafe { IsProcessInJob(GetCurrentProcess(), null_mut(), &mut in_job) } == 0 {
-            return Err(std::io::Error::last_os_error().into());
+    fn in_job(process: HANDLE) -> io::Result<bool> {
+        let mut member = FALSE;
+        // SAFETY: процесс открыт на время запроса, NULL проверяет членство в любом Job.
+        if unsafe { IsProcessInJob(process, null_mut(), &mut member) } == FALSE {
+            return Err(io::Error::last_os_error());
         }
-        if in_job == FALSE {
-            return Ok(0);
-        }
-        // SAFETY: нулевая структура — допустимое значение этого C-типа.
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: пустой дескриптор значит Job текущего процесса; размер равен буферу.
-        let queried = unsafe {
-            QueryInformationJobObject(
-                null_mut(),
-                JobObjectExtendedLimitInformation,
-                (&raw mut info).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                null_mut(),
-            )
-        };
-        if queried == 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        decide_breakaway(info.BasicLimitInformation.LimitFlags)
-    }
-
-    fn decide_breakaway(flags: u32) -> Result<u32, ServiceSpawnError> {
-        let may_leave =
-            flags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) != 0;
-        if may_leave {
-            Ok(CREATE_BREAKAWAY_FROM_JOB)
-        } else if flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0 {
-            Err(ServiceSpawnError::WouldNotSurvive)
-        } else {
-            Ok(0)
-        }
+        Ok(member != FALSE)
     }
 
     /// Кавычки по правилам MSVC: их разбирает и `pg_ctl`, и платформа.
@@ -1226,12 +1191,67 @@ mod imp {
         Ok(read)
     }
 
-    /// Запускает службу со скрытой консолью, без унаследованных дескрипторов, вывод в журнал.
+    /// Запускает службу со скрытой консолью. Наследуются только стандартные потоки.
     pub fn spawn_hidden(request: &ServiceRequest) -> Result<u32, ServiceSpawnError> {
-        create_hidden(request, breakaway_flag()?)
+        // SAFETY: псевдодескриптор текущего процесса не требует закрытия.
+        let breakaway = if in_job(unsafe { GetCurrentProcess() })? {
+            CREATE_BREAKAWAY_FROM_JOB
+        } else {
+            0
+        };
+        let child = create_suspended(request, breakaway)?;
+        // Во вложенных Job успешный CreateProcessW допускает частичное отделение (#704).
+        // Только проверка самого потомка до ResumeThread подтверждает полный выход.
+        match in_job(child.process.as_raw_handle()) {
+            Ok(false) => child.resume(),
+            Ok(true) => child.abort(ServiceSpawnError::WouldNotSurvive),
+            Err(error) => child.abort(error.into()),
+        }
     }
 
-    fn create_hidden(request: &ServiceRequest, breakaway: u32) -> Result<u32, ServiceSpawnError> {
+    struct SuspendedService {
+        process: OwnedHandle,
+        thread: OwnedHandle,
+        pid: u32,
+    }
+
+    impl SuspendedService {
+        fn resume(self) -> Result<u32, ServiceSpawnError> {
+            // SAFETY: это первичный поток созданного с CREATE_SUSPENDED процесса.
+            match unsafe { ResumeThread(self.thread.as_raw_handle()) } {
+                1 => Ok(self.pid),
+                u32::MAX => self.abort(io::Error::last_os_error().into()),
+                _ => self.abort(io::Error::other("unexpected service suspend count").into()),
+            }
+        }
+
+        fn abort(self, failure: ServiceSpawnError) -> Result<u32, ServiceSpawnError> {
+            let process = self.process.as_raw_handle();
+            // SAFETY: CreateProcessW вернул нам право завершить этот процесс.
+            if unsafe { TerminateProcess(process, 1) } == FALSE {
+                let error = io::Error::last_os_error();
+                // SAFETY: Job мог уже завершить процесс. Дескриптор остаётся у нас.
+                if unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0 {
+                    return Err(error.into());
+                }
+            }
+            // SAFETY: завершение асинхронно, ждём с открытым дескриптором.
+            match unsafe { WaitForSingleObject(process, 5000) } {
+                WAIT_OBJECT_0 => Err(failure),
+                WAIT_TIMEOUT => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "service termination timed out",
+                )
+                .into()),
+                _ => Err(io::Error::last_os_error().into()),
+            }
+        }
+    }
+
+    fn create_suspended(
+        request: &ServiceRequest,
+        breakaway: u32,
+    ) -> Result<SuspendedService, ServiceSpawnError> {
         if let Some(parent) = request.log_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1277,6 +1297,7 @@ mod imp {
                 null(),
                 TRUE,
                 CREATE_NEW_CONSOLE
+                    | CREATE_SUSPENDED
                     | CREATE_UNICODE_ENVIRONMENT
                     | EXTENDED_STARTUPINFO_PRESENT
                     | breakaway,
@@ -1288,18 +1309,19 @@ mod imp {
         };
         if created == 0 {
             let error = std::io::Error::last_os_error();
-            // Внешний Job отделяться не разрешает, хотя ближайший разрешил.
             if breakaway != 0 && error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
                 return Err(ServiceSpawnError::WouldNotSurvive);
             }
             return Err(error.into());
         }
-        // SAFETY: оба дескриптора возвращены успешным вызовом и больше не нужны.
+        // SAFETY: оба дескриптора получены от CreateProcessW и передаются во владение один раз.
         unsafe {
-            CloseHandle(process.hThread);
-            CloseHandle(process.hProcess);
+            Ok(SuspendedService {
+                process: OwnedHandle::from_raw_handle(process.hProcess),
+                thread: OwnedHandle::from_raw_handle(process.hThread),
+                pid: process.dwProcessId,
+            })
         }
-        Ok(process.dwProcessId)
     }
 
     /// Факты о процессе; `None`, если его нет или он недоступен.
@@ -1516,19 +1538,173 @@ mod imp {
         }
 
         #[test]
-        fn a_job_that_kills_on_close_and_forbids_leaving_refuses_the_service() {
-            assert!(matches!(
-                decide_breakaway(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE),
-                Err(ServiceSpawnError::WouldNotSurvive)
-            ));
-            assert_eq!(
-                decide_breakaway(
-                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK
-                )
-                .unwrap(),
-                CREATE_BREAKAWAY_FROM_JOB
-            );
-            assert_eq!(decide_breakaway(0).unwrap(), 0);
+        fn a_service_must_leave_every_job_before_running() {
+            use std::fs;
+            use std::io::Read as _;
+            use std::os::windows::process::CommandExt as _;
+            use windows_sys::Win32::System::JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                SetInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK as LEAVE,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE as KILL,
+            };
+
+            const CASE: &str = "V8_RUNNER_NESTED_JOB_CASE";
+            const TEST: &str =
+                "platform::service::imp::tests::a_service_must_leave_every_job_before_running";
+
+            // В отдельном процессе этот же тест играет роль раннера, затем службы.
+            if let Some(dir) = std::env::var_os(CASE) {
+                let dir = Path::new(&dir);
+                if std::env::current_dir().unwrap() == dir {
+                    fs::write("started", b"").unwrap();
+                    // SAFETY: псевдодескриптор действителен в текущем процессе.
+                    assert!(!in_job(unsafe { GetCurrentProcess() }).unwrap());
+                    for _ in 0..500 {
+                        if Path::new("closed").exists() {
+                            fs::write("survived", b"").unwrap();
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    panic!("the controller did not close the Jobs");
+                }
+
+                // Контроллер разрешает запуск только после назначения обоих Job.
+                std::io::stdin().read_exact(&mut [0]).unwrap();
+                let result = spawn_hidden(&ServiceRequest {
+                    program: std::env::current_exe().unwrap(),
+                    args: vec!["--exact".into(), TEST.into()],
+                    workdir: Some(dir.to_owned()),
+                    log_path: dir.join("service.log"),
+                    stdin: None,
+                });
+                let outcome = match result {
+                    Ok(pid) => pid.to_string(),
+                    Err(ServiceSpawnError::WouldNotSurvive) => "refused".to_owned(),
+                    Err(e) => panic!("unexpected launch failure: {e}"),
+                };
+                fs::write(dir.join("result"), outcome).unwrap();
+                return;
+            }
+
+            fn assign(child: &Child, flags: u32) -> OwnedHandle {
+                // SAFETY: безымянный Job с ненаследуемым дескриптором.
+                let raw = unsafe { CreateJobObjectW(null(), null()) };
+                assert!(!raw.is_null(), "{}", io::Error::last_os_error());
+                // SAFETY: создавший Job контроллер единолично владеет дескриптором.
+                let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = flags;
+                // SAFETY: оба дескриптора и буфер указанного размера действительны.
+                unsafe {
+                    assert_ne!(
+                        SetInformationJobObject(
+                            raw,
+                            JobObjectExtendedLimitInformation,
+                            (&raw const limits).cast(),
+                            std::mem::size_of_val(&limits) as u32,
+                        ),
+                        FALSE,
+                        "{}",
+                        io::Error::last_os_error()
+                    );
+                    assert_ne!(
+                        AssignProcessToJobObject(raw, child.as_raw_handle()),
+                        FALSE,
+                        "{}",
+                        io::Error::last_os_error()
+                    );
+                }
+                job
+            }
+
+            // Шесть цепочек замера и внешний Job без kill-on-close, но без права выхода.
+            for (outer, inner) in [
+                (KILL, LEAVE),
+                (KILL, KILL),
+                (KILL, 0),
+                (KILL | LEAVE, LEAVE),
+                (KILL | LEAVE, KILL),
+                (KILL | LEAVE, 0),
+                (0, LEAVE),
+            ] {
+                let temp = tempfile::tempdir().unwrap();
+                let dir = temp.path();
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CASE, dir)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .creation_flags(CREATE_BREAKAWAY_FROM_JOB);
+                // Cargo может запретить выход из своего Job. В этой среде даже два
+                // разрешения ниже него должны дать отказ. В CI тест идёт напрямую.
+                let mut runner = match command.spawn() {
+                    Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                        command.creation_flags(0).spawn().unwrap()
+                    }
+                    other => other.unwrap(),
+                };
+                let enclosed = in_job(runner.as_raw_handle()).unwrap();
+                let jobs = [assign(&runner, outer), assign(&runner, inner)];
+                runner.stdin.take().unwrap().write_all(b"x").unwrap();
+                // SAFETY: контроллер удерживает дескриптор до выхода тестового раннера.
+                let wait = unsafe { WaitForSingleObject(runner.as_raw_handle(), 15000) };
+                assert_eq!(wait, WAIT_OBJECT_0);
+                assert!(runner.wait().unwrap().success());
+                let outcome = fs::read_to_string(dir.join("result")).unwrap();
+                if enclosed || (outer, inner) != (KILL | LEAVE, LEAVE) {
+                    assert_eq!(outcome, "refused", "outer={outer:#x}, inner={inner:#x}");
+                    assert!(!dir.join("started").exists());
+                    // Приостановленный, но не завершённый потомок тоже не оставил бы маркера.
+                    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+                    // SAFETY: контроллер ещё держит внешний Job, размер соответствует буферу.
+                    let queried = unsafe {
+                        QueryInformationJobObject(
+                            jobs[0].as_raw_handle(),
+                            JobObjectBasicAccountingInformation,
+                            (&raw mut info).cast(),
+                            std::mem::size_of_val(&info) as u32,
+                            null_mut(),
+                        )
+                    };
+                    assert_ne!(queried, FALSE, "{}", io::Error::last_os_error());
+                    assert_eq!(
+                        info.ActiveProcesses, 0,
+                        "a suspended service was left behind"
+                    );
+                    continue;
+                }
+                let pid = outcome.parse().expect("service PID");
+                // SAFETY: запрашиваем ожидание и проверку членства только что созданной службы.
+                let raw = unsafe {
+                    OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                        FALSE,
+                        pid,
+                    )
+                };
+                assert!(!raw.is_null(), "{}", io::Error::last_os_error());
+                // SAFETY: OpenProcess передал владение дескриптором.
+                let service = unsafe { OwnedHandle::from_raw_handle(raw) };
+                assert!(!in_job(service.as_raw_handle()).unwrap());
+                drop(jobs);
+                fs::write(dir.join("closed"), b"").unwrap();
+                // SAFETY: дескриптор службы открыт до конца ожидания.
+                assert_eq!(
+                    unsafe { WaitForSingleObject(service.as_raw_handle(), 15000) },
+                    WAIT_OBJECT_0
+                );
+                assert!(dir.join("survived").exists());
+                println!("service survived both Jobs");
+            }
+        }
+
+        // Эти короткие команды проверяют ввод, вывод и пути внутри Job тестовой среды.
+        fn run_console_command(request: &ServiceRequest) -> Result<u32, ServiceSpawnError> {
+            create_suspended(request, 0)?.resume()
         }
 
         #[test]
@@ -1536,17 +1712,13 @@ mod imp {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("sub").join("service.log");
             let system = std::env::var_os("ComSpec").expect("ComSpec");
-            // Без отделения от Job: `cargo test` держит тесты в Job, из которого выйти нельзя.
-            let pid = create_hidden(
-                &ServiceRequest {
-                    program: system.into(),
-                    args: vec!["/C".to_owned(), "echo hello".to_owned()],
-                    workdir: Some(dir.path().to_path_buf()),
-                    log_path: log.clone(),
-                    stdin: None,
-                },
-                0,
-            )
+            let pid = run_console_command(&ServiceRequest {
+                program: system.into(),
+                args: vec!["/C".to_owned(), "echo hello".to_owned()],
+                workdir: Some(dir.path().to_path_buf()),
+                log_path: log.clone(),
+                stdin: None,
+            })
             .unwrap();
             assert_ne!(pid, 0);
             for _ in 0..100 {
@@ -1566,18 +1738,15 @@ mod imp {
             let log = dir.path().join("service.log");
             let system = std::env::var_os("ComSpec").expect("ComSpec");
             let verbatim = format!(r"\\?\{}", dir.path().display());
-            create_hidden(
-                &ServiceRequest {
-                    program: system.clone().into(),
-                    // Одним аргументом, как в соседнем тесте: `cmd /C` с несколькими кавычками
-                    // кавычки не снимает.
-                    args: vec!["/C".to_owned(), r"echo \\?\C:\dir\base.dt".to_owned()],
-                    workdir: Some(verbatim.into()),
-                    log_path: log.clone(),
-                    stdin: None,
-                },
-                0,
-            )
+            run_console_command(&ServiceRequest {
+                program: system.clone().into(),
+                // Одним аргументом, как в соседнем тесте: `cmd /C` с несколькими кавычками
+                // кавычки не снимает.
+                args: vec!["/C".to_owned(), r"echo \\?\C:\dir\base.dt".to_owned()],
+                workdir: Some(verbatim.into()),
+                log_path: log.clone(),
+                stdin: None,
+            })
             .unwrap();
             let mut text = String::new();
             for _ in 0..100 {
@@ -1594,16 +1763,13 @@ mod imp {
             );
             assert!(!text.contains(r"\\?\"), "{text}");
 
-            let refused = create_hidden(
-                &ServiceRequest {
-                    program: system.into(),
-                    args: vec![r"\\?\Volume{0b2c1f4e-1111-2222-3333-444455556666}\x".to_owned()],
-                    workdir: None,
-                    log_path: dir.path().join("refused.log"),
-                    stdin: None,
-                },
-                0,
-            )
+            let refused = run_console_command(&ServiceRequest {
+                program: system.into(),
+                args: vec![r"\\?\Volume{0b2c1f4e-1111-2222-3333-444455556666}\x".to_owned()],
+                workdir: None,
+                log_path: dir.path().join("refused.log"),
+                stdin: None,
+            })
             .expect_err("a volume path is refused before the start");
             assert!(refused.to_string().contains("Volume{"), "{refused}");
         }
@@ -1613,16 +1779,13 @@ mod imp {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("service.log");
             let system = std::env::var_os("ComSpec").expect("ComSpec");
-            create_hidden(
-                &ServiceRequest {
-                    program: system.into(),
-                    args: vec!["/C".to_owned(), "findstr .".to_owned()],
-                    workdir: Some(dir.path().to_path_buf()),
-                    log_path: log.clone(),
-                    stdin: Some("secret-value".to_owned()),
-                },
-                0,
-            )
+            run_console_command(&ServiceRequest {
+                program: system.into(),
+                args: vec!["/C".to_owned(), "findstr .".to_owned()],
+                workdir: Some(dir.path().to_path_buf()),
+                log_path: log.clone(),
+                stdin: Some("secret-value".to_owned()),
+            })
             .unwrap();
             for _ in 0..100 {
                 if std::fs::read_to_string(&log).is_ok_and(|text| text.contains("secret-value")) {
