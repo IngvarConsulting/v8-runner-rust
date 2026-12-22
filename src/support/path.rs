@@ -58,7 +58,19 @@ pub fn filesystem_object_identity(path: &Path) -> std::io::Result<FilesystemObje
     }
     #[cfg(windows)]
     {
-        windows_filesystem_object_identity(path)
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+
+        // Let std handle long Windows paths for both files and directories.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        open_file_identity(&file)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -86,7 +98,12 @@ pub fn open_file_identity(file: &std::fs::File) -> std::io::Result<FilesystemObj
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
-        windows_handle_identity(file.as_raw_handle())
+        let information = windows_file_info(file.as_raw_handle())?;
+        Ok(FilesystemObjectIdentity::Windows {
+            volume_serial: information.dwVolumeSerialNumber,
+            file_index: ((information.nFileIndexHigh as u64) << 32)
+                | information.nFileIndexLow as u64,
+        })
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -173,55 +190,6 @@ pub fn open_file_change_time(file: &std::fs::File) -> std::io::Result<FileChange
             "native file change time is not available on this platform",
         ))
     }
-}
-
-#[cfg(windows)]
-fn windows_filesystem_object_identity(path: &Path) -> std::io::Result<FilesystemObjectIdentity> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-    };
-
-    let wide_path = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    // SAFETY: `wide_path` is a NUL-terminated UTF-16 buffer that outlives the call; the
-    // other pointers are documented as optional and passed as null.
-    let handle = unsafe {
-        CreateFileW(
-            wide_path.as_ptr(),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error());
-    }
-    let identity = windows_handle_identity(handle);
-    // SAFETY: `handle` was opened above, is valid, and is closed exactly once here.
-    unsafe {
-        CloseHandle(handle);
-    }
-    identity
-}
-
-#[cfg(windows)]
-fn windows_handle_identity(
-    handle: windows_sys::Win32::Foundation::HANDLE,
-) -> std::io::Result<FilesystemObjectIdentity> {
-    let information = windows_file_info(handle)?;
-    Ok(FilesystemObjectIdentity::Windows {
-        volume_serial: information.dwVolumeSerialNumber,
-        file_index: ((information.nFileIndexHigh as u64) << 32) | information.nFileIndexLow as u64,
-    })
 }
 
 #[cfg(windows)]
@@ -980,6 +948,34 @@ mod tests {
         let after = filesystem_object_identity(&observed).expect("after");
 
         assert_ne!(before, after);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn filesystem_object_identity_handles_long_windows_paths() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let dir = tempdir().expect("tempdir");
+        let mut parent = normalize_windows_verbatim_path(dir.path());
+        while parent.as_os_str().encode_wide().count() < 260 {
+            parent.push("Конфигурация");
+        }
+        fs::create_dir_all(&parent).expect("long directory");
+        let path = parent.join("Module.bsl");
+        let file = fs::File::create_new(&path).expect("original file");
+        let original = super::open_file_identity(&file).expect("open file identity");
+        assert_eq!(filesystem_object_identity(&path).expect("file"), original);
+        assert_ne!(
+            filesystem_object_identity(&parent).expect("directory"),
+            original
+        );
+
+        fs::rename(&path, parent.join("original.bsl")).expect("move original");
+        fs::write(&path, b"new").expect("replacement");
+        assert_ne!(
+            filesystem_object_identity(&path).expect("new file"),
+            original
+        );
     }
 
     #[test]
