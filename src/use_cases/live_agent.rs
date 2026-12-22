@@ -4,23 +4,17 @@
 //!
 //! Держатель — процесс или срок (`INV.PLATFORM.AN-AGENT-HOLDER-IS-A-LIVE-PROCESS`); повторный
 //! `hold` того же держателя второй отметки не ставит
-//! (`INV.CLI.AN-AGENT-HOLD-IS-IDEMPOTENT-PER-HOLDER`); сверх предела, с `live: false` и в Job без
-//! права выхода `hold` отказывает своим кодом и платформу не запускает
-//! (`INV.CLI.AN-AGENT-HOLD-OVER-THE-LIMIT-IS-REFUSED`).
+//! (`INV.CLI.AN-AGENT-HOLD-IS-IDEMPOTENT-PER-HOLDER`).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::model::{AppConfig, DesignerAgentMode};
-use crate::domain::capability::LiveAgentHolder;
 use crate::domain::live_agent::{
     AgentHoldResult, AgentReleaseResult, AgentStatusResult, AgentStopRefusal, AgentStopResult,
     LiveAgentEntry,
 };
-use crate::domain::progress::ProgressPhase;
-use crate::platform::agent_keeper::client::{
-    live_keepers, KeeperClient, KeeperStartError, LiveKeeper, Removal,
-};
+use crate::platform::agent_keeper::client::{live_keepers, KeeperClient, LiveKeeper, Removal};
 use crate::platform::agent_keeper::protocol::{Holder, KeeperStatus};
 use crate::platform::agent_keeper::KeeperHome;
 use crate::platform::live_registry::Registry;
@@ -31,7 +25,6 @@ use crate::platform::utilities::PlatformUtilities;
 use crate::support::error::AppError;
 use crate::use_cases::agent_session::{holder_receipt, live_target, own_live_home};
 use crate::use_cases::context::ExecutionContext;
-use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 
 /// Имя держателя со сроком: у `agent hold --ttl` держатель один на агента, и повторный `hold`
 /// продлевает его срок.
@@ -81,49 +74,17 @@ pub fn hold(
 ) -> Result<AgentHoldResult, AppError> {
     let started = Instant::now();
     let port = managed_port(config)?;
-    let agent = &config.tools.designer_agent;
-    if !agent.live_enabled() {
-        return Err(refused(
-            UseCaseErrorKind::LiveAgentOff,
-            "tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one".to_owned(),
-        ));
-    }
     let holder = holder(request)?;
     let v8 = locate_v8(config)?;
     let target = live_target(config, &v8, port)?;
-    let (client, holders) = match KeeperClient::start_and_hold(
+    let (client, holders) = KeeperClient::start_and_hold(
         &target.key,
         &target.launch,
         &target.credentials,
-        agent.live_limit(),
         &context.cancellation(),
         &holder,
-        &mut |waiting| {
-            crate::use_cases::progress::log_live_stage(ProgressPhase::Wait, None, "agent hold:", &format!("waiting for {waiting}"))
-        },
-    ) {
-        Ok(taken) => taken,
-        Err(KeeperStartError::Job) => {
-            return Err(refused(
-                UseCaseErrorKind::LiveAgentJob,
-                "the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing".to_owned(),
-            ))
-        }
-        Err(KeeperStartError::Limit { limit, held }) => {
-            return Err(refused(
-                UseCaseErrorKind::AgentLimit,
-                format!(
-                    "the OS account already keeps {limit} live agents (tools.designer_agent.live-max), and every one of them is held or not answering: {}; release one of them, stop it with `agent stop`, or raise live-max",
-                    describe_held(&held)
-                ),
-            ))
-        }
-        Err(
-            error @ (KeeperStartError::Busy { .. }
-            | KeeperStartError::Unavailable { .. }
-            | KeeperStartError::Agent(_)),
-        ) => return Err(crate::use_cases::agent_session::keeper_start_refusal(error)),
-    };
+    )
+    .map_err(crate::use_cases::agent_session::keeper_start_refusal)?;
     Ok(AgentHoldResult {
         key: client.key().to_owned(),
         reused: client.reused(),
@@ -449,39 +410,6 @@ fn entry(
         idle_ms: status.map_or(0, |status| status.idle_ms),
         closing: status.is_some_and(|status| status.closing),
     }
-}
-
-/// Удерживаемые агенты на пределе — для отказа `agent_limit`: база, рабочая копия и держатели,
-/// у держателя со сроком — когда срок истекает.
-fn describe_held(held: &[crate::platform::agent_keeper::client::HeldAgent]) -> String {
-    if held.is_empty() {
-        return "none answered".to_owned();
-    }
-    held.iter()
-        .map(|agent| {
-            let holders: Vec<LiveAgentHolder> = agent.holders.iter().map(holder_receipt).collect();
-            let state = if agent.answering {
-                format!("held by {}", LiveAgentHolder::list_text(&holders))
-            } else {
-                "not answering".to_owned()
-            };
-            format!(
-                "{} on {}{} {state}",
-                agent.key,
-                agent.infobase.as_deref().unwrap_or("an unknown infobase"),
-                agent
-                    .work_path
-                    .as_deref()
-                    .map(|work_path| format!(" (working copy {work_path})"))
-                    .unwrap_or_default(),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-fn refused(kind: UseCaseErrorKind, message: String) -> AppError {
-    AppError::Refused(Box::new(UseCaseError::new(kind, message)))
 }
 
 fn keeper_io(error: std::io::Error) -> AppError {

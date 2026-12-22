@@ -82,7 +82,7 @@
 <pre data-output-command><code>v8-runner agent hold --holder-pid 4242</code></pre>
 <p>Ставит держателя на живого агента цели проекта (<code>--config</code>, <code>--infobase</code>) и поднимает агента, если его нет. Пока процесс-держатель работает, агент не закрывается по простою. Когда завершается последний процесс-держатель и других держателей нет, агент останавливается сразу. <code>--holder-started-at &lt;RFC3339&gt;</code> называет время старта процесса: раннер сверяет его с точностью до секунды, и номер, который ОС уже отдала другому процессу, не держит агента.</p>
 <p>Повторный <code>hold</code> того же держателя второй отметки не ставит.</p>
-<p>Результаты: <a href="#agent-hold-started">агент удержан</a>, <a href="#agent-hold-off">живой агент выключен</a>, <a href="#agent-hold-limit">предел живых агентов</a>, <a href="#agent-hold-job">раннер в Job</a>, <a href="#agent-hold-holder">держатель не подходит</a>, <a href="#agent-hold-keeper">сторож не поднялся</a>, <a href="#agent-not-managed">агент не управляемый</a>.</p>
+<p>Результаты: <a href="#agent-hold-started">агент удержан</a>, <a href="#agent-hold-job">раннер в Job</a>, <a href="#agent-hold-holder">держатель не подходит</a>, <a href="#agent-hold-keeper">сторож не поднялся</a>, <a href="#agent-not-managed">агент не управляемый</a>.</p>
 <h2 class="command-variant" id="agent-hold-ttl">agent hold --ttl</h2>
 <pre data-output-command><code>v8-runner agent hold --ttl 3600</code></pre>
 <p>Держатель — срок в секундах. Агент закрывается сразу, если истёк срок последнего держателя. Повторный <code>hold --ttl</code> срок не укорачивает: остаётся поздний из двух. Для длинной серии команд повторяйте его до истечения срока. <code>--holder-pid</code> и <code>--ttl</code> вместе не задаются.</p>
@@ -112,16 +112,16 @@
 <p>Все живые агенты учётной записи ОС. Проект и платформа не нужны; <code>this_project</code> у всех <code>false</code>.</p>
 <p>Результаты: <a href="#agent-status-all-list">агенты учётной записи</a>, <a href="#agent-status-none">живых агентов нет</a>.</p>
 <h2 id="live-agent">Живой агент</h2>
-<p>Управляемый агент Конфигуратора по умолчанию живой (<code>tools.designer_agent.live</code>). Его процесс и сессию SSH держит сторож — процесс раннера, запущенный из копии исполняемого файла. Следующая команда той же базы, платформы, пользователя, <code>workPath</code>, версии и сборки раннера берёт этого агента и не тратит секунды на подъём.</p>
+<p>Управляемый агент Конфигуратора переживает команду. Его процесс и сессию SSH держит сторож — процесс раннера, запущенный из копии исполняемого файла. Следующая команда той же базы, платформы, пользователя, <code>workPath</code>, версии и сборки раннера берёт этого агента и не тратит секунды на подъём.</p>
 <p>Между командами агент остаётся подключённым к базе: следующая команда не делает <code>connect-ib</code>. Пока он подключён, он держит базу как сеанс Конфигуратора (у файловой базы — <code>1Cv8.cgr</code>) и сеанс лицензии. Без держателя агент закрывается после 15 минут простоя; удерживаемый агент не закрывается по простою.</p>
 <p>Запуск Предприятия через <code>launch</code> или <code>test</code> сохраняет подключение агента. Перед запуском Конфигуратора (<code>launch designer</code>), работой другого исполнителя или остановкой кластера либо его СУБД раннер отключает свободного агента от базы. Восстановление (<code>infobase restore</code>) и пересоздание базы завершают его процесс. Чужому Конфигуратору или чужой монопольной операции базу отпускает <a href="#agent-release-disconnect"><code>agent release</code></a>. Отказы <a href="glossary.html#response-infobase_sessions"><code>infobase_sessions</code></a> и <a href="glossary.html#response-infobase_designer_busy"><code>infobase_designer_busy</code></a> называют подключённых живых агентов базы и этот выход.</p>
-<p>Предел числа живых агентов для учётной записи ОС задаёт <code>tools.designer_agent.live-max</code> (по умолчанию 2). Сверх предела раннер сначала снимает свой простаивающий агент без держателей. <code>live: false</code> выключает живого агента: команда снимает своего агента после работы. Подключённого агента (<code>tools.designer_agent.attach</code>) и шлюз автономного сервера раннер живыми не держит.</p>
-<h3 id="agent-one-shot">Обычная команда не отказывает из-за живого агента</h3>
-<p>Предел, <code>live: false</code>, Job без права выхода, занятый другой командой агент или сторож, который не поднялся, — отказы только для <code>agent hold</code>. Обычная команда в этих случаях работает с разовым агентом и называет это в квитанции <code>provider.endpoint.live</code>: <code>kept: false</code> и <code>reason</code> — <code>live_agent_off</code>, <code>limit</code>, <code>job</code>, <code>busy</code> или <code>keeper_failed</code>. <code>interrupted</code> — команду прервали посреди запроса агенту, <code>removed</code> — сторож снял агента после команды. Фрагмент квитанции:</p>
+<p>Удалите <code>tools.designer_agent.live</code> и <code>tools.designer_agent.live-max</code> из старых файлов конфигурации. Раннер отклоняет оба ключа. Агент другой базы не занимает место этого агента и не вытесняет его.</p>
+<h3 id="agent-session">Состояние агента после команды</h3>
+<p>Если агент занят другой командой или сторож недоступен, команда сообщает причину без запасного запуска. В открытой сессии поле <code>reused</code> показывает повторное использование агента, <code>kept</code> — остался ли он доступен после команды.</p>
 <pre><code>"endpoint": {
   "mode": "managed",
   "address": "127.0.0.1:1600",
-  "live": { "reused": false, "holders": [], "kept": false, "reason": "limit" }
+  "live": { "reused": true, "holders": [], "kept": true }
 }</code></pre>
 <h2 id="agent-home">Где живёт агент</h2>
 <p>Всё живого агента лежит в рабочей копии, в <code>workPath/agent/live</code>:</p>
@@ -137,8 +137,7 @@
 git worktree remove ../feature-x</code></pre>
 <p>Ненулевой выход <code>agent stop</code> не глушите: либо агент был и не снят (<a href="#agent-stop-failed">агент не снят</a>), либо раннер не смог найти агента проекта. В обоих случаях каталог может остаться занятым.</p>
 <h2 id="agent-execution">Исполнение</h2>
-<p>Команды <code>agent hold</code>, <code>agent release</code>, <code>agent stop</code> и <code>agent status</code> работают без замка <code>workPath</code>. Во время выгрузки можно продлить удержание агента. Если агента нет, <code>hold</code> запускает его. При монопольной работе с базой платформа может отказать в подключении. С ключом <code>--all</code> команды <code>stop</code> и <code>status</code> работают без проекта. При отказах <code>live_agent_off</code>, <code>agent_limit</code> и <code>live_agent_job</code> раннер не запускает платформу.</p>
-<p>На пределе <code>live-max</code> <code>hold</code> ждёт агентов, которые освободятся сами: выполняют команду без держателей, свежих или закрывающихся. Ожидание называет их команду и рабочую копию, верхнего срока у него нет, Ctrl-C его прерывает. Отказ <code>agent_limit</code> приходит, только когда все агенты на пределе удерживаются или не отвечают.</p>
+<p>Команды <code>agent hold</code>, <code>agent release</code>, <code>agent stop</code> и <code>agent status</code> работают без замка <code>workPath</code>. Во время выгрузки можно продлить удержание агента. Если агента нет, <code>hold</code> запускает его. При монопольной работе с базой платформа может отказать в подключении. С ключом <code>--all</code> команды <code>stop</code> и <code>status</code> работают без проекта.</p>
 <p><code>agent stop</code> бросает некритическую команду агента, а критическую доводит до исхода. Если не дождался её, агент назван в <code>stopped</code> с <code>closing: true</code> и уйдёт после команды.</p>
 <p><code>agent status</code> и <code>agent release</code> без живого агента ничего не создают и не поднимают.</p>
 <h2 id="response-classes" class="response-classes">Успешные результаты</h2>
@@ -180,15 +179,9 @@ the live agent 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c 
 <pre data-output-example="status-all" data-output-schema="agent-status"><code>3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\demo: idle 412 s, connected to the infobase, holders: none
 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\erp: busy with 'pull', holders: until 2026-11-16T10:30:00Z</code></pre>
 <h2 id="agent-errors">Ошибки и отказы</h2>
-<h4 id="agent-hold-off" data-response-class="refusal">Живой агент выключен</h4>
-<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a> при <code>tools.designer_agent.live: false</code>. Код <a href="glossary.html#response-live_agent_off"><code>live_agent_off</code></a>, выход 2. Платформа не запускается. Уберите ключ, чтобы держать агента.</p>
-<pre data-output-example="hold-off" data-output-schema="refusal"><code>ERROR: live agent off: tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one</code></pre>
-<h4 id="agent-hold-limit" data-response-class="refusal">Предел живых агентов</h4>
-<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a>: живых агентов уже <code>live-max</code>, и все они удерживаются или не отвечают. Сообщение называет агентов, их базы, рабочие копии, держателей и сроки. Код <a href="glossary.html#response-agent_limit"><code>agent_limit</code></a>, выход 2. Отпустите агента (<code>agent release</code> в его проекте), снимите его (<code>agent stop</code>) или поднимите <code>live-max</code>.</p>
-<pre data-output-example="hold-limit" data-output-schema="refusal"><code>ERROR: live agent limit: the OS account already keeps 2 live agents (tools.designer_agent.live-max), and every one of them is held or not answering: 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\demo (working copy C:\work\demo\.build\v8-runner) held by until 2026-11-16T10:30:00Z; 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\erp (working copy C:\work\erp\.build\v8-runner) held by process 7310; release one of them, stop it with `agent stop`, or raise live-max</code></pre>
 <h4 id="agent-hold-job" data-response-class="refusal">Раннер в Job</h4>
-<p>Для <a href="#op-agent-hold">agent hold --holder-pid</a> и <a href="#agent-hold-ttl">agent hold --ttl</a>: раннер запущен в Job, который завершает свои процессы при закрытии и не даёт из него выйти; живой агент умер бы вместе с ним. Код <a href="glossary.html#response-live_agent_job"><code>live_agent_job</code></a>, выход 2. Запускайте <code>hold</code> вне такого Job.</p>
-<pre data-output-example="hold-job" data-output-schema="refusal"><code>ERROR: live agent impossible in this job: the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing</code></pre>
+<p>Если для команды нужно запустить сторожа, а Windows Job завершает процессы при закрытии и не позволяет выйти, команда завершается до запуска платформы. Код <a href="glossary.html#response-live_agent_job"><code>live_agent_job</code></a>, выход 2. Запускайте команду вне такого Job.</p>
+<pre data-output-example="hold-job" data-output-schema="refusal"><code>ERROR: live agent impossible in this job: the runner runs in a Job that kills its processes on close and forbids leaving it</code></pre>
 <h4 id="agent-hold-holder" data-response-class="refusal">Держатель не подходит</h4>
 <p>Для <a href="#op-agent-hold">agent hold --holder-pid</a>: процесс не запущен, работает под другой учётной записью ОС или стартовал не в <code>--holder-started-at</code> — номер уже у другого процесса. Код <a href="glossary.html#response-invalid_argument"><code>invalid_argument</code></a>, выход 2. Назовите свой работающий процесс.</p>
 <pre data-output-example="hold-holder" data-output-schema="refusal"><code>ERROR: validation error: process 4242 is not running: it cannot hold the live agent</code></pre>
@@ -469,49 +462,19 @@ the live agent 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c 
     "warnings": [],
     "steps": []
   },
-  "hold-off": {
-    "ok": false,
-    "command": "agent hold",
-    "duration_ms": 0,
-    "data": {
-      "message": "tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one"
-    },
-    "warnings": [],
-    "steps": [],
-    "error": {
-      "code": "live_agent_off",
-      "kind": "capability",
-      "message": "tools.designer_agent.live is false: the runner keeps no live agent, so agent hold starts nothing; remove the key to hold one"
-    }
-  },
-  "hold-limit": {
-    "ok": false,
-    "command": "agent hold",
-    "duration_ms": 0,
-    "data": {
-      "message": "the OS account already keeps 2 live agents (tools.designer_agent.live-max), and every one of them is held or not answering: 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\\demo (working copy C:\\work\\demo\\.build\\v8-runner) held by until 2026-11-16T10:30:00Z; 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\\erp (working copy C:\\work\\erp\\.build\\v8-runner) held by process 7310; release one of them, stop it with `agent stop`, or raise live-max"
-    },
-    "warnings": [],
-    "steps": [],
-    "error": {
-      "code": "agent_limit",
-      "kind": "environment",
-      "message": "the OS account already keeps 2 live agents (tools.designer_agent.live-max), and every one of them is held or not answering: 3f9a1c0e7b2d4a6581c2e9f0d7b3a4c5e6f708192a3b4c5d6e7f8091a2b3c4d5 on server:srv\\demo (working copy C:\\work\\demo\\.build\\v8-runner) held by until 2026-11-16T10:30:00Z; 9b2e47d1c08a5f3e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c on server:srv\\erp (working copy C:\\work\\erp\\.build\\v8-runner) held by process 7310; release one of them, stop it with `agent stop`, or raise live-max"
-    }
-  },
   "hold-job": {
     "ok": false,
     "command": "agent hold",
     "duration_ms": 0,
     "data": {
-      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing"
+      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it"
     },
     "warnings": [],
     "steps": [],
     "error": {
       "code": "live_agent_job",
       "kind": "environment",
-      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it: a live agent would die with the Job, so agent hold starts nothing"
+      "message": "the runner runs in a Job that kills its processes on close and forbids leaving it"
     }
   },
   "hold-holder": {

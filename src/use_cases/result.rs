@@ -49,12 +49,7 @@ pub enum UseCaseErrorKind {
     NonFastForward,
     /// Памяти о базе у рабочей копии нет: сперва `pull` или перезапись `push --force`.
     UntrackedBase,
-    /// `agent hold`: живых агентов учётной записи уже `live-max`, и снять простаивающего
-    /// некого (`INV.CLI.AN-AGENT-HOLD-OVER-THE-LIMIT-IS-REFUSED`).
-    AgentLimit,
-    /// `agent hold` при `tools.designer_agent.live: false`.
-    LiveAgentOff,
-    /// `agent hold` в Job, из которого сторож не может выйти.
+    /// Невозможно запустить сторожа, который переживёт закрытие Job.
     LiveAgentJob,
     /// Каталог набора и `workPath` на разных томах: промежуточный каталог выгрузки лежит в
     /// `workPath`, и публикация не была бы переименованием
@@ -80,7 +75,7 @@ impl UseCaseErrorKind {
         match self {
             Self::Capability(_) => VALIDATION_EXIT_CODE,
             Self::Environment(_) | Self::InfobaseNotFound => VALIDATION_EXIT_CODE,
-            Self::LiveAgentOff | Self::LiveAgentJob | Self::AgentLimit => VALIDATION_EXIT_CODE,
+            Self::LiveAgentJob => VALIDATION_EXIT_CODE,
             Self::WorkspaceBusy
             | Self::InfobaseBusy
             | Self::InfobaseSessions
@@ -171,8 +166,6 @@ impl UseCaseErrorKind {
             Self::InfobaseDesignerBusy => "infobase_designer_busy",
             Self::NonFastForward => "non_fast_forward",
             Self::UntrackedBase => "untracked_base",
-            Self::AgentLimit => "agent_limit",
-            Self::LiveAgentOff => "live_agent_off",
             Self::LiveAgentJob => "live_agent_job",
             Self::WorkPathOnAnotherVolume => "work_path_on_another_volume",
             Self::TargetExists => "target_exists",
@@ -203,8 +196,6 @@ impl UseCaseErrorKind {
             | Self::InfobaseDesignerBusy
             | Self::NonFastForward
             | Self::UntrackedBase
-            | Self::AgentLimit
-            | Self::LiveAgentOff
             | Self::LiveAgentJob
             | Self::WorkPathOnAnotherVolume
             | Self::TargetExists
@@ -228,8 +219,6 @@ impl UseCaseErrorKind {
             Self::InfobaseDesignerBusy => "infobase open in the Designer",
             Self::NonFastForward => "non-fast-forward",
             Self::UntrackedBase => "the infobase is not tracked by this working copy",
-            Self::AgentLimit => "live agent limit",
-            Self::LiveAgentOff => "live agent off",
             Self::LiveAgentJob => "live agent impossible in this job",
             Self::WorkPathOnAnotherVolume => "workPath on another volume",
             Self::TargetExists => "target already exists",

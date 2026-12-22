@@ -1563,7 +1563,7 @@ pub async fn wait_for_reserved_launch_key(request: &Path) -> Option<russh::keys:
 }
 
 /// Ключ хоста из файла запроса запуска: вторая строка — путь `/AgentSSHHostKey`.
-fn launch_key_path(text: &str) -> Option<&str> {
+pub(crate) fn launch_key_path(text: &str) -> Option<&str> {
     text.lines()
         .nth(1)
         .map(str::trim)

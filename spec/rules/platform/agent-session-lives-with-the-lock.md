@@ -1,7 +1,7 @@
 ---
 id: INV.PLATFORM.AGENT-SESSION-LIVES-WITH-THE-LOCK
 check:
-  - tests/cli_live_agent_portable.rs::extension_reads_remove_the_private_one_shot_agent_directory
+  - tests/cli_live_agent_portable.rs::extension_reads_reuse_the_live_agent_directory
   - src/use_cases/transport.rs::extension_reads_only_lock_the_workspace_for_a_shared_agent_endpoint
   - tests/cli_live_agent_portable.rs::extensions_list_takes_the_live_agent_and_reports_no_prefix
   - tests/cli_live_agent_portable.rs::full_push_reconnects_before_apply_and_keeps_the_new_connection
@@ -21,8 +21,7 @@ check:
 сессии не открывает. Сессия начинается и завершается под замком рабочего каталога.
 При опросе ИБ в `status` и прямом чтении `extensions list` или `extensions info`
 с управляемым агентом на автоматическом порту замок нужен лишь тогда, когда
-другой шаг опроса требует общей точки агента (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`). Сессия живого агента по-прежнему принадлежит одной команде,
-а разовый агент получает отдельный каталог внутри `workPath/temp`.
+другой шаг опроса требует общей точки агента (`INV.CLI.STATUS-QUERIES-EACH-INFOBASE`). Сессия живого агента по-прежнему принадлежит одной команде.
 
 `pull` с живым агентом открывает сессию в начале команды, пока
 готовится (`INV.PLATFORM.A-LIVE-AGENT-STARTS-WHILE-THE-COMMAND-PREPARES`): отказ подготовки
@@ -36,7 +35,7 @@ check:
 Сессия обслуживает одну команду одной рабочей копии. Это её разговор с агентом у сторожа (`begin` … `end`). Процесс живого агента,
 его сессию SSH и его подключение к базе держит сторож, и они живут дольше замка
 (`INV.PLATFORM.A-MANAGED-AGENT-OUTLIVES-THE-COMMAND`,
-`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`). Разовый агент подключается к базе в начале сессии и отключается в конце.
+`INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`).
 
 После полной загрузки исходников основной конфигурации с немедленным применением
 агент выполняет `common disconnect-ib` и `common connect-ib` в той же сессии.

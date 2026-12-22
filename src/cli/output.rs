@@ -111,8 +111,6 @@ pub(crate) const fn cli_error_contract(kind: UseCaseErrorKind) -> (ErrorCode, Er
         }
         UseCaseErrorKind::NonFastForward => (ErrorCode::NonFastForward, ErrorKind::NonFastForward),
         UseCaseErrorKind::UntrackedBase => (ErrorCode::UntrackedBase, ErrorKind::UntrackedBase),
-        UseCaseErrorKind::AgentLimit => (ErrorCode::AgentLimit, ErrorKind::Environment),
-        UseCaseErrorKind::LiveAgentOff => (ErrorCode::LiveAgentOff, ErrorKind::Capability),
         UseCaseErrorKind::LiveAgentJob => (ErrorCode::LiveAgentJob, ErrorKind::Environment),
         UseCaseErrorKind::TargetExists => (ErrorCode::TargetExists, ErrorKind::Validation),
         UseCaseErrorKind::WorkPathOnAnotherVolume => {

@@ -494,7 +494,7 @@ impl ExecutionContext {
         self.full_pull.as_deref()
     }
 
-    /// Данные разового агента и ibcmd живут до конца чтения одной базы.
+    /// Рабочие данные ibcmd живут до конца чтения одной базы.
     /// Ключ живого агента всегда использует исходный workPath.
     pub(super) fn with_private_read<T>(
         &self,
@@ -511,7 +511,6 @@ impl ExecutionContext {
         let mut context = self.clone();
         context.read_dir = Some(temp.path().to_owned());
         let result = read(&context);
-        // Windows может ещё удерживать рабочий каталог снятого разового агента.
         match temp.close_waiting_for_windows_sharing(Duration::from_secs(1)) {
             Ok(()) => result,
             // Опрос уже получил ответ ИБ. Ошибка уборки не делает базу недоступной.
@@ -823,7 +822,7 @@ mod tests {
             reused: true,
             holders: Vec::new(),
             kept: false,
-            reason: Some(LiveAgentReason::Limit),
+            reason: Some(LiveAgentReason::Removed),
         };
         context.note_live(live.clone());
         assert_eq!(

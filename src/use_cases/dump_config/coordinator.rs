@@ -489,7 +489,6 @@ fn run_dump_selected(
             &plan,
             partial_objects,
             location.as_ref(),
-            &mut utilities,
             version_file
                 .as_ref()
                 .filter(|_| context.external_full_pull().is_none()),

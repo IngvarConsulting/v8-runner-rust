@@ -23,8 +23,8 @@ use crate::domain::capability::{
 };
 use crate::domain::source_set::SourceSetContext;
 use crate::platform::agent::{
-    self, agent_reads_host_key_at, AgentEndpoint, AgentError, AgentLaunch, AgentMessage,
-    AgentReply, AgentSession, AgentSessionRequest, HostKeyExpectation, ManagedAgent, WaitPolicy,
+    self, agent_reads_host_key_at, AgentEndpoint, AgentError, AgentMessage, AgentReply,
+    AgentSession, AgentSessionRequest, HostKeyExpectation, WaitPolicy,
 };
 pub(crate) use crate::platform::agent_keeper::client::EarlySession;
 use crate::platform::agent_keeper::client::{
@@ -38,6 +38,7 @@ use crate::support::fs::copy_dir_recursively;
 use crate::support::temp::platform_logs_dir;
 use crate::use_cases::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::use_cases::interruption::{CommandFailure, Deferrals};
+use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 
 /// Открытая точка входа и учётные данные, которые ход её команд не показывает.
 pub(crate) struct AgentHandle {
@@ -48,15 +49,11 @@ pub(crate) struct AgentHandle {
     secrets: Vec<String>,
 }
 
-/// Точка входа: живой агент через сторожа, свой разовый процесс с сессией или только сессия
-/// к чужому.
+/// Управляемый агент через сторожа или SSH-сессия к объявленной точке входа.
 pub(crate) enum AgentPoint {
     /// Живой агент: процесс и сессию SSH держит сторож, команда владеет только подключением к
     /// базе (`INV.PLATFORM.A-MANAGED-AGENT-OUTLIVES-THE-COMMAND`).
     Live(Box<LiveHandle>),
-    /// Разовый агент команды и причина, по которой он не живой
-    /// (`INV.WIRE.A-RECEIPT-SAYS-WHETHER-THE-AGENT-WAS-LIVE`).
-    Managed(Box<ManagedAgent>, LiveAgentReason),
     Attached {
         session: AgentSession,
         base_dir: PathBuf,
@@ -158,21 +155,6 @@ fn ended_reason(
     }
 }
 
-/// Причина работать с разовым агентом, если живого взять нельзя; `None` — отказ команды.
-fn one_shot_reason(error: &KeeperStartError) -> Option<LiveAgentReason> {
-    match error {
-        KeeperStartError::Job => Some(LiveAgentReason::Job),
-        KeeperStartError::Limit { .. } => Some(LiveAgentReason::Limit),
-        // Живого агента взять нельзя, а разовый работает и так: команда не падает.
-        KeeperStartError::Busy { .. } => Some(LiveAgentReason::Busy),
-        KeeperStartError::Unavailable { .. }
-        | KeeperStartError::Agent(
-            AgentError::LiveAgentGone { .. } | AgentError::KeeperUnreachable { .. },
-        ) => Some(LiveAgentReason::KeeperFailed),
-        KeeperStartError::Agent(_) => None,
-    }
-}
-
 /// Причина в квитанции по отказу запроса живому агенту. `interrupted` — только отмена или срок,
 /// при которых сторож снимает агента (`interrupted` у клиента); оборванный ответ или сессия —
 /// `removed`; сторож, ушедший или не ответивший, — `keeper_failed`. Отказ самой команды агента
@@ -217,7 +199,6 @@ impl AgentHandle {
             AgentPoint::Live(_) => Err(AppError::capability(
                 "the live agent exchanges files through its directory, not over SFTP",
             )),
-            AgentPoint::Managed(agent, _) => Ok(agent.session()),
             AgentPoint::Attached { session, .. } | AgentPoint::Gate { session, .. } => Ok(session),
         }
     }
@@ -235,9 +216,6 @@ impl AgentHandle {
         };
         match &mut self.point {
             AgentPoint::Live(live) => live.run(command, wait, &mut progress),
-            AgentPoint::Managed(agent, _) => {
-                agent.session().run_streaming(command, wait, &mut progress)
-            }
             AgentPoint::Attached { session, .. } | AgentPoint::Gate { session, .. } => {
                 session.run_streaming(command, wait, &mut progress)
             }
@@ -248,18 +226,16 @@ impl AgentHandle {
     pub(crate) fn deferred_interruption(&self) -> Option<ProcessInterruptionReason> {
         match &self.point {
             AgentPoint::Live(live) => live.client.deferred_interruption(),
-            AgentPoint::Managed(agent, _) => agent.session_ref().deferred_interruption(),
             AgentPoint::Attached { session, .. } | AgentPoint::Gate { session, .. } => {
                 session.deferred_interruption()
             }
         }
     }
 
-    /// Бросил ли второй сигнал команду чужого агента: свой агент и живой агент сторожа
-    /// ожидания не бросают.
+    /// Второй сигнал может прекратить ожидание только у внешней точки входа.
     pub(crate) fn abandoned(&self) -> bool {
         match &self.point {
-            AgentPoint::Live(_) | AgentPoint::Managed(..) => false,
+            AgentPoint::Live(_) => false,
             AgentPoint::Attached { session, .. } | AgentPoint::Gate { session, .. } => {
                 session.abandoned()
             }
@@ -270,7 +246,6 @@ impl AgentHandle {
     pub(crate) fn last_command_deferral(&self) -> Option<ProcessInterruptionReason> {
         match &self.point {
             AgentPoint::Live(live) => live.client.last_command_deferral(),
-            AgentPoint::Managed(agent, _) => agent.session_ref().last_command_deferral(),
             AgentPoint::Attached { session, .. } | AgentPoint::Gate { session, .. } => {
                 session.last_command_deferral()
             }
@@ -282,9 +257,6 @@ impl AgentHandle {
     pub(crate) fn endpoint(&self) -> SessionEndpoint {
         match &self.point {
             AgentPoint::Live(live) => session_endpoint(SessionMode::Managed, &live.endpoint),
-            AgentPoint::Managed(agent, _) => {
-                session_endpoint(SessionMode::Managed, agent.endpoint())
-            }
             AgentPoint::Attached { session, .. } => {
                 session_endpoint(SessionMode::Attached, session.endpoint())
             }
@@ -297,7 +269,7 @@ impl AgentHandle {
     pub(crate) fn gate_exchange(&self) -> Option<&Exchange> {
         match &self.point {
             AgentPoint::Gate { exchange, .. } => Some(exchange),
-            AgentPoint::Live(_) | AgentPoint::Managed(_, _) | AgentPoint::Attached { .. } => None,
+            AgentPoint::Live(_) | AgentPoint::Attached { .. } => None,
         }
     }
 
@@ -307,7 +279,6 @@ impl AgentHandle {
     pub(crate) fn exchange(&self, config: &AppConfig) -> Result<Exchange, AppError> {
         let base_dir = match &self.point {
             AgentPoint::Live(live) => live.base_dir.as_path(),
-            AgentPoint::Managed(agent, _) => agent.base_dir(),
             AgentPoint::Attached { base_dir, .. } => base_dir,
             AgentPoint::Gate { exchange, .. } => return Ok(exchange.clone()),
         };
@@ -326,7 +297,6 @@ impl AgentHandle {
     pub(crate) fn finish(self, context: &ExecutionContext, wait: &WaitPolicy) {
         match self.point {
             AgentPoint::Live(live) => live.finish(context),
-            AgentPoint::Managed(agent, _) => agent.release_and_remove(),
             AgentPoint::Attached { session, .. } | AgentPoint::Gate { session, .. } => {
                 session.release(wait)
             }
@@ -403,7 +373,6 @@ pub(crate) fn transcript_log(config: &AppConfig, name: &str) -> Result<PathBuf, 
 /// (#574, `INV.PLATFORM.A-LIVE-AGENT-STARTS-WHILE-THE-COMMAND-PREPARES`). Им владеет сценарий:
 /// [`connect`] берёт его, а не взятый снимается до возврата из сценария — ожидание
 /// кончается, открытая сессия закрывается, а сам агент живёт по обычным правилам живого агента.
-/// Только живой агент: разовый (`live: false`, Job) поднимается, как прежде, когда нужен.
 pub(crate) struct EarlyAgent {
     key: String,
     stop: tokio_util::sync::CancellationToken,
@@ -422,7 +391,7 @@ impl EarlyAgent {
         session: EarlySession,
     ) -> Option<Self> {
         let agent = &config.tools.designer_agent;
-        if config.infobase.standalone.is_some() || !agent.live_enabled() {
+        if config.infobase.standalone.is_some() {
             return None;
         }
         let DesignerAgentMode::Managed { port } = agent.mode().ok()? else {
@@ -433,7 +402,6 @@ impl EarlyAgent {
             launch,
             credentials,
         } = live_target(config, v8, port).ok()?;
-        let limit = agent.live_limit();
         // Базу, подключённую к живому агенту другого ключа, свой агент не получит: тот
         // отключается до раннего подключения (#644) — в потоке подъёма, не задерживая разбор.
         let infobase = canonical_infobase(config);
@@ -464,7 +432,6 @@ impl EarlyAgent {
                         &thread_key,
                         &launch,
                         &credentials,
-                        limit,
                         &EarlyWait {
                             cancel: &cancel,
                             stop: &thread_start,
@@ -549,8 +516,7 @@ impl Drop for EarlyAgent {
     }
 }
 
-/// Базой займётся не живой агент: другой исполнитель (пакетный Конфигуратор, `ibcmd`), разовый
-/// или подключённый агент. Живые агенты этой базы, оставшиеся подключёнными, отключаются от неё,
+/// Базой займётся другой исполнитель или подключённый агент. Отключаем агентов этой базы,
 /// кроме агента ключа `keep` (#644, `INV.PLATFORM.A-LIVE-AGENT-STAYS-CONNECTED-BETWEEN-COMMANDS`).
 /// Агент, занятый другой командой, не отключается: исполнитель получит отказ платформы, а отказ
 /// «базу держат» назовёт агента ([`crate::use_cases::infobase_lock::attached_live_agents_hint`]).
@@ -572,13 +538,12 @@ pub(crate) fn release_live_connections(config: &AppConfig, command_name: &str, k
 pub(crate) fn connect(
     context: &ExecutionContext,
     config: &AppConfig,
-    utilities: &mut PlatformUtilities,
     v8: Option<&Path>,
     transcript_log: PathBuf,
     wait: &WaitPolicy,
     early: Option<EarlyAgent>,
 ) -> Result<AgentHandle, AppError> {
-    let point = open_handle(context, config, utilities, v8, transcript_log, wait, early)?;
+    let point = open_handle(context, config, v8, transcript_log, wait, early)?;
     Ok(record_session(context, config, v8, point))
 }
 
@@ -595,15 +560,8 @@ fn record_session(
         secrets: progress_secrets(config),
     };
     context.note_session(handle.endpoint());
-    match &handle.point {
-        AgentPoint::Live(live) => context.note_live(live.receipt.clone()),
-        AgentPoint::Managed(_, reason) => context.note_live(LiveAgentReceipt {
-            reused: false,
-            holders: Vec::new(),
-            kept: false,
-            reason: Some(*reason),
-        }),
-        AgentPoint::Attached { .. } | AgentPoint::Gate { .. } => {}
+    if let AgentPoint::Live(live) = &handle.point {
+        context.note_live(live.receipt.clone());
     }
     handle
 }
@@ -643,14 +601,13 @@ const GATE_WITHOUT_A_CHANNEL: &str = "the agent works with a standalone server t
 fn open_handle(
     context: &ExecutionContext,
     config: &AppConfig,
-    utilities: &mut PlatformUtilities,
     v8: Option<&Path>,
     transcript_log: PathBuf,
     wait: &WaitPolicy,
     early: Option<EarlyAgent>,
 ) -> Result<AgentPoint, AppError> {
     let agent = &config.tools.designer_agent;
-    let mut connection = config.v8_connection();
+    let connection = config.v8_connection();
     let user = connection.user.clone().unwrap_or_default();
     let password = connection.password.clone().unwrap_or_default();
 
@@ -708,48 +665,8 @@ fn open_handle(
                     "the managed Designer agent needs the local platform; no 1cv8 was selected",
                 )
             })?;
-            let reason = if agent.live_enabled() {
-                match open_live(context, config, v8, port, &transcript_log, early)? {
-                    Ok(live) => return Ok(AgentPoint::Live(Box::new(live))),
-                    Err(reason) => {
-                        release_live_connections(config, context.command().as_str(), None);
-                        reason
-                    }
-                }
-            } else {
-                // Живой агент выключен: живой агент этой рабочей копии, если остался, снимается
-                // (`INV.CONFIG.A-LIVE-AGENT-IS-ON-UNLESS-TURNED-OFF`).
-                remove_live_agent(config, v8);
-                release_live_connections(config, context.command().as_str(), None);
-                LiveAgentReason::LiveAgentOff
-            };
-            connection.use_file_arg_for_spaced_path();
-            let agent_dir = context
-                .read_dir
-                .as_deref()
-                .unwrap_or(&config.work_path)
-                .join("agent");
-            let launch = AgentLaunch {
-                v8: v8.to_path_buf(),
-                infobase_args: connection.infobase_args(),
-                port,
-                host_key: declared_launch_host_key(agent.host_key.clone())?,
-                host_key_dir: agent_dir.join("host-keys"),
-                base_dir: agent_dir.join("base"),
-                workdir: agent_dir.join("workdir"),
-                process_log: transcript_log.with_extension("process"),
-                user,
-                password,
-                transcript_log: Some(transcript_log),
-            };
-            let managed = ManagedAgent::launch(
-                utilities.runner_for(UtilityType::V8),
-                launch,
-                Duration::from_millis(agent.startup_timeout_ms.max(1)),
-                wait,
-            )
-            .map_err(AppError::from)?;
-            Ok(AgentPoint::Managed(Box::new(managed), reason))
+            let live = open_live(context, config, v8, port, &transcript_log, early)?;
+            Ok(AgentPoint::Live(Box::new(live)))
         }
     }
 }
@@ -838,7 +755,7 @@ pub(crate) struct LiveTarget {
 }
 
 /// Живой агент цели проекта: ключ (`INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY`) и
-/// запуск. Объявленный ключ хоста проверяется до запуска, как у разового агента.
+/// запуск. Объявленный ключ хоста проверяется до запуска.
 pub(crate) fn live_target(
     config: &AppConfig,
     v8: &Path,
@@ -857,8 +774,7 @@ pub(crate) fn live_target(
             AppError::environment_at(
                 EnvironmentLayer::AgentStart,
                 format!(
-                    "the live Designer agent keeps its key salt in '{}': {error}; \
-                 set tools.designer_agent.live: false to work without it",
+                    "the live Designer agent keeps its key salt in '{}': {error}",
                     salt_dir.display()
                 ),
             )
@@ -920,7 +836,7 @@ pub(crate) fn take_attached(
     utilities: &mut PlatformUtilities,
 ) -> Result<Option<AgentHandle>, AppError> {
     let agent = &config.tools.designer_agent;
-    if !agent.live_enabled() || !matches!(agent.mode(), Ok(DesignerAgentMode::Managed { .. })) {
+    if !matches!(agent.mode(), Ok(DesignerAgentMode::Managed { .. })) {
         return Ok(None);
     }
     let Some(v8) = utilities.locate(UtilityType::V8).ok() else {
@@ -952,9 +868,7 @@ pub(crate) fn take_attached(
     )))
 }
 
-/// Поднимает или берёт живого агента. `Ok(Err(reason))` — живого агента не будет, и команда
-/// работает с разовым: раннер в Job без права выхода (`INV.PLATFORM.A-CLOSED-JOB-KEEPS-THE-AGENT-ONE-SHOT`)
-/// или живых агентов уже на пределе (`INV.PLATFORM.A-COMMAND-OVER-THE-LIMIT-USES-A-ONE-SHOT-AGENT`).
+/// Поднимает или берёт живого агента. Отказ сторожа завершает команду.
 fn open_live(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -962,8 +876,7 @@ fn open_live(
     port: Option<u16>,
     transcript_log: &Path,
     early: Option<EarlyAgent>,
-) -> Result<Result<LiveHandle, LiveAgentReason>, AppError> {
-    let agent = &config.tools.designer_agent;
+) -> Result<LiveHandle, AppError> {
     let LiveTarget {
         key,
         launch,
@@ -972,15 +885,8 @@ fn open_live(
     // База, подключённая к живому агенту другого ключа (другая рабочая копия, платформа или
     // версия раннера), своему агенту не дастся: тот отключается.
     release_live_connections(config, context.command().as_str(), Some(&key));
-    let connect_or_start = || {
-        KeeperClient::connect_or_start(
-            &key,
-            &launch,
-            &credentials,
-            agent.live_limit(),
-            &context.cancellation(),
-        )
-    };
+    let connect_or_start =
+        || KeeperClient::connect_or_start(&key, &launch, &credentials, &context.cancellation());
     // Агент, поднятый заранее, без сессии подключается к базе здесь, когда команде нужна
     // работа. Ушедший сторож или снятый агент — как у взятого живого: берётся или поднимается
     // заново. Остальные отказы называются так же, как отказ подъёма (#574).
@@ -993,11 +899,11 @@ fn open_live(
         Some(started) => started,
         None => connect_or_start(),
     };
-    let client = match started {
-        Ok(client) => client,
-        Err(error) => return live_start_failure(error),
-    };
-    live_handle(config, client, transcript_log).map(Ok)
+    live_handle(
+        config,
+        started.map_err(keeper_start_refusal)?,
+        transcript_log,
+    )
 }
 
 fn live_handle(
@@ -1020,7 +926,7 @@ fn live_handle(
     // Учётные данные сторожа — те же пользователь и пароль базы, что в общем списке.
     let secrets = progress_secrets(config);
     // Подключение к базе ведёт сторож: что агент сказал при нём, команда пишет в свой журнал,
-    // как с разовым агентом, с той же маской учётных данных.
+    // скрывая учётные данные.
     let connect_reply = client.take_connect_reply();
     if let (Some(log), false) = (transcript.as_mut(), connect_reply.is_empty()) {
         use std::io::Write as _;
@@ -1050,7 +956,7 @@ fn live_handle(
 }
 
 /// Сессия у агента, поднятого заранее без неё. Агент, которого сторож за это время снял
-/// (простой, место на пределе после `FRESH_GRACE`: сторож отвечает `Closing`), и ушедший сторож —
+/// (при закрытии сторож отвечает `Closing`), и ушедший сторож —
 /// как у взятого живого агента: он берётся или поднимается заново (`again`). Остальные отказы
 /// идут дальше тем же путём, что отказ подъёма.
 fn begun_or_again<C>(
@@ -1071,25 +977,7 @@ fn begun_or_again<C>(
     }
 }
 
-/// Отказ подъёма или начала сессии живого агента — один для обоих путей: причина работать с
-/// разовым агентом или отказ команды.
-fn live_start_failure(
-    error: KeeperStartError,
-) -> Result<Result<LiveHandle, LiveAgentReason>, AppError> {
-    match one_shot_reason(&error) {
-        Some(reason) => {
-            tracing::warn!(error = %crate::support::error::chain(&error), ?reason, "the command works with a one-shot agent");
-            Ok(Err(reason))
-        }
-        None => Err(keeper_start_refusal(error)),
-    }
-}
-
-/// Отказ подъёма живого агента как отказ команды — единственный владелец слоя у
-/// `KeeperStartError` (`INV.WIRE.AN-ENVIRONMENT-REFUSAL-NAMES-ITS-LAYER`): хранитель не
-/// поднялся или не ответил — `agent_start`; агент занят другой командой, Job или предел —
-/// занятость, а не отказ подъёма, и слой не определён. Свои коды Job и предела называет
-/// `agent hold` сам.
+/// Единая обработка отказов запуска для обычных команд и удержания агента.
 pub(crate) fn keeper_start_refusal(error: KeeperStartError) -> AppError {
     match error {
         KeeperStartError::Agent(error) => AppError::from(error),
@@ -1097,16 +985,16 @@ pub(crate) fn keeper_start_refusal(error: KeeperStartError) -> AppError {
             EnvironmentLayer::AgentStart,
             crate::support::error::chain(&error),
         ),
-        KeeperStartError::Busy { .. } | KeeperStartError::Job | KeeperStartError::Limit { .. } => {
-            AppError::environment(crate::support::error::chain(&error))
-        }
+        KeeperStartError::Busy { .. } => AppError::environment(error.to_string()),
+        KeeperStartError::Job => AppError::Refused(Box::new(UseCaseError::new(
+            UseCaseErrorKind::LiveAgentJob,
+            error.to_string(),
+        ))),
     }
 }
 
 /// Дом живого агента этой рабочей копии под утилитой `v8` с его ключом, если соль рабочей копии
-/// уже есть. Ничего не создаёт: без соли живого агента нет, и ответ — `None`. Единственная связка
-/// «рабочая копия → ключ → дом» для тех, кто ищет уже поднятого агента: снятие при
-/// `live: false`, `agent hold|release|stop|status` и выбор исполнителя списка расширений.
+/// уже есть. Используется командами управления агентом и при выборе исполнителя списка расширений.
 pub(crate) fn own_live_home(
     config: &AppConfig,
     v8: &Path,
@@ -1117,25 +1005,6 @@ pub(crate) fn own_live_home(
     };
     let registry = crate::platform::live_registry::Registry::of_account()?;
     crate::platform::agent_keeper::KeeperHome::of(&registry, &config.work_path, &key).map(Some)
-}
-
-/// Снимает живого агента этой рабочей копии, если он есть: с `live: false` его не остаётся.
-/// Отказ снятия команду не останавливает: она работает с разовым агентом и так.
-/// Каталога состояния и соли учётной записи она не создаёт: без них живого агента нет.
-fn remove_live_agent(config: &AppConfig, v8: &Path) {
-    let home = match own_live_home(config, v8) {
-        Ok(Some(found)) => found,
-        Ok(None) => return,
-        Err(error) => {
-            tracing::warn!(%error, "the live agent of this working copy cannot be keyed");
-            return;
-        }
-    };
-    match crate::platform::agent_keeper::client::stop_keeper(home) {
-        Ok(true) => tracing::info!("the live agent of this working copy is removed: live is off"),
-        Ok(false) => {}
-        Err(error) => tracing::warn!(%error, "the live agent of this working copy was not removed"),
-    }
 }
 
 /// Объявленный ключ должен лежать по пути, с которого агент умеет его читать
@@ -1410,17 +1279,8 @@ pub(crate) fn with_session(
     work: impl FnOnce(&mut AgentHandle, &WaitPolicy, &Exchange) -> Result<String, AppError>,
 ) -> Result<PlatformCommandResult, CommandFailure> {
     let wait = wait_policy(context);
-    let mut utilities = PlatformUtilities::from_config(config);
-    let mut handle = connect(
-        context,
-        config,
-        &mut utilities,
-        v8,
-        log.clone(),
-        &wait,
-        None,
-    )
-    .map_err(CommandFailure::without_deferral)?;
+    let mut handle = connect(context, config, v8, log.clone(), &wait, None)
+        .map_err(CommandFailure::without_deferral)?;
     let outcome = handle
         .exchange(config)
         .and_then(|exchange| work(&mut handle, &wait, &exchange));
@@ -2154,11 +2014,8 @@ mod tests {
 
     use super::*;
 
-    /// Замок реестра учётной записи не дался — за срок или потому, что имя его канала заняла
-    /// другая учётная запись: команда не падает, а работает с разовым агентом
-    /// (`reason: keeper_failed`, `INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY`).
     #[test]
-    fn a_failed_registry_lock_falls_back_to_a_one_shot_agent() {
+    fn a_failed_registry_lock_refuses_agent_start() {
         for kind in [
             std::io::ErrorKind::TimedOut,
             std::io::ErrorKind::PermissionDenied,
@@ -2168,8 +2025,8 @@ mod tests {
                 std::io::Error::new(kind, "the registry lock"),
             );
             assert_eq!(
-                one_shot_reason(&error),
-                Some(LiveAgentReason::KeeperFailed),
+                keeper_start_refusal(error).environment_layer(),
+                Some(EnvironmentLayer::AgentStart),
                 "{kind:?}"
             );
         }
@@ -2206,8 +2063,8 @@ mod tests {
         );
     }
 
-    /// Агент, поднятый заранее и снятый сторожем до начала сессии (простой или место на пределе
-    /// после `FRESH_GRACE`: сторож отвечает `Closing`), берётся или поднимается заново; другой
+    /// Агент, снятый сторожем до начала сессии (сторож отвечает `Closing`),
+    /// берётся или поднимается заново. Другой
     /// отказ начала сессии идёт как отказ подъёма (#574).
     #[test]
     fn an_early_agent_removed_before_its_session_is_taken_again() {
@@ -2268,9 +2125,7 @@ mod tests {
         };
         let at_begin = KeeperError::from_agent(refusal());
         let answer = |error: KeeperError| {
-            let answer = live_start_failure(KeeperStartError::Agent(error.into_agent()))
-                .err()
-                .expect("a refusal of the command");
+            let answer = keeper_start_refusal(KeeperStartError::Agent(error.into_agent()));
             format!("{answer:?}")
         };
         assert_eq!(answer(at_launch), answer(at_begin));
@@ -2319,37 +2174,26 @@ mod tests {
         );
     }
 
-    /// Живой агент, занятый сессией другой команды, команду не роняет: она работает с разовым, и
-    /// квитанция говорит `busy`; сторож, который не поднялся, — `keeper_failed`
-    /// (`INV.WIRE.A-RECEIPT-SAYS-WHETHER-THE-AGENT-WAS-LIVE`).
     #[test]
-    fn a_busy_live_agent_makes_the_command_one_shot_with_reason_busy() {
-        assert_eq!(
-            one_shot_reason(&KeeperStartError::Busy {
-                command: Some("config dump-cfg".to_owned())
-            }),
-            Some(LiveAgentReason::Busy)
-        );
-        assert_eq!(
-            one_shot_reason(&KeeperStartError::Unavailable {
+    fn keeper_start_failures_identify_the_start_layer() {
+        for failure in [
+            KeeperStartError::Unavailable {
                 detail: "d".to_owned(),
-                source: None
+                source: None,
+            },
+            KeeperStartError::Agent(AgentError::LiveAgentGone {
+                detail: "d".to_owned(),
             }),
-            Some(LiveAgentReason::KeeperFailed)
-        );
-        assert_eq!(
-            one_shot_reason(&KeeperStartError::Agent(AgentError::LiveAgentGone {
-                detail: "d".to_owned()
-            })),
-            Some(LiveAgentReason::KeeperFailed)
-        );
-        assert_eq!(
-            one_shot_reason(&KeeperStartError::Agent(AgentError::PortTaken {
+            KeeperStartError::Agent(AgentError::PortTaken {
                 port: 1,
-                detail: "d".to_owned()
-            })),
-            None
-        );
+                detail: "d".to_owned(),
+            }),
+        ] {
+            assert_eq!(
+                keeper_start_refusal(failure).environment_layer(),
+                Some(EnvironmentLayer::AgentStart)
+            );
+        }
     }
 
     /// `interrupted` — только отмена или срок, при которых сторож снимает агента; оборванный
@@ -2904,18 +2748,17 @@ mod tests {
             Some(EnvironmentLayer::AgentStart),
             "{unavailable}"
         );
-        for error in [
-            KeeperStartError::Busy {
-                command: Some("dump".to_owned()),
-            },
-            KeeperStartError::Job,
-        ] {
-            let refused = keeper_start_refusal(error);
-            assert!(
-                matches!(&refused, AppError::EnvironmentUnavailable(refusal) if refusal.layer.is_none()),
-                "{refused}"
-            );
-        }
+        let busy = keeper_start_refusal(KeeperStartError::Busy {
+            command: Some("config dump-cfg".to_owned()),
+        });
+        assert!(matches!(busy, AppError::EnvironmentUnavailable(_)));
+        assert!(busy.to_string().contains("config dump-cfg"));
+        assert_eq!(busy.environment_layer(), None);
+        let job = keeper_start_refusal(KeeperStartError::Job);
+        assert_eq!(job.environment_layer(), None);
+        assert!(matches!(job,
+            AppError::Refused(error) if error.kind() == UseCaseErrorKind::LiveAgentJob
+        ));
         let rejected = keeper_start_refusal(KeeperStartError::Agent(
             crate::platform::agent::AgentError::AuthenticationRejected {
                 endpoint: "127.0.0.1:1543".to_owned(),

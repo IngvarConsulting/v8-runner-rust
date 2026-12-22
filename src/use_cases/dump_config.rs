@@ -3429,15 +3429,13 @@ exit 0"#,
         assert!(error.is_none());
     }
 
-    /// Превью, выгрузка расширения и живой агент, выключенный ключом, агента заранее не
-    /// поднимают (`INV.PLATFORM.A-LIVE-AGENT-STARTS-WHILE-THE-COMMAND-PREPARES`, #574).
     #[test]
-    fn a_preview_an_extension_and_live_off_raise_no_early_agent() {
+    fn a_preview_and_an_extension_raise_no_early_agent() {
         let dir = tempdir().expect("tempdir");
         let script = dir.path().join("1cv8");
         create_source_tree(dir.path());
         write_script(&script, "exit 0");
-        let mut config = build_config_with_builder(
+        let config = build_config_with_builder(
             dir.path(),
             &dir.path().join("work"),
             &script,
@@ -3463,8 +3461,6 @@ exit 0"#,
         };
         assert!(!early(&config, &args(true, None)), "a preview");
         assert!(!early(&config, &args(false, Some("ext"))), "an extension");
-        config.tools.designer_agent.live = Some(false);
-        assert!(!early(&config, &args(false, None)), "live: false");
     }
 
     #[test]

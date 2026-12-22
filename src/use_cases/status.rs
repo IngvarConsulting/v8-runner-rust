@@ -484,7 +484,6 @@ impl Asker {
                         connect(
                             context,
                             config,
-                            &mut utilities,
                             location.as_ref().map(|location| location.path.as_path()),
                             log,
                             &wait,

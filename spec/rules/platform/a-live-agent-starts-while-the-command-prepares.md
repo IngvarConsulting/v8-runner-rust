@@ -9,7 +9,7 @@ check:
   - tests/cli_build_agent.rs::a_push_with_nothing_to_load_leaves_the_early_agent_connected_without_work
   - tests/agent_keeper.rs::an_attach_connects_without_a_session_and_the_session_takes_it
   - tests/agent_keeper.rs::an_attach_with_other_credentials_removes_the_agent
-  - tests/cli_live_agent.rs::a_live_and_a_one_shot_agent_pull_into_an_existing_directory
+  - tests/cli_live_agent.rs::a_live_agent_pulls_into_an_existing_directory
   - src/use_cases/agent_session.rs::an_early_agent_the_command_did_not_take_is_let_go_at_once
   - src/use_cases/agent_session.rs::an_early_agent_of_another_key_is_not_taken
   - src/use_cases/agent_session.rs::an_early_agent_removed_before_its_session_is_taken_again
@@ -18,7 +18,7 @@ check:
   - src/platform/agent_keeper/client.rs::a_begin_the_command_stopped_waiting_for_returns_at_once
   - src/platform/agent_keeper/client.rs::a_start_line_without_at_open_connects_the_agent
   - src/platform/agent_keeper/client.rs::a_cancelled_start_returns_at_once_and_terminates_the_keeper
-  - src/use_cases/dump_config.rs::a_preview_an_extension_and_live_off_raise_no_early_agent
+  - src/use_cases/dump_config.rs::a_preview_and_an_extension_raise_no_early_agent
   - tests/agent_keeper.rs::an_agent_started_idle_that_cannot_connect_is_removed
   - src/use_cases/exchange_guard.rs::a_push_knows_before_the_analysis_that_the_record_tool_will_be_asked
   - tests/cli_build_agent.rs::an_ibcmd_baseline_does_not_allow_an_unforced_agent_extension_load
@@ -72,5 +72,4 @@ check:
 сессии — отвечает тем же кодом, что отказ подъёма, и такой агент, ни разу не подключившийся к
 базе, снимается, как не поднявшийся: сеанса лицензии он не держит. Агента, которого сторож за это время снял, команда берёт или поднимает заново.
 
-Только живой агент: с `live: false` и в Job команда работает с разовым агентом, как прежде, —
-поднимает его, когда подготовка кончилась, и снимает после работы.
+К раннему запуску применяются те же условия запуска сторожа, что и к обычному.

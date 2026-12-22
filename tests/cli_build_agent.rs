@@ -110,13 +110,6 @@ fn harness_holding_credentials(hold: Option<Hold>, user: &str, password: &str) -
     }
 }
 
-/// Разовый агент, как до живого: тест проверяет его подъём и снятие на каждую команду.
-/// Конфигурация кончается блоком `tools.designer_agent`, и ключ ложится в него.
-fn one_shot(harness: &Harness) {
-    let config = fs::read_to_string(&harness.config_path).expect("config");
-    fs::write(&harness.config_path, format!("{config}    live: false\n")).expect("live off");
-}
-
 fn run(harness: &Harness, arguments: &[&str]) -> (i32, Value) {
     let output = v8_runner_command()
         .args([
@@ -480,7 +473,6 @@ fn agent_diagnostics_keep_the_cause_when_a_password_contains_structural_syntax()
 #[test]
 fn a_managed_build_loads_and_updates_in_one_session_and_records_the_generation() {
     let harness = harness();
-    one_shot(&harness);
 
     let (code, payload) = run(&harness, &["build"]);
 
@@ -490,6 +482,7 @@ fn a_managed_build_loads_and_updates_in_one_session_and_records_the_generation()
         "{payload}"
     );
     assert_eq!(payload["data"]["steps"][0]["mode"], "full", "{payload}");
+    support::stop_managed_agent(&harness.config_path);
     // Объявленный порт уходит агенту как есть.
     let designer_args = read_or_empty(&harness.designer_args_log);
     assert!(
@@ -536,7 +529,7 @@ fn a_managed_build_loads_and_updates_in_one_session_and_records_the_generation()
     assert_eq!(
         read_or_empty(&harness.designer_args_log).lines().count(),
         1,
-        "one agent process per command"
+        "one agent process for both steps"
     );
     // Журнал поколений лежит под памятью базы в localPath, запись — на набор.
     let bases: Vec<_> = fs::read_dir(harness.dir.path().join(".local/infobases"))

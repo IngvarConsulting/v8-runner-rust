@@ -1,8 +1,7 @@
 //! Клиент сторожа: находит живого агента ключа по записи в рабочей копии или поднимает сторожа,
 //! открывает сессию команды (`begin` … `end`) и говорит с ним по каналу. Замок учётной записи
-//! ([`Registry::lock`]) берётся на подсчёт сторожей, запись «запускается» и подъём сторожа до
-//! его канала, а не на все 6–9 с подъёма агента; замок ключа ([`KeeperHome::lock`]) — только
-//! на чтение и запись записи, после замка учётной записи.
+//! ([`Registry::lock`]) держится с поиска сторожа до появления его канала. Замок ключа
+//! ([`KeeperHome::lock`]) защищает чтение и запись и берётся после замка учётной записи.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,8 +36,7 @@ pub struct KeeperLaunch {
     pub startup_timeout_ms: u64,
     /// Путь базы в каноническом виде: он идёт в запись агента.
     pub infobase: String,
-    /// `workPath` рабочей копии: в нём дом агента ([`KeeperHome::of`]); он идёт в запись
-    /// агента, и его называет ожидание на пределе.
+    /// `workPath` рабочей копии определяет дом агента ([`KeeperHome::of`]) и входит в его запись.
     pub work_path: PathBuf,
     #[serde(default)]
     pub managed_sessions: Option<crate::platform::rac::ManagedSessionTarget>,
@@ -90,16 +88,9 @@ fn connect_at_open() -> AtOpen {
 /// Сторож не поднят или агент не взят.
 #[derive(Debug, thiserror::Error)]
 pub enum KeeperStartError {
-    /// Раннер в Job с kill-on-close без права выхода: сторож не переживёт команду, и команда
-    /// работает с разовым агентом (`INV.PLATFORM.A-CLOSED-JOB-KEEPS-THE-AGENT-ONE-SHOT`).
+    /// В Job с kill-on-close без права выхода сторож не переживёт команду.
     #[error("the runner runs in a Job that kills its processes on close and forbids leaving it")]
     Job,
-    /// Живых агентов учётной записи уже столько, сколько допускает предел, и снять
-    /// простаивающего некого (`INV.PLATFORM.A-COMMAND-OVER-THE-LIMIT-USES-A-ONE-SHOT-AGENT`).
-    /// `held` — удерживаемые агенты, когда удерживаются все; у команды, которая не ждёт, может
-    /// быть пуст.
-    #[error("the OS account already keeps {limit} live agents, and none of them is idle")]
-    Limit { limit: u8, held: Vec<HeldAgent> },
     /// Живой агент этого ключа ещё служит сессии другой команды.
     #[error("the live agent still serves another command{}", .command.as_deref().map(|command| format!(": {command}")).unwrap_or_default())]
     Busy { command: Option<String> },
@@ -181,8 +172,6 @@ enum Found {
     /// Его нет: запись «запускается» уже стоит за этим клиентом, а замок учётной записи
     /// держится, пока поднятый сторож не займёт свой канал.
     Absent(RegistryLock),
-    /// Его нет, а живых агентов других ключей уже столько, сколько допускает предел.
-    OverLimit,
     /// Записи нет, а канал ключа занят: сторож ещё пишет запись или уходит — в том числе сам,
     /// заметив, что его дом убрали (`git clean`), пока он жил. Его ждут: новый сторож этого
     /// ключа канала не получит, пока старый не ушёл.
@@ -233,35 +222,6 @@ pub enum Stopped {
         holders: Vec<Holder>,
     },
 }
-
-/// Живой агент на пределе, которого держат, — для отказа `agent_limit`.
-#[derive(Debug, Clone)]
-pub struct HeldAgent {
-    pub key: String,
-    pub infobase: Option<String>,
-    pub work_path: Option<String>,
-    pub holders: Vec<Holder>,
-    /// Сторож не отвечает дольше [`SILENCE_LIMIT`]: держит ли кто агента, неизвестно, и ждать
-    /// его не стоит.
-    pub answering: bool,
-}
-
-/// Что сделал или увидел `make_room` на пределе.
-enum Room {
-    /// Простаивающий агент без держателей снят: место есть.
-    Freed,
-    /// Снять некого, но агент освободится сам: он выполняет команду без держателей, свежий
-    /// или закрывается. Строка называет, чего ждут.
-    Wait(String),
-    /// Все агенты на пределе удерживаются.
-    Held(Vec<HeldAgent>),
-}
-
-/// Шаг ожидания места на пределе: каждый шаг спрашивает сторожей учётной записи.
-const ROOM_STEP: Duration = Duration::from_millis(500);
-/// Сколько сторож может молчать подряд, пока его ещё ждут на пределе: дольше — его агент
-/// считается неизвестным и ожидания не продлевает.
-const SILENCE_LIMIT: Duration = Duration::from_secs(3 * 5);
 
 /// Что сделать со взятым живым агентом.
 enum Take<'a> {
@@ -334,8 +294,7 @@ fn unavailable_by(
 }
 
 /// Реестр живых агентов учётной записи недоступен: замок не дался за срок, его имя заняла другая
-/// учётная запись, или система не называет каталог состояния. Живого агента не будет, а команда
-/// работает с разовым (`reason: keeper_failed`), как при любом отказе сторожа.
+/// учётная запись или система не называет каталог состояния.
 pub(crate) fn registry_unavailable(error: std::io::Error) -> KeeperStartError {
     unavailable_by(
         "the live agent registry of this OS account is not available",
@@ -376,21 +335,18 @@ impl KeeperClient {
         key: &str,
         launch: &KeeperLaunch,
         credentials: &Credentials,
-        limit: u8,
         cancel: &CancellationToken,
     ) -> Result<Self, KeeperStartError> {
         let mut client = Self::prepare(key, launch, credentials)?;
         client.obtain(
             launch,
             credentials,
-            limit,
             &EarlyWait {
                 cancel,
                 stop: &cancel.child_token(),
             },
             AtOpen::Connect,
             &Take::Session,
-            &mut |_| {},
         )?;
         Ok(client)
     }
@@ -406,7 +362,6 @@ impl KeeperClient {
         key: &str,
         launch: &KeeperLaunch,
         credentials: &Credentials,
-        limit: u8,
         wait: &EarlyWait<'_>,
         session: EarlySession,
         stop_attach: &CancellationToken,
@@ -419,15 +374,7 @@ impl KeeperClient {
             EarlySession::Later => Take::Attach(stop_attach),
             EarlySession::AfterRecordCheck => Take::Unattached,
         };
-        client.obtain(
-            launch,
-            credentials,
-            limit,
-            wait,
-            AtOpen::Idle,
-            &take,
-            &mut |_| {},
-        )?;
+        client.obtain(launch, credentials, wait, AtOpen::Idle, &take)?;
         Ok(client)
     }
 
@@ -445,30 +392,25 @@ impl KeeperClient {
     /// Живой агент ключа `key` с держателем `holder`: берётся или поднимается, как у
     /// [`connect_or_start`](Self::connect_or_start), но без сессии команды: поднятый агент
     /// подключается к базе и остаётся подключённым (#644). Отметка ставится,
-    /// как только агент взят, а агент, которого снимают, ожидается до ухода и поднимается заново:
-    /// свежего агента ради предела не снимут, пока отметки нет. Ответ — клиент и держатели после
-    /// отметки. Для `agent hold`.
+    /// как только агент взят. Если сторож закрывается, клиент ждёт его ухода и поднимает
+    /// нового. Ответ — клиент и держатели после отметки.
     pub fn start_and_hold(
         key: &str,
         launch: &KeeperLaunch,
         credentials: &Credentials,
-        limit: u8,
         cancel: &CancellationToken,
         holder: &Holder,
-        on_wait: &mut dyn FnMut(&str),
     ) -> Result<(Self, Vec<Holder>), KeeperStartError> {
         let mut client = Self::prepare(key, launch, credentials)?;
         let holders = client.obtain(
             launch,
             credentials,
-            limit,
             &EarlyWait {
                 cancel,
                 stop: &cancel.child_token(),
             },
             AtOpen::Connect,
             &Take::Hold(holder),
-            on_wait,
         )?;
         Ok((client, holders))
     }
@@ -488,29 +430,18 @@ impl KeeperClient {
     /// Берёт или поднимает агента и делает с ним `take`. Сторож, который закрывается, отказал
     /// учётным данным или ещё не принимает подключений, ожидается до ответа или ухода; ушёл —
     /// поднимается новый. Ответ — держатели после отметки ([`Take::Hold`]).
-    #[allow(clippy::too_many_arguments)]
     fn obtain(
         &mut self,
         launch: &KeeperLaunch,
         credentials: &Credentials,
-        limit: u8,
         wait: &EarlyWait<'_>,
         at_open: AtOpen,
         take: &Take<'_>,
-        on_wait: &mut dyn FnMut(&str),
     ) -> Result<Vec<Holder>, KeeperStartError> {
         let cancel = wait.cancel;
-        let key = self.home.key().to_owned();
-        // `agent hold` на пределе ждёт агентов, которые освободятся сами; команда не ждёт, а
-        // работает с разовым агентом.
-        let waits = matches!(take, Take::Hold(_));
-        let mut waiting_for = String::new();
-        let mut silent: std::collections::HashMap<String, Instant> =
-            std::collections::HashMap::new();
-        let mut deadline =
+        let deadline =
             Instant::now() + Duration::from_millis(launch.startup_timeout_ms) + START_MARGIN;
         let mut respawns = 0;
-        let mut evictions = 0;
         // Копия раннера для сторожа кладётся до замка учётной записи: копирование файла его не
         // держит. Нужна она, только когда своего сторожа нет.
         let mut program: Option<std::io::Result<PathBuf>> = None;
@@ -521,44 +452,7 @@ impl KeeperClient {
             if cancel.is_cancelled() || wait.stop.is_cancelled() {
                 return Err(cancelled_waiting());
             }
-            match self.find(limit)? {
-                Found::OverLimit => {
-                    // Сверх предела снимается свой простаивающий агент без держателей;
-                    // занятого раннер не снимает.
-                    match make_room(self.home.registry(), &key, wait.stop, &mut silent) {
-                        Room::Freed if waits || evictions <= usize::from(limit) => {
-                            evictions += 1;
-                            continue;
-                        }
-                        Room::Wait(what) if waits => {
-                            if what != waiting_for {
-                                on_wait(&what);
-                                waiting_for = what;
-                            }
-                            std::thread::sleep(ROOM_STEP);
-                            // Ожидание места срок подъёма сторожа не съедает.
-                            deadline = Instant::now()
-                                + Duration::from_millis(launch.startup_timeout_ms)
-                                + START_MARGIN;
-                            continue;
-                        }
-                        Room::Held(held) if !held.is_empty() => {
-                            return Err(KeeperStartError::Limit { limit, held })
-                        }
-                        // Удерживаемых не видно, а предел занят: запись сменилась между подсчётом
-                        // и обходом — ключ ищется заново.
-                        Room::Held(_) if waits => {
-                            std::thread::sleep(ROOM_STEP);
-                            continue;
-                        }
-                        Room::Freed | Room::Wait(_) | Room::Held(_) => {
-                            return Err(KeeperStartError::Limit {
-                                limit,
-                                held: Vec::new(),
-                            })
-                        }
-                    }
-                }
+            match self.find()? {
                 Found::Live(keeper) => {
                     self.keeper = keeper;
                     match self.take(take, wait.stop) {
@@ -591,14 +485,13 @@ impl KeeperClient {
                         }
                     };
                     self.keeper = pid;
-                    // Пока сторож не занял канал, другие команды учётной записи его не видят:
-                    // замок учётной записи держится до тех пор, и предел не превысят.
+                    // Сторож должен стать видимым для поиска по каналам до освобождения замка.
                     self.await_channel(pid, deadline.min(Instant::now() + BIND_PATIENCE));
                     drop(account);
                     match self.await_start(pid, deadline, wait)? {
                         Started::Answered => match self.take(take, wait.stop) {
                             Ok(holders) => return Ok(holders),
-                            // Поднятого агента сняли, не дав взять (простой, предел): ключ
+                            // Поднятого агента сняли, не дав взять: ключ
                             // ищется заново, и при нужде поднимается новый сторож.
                             Err(KeeperStartError::Agent(
                                 AgentError::LiveAgentGone { .. }
@@ -646,7 +539,7 @@ impl KeeperClient {
         Self::detached(home, keeper).map(Some)
     }
 
-    /// Берёт сессию только у своего уже подключённого агента. Не ждёт места,
+    /// Берёт сессию только у своего уже подключённого агента,
     /// не создаёт сторожа и не подключает простаивающего агента к базе.
     pub(crate) fn take_attached(
         home: KeeperHome,
@@ -733,12 +626,9 @@ impl KeeperClient {
         }
     }
 
-    /// Ищет сторожа под замком учётной записи и замком ключа; не нашёл — ставит запись
-    /// «запускается» за собой, если живых агентов других ключей меньше `limit`, и отдаёт замок
-    /// учётной записи: его держат, пока поднятый сторож не займёт канал. Подсчёт, запись и подъём
-    /// идут под одним замком, поэтому одновременные команды учётной записи — и из разных рабочих
-    /// копий — предел вместе не превысят.
-    fn find(&self, limit: u8) -> Result<Found, KeeperStartError> {
+    /// Под замками учётной записи и ключа ищет сторожа или записывает себя как инициатора
+    /// запуска. При запуске клиент держит замок учётной записи до появления канала сторожа.
+    fn find(&self) -> Result<Found, KeeperStartError> {
         let registry = self.home.registry();
         let account = registry.lock().map_err(registry_unavailable)?;
         let held = self.home.lock().map_err(registry_unavailable)?;
@@ -753,14 +643,6 @@ impl KeeperClient {
             Observed::Nothing | Observed::Stale => {
                 if registry.has_channel(self.home.key()) {
                     return Ok(Found::Orphan);
-                }
-                let others = registry
-                    .channels()
-                    .into_iter()
-                    .filter(|listed| listed.key != self.home.key())
-                    .count();
-                if others >= usize::from(limit) {
-                    return Ok(Found::OverLimit);
                 }
                 self.home.prepare()?;
                 let own = std::process::id();
@@ -939,8 +821,7 @@ impl KeeperClient {
         stop: &CancellationToken,
     ) -> Result<(), KeeperStartError> {
         let (channel, keeper) = (self.channel.clone(), self.keeper);
-        // Журнал команды называет сессию, как у разового агента: учётные данные уходят
-        // входом в сессию через сторожа, а не ключами запуска.
+        // Учётные данные передаются сторожу при открытии сессии.
         tracing::debug!(keeper, "opening agent session");
         let opened = self.runtime.block_on(async {
             let stream = connect_within(&channel, keeper, QUERY_PATIENCE).await?;
@@ -1122,7 +1003,7 @@ impl KeeperClient {
         let outcome = self.exchange_run(command, policy, on_batch);
         drop(timing);
         // Критическую команду ни отмена, ни срок не прерывают: сторож доводит её до исхода, а
-        // команда называет отложенное прерывание, как с разовым агентом.
+        // команда называет отложенное прерывание.
         if policy.is_critical() {
             if policy.cancellation.is_cancelled() {
                 self.defer(ProcessInterruptionReason::Cancelled);
@@ -1370,8 +1251,8 @@ enum Abandoned {
 /// Кадры ответа на `run` до итогового. Чтение кадра создаётся один раз на кадр и переживает
 /// отмену и срок: `read_line` к отмене не устойчив, и брошенное посреди строки чтение теряло бы
 /// половину кадра. Пришедший кадр важнее отмены и срока. Некритическую команду отмена и срок
-/// бросают; критическую — нет: клиент один раз пишет строку отложенного прерывания, как
-/// разовый агент, и ждёт исхода.
+/// бросают. Для критической команды клиент один раз пишет строку отложенного прерывания
+/// и ждёт исхода.
 async fn await_reply<R>(
     reader: &mut R,
     cancellation: &CancellationToken,
@@ -1401,7 +1282,6 @@ where
                 frame = &mut read => break frame,
                 () = cancellation.cancelled(), if !cancel_noted => {
                     if !critical {
-                        // Та же строка, что у разового агента: работа команды брошена.
                         tracing::info!("{}", crate::platform::agent::AGENT_COMMAND_ABANDONED);
                         return Err(Abandoned::Cancelled);
                     }
@@ -1434,8 +1314,8 @@ where
     }
 }
 
-/// Строка отложенного прерывания критической команды, как у разового агента. Команду в
-/// журнал не пишет: маски учётных данных у клиента нет.
+/// Строка отложенного прерывания критической команды. Команду в журнал не пишем,
+/// потому что у клиента нет маски учётных данных.
 fn note_deferral(reason: ProcessInterruptionReason) {
     tracing::warn!(
         reason = ?reason,
@@ -1544,7 +1424,7 @@ async fn whereabouts(channel: &str) -> Result<Whereabouts, AgentError> {
 }
 
 /// Сторож называет свой дом (`whereabouts`). Берём запись, если её процесс совпадает
-/// с ответившим. В предел входят все каналы, в том числе пока сторож не отвечает.
+/// с ответившим.
 fn live_keys(registry: &Registry) -> Vec<(KeeperHome, ServiceRecord)> {
     let machine = machine_fingerprint();
     let Ok(runtime) = runtime() else {
@@ -1623,185 +1503,6 @@ pub fn keepers_of_seen(
         return Vec::new();
     }
     keepers_of(registry, infobase)
-}
-
-/// Снимает живого агента дома `home`, если он есть; ответ — был ли он. Агента, который
-/// выполняет критическую команду, сторож снимает после неё.
-pub fn stop_keeper(home: KeeperHome) -> Result<bool, AgentError> {
-    match KeeperClient::attach(home) {
-        Ok(Some(keeper)) => keeper.stop(&CancellationToken::new()).map(|_| true),
-        Ok(None) => Ok(false),
-        Err(error) => Err(AgentError::Keeper {
-            detail: error.to_string(),
-        }),
-    }
-}
-
-/// Освобождает место на пределе: снимает простаивающего дольше всех живого агента без
-/// держателей, кроме своего ключа `own`. Условие «простаивает и без держателей» сторож проверяет
-/// сам под своим замком (`stop` с `only_idle` и `only_unheld`): команда, открывшая сессию между
-/// вопросом и снятием, агента сохраняет. Освобождением считается только подтверждённое снятие.
-/// Снять некого — ответ говорит, освободится ли кто-то сам (выполняет команду без держателей,
-/// свежий, закрывается, не ответил) или удерживаются все. Сторожа другой версии раннера условным
-/// `stop` не трогают — прежний сторож понял бы его как безусловный, — а ждут его простоя.
-fn make_room(
-    registry: &Registry,
-    own: &str,
-    cancel: &CancellationToken,
-    silent: &mut std::collections::HashMap<String, Instant>,
-) -> Room {
-    let ours = Some(env!("CARGO_PKG_VERSION"));
-    let mut idle: Vec<(u64, LiveKeeper, String)> = Vec::new();
-    let mut wait: Option<String> = None;
-    let mut held = Vec::new();
-    let found = live_keys(registry);
-    // Канал есть, а записи с ответом нет: сторож поднимается, уходит или не отвечает — место он
-    // занимает, и снять его некому. Молчащего дольше [`SILENCE_LIMIT`] ожидание не продлевает.
-    for listed in registry.channels() {
-        let key = listed.key;
-        let named = found
-            .iter()
-            .any(|(home, _)| home.key().starts_with(&key) || key.starts_with(home.key()));
-        if key == own || own.starts_with(&key) || named {
-            continue;
-        }
-        let since = *silent.entry(key.clone()).or_insert_with(Instant::now);
-        if since.elapsed() < SILENCE_LIMIT {
-            wait.get_or_insert_with(|| "a live agent to start, to close or to answer".to_owned());
-        } else {
-            held.push(HeldAgent {
-                key,
-                infobase: None,
-                work_path: None,
-                holders: Vec::new(),
-                answering: false,
-            });
-        }
-    }
-    for (home, record) in found {
-        let key = home.key().to_owned();
-        if key == own {
-            continue;
-        }
-        let place = place_of(&record);
-        let infobase = record.agent.as_ref().map(|agent| agent.infobase.clone());
-        let work_path = record
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.work_path.clone());
-        let Some(client) = record
-            .pid
-            .and_then(|pid| KeeperClient::detached(home, pid).ok())
-        else {
-            wait.get_or_insert_with(|| "a live agent to start".to_owned());
-            continue;
-        };
-        let keeper = LiveKeeper { key, client };
-        let status = keeper.client.status();
-        if status.is_ok() {
-            silent.remove(&keeper.key);
-        }
-        match status {
-            Err(error) => {
-                tracing::warn!(key = %keeper.key, %error, "a live agent did not answer its status");
-                let since = *silent
-                    .entry(keeper.key.clone())
-                    .or_insert_with(Instant::now);
-                if since.elapsed() < SILENCE_LIMIT {
-                    wait.get_or_insert_with(|| format!("{place} to answer"));
-                } else {
-                    held.push(HeldAgent {
-                        key: keeper.key.clone(),
-                        infobase,
-                        work_path,
-                        holders: Vec::new(),
-                        answering: false,
-                    });
-                }
-            }
-            Ok(status) if status.closing => {
-                wait.get_or_insert_with(|| format!("{place} to close"));
-            }
-            Ok(status) if !status.holders.is_empty() => held.push(HeldAgent {
-                key: keeper.key.clone(),
-                infobase,
-                work_path,
-                holders: status.holders,
-                answering: true,
-            }),
-            Ok(status) if status.holds_the_infobase() => {
-                wait.get_or_insert_with(|| {
-                    format!("{place} to finish '{}'", verb(status.command()))
-                });
-            }
-            Ok(status) if status.fresh => {
-                wait.get_or_insert_with(|| {
-                    format!("{place} to be taken by the command that started it")
-                });
-            }
-            Ok(_) if record.version.as_deref() != ours => {
-                wait.get_or_insert_with(|| {
-                    format!("{place} of another runner version to idle out")
-                });
-            }
-            Ok(status) => idle.push((status.idle_ms, keeper, place)),
-        }
-    }
-    idle.sort_by_key(|(idle_ms, _, _)| std::cmp::Reverse(*idle_ms));
-    for (_, keeper, place) in idle {
-        match keeper.client.stop_if(true, true, cancel) {
-            Ok(Stopped::Removed) => {
-                tracing::info!(key = %keeper.key, "an idle live agent is removed to stay within the limit");
-                return Room::Freed;
-            }
-            Ok(Stopped::Pending) => {
-                wait.get_or_insert_with(|| format!("{place} to close"));
-            }
-            Ok(Stopped::InUse { command, holders }) => {
-                tracing::debug!(key = %keeper.key, "the live agent got busy before it was removed");
-                if holders.is_empty() {
-                    wait.get_or_insert_with(|| {
-                        format!("{place} to finish '{}'", verb(command.as_deref()))
-                    });
-                }
-            }
-            Err(error) => {
-                tracing::warn!(key = %keeper.key, %error, "an idle live agent was not removed");
-                wait.get_or_insert_with(|| format!("{place} to answer"));
-            }
-        }
-    }
-    match wait {
-        Some(what) => Room::Wait(what),
-        None => Room::Held(held),
-    }
-}
-
-/// Глагол команды чужого агента — первые два слова (`config dump-cfg`): её ключи и пути в
-/// строку ожидания не идут.
-fn verb(command: Option<&str>) -> String {
-    match command {
-        Some(command) => command
-            .split_whitespace()
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" "),
-        None => "its command".to_owned(),
-    }
-}
-
-/// Живой агент для строки ожидания: база и рабочая копия по его записи.
-fn place_of(record: &ServiceRecord) -> String {
-    let Some(agent) = record.agent.as_ref() else {
-        return "a live agent".to_owned();
-    };
-    match &agent.work_path {
-        Some(work_path) => format!(
-            "the live agent of {} (working copy {work_path})",
-            agent.infobase
-        ),
-        None => format!("the live agent of {}", agent.infobase),
-    }
 }
 
 fn unreachable_at(channel: &str, source: std::io::Error) -> AgentError {
@@ -2137,7 +1838,7 @@ mod tests {
         assert!(client.interrupted());
     }
 
-    /// Срок шага у живого агента — тот же, что у разового: некритическую команду он прерывает
+    /// Истечение срока шага прерывает некритическую команду
     /// строкой `cancel` и отказом `TimedOut`, и сторож снимает агента
     /// (`INV.PLATFORM.AN-INTERRUPTED-COMMAND-REMOVES-THE-LIVE-AGENT`).
     #[test]
@@ -2163,7 +1864,7 @@ mod tests {
     }
 
     /// Критическую команду срок не прерывает: её доводят до исхода, а истёкший срок команда
-    /// называет отложенным прерыванием, как с разовым агентом.
+    /// называет отложенным прерыванием.
     #[test]
     fn a_critical_run_past_its_deadline_is_finished_and_the_deadline_is_deferred() {
         let (mut client, seen, done, _state) = fake_keeper(After::DoneAfter(800));
@@ -2369,9 +2070,9 @@ mod tests {
         assert_eq!(start.at_open, AtOpen::Connect);
     }
 
-    /// Запись «запускается» из старого реестра не участвует в поиске и подсчёте агентов.
+    /// Запись «запускается» из старого реестра не участвует в поиске агентов.
     #[test]
-    fn a_former_registry_record_does_not_count_at_the_limit() {
+    fn a_former_registry_record_is_ignored() {
         let state = if cfg!(unix) {
             tempfile::tempdir_in("/tmp").unwrap()
         } else {
@@ -2381,7 +2082,7 @@ mod tests {
         let home = test_home(state.path(), &key);
         let record = home.paths().record();
         let starter = KeeperClient::detached(home, 0).unwrap();
-        assert!(matches!(starter.find(1), Ok(Found::Absent(_))));
+        assert!(matches!(starter.find(), Ok(Found::Absent(_))));
         let old = state.path().join("state/agents").join(key).join("agent");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::rename(record, old.join("record.json")).unwrap();
@@ -2389,13 +2090,12 @@ mod tests {
         let other = test_home(state.path(), &"0b".repeat(16));
         assert!(live_keys(other.registry()).is_empty());
         let client = KeeperClient::detached(other, 0).unwrap();
-        assert!(matches!(client.find(1), Ok(Found::Absent(_))));
+        assert!(matches!(client.find(), Ok(Found::Absent(_))));
     }
 
-    /// Канал сторожа без ответа и без записи предел занимает (сторож поднимается, уходит или
-    /// завис): на пределе его ждут, а замолчавшего дольше срока называют неотвечающим (#735).
+    /// Занятый канал без записи не мешает запустить агента другого ключа.
     #[test]
-    fn a_keeper_channel_without_an_answer_takes_its_place_at_the_limit() {
+    fn a_channel_without_a_record_reserves_only_its_own_key() {
         let state = if cfg!(unix) {
             tempfile::tempdir_in("/tmp").unwrap()
         } else {
@@ -2412,30 +2112,10 @@ mod tests {
             .channels()
             .iter()
             .any(|listed| silent_key.starts_with(&listed.key)));
-        let mut silent = std::collections::HashMap::new();
-        let room = make_room(
-            &registry,
-            &"0b".repeat(16),
-            &CancellationToken::new(),
-            &mut silent,
-        );
-        assert!(
-            matches!(&room, Room::Wait(what) if what.contains("to answer")),
-            "the silent keeper is waited for"
-        );
-        for since in silent.values_mut() {
-            *since -= SILENCE_LIMIT;
-        }
-        let room = make_room(
-            &registry,
-            &"0b".repeat(16),
-            &CancellationToken::new(),
-            &mut silent,
-        );
-        assert!(
-            matches!(&room, Room::Held(held) if held.len() == 1 && !held[0].answering),
-            "a keeper silent past the limit is named as not answering"
-        );
+        let same = KeeperClient::detached(test_home(state.path(), &silent_key), 0).unwrap();
+        assert!(matches!(same.find(), Ok(Found::Orphan)));
+        let other = KeeperClient::detached(test_home(state.path(), &"0b".repeat(16)), 0).unwrap();
+        assert!(matches!(other.find(), Ok(Found::Absent(_))));
     }
 
     /// Промежуточный кадр сторожа доходит до команды, пока агент ещё работает: сторож пишет
@@ -2571,8 +2251,7 @@ mod tests {
     }
 
     /// `stop` считает агента снятым только по ответу сторожа, по отсутствию канала или по
-    /// ушедшему процессу сторожа. Канал, который обслуживает не сторож из записи, — отказ, а не
-    /// снятие: так предел не засчитывает освобождение, которого не было.
+    /// ушедшему процессу сторожа. Чужой процесс на канале означает отказ.
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn a_stop_counts_as_a_removal_only_when_the_keeper_is_gone() {

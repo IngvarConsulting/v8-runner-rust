@@ -1,12 +1,20 @@
 ---
 id: INV.PLATFORM.A-MANAGED-AGENT-OUTLIVES-THE-COMMAND
 check:
+  - tests/cli_live_agent_portable.rs::three_bases_keep_their_agents_without_waiting_or_eviction
+  - tests/cli_live_agent_portable.rs::an_unavailable_keeper_does_not_launch_an_agent
+  - tests/cli_live_agent.rs::concurrent_commands_on_distinct_bases_keep_both_agents
+  - src/use_cases/agent_session.rs::a_keeper_that_did_not_start_is_agent_start_and_a_busy_agent_names_no_layer
   - tests/agent_keeper.rs::a_second_client_reuses_the_live_agent_without_a_new_launch
   - tests/cli_live_agent.rs::a_second_command_reuses_the_live_agent
   - src/platform/agent_keeper/channel.rs::the_channel_is_open_to_its_own_account_only
 ---
 
 # Процесс своего агента и его сессия переживают команду
+
+Управляемого агента запускает только сторож. Если агент занят или запуск сторожа
+невозможен, команда сообщает причину без запасного процесса. Ограничения на число
+разных баз нет. При работе с другой базой раннер не вытесняет агентов и не ждёт места.
 
 Если агента Конфигуратора поднял сам раннер, то после работы команда не снимает ни его
 процесс, ни его сессию SSH. Их держит сторож (`INV.PLATFORM.A-LIVE-AGENT-DIES-WITH-ITS-KEEPER`).
