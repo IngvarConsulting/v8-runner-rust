@@ -166,23 +166,25 @@ fn run_build_branch(
         },
         Err(_) => None,
     };
-    let size = push_size(config, args, analysis.as_ref());
+    let (size, loads_extension) = push_scope(config, args, analysis.as_ref());
     // Сборка без изменений не запускает платформу, и раньше не требовала её: исполнитель
     // ищется лениво, по первому набору, которому есть что грузить. Поэтому отказ выбора
     // здесь не прерывает команду — он остаётся в квитанции, а нужна ли платформа,
     // решают шаги.
     let mut utilities = PlatformUtilities::from_config(config);
-    let (plan, reason) = config.provider_plan_sized(Operation::Build, size);
+    let (mut plan, reason) = config.provider_plan_sized(Operation::Build, size);
+    if loads_extension {
+        config.prefer_loaded_extension_generation(&mut plan);
+    }
     let fallback = plan
         .first()
         .unwrap_or_else(|| config.selected_provider(Operation::Build));
-    let selection = crate::use_cases::provider_selection::select_from(
-        None,
-        config,
-        &mut utilities,
-        Operation::Build,
-        plan,
-    );
+    let select = if args.dry_run {
+        crate::use_cases::provider_selection::locate_from
+    } else {
+        crate::use_cases::provider_selection::select_from
+    };
+    let selection = select(None, config, &mut utilities, Operation::Build, plan);
     let (provider, receipt) = match selection {
         Err((error, _)) if error.cancellation().is_some() => {
             return Err(refused_before_work(error))
@@ -262,47 +264,49 @@ fn refused_before_work(error: AppError) -> BuildExecutionFailure {
     )
 }
 
-/// Объём отправки (#559): целиком, если каждый набор, который она загрузит, идёт целиком —
-/// `--force`, `--full`, полная отправка копии базы, изменение поддержки или пустой снимок
-/// (`helpers::loads_whole`). Набор без изменений не загружается и объёма не меняет; отправка,
-/// которой грузить нечего, идёт по изменившемуся. Набор с частичной загрузкой, неразобранный
-/// или с отказом разбора делает отправку частичной.
-fn push_size(
+/// Объём отправки и нужна ли защищённая загрузка расширения. Даже если первый
+/// набор идёт частично, расширение дальше в плане определяет исполнителя всей команды.
+fn push_scope(
     config: &AppConfig,
     args: &BuildArgs,
     analysis: Option<&AnalysisByName>,
-) -> OperationSize {
-    if args.load.is_whole() {
-        return OperationSize::Whole;
-    }
-    let Some(analysis) = analysis else {
-        return OperationSize::ByChanges;
+) -> (OperationSize, bool) {
+    let default_size = match args.load {
+        PushMode::Force => return (OperationSize::Whole, false),
+        PushMode::Changes if analysis.is_none() => return (OperationSize::ByChanges, false),
+        PushMode::Changes => OperationSize::ByChanges,
+        PushMode::Full => OperationSize::Whole,
     };
     let inventory = SourceSetInventory::new(config);
     let Ok(source_sets) = selected_ordered_source_sets(&inventory, args.source_set.as_deref())
     else {
-        return OperationSize::ByChanges;
+        return (default_size, false);
     };
-    let mut loads = false;
+    let mut whole = args.load.is_whole();
+    let mut partial = false;
+    let mut extension = false;
     for source_set in source_sets
         .iter()
-        .filter(|source_set| !source_set.purpose.is_external())
+        .filter(|set| coordinator::loads_into_the_base(set, args.load, analysis))
     {
-        match analysis.get(&source_set.name) {
-            Some(Ok(AnalysisOutcome::NoChanges)) => {}
-            Some(Ok(outcome))
-                if loads_whole(outcome, inventory.designer_context(&source_set.name)) =>
-            {
-                loads = true
+        extension |= source_set.purpose == crate::config::model::SourceSetPurpose::Extension;
+        if let Some(analysis) = analysis {
+            match analysis.get(&source_set.name) {
+                Some(Ok(outcome))
+                    if loads_whole(outcome, inventory.designer_context(&source_set.name)) =>
+                {
+                    whole = true
+                }
+                _ => partial = true,
             }
-            Some(Ok(_) | Err(_)) | None => return OperationSize::ByChanges,
         }
     }
-    if loads {
+    let size = if whole && !partial {
         OperationSize::Whole
     } else {
         OperationSize::ByChanges
-    }
+    };
+    (size, extension)
 }
 
 /// Память о базе у каждого набора, который пойдёт в неё, — до анализа изменений и до
@@ -392,10 +396,7 @@ fn run_build_selected(
     Ok(result)
 }
 
-/// Отказ `push`, если исполнитель отправки по изменившемуся этот формат проекта не грузит;
-/// `None` — грузит. Тот же ответ видит `status`, прежде чем спросить поколение: он
-/// спрашивает исполнителя частичной отправки, а полную у файловой базы без ключа грузит
-/// `ibcmd` (#559).
+/// До запроса поколений `status` проверяет поддержку формата проекта у исполнителя `push`.
 pub(crate) fn unsupported_push_executor(config: &AppConfig) -> Option<AppError> {
     let provider = config.selected_provider(Operation::Build);
     match config.format {
@@ -4553,6 +4554,38 @@ exit 22
         assert!(message.contains("partial load list path:"));
         assert!(message.contains(&list_path.display().to_string()));
         assert!(list_path.exists());
+    }
+
+    #[test]
+    fn a_partial_main_does_not_hide_the_extension_that_needs_loading() {
+        use crate::domain::capability::OperationSize::ByChanges;
+
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        create_source_tree(root);
+        let mut config = build_config(
+            root,
+            &root.join("work"),
+            &root.join("platform"),
+            SourceFormat::Designer,
+            Default::default(),
+        );
+        config.providers.clear();
+        config.source_sets[1].depends_on = vec!["main".into()];
+        prime_snapshots(&config);
+        let scope = || {
+            let context = ExecutionContext::cli(CommandName::Build);
+            let mut args = build_args(false);
+            args.source_set = Some("ext".into());
+            args.dry_run = true;
+            let analysis = super::analysis_before_selection(&context, &config, &args).unwrap();
+            super::push_scope(&config, &args, analysis.as_ref())
+        };
+        assert_eq!(scope(), (ByChanges, false));
+        fs::write(root.join("main/Catalogs.Items/ObjectModule.bsl"), "// main").unwrap();
+        assert_eq!(scope(), (ByChanges, false));
+        fs::write(root.join("ext/CommonModules/Module.bsl"), "// ext").unwrap();
+        assert_eq!(scope(), (ByChanges, true));
     }
 
     #[cfg(unix)]

@@ -141,6 +141,7 @@ v8-runner pull --all              и расширения, которых в п�
 <h2 class="command-variant" id="extensions-create">extensions create</h2>
 <pre data-output-command><code>v8-runner extensions create --source-set sales</code></pre>
 <p>Перед первой отправкой создайте расширение в базе. Раннер читает имя, префикс и назначение из <code>Configuration.xml</code> набора <code>sales</code> <span class="ref">(<a href="platform.html#t35">35</a>, <a href="platform.html#t39">39</a>)</span>. Затем выполните <a href="cli-push.html#op-push"><code>push sales</code></a>, чтобы загрузить исходники.</p>
+<p>Для последующей загрузки без <code>--force</code> обеим командам нужен <code>ibcmd</code>. На файловой базе DESIGNER без <code>attach</code> раннер выбирает доступный <code>ibcmd</code> автоматически. Если задаёте исполнителей сами, выберите его для <code>providers.extensions</code> и <code>providers.push</code> до создания расширения.</p>
 <p>Если расширение создано, но прочитать поколение не удалось, проверьте состояние базы перед отправкой. Повторно создавать расширение не нужно. Для переименования используйте Конфигуратор.</p>
 <h2 class="command-variant" id="extensions-info">extensions info</h2>
 <pre data-output-command><code>v8-runner extensions info --name SalesExtension</code></pre>
