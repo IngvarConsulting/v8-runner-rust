@@ -216,6 +216,15 @@ window.RUNNER_DATA = (function () {
       }
     },
     {
+      id: 'dist', verb: 'dist', title: 'Создать поставку .cf или обновление .cfu',
+      what: 'Берёт применённую конфигурацию базы. Для обновления передайте по одному --from с файлом .cf каждой предыдущей поставки.',
+      cmd: function () { return 'v8-runner dist --output v2.cf'; },
+      applies: function () { return null; },
+      target: function (ctx) {
+        return { chain: [P.designer], config: ['connection'], note: ctx.target === 'standalone' ? 'по прямому шлюзу' : '' };
+      }
+    },
+    {
       id: 'make', verb: 'make', title: 'Собрать пакет из исходников',
       what: 'Собирает .cf, .cfe, .epf, .erf из исходников; база проекта не нужна.',
       cmd: function (ctx) { return (ctx.type === 'EXTERNAL' ? 'v8-runner make --output .build/epf' : ctx.type === 'EXTENSION' ? 'v8-runner make my-ext --output .build/ext.cfe' : 'v8-runner make --output .build/main.cf'); },

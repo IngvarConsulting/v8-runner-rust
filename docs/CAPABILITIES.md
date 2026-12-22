@@ -36,6 +36,7 @@ CLI help, доверяйте текущему коду и затем синхр�
 | `download` | у файловой базы цепочка `agent` → `designer` → `ibcmd`, у кластера `agent` → `designer`; `--state db` — те же без `agent`; у автономного сервера (`infobase.standalone`) — `agent` через SSH-шлюз → `designer` по прямому шлюзу, `--state db` — только `designer` | Выгружает working/database configuration в `.cf` или named extension в `.cfe`; раннер берёт первого готового до spawn, квитанция называет пропущенных; конфигурацию базы данных (`--state db`) выгружают `designer` (`/DumpDBCfg`) и `ibcmd` (`config save --db`), а `providers.download: agent` при ней отказывает с `capability_unavailable` до запуска; у `agent` только `working` (`config dump-cfg`), файл пишется в каталог агента и переносится в staging |
 | `infobase dump` | цепочка `agent` → `designer`; у файловой базы `ibcmd` только по `providers.infobase.dump`; у автономного сервера (`infobase.standalone`) — только `designer` по прямому шлюзу (`/DumpIB`): раннер не делает снимок через SSH. На 8.3.27.2490 отдельный вызов `dump-ib` через SSH прошёл [без падения сервера](../references/1c/confirmed-runtime-measurements.md#ssh-dump-189) | Выгружает полную ИБ в переносимый `.dt`; это не backup; `ibcmd` на POSIX перед запуском проверяет блокировку `1Cv8.1CD` (`F_GETLK`): открытый сеанс — `infobase_busy` с PID держателя (или «неизвестный держатель» у OFD-блокировки) без запуска утилиты; на Windows он отказывает до запуска, пока признак сеансов там не замерен; у `agent` — `infobase-tools dump-ib` в каталог агента и перенос в staging |
 | `convert` | EDT ↔ XML — `1cedtcli`; EPF/ERF → XML — пакетный Конфигуратор; направления с пакетом — `ibcmd` | Наборы в `.cf`/`.cfe` собираются в общей базе сборки `make`; файл пакета разбирается в XML во временной базе прогона. База проекта не нужна |
+| `dist` | Только `designer`, у автономного сервера по прямому шлюзу | Создаёт поставку `.cf` или обновление `.cfu` для одной или нескольких предыдущих поставок из применённой конфигурации ИБ |
 | `upload` | `format=DESIGNER`, провайдер только `designer`; у автономного сервера — по прямому шлюзу | Загрузка `.cf` / `.cfe` артефактов в ИБ. Перед `.cfe` у кластера и автономного сервера список читает исполнитель `extensions list`, секция `infobase.dbms` не нужна. Если выбранный агент не поднялся, команда отказывает с родом `environment` до загрузки |
 | `make` / `artifacts` | Конфигуратор → `ibcmd`; `.epf`/`.erf` — Конфигуратор; любой формат | Собирает пакеты из исходников в постоянной базе `workPath/build/`; при повторе переводит и загружает только необходимое; `--full` пересоздаёт базу |
 | `check` | `format=DESIGNER` или `format=EDT`; у автономного сервера — `designer` по прямому шлюзу | Designer checks для `DESIGNER`, EDT `validate` для `EDT` |
@@ -146,7 +147,7 @@ macOS, 8.3.27 и 8.5.4; Linux под root и Windows, 8.3.27 и 8.5.1 —
 шлюзу, у `extensions` — единственный; ключ `providers.*` выбирает между ними, но назначить
 исполнителя, путь которого не объявлен (строка прямого шлюза у `designer`, `standalone.gate`
 у `agent`), нельзя; `make` автономный сервер не касается — он собирает пакет в базе сборки
-раннера; `upload`, `check`, `infobase dump` и `infobase restore` у такой цели исполняет только
+раннера; `upload`, `dist`, `check`, `infobase dump` и `infobase restore` у такой цели исполняет только
 Конфигуратор по прямому шлюзу. Подробнее — раздел «Эксперименты» на
 [сайте](https://ingvarconsulting.github.io/v8-runner-rust/architecture.html).
 
@@ -175,7 +176,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 ## Превью у глаголов, работающих с платформой
 
 `--dry-run` — глобальный ключ: он значит одно и то же перед командой и после неё.
-Исполняют его `clone`, `push`, `apply`, `reset`, `upload`, `pull`, `download`, `make`/`artifacts`,
+Исполняют его `clone`, `push`, `apply`, `reset`, `upload`, `dist`, `pull`, `download`, `make`/`artifacts`,
 `convert`, `launch`, `publish`, `check`, `extensions` со всеми подкомандами и
 `infobase create|dump|restore`.
 У `version`, `init`, `tools download`, `test` и `status` превью нет:
@@ -2295,6 +2296,29 @@ v8-runner infobase restore --input <FILE.dt> --create  [--dry-run]
 - Принудительного завершения сеансов пока нет: у Designer такого ключа нет, а адаптера IBCMD,
   через который прошёл бы его `--force`, нет вовсе. Занятая ИБ отвечает ошибкой платформы.
 
+### `dist`
+
+Создаёт файлы поставки и обновления из выбранной ИБ. Сначала примените конфигурацию
+к БД. При неприменённых изменениях команда передаёт отказ Конфигуратора.
+Выберите базу через `--infobase` или используйте `origin`.
+
+```bash
+v8-runner dist --output v3.cf
+v8-runner dist --from v2.cf --output v3.cfu
+v8-runner dist --from v1.cf --from v2.cf --output v3.cfu
+```
+
+Расширение обязательного `--output` задаёт формат. Для новой поставки `.cf` ключ
+`--from` запрещён. Для обновления `.cfu` укажите хотя бы одну предыдущую поставку
+`.cf`, созданную через `dist` или `/CreateDistributionFiles`. Повторяйте `--from`
+для каждой поддерживаемой версии. Все они войдут в одно обновление.
+Обычный файл конфигурации из `make` или `download` для этого не подходит.
+
+`--dry-run` показывает план без запуска платформы. Готовый файл заменяет прежний
+только после успешного создания. В JSON поле `data.output` задаёт путь результата,
+`data.from` перечисляет входные поставки, `data.provider_dispatched` отмечает запуск
+исполнителя. Для публикации пакета в CI проверяйте `ok: true` и `data.published: true`.
+
 ### `upload`
 
 ```bash
@@ -2697,6 +2721,7 @@ v8-runner launch mcp [va] [--mode <thin|thick|ordinary>] [--via <web|connection>
 - `infobase dump` через `ibcmd` на кластерной базе.
 - `infobase restore` через `ibcmd` на кластерной базе.
 - `upload` через `ibcmd`.
+- `dist` через `ibcmd`.
 - `check` через `ibcmd`.
 - `extensions` через `designer` на файловой базе.
 - `extensions` через `ibcmd` на кластерной базе.

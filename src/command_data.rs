@@ -90,6 +90,7 @@ command_data_forms! {
     "apply", "apply" => crate::domain::apply::ApplyResult;
     "reset", "reset" => crate::domain::reset::ResetResult;
     "diff", "diff" => crate::domain::diff::DiffResult;
+    "dist", "dist" => crate::domain::infobase_export::DistResult;
     "upload", "upload" => crate::cli::execute::LoadJsonData<'static>;
     "test", "test" => crate::command_envelope::TestEnvelopeData;
     "pull", "pull" => crate::domain::dump::DumpResult;

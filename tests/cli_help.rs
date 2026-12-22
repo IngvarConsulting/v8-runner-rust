@@ -474,6 +474,25 @@ fn infobase_dump_help_calls_dt_a_transfer_file_not_a_backup() {
     assert!(stdout.contains("not a backup"));
 }
 
+#[test]
+fn dist_help_names_distribution_update_and_applied_configuration() {
+    let output = v8_runner_command()
+        .args(["dist", "--help"])
+        .output()
+        .expect("dist help");
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    for term in [
+        "--output <FILE>",
+        "--from <FILE>",
+        ".cfu",
+        "repeat",
+        "applied",
+    ] {
+        assert!(text.contains(term), "{text}");
+    }
+}
+
 /// Файл пакета у `upload` обязателен и назван позиционно: прежний ключ `--path`
 /// принимается, но ни в строке вызова, ни в списке ключей его нет.
 #[test]

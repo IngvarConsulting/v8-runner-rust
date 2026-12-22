@@ -61,6 +61,9 @@
     "diff": [
       "diff"
     ],
+    "dist": [
+      "dist"
+    ],
     "download": [
       "download",
       "download-all"

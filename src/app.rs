@@ -411,6 +411,7 @@ pub fn run() -> i32 {
         | Command::DebugServer(_)
         | Command::Diff(_)
         | Command::Load(_)
+        | Command::Dist(_)
         | Command::Test(_)
         | Command::Dump(_)
         | Command::Convert(_)

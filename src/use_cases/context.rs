@@ -22,6 +22,7 @@ pub enum CommandName {
     Reset,
     Diff,
     Load,
+    Dist,
     Test,
     Dump,
     InfobaseConfigurationExport,
@@ -100,6 +101,7 @@ impl CommandName {
             | Self::Reset
             | Self::Diff
             | Self::Load
+            | Self::Dist
             | Self::Test
             | Self::Dump
             | Self::InfobaseConfigurationExport
@@ -151,6 +153,7 @@ impl CommandName {
             Self::Reset => "reset",
             Self::Diff => "diff",
             Self::Load => "upload",
+            Self::Dist => "dist",
             Self::Test => "test",
             Self::Dump => "pull",
             Self::InfobaseConfigurationExport => "download",

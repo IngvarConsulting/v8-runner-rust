@@ -371,9 +371,9 @@ fn every_scenario_is_dispatched_under_the_workspace_lock() {
         unused.is_empty(),
         "an exemption names a scenario no adapter reaches any more: {unused:?}"
     );
-    // У status раздельные границы запроса истории и опроса ИБ.
+    // У status раздельные границы запроса истории и опроса ИБ. У dist один вызов под замком.
     assert_eq!(
-        report.accepted, 37,
+        report.accepted, 38,
         "the number of locked dispatches changed: update it when a command is added or removed, \
          or find the dispatch that moved out of the guard's sight"
     );
@@ -3382,6 +3382,7 @@ fn every_staged_publication_rechecks_its_target_first() {
         "crate::use_cases::convert_sources::package::export_package",
         "crate::use_cases::dump_config::finalize_edt_dump",
         "crate::use_cases::dump_config::publish_full_dump",
+        "crate::use_cases::infobase_export::dist::create",
         "crate::use_cases::infobase_export::run_configuration_export",
         "crate::use_cases::infobase_export::run_infobase_snapshot",
     ];

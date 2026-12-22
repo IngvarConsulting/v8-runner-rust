@@ -78,6 +78,7 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
     "push",
     "apply",
     "reset",
+    "dist",
     "upload",
     "pull",
     "download",

@@ -339,6 +339,19 @@ pub fn with_preview(dir: &Path) -> Vec<Previewed> {
             "upload",
             work.clone(),
         ),
+        row(
+            // У образца нет 1Cv8.1CD. Превью проверяет готовность файловой базы.
+            &[
+                "dist",
+                "--infobase",
+                "Srvr=localhost;Ref=Sales",
+                "--output",
+                &artifact,
+            ],
+            "dist",
+            "dist",
+            work.clone(),
+        ),
         row(&["dump", "--force"], "pull", "pull", work.clone()),
         row(
             &[

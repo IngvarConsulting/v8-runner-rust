@@ -195,6 +195,29 @@ pub struct InfobaseExportPlan {
     pub output: PathBuf,
 }
 
+/// A full vendor distribution (CF) or an update from prior distributions (CFU).
+#[derive(Debug, Clone)]
+pub struct DistRequest {
+    pub output: PathBuf,
+    pub from: Vec<PathBuf>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DistResult {
+    pub output: PathBuf,
+    pub from: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderReceipt>,
+    pub provider_dispatched: bool,
+    /// True only after the newly created package replaced or created the requested file.
+    pub published: bool,
+    pub duration_ms: u64,
+    pub execution: ExecutionOutcome<()>,
+    #[serde(skip)]
+    pub warnings: Vec<String>,
+}
+
 /// Request to persist a working or database configuration into CF/CFE.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ExportConfigurationPackageRequest {
