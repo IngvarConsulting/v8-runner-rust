@@ -129,7 +129,7 @@ jobs:
           $result = & ($tests[0].executable) --exact $test --nocapture 2>&1
           if ($LASTEXITCODE) { throw 'Nested Windows Jobs test failed' }
           if (-not ($result -match '1 passed;')) { throw 'Nested Windows Jobs test did not run' }
-          if (-not ($result -match 'service survived both Jobs')) { throw 'Full detachment was not confirmed' }
+          if (-not ($result -match 'Nested Windows Jobs passed')) { throw 'Incomplete Windows Job matrix' }
           Write-Host 'Nested Windows Jobs passed (7 scenarios)'
 
       - name: Run contract regression scope

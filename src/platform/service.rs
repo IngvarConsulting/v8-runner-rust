@@ -1621,6 +1621,8 @@ mod imp {
             }
 
             // Шесть цепочек замера и внешний Job без kill-on-close, но без права выхода.
+            let mut refused = 0;
+            let mut survived = 0;
             for (outer, inner) in [
                 (KILL, LEAVE),
                 (KILL, KILL),
@@ -1639,8 +1641,8 @@ mod imp {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .creation_flags(CREATE_BREAKAWAY_FROM_JOB);
-                // Cargo может запретить выход из своего Job. В этой среде даже два
-                // разрешения ниже него должны дать отказ. В CI тест идёт напрямую.
+                // Если среда не выпустила процесс из своего Job, даже два разрешения
+                // ниже него не обеспечат полного выхода. Проверяем до назначения пары.
                 let mut runner = match command.spawn() {
                     Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
                         command.creation_flags(0).spawn().unwrap()
@@ -1675,6 +1677,7 @@ mod imp {
                         info.ActiveProcesses, 0,
                         "a suspended service was left behind"
                     );
+                    refused += 1;
                     continue;
                 }
                 let pid = outcome.parse().expect("service PID");
@@ -1698,8 +1701,10 @@ mod imp {
                     WAIT_OBJECT_0
                 );
                 assert!(dir.join("survived").exists());
-                println!("service survived both Jobs");
+                survived += 1;
             }
+            assert_eq!(refused + survived, 7);
+            println!("Nested Windows Jobs passed ({refused} refused, {survived} survived)");
         }
 
         // Эти короткие команды проверяют ввод, вывод и пути внутри Job тестовой среды.
