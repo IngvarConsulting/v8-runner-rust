@@ -536,6 +536,70 @@ impl<'a> DesignerDsl<'a> {
         self.run_once(&args, log, policy, workdir)
     }
 
+    /// Only the exit code is evidence for a repository operation. No /Out file
+    /// or platform prose containing credentials is retained or forwarded.
+    pub(crate) fn repository(
+        &self,
+        action: &crate::domain::repository::Action<'_>,
+        address: &str,
+        login: &str,
+        password: &str,
+        directory: &Path,
+    ) -> Result<PlatformCommandResult, crate::support::error::AppError> {
+        use crate::domain::repository::Action;
+        use crate::support::error::AppError;
+        let mut args = self.base_args_with_log(None);
+        args.extend([
+            "/ConfigurationRepositoryF".to_owned(),
+            address.to_owned(),
+            "/ConfigurationRepositoryN".to_owned(),
+            login.to_owned(),
+            "/ConfigurationRepositoryP".to_owned(),
+            password.to_owned(),
+        ]);
+        match action {
+            Action::Bind { replace, rebind } => {
+                args.push("/ConfigurationRepositoryBindCfg".into());
+                if *replace {
+                    args.push("-forceReplaceCfg".into());
+                }
+                if *rebind {
+                    args.push("-forceBindAlreadyBindedUser".into());
+                }
+            }
+            Action::Unbind { force } => {
+                args.push("/ConfigurationRepositoryUnbindCfg".into());
+                if *force {
+                    args.push("-force".into());
+                }
+            }
+            Action::Lock(_) => args.push("/ConfigurationRepositoryLock".into()),
+            Action::Unlock(_) => args.push("/ConfigurationRepositoryUnlock".into()),
+            Action::Commit { .. } => args.push("/ConfigurationRepositoryCommit".into()),
+        }
+        if let Some(names) = action.objects() {
+            let path = directory.join("objects.xml");
+            let mut xml = String::from(
+                "\u{feff}<Objects xmlns=\"http://v8.1c.ru/8.3/config/objects\" version=\"1.0\">",
+            );
+            for name in names {
+                xml.push_str("<Object fullName=\"");
+                xml.push_str(&quick_xml::escape::escape(name.as_str()));
+                xml.push_str("\" includeChildObjects=\"false\"/>");
+            }
+            xml.push_str("</Objects>");
+            std::fs::write(&path, xml).map_err(|err| {
+                AppError::Runtime(format!("cannot prepare repository object list: {err}"))
+            })?;
+            args.extend(["-objects".into(), path.display().to_string()]);
+        }
+        if let Action::Commit { comment, .. } = action {
+            args.extend(["-comment".into(), (*comment).to_owned()]);
+        }
+        self.ensure_direct_gate()?;
+        Ok(self.run_once(&args, None, &self.execution_policy, None)?)
+    }
+
     /// One invocation produces either a full distribution or an update for all prior releases.
     pub fn create_distribution_files(
         &self,
@@ -720,6 +784,11 @@ impl<'a> DesignerDsl<'a> {
     }
 
     fn run_raw(&self, args: &[String]) -> Result<PlatformCommandResult, DesignerError> {
+        self.ensure_direct_gate()?;
+        self.run_once(args, self.log_file.as_deref(), &self.execution_policy, None)
+    }
+
+    fn ensure_direct_gate(&self) -> Result<(), DesignerError> {
         if self.connection.direct_gate {
             // Шлюз пробуется один раз на команду для этих Конфигуратора, адреса и реквизитов.
             let key = self.gate_key();
@@ -729,7 +798,7 @@ impl<'a> DesignerDsl<'a> {
                 probes.record(key);
             }
         }
-        self.run_once(args, self.log_file.as_deref(), &self.execution_policy, None)
+        Ok(())
     }
 
     /// Ключ пробы шлюза: Конфигуратор, адрес и реквизиты ИБ. Хранится только хеш.

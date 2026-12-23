@@ -111,7 +111,15 @@ pub fn execute_command(
     let _signal_guard = CliSignalGuard::install(cancellation.clone());
     match command {
         Command::Version => unreachable!("version command is handled outside cli::execute"),
-        Command::Repo(_) | Command::Bootstrap(_) => unreachable!("handled without a project"),
+        Command::Repo(args) => execute_repo_operation(
+            config,
+            args,
+            command_name(command),
+            presenter,
+            dry_run,
+            cancellation,
+        ),
+        Command::Bootstrap(_) => unreachable!("handled without a project"),
         Command::Config(_) | Command::ConfigInit(_) => {
             unreachable!("config commands are handled outside cli::execute")
         }
@@ -648,7 +656,17 @@ pub fn command_name(command: &Command) -> CommandName {
     match command {
         Command::Version => unreachable!("version command does not map to execution use cases"),
         Command::Bootstrap(_) => CommandName::Bootstrap,
-        Command::Repo(_) => CommandName::RepoLocks,
+        Command::Repo(repo) => {
+            use crate::cli::args::RepoCommand;
+            match repo {
+                RepoCommand::Locks { .. } => CommandName::RepoLocks,
+                RepoCommand::Bind { .. } => CommandName::RepoBind,
+                RepoCommand::Unbind { .. } => CommandName::RepoUnbind,
+                RepoCommand::Lock(_) => CommandName::RepoLock,
+                RepoCommand::Unlock(_) => CommandName::RepoUnlock,
+                RepoCommand::Commit { .. } => CommandName::RepoCommit,
+            }
+        }
         Command::Config(_) | Command::ConfigInit(_) => {
             unreachable!("config commands do not map to execution use cases")
         }
@@ -2254,6 +2272,101 @@ fn execute_agent_scoped(
     }
 }
 
+fn execute_repo_operation(
+    config: &AppConfig,
+    args: &crate::cli::args::RepoCommand,
+    name: CommandName,
+    presenter: &Presenter,
+    dry_run: bool,
+    cancellation: CancellationToken,
+) -> Result<(), UseCaseError> {
+    use crate::cli::args::RepoCommand;
+    use crate::domain::repository::Action;
+    let (target, action) = match args {
+        RepoCommand::Locks { .. } => unreachable!("repo locks runs without a project"),
+        RepoCommand::Bind {
+            target,
+            replace,
+            rebind,
+        } => (
+            target,
+            Action::Bind {
+                replace: *replace,
+                rebind: *rebind,
+            },
+        ),
+        RepoCommand::Unbind { target, force } => (target, Action::Unbind { force: *force }),
+        RepoCommand::Lock(s) => (&s.target, Action::Lock(&s.objects)),
+        RepoCommand::Unlock(s) => (&s.target, Action::Unlock(&s.objects)),
+        RepoCommand::Commit { selection, comment } => (
+            &selection.target,
+            Action::Commit {
+                objects: &selection.objects,
+                comment,
+            },
+        ),
+    };
+    let context = cli_context(config, name, cancellation);
+    with_cli_workspace_lock(config, presenter, name, BaseAccess::Writes, dry_run, || {
+        let outcome = crate::use_cases::repo_operations::execute(
+            &context,
+            config,
+            &target.address,
+            &target.login,
+            action,
+            dry_run,
+        );
+        present_outcome(presenter, name, outcome, |data, presenter, succeeded| {
+            if data.dry_run && succeeded {
+                let mut plan = format!(
+                    "{} {} --login {} [dry run]",
+                    name.as_str(),
+                    target.address,
+                    target.login
+                );
+                for (enabled, flag) in [
+                    (data.replace, " --replace"),
+                    (data.rebind, " --rebind"),
+                    (data.force, " --force"),
+                ] {
+                    if enabled {
+                        plan.push_str(flag);
+                    }
+                }
+                for object in &data.objects {
+                    plan.push_str(&format!(" --object {object}"));
+                }
+                presenter.print_bare(&plan);
+            } else if succeeded {
+                presenter.print_bare(&format!("{}: Designer completed", name.as_str()));
+            }
+            for warning in &data.warnings {
+                presenter.print_bare(warning);
+            }
+            if let Some(locks) = &data.locks {
+                for line in repository_lock_lines(locks) {
+                    presenter.print_bare(&line);
+                }
+            }
+        })
+    })
+}
+
+fn repository_lock_lines(locks: &[crate::platform::repository::Lock]) -> Vec<String> {
+    if locks.is_empty() {
+        return vec!["No repository locks".into()];
+    }
+    locks
+        .iter()
+        .map(|row| {
+            format!(
+                "{}\t{}\t{}\t{}",
+                row.name, row.owner, row.captured_at, row.object_id
+            )
+        })
+        .collect()
+}
+
 pub(crate) fn execute_repo(
     command: &crate::cli::args::RepoCommand,
     dry_run: bool,
@@ -2266,7 +2379,10 @@ pub(crate) fn execute_repo(
         login,
         platform_version,
         filter_owner,
-    } = command;
+    } = command
+    else {
+        unreachable!("only repo locks runs without a project")
+    };
     let cancellation = CancellationToken::new();
     let _signal_guard = CliSignalGuard::install(cancellation.clone());
     let name = CommandName::RepoLocks;
@@ -2288,16 +2404,7 @@ pub(crate) fn execute_repo(
                 "repo locks {address} (1C {platform_version}, login {login}, owner {}) [dry run]",
                 filter_owner.as_deref().unwrap_or("*")
             )],
-            Some(locks) if locks.is_empty() => vec!["No repository locks".into()],
-            Some(locks) => locks
-                .iter()
-                .map(|row| {
-                    format!(
-                        "{}\t{}\t{}\t{}",
-                        row.name, row.owner, row.captured_at, row.object_id
-                    )
-                })
-                .collect(),
+            Some(locks) => repository_lock_lines(locks),
         },
     )
 }
@@ -3052,7 +3159,13 @@ macro_rules! wire_form_is_itself {
     };
 }
 
-wire_form_is_itself!(DumpResult, PullAllResult, DownloadAllResult, DistResult);
+wire_form_is_itself!(
+    DumpResult,
+    PullAllResult,
+    DownloadAllResult,
+    DistResult,
+    crate::use_cases::repo_operations::Receipt
+);
 
 impl WireForm for MakeAllResult {
     fn duration_ms(&self) -> u64 {

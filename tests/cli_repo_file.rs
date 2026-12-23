@@ -150,6 +150,60 @@ fn query(dir: &Path, login: &str, extra: &[&str]) -> Value {
 }
 
 #[test]
+fn rejected_lock_keeps_the_error_and_reports_current_owners_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join(FILE), fixture()).unwrap();
+    // The export-only fixture rejects the repository operation with exit code 2.
+    let designer = support::compile_fake_designer(&dir.join("platform"));
+    let calls = dir.join("calls");
+    fs::create_dir(dir.join("ib")).unwrap();
+    fs::write(dir.join("ib/1Cv8.1CD"), "fixture").unwrap();
+    fs::write(
+        dir.join("v8project.yaml"),
+        format!(
+            "workPath: work\nformat: DESIGNER\nsource-set: []\ninfobase:\n  connection: 'File={}'\ntools:\n  platform:\n    path: '{}'\n",
+            dir.join("ib").display(),
+            designer.display(),
+        ),
+    ).unwrap();
+
+    let out = support::v8_runner_command()
+        .current_dir(dir)
+        .env_remove("V8TR_CONFIG")
+        .env_remove("V8TR_ACTION_LOG_FILE")
+        .env("V8_RUNNER_REPO_PASSWORD", "sample")
+        .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &calls)
+        .args([
+            "repo",
+            "lock",
+            ".",
+            "--login",
+            "Лена",
+            "--object",
+            "Справочник.Города",
+            "--object",
+            "Справочник.Тарифы",
+            "--json-message",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["data"]["exit_code"], 2);
+    assert_eq!(
+        reply["data"]["locks"],
+        query(dir, "Лена", &[])["data"]["locks"]
+    );
+    assert_eq!(reply["data"]["locks"][1]["owner"], "Мария");
+    let log = fs::read_to_string(calls).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains("/ConfigurationRepositoryLock"));
+    support::command_data::assert_data_matches_its_command_form(&reply, "repo lock");
+}
+
+#[test]
 fn file_locks_use_os_access_and_the_name_at_the_captured_version() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

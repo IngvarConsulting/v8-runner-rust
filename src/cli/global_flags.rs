@@ -90,6 +90,31 @@ const LEAVES: &[Leaf] = &[
         base: Base::Ignores,
     },
     Leaf {
+        path: "repo bind",
+        preview: Preview::Runs,
+        base: Base::Resolves,
+    },
+    Leaf {
+        path: "repo unbind",
+        preview: Preview::Runs,
+        base: Base::Resolves,
+    },
+    Leaf {
+        path: "repo lock",
+        preview: Preview::Runs,
+        base: Base::Resolves,
+    },
+    Leaf {
+        path: "repo unlock",
+        preview: Preview::Runs,
+        base: Base::Resolves,
+    },
+    Leaf {
+        path: "repo commit",
+        preview: Preview::Runs,
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "repo locks",
         preview: Preview::Runs,
         base: Base::Ignores,

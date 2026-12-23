@@ -63,6 +63,8 @@ flowchart TB
 `run_tests`; остальные названы по команде: `convert_sources`, `launch_app`, `publish_infobase`,
 `tools_download`, `status`, `diff`, `apply`, `reset`; `dbms`, `standalone`, `cluster`, `web` — `managed_stand`.
 
+Для пяти команд изменения хранилища [repo_operations](../../../src/use_cases/repo_operations.rs) передаёт [действие](../../../src/domain/repository.rs) Конфигуратору. Адаптер Конфигуратора формирует ключи и XML выбранных объектов.
+
 У `repo locks` сценарий [repo_locks](../../../src/use_cases/repo_locks.rs) отбирает владельцев.
 [Клиент хранилища](../../../src/platform/repository.rs) получает захваты по TCP, HTTP или [из каталога](../../../src/platform/repository/file.rs) и сопоставляет их с именами пользователей и объектов.
 

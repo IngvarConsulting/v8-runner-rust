@@ -242,6 +242,12 @@ impl V8Connection {
         args
     }
 
+    pub(crate) fn has_single_address(&self) -> bool {
+        matches!(self.connection_args.as_slice(), [switch, _]
+            if ["/F", "-F", "/S", "-S", "/IBConnectionString"]
+                .iter().any(|allowed| switch.eq_ignore_ascii_case(allowed)))
+    }
+
     /// Only the infobase address, without credentials: for launch modes where `/N` and
     /// `/P` are ignored and the password must not reach the command line.
     pub fn infobase_args(&self) -> Vec<String> {

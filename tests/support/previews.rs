@@ -170,6 +170,62 @@ pub fn with_preview(dir: &Path) -> Vec<Previewed> {
     let new_base = format!("File={}", dir.join("new-ib").display());
     vec![
         row(
+            &["repo", "bind", "repo", "--login", "reader"],
+            "repo bind",
+            "repo bind",
+            work.clone(),
+        ),
+        row(
+            &["repo", "unbind", "repo", "--login", "reader"],
+            "repo unbind",
+            "repo unbind",
+            work.clone(),
+        ),
+        row(
+            &[
+                "repo",
+                "lock",
+                "repo",
+                "--login",
+                "reader",
+                "--object",
+                "Справочник.Товары",
+            ],
+            "repo lock",
+            "repo lock",
+            work.clone(),
+        ),
+        row(
+            &[
+                "repo",
+                "unlock",
+                "repo",
+                "--login",
+                "reader",
+                "--object",
+                "Справочник.Товары",
+            ],
+            "repo unlock",
+            "repo unlock",
+            work.clone(),
+        ),
+        row(
+            &[
+                "repo",
+                "commit",
+                "repo",
+                "--login",
+                "reader",
+                "--object",
+                "Справочник.Товары",
+                "--comment",
+                "Test",
+            ],
+            "repo commit",
+            "repo commit",
+            work.clone(),
+        ),
+        row(
             &[
                 "repo",
                 "locks",
