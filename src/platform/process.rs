@@ -1299,7 +1299,8 @@ fn windows_1c_values(args: &[Cow<'_, str>]) -> Vec<usize> {
         let Some((index, _)) = prefix.next() else {
             break;
         };
-        if key == "ibconnectionstring" || (mode == "DESIGNER" && matches!(key.as_str(), "n" | "p"))
+        if key == "ibconnectionstring"
+            || (mode == "DESIGNER" && matches!(key.as_str(), "n" | "p" | "uc"))
         {
             values.push(index);
         }
@@ -2657,7 +2658,7 @@ mod tests {
             "/S",
             "server",
             "/UC",
-            "code",
+            r#"entry "code""#,
             "/N",
             r#"user "name""#,
             "/P",
@@ -2670,7 +2671,7 @@ mod tests {
         let output = echo.output().expect("cmd runs");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim_end(),
-            r#"DESIGNER /S server /UC code /N "user ""name""" /P "pass ""word""" /Out log"#
+            r#"DESIGNER /S server /UC "entry ""code""" /N "user ""name""" /P "pass ""word""" /Out log"#
         );
         let later = ["DESIGNER", "/F", "base", "/N", "/P", "/Out", "/P", "later"]
             .map(std::borrow::Cow::Borrowed);

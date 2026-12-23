@@ -565,6 +565,7 @@ fn progress_secrets(config: &AppConfig) -> Vec<String> {
     let mut secrets: Vec<String> = [
         infobase.user.as_ref(),
         infobase.password.as_ref(),
+        infobase.unlock_code.as_ref(),
         dbms.and_then(|dbms| dbms.user.as_ref()),
         dbms.and_then(|dbms| dbms.password.as_ref()),
         cluster.and_then(|cluster| cluster.user.as_ref()),
@@ -619,6 +620,7 @@ fn open_handle(
             endpoint: AgentEndpoint { host, port },
             user,
             password,
+            unlock_code: None,
             transcript_log: Some(transcript_log),
             host_key: declared_expectation(standalone.host_fingerprint.as_deref())?,
         };
@@ -639,6 +641,7 @@ fn open_handle(
                 endpoint: AgentEndpoint { host, port },
                 user,
                 password,
+                unlock_code: None,
                 transcript_log: Some(transcript_log),
                 host_key: declared_expectation(agent.host_fingerprint.as_deref())?,
             };
@@ -812,6 +815,7 @@ fn live_credentials(
     Credentials::new(
         connection.user.unwrap_or_default(),
         connection.password.unwrap_or_default(),
+        connection.unlock_code,
         &crate::platform::agent_keeper::salt_dir(&config.local_path),
     )
     .map_err(|error| AppError::Runtime(format!("cannot key the live agent: {error}")))
@@ -885,7 +889,7 @@ fn open_live(
     };
     live_handle(
         config,
-        started.map_err(keeper_start_refusal)?,
+        started.map_err(|error| managed_start_refusal(config, error))?,
         transcript_log,
     )
 }
@@ -958,6 +962,26 @@ fn begun_or_again<C>(
             again()
         }
         Err(error) => Err(error),
+    }
+}
+
+/// The same handshake failure can occur without a session ban. Keep its kind
+/// and add guidance only when the selected file infobase confirms the restriction.
+pub(crate) fn managed_start_refusal(config: &AppConfig, error: KeeperStartError) -> AppError {
+    let hint = match &error {
+        KeeperStartError::Agent(
+            AgentError::Unreachable { .. }
+            | AgentError::Handshake { .. }
+            | AgentError::ExitedBeforeSession { .. }
+            | AgentError::AuthenticationRejected { .. }
+            | AgentError::Command { .. },
+        ) => crate::platform::file_base_hold::unlock_hint(&config.v8_connection()),
+        _ => None,
+    };
+    let refusal = keeper_start_refusal(error);
+    match hint {
+        Some(hint) => refusal.with_context(hint),
+        None => refusal,
     }
 }
 

@@ -229,7 +229,14 @@ pub fn build_launch_command(
     if dialogs == StartupDialogs::Suppressed {
         args.push("/DisableStartupDialogs".to_owned());
     }
-    args.extend(address.args(connection));
+    if matches!(
+        (mode, address),
+        (LaunchClientMode::Designer, ClientAddress::Connection)
+    ) {
+        args.extend(connection.designer_args());
+    } else {
+        args.extend(address.args(connection));
+    }
     if matches!(mode, LaunchClientMode::Ordinary) {
         args.push("/RunModeOrdinaryApplication".to_owned());
     }
@@ -364,6 +371,35 @@ mod tests {
     };
     use std::path::Path;
     use tempfile::tempdir;
+
+    #[test]
+    fn launch_unlock_code_is_exclusive_to_designer_and_hidden_in_preview() {
+        let code = "Код \"входа\" 7";
+        let mut connection = V8Connection::from_connection_string("File=demo");
+        connection.unlock_code = Some(code.to_owned());
+        let launch = |mode| {
+            build_launch_args(
+                mode,
+                &ClientAddress::Connection,
+                &connection,
+                &[],
+                &LaunchOptions::default(),
+            )
+        };
+        let args = launch(LaunchClientMode::Designer);
+        assert!(args.windows(2).any(|pair| pair == ["/UC", code]));
+        let preview = crate::platform::secrets::mask_preview_args(&args, &[]);
+        let json = serde_json::to_string(&preview).unwrap();
+        assert!(!json.contains("входа"));
+        assert!(preview.windows(2).any(|pair| pair == ["/UC", "***"]));
+        for mode in [
+            LaunchClientMode::Thin,
+            LaunchClientMode::Thick,
+            LaunchClientMode::Ordinary,
+        ] {
+            assert!(!launch(mode).iter().any(|arg| arg == code || arg == "/UC"));
+        }
+    }
 
     #[test]
     fn c_payload_uses_forward_slashes() {

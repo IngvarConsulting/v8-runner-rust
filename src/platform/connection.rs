@@ -7,6 +7,8 @@ pub struct V8Connection {
     connection_args: Vec<String>,
     declared_file_path: Option<String>,
     maintenance_code: Option<String>,
+    /// Session permission for Designer and the managed agent only.
+    pub(crate) unlock_code: Option<String>,
     /// The server address denotes a standalone server's direct gate.
     pub(crate) direct_gate: bool,
     /// Optional username added as `/N <value>`.
@@ -36,6 +38,7 @@ impl V8Connection {
             connection_args: file_args(path),
             declared_file_path: None,
             maintenance_code: None,
+            unlock_code: None,
             direct_gate: false,
             user: None,
             password: None,
@@ -91,6 +94,7 @@ impl V8Connection {
             connection_args,
             declared_file_path,
             maintenance_code: None,
+            unlock_code: None,
             direct_gate: false,
             user: None,
             password: None,
@@ -198,7 +202,21 @@ impl V8Connection {
     /// Build CLI arguments for a V8 utility launch.
     pub fn args(&self) -> Vec<String> {
         let mut args = self.connection_args.clone();
-        if let Some(code) = self.maintenance_code() {
+        args.extend(self.credential_args());
+        args
+    }
+
+    pub(crate) fn has_raw_unlock_code(&self) -> bool {
+        has_unlock_switch(&self.connection_args)
+    }
+
+    pub(crate) fn designer_code(&self) -> Option<&str> {
+        self.maintenance_code().or(self.unlock_code.as_deref())
+    }
+
+    pub(crate) fn designer_args(&self) -> Vec<String> {
+        let mut args = self.connection_args.clone();
+        if let Some(code) = self.designer_code() {
             args.extend(["/UC".to_owned(), code.to_owned()]);
         }
         args.extend(self.credential_args());
@@ -559,6 +577,7 @@ impl<'a> DtRestoreAddress<'a> {
                 connection.connection_args[*file_path_index] = path_text.to_owned();
                 connection.user = None;
                 connection.password = None;
+                connection.unlock_code = None;
                 Some(connection)
             }
         }
@@ -572,9 +591,28 @@ impl<'a> DtRestoreAddress<'a> {
     }
 }
 
-/// Lowercase raw switches shared by staged file restore and Windows argument quoting.
+/// A path or a password starting with /uc is a value, not a second switch.
+pub(crate) fn has_unlock_switch(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let Some(key) = arg.strip_prefix(['/', '-']) else {
+            continue;
+        };
+        let key = key.to_ascii_lowercase();
+        if key.starts_with("uc") {
+            return true;
+        }
+        if matches!(key.as_str(), "s" | "ibconnectionstring")
+            || raw_option_takes_value(&key) == Some(true)
+        {
+            args.next();
+        }
+    }
+    false
+}
+
+/// Lowercase raw switches shared by connection validation, staged restore and Windows quoting.
 /// Unknown options end the connection prefix and cannot authorize a staged restore.
-#[cfg(windows)]
 pub(super) fn raw_option_takes_value(name: &str) -> Option<bool> {
     match name {
         "wa"
@@ -591,7 +629,6 @@ pub(super) fn raw_option_takes_value(name: &str) -> Option<bool> {
 
 // Only admit glued spellings with a recognizable value. An arbitrary prefix match
 // would also take operation switches such as /LoadCfg, /Out or /NoTruncate.
-#[cfg(windows)]
 fn is_glued_dt_switch(name: &str) -> bool {
     if let Some(language) = name.strip_prefix('l') {
         return matches!(
@@ -1268,6 +1305,36 @@ mod tests {
 
         assert_eq!(connection.args(), vec!["/F", "/tmp/ib"]);
         assert_eq!(connection.file_path(), Some("/tmp/ib"));
+    }
+
+    #[test]
+    fn unlock_code_is_specific_to_designer_and_yields_to_a_maintenance_window() {
+        let mut connection = V8Connection::from_connection_string("Srvr=server;Ref=ib");
+        let code = "Код \"сеанса\" 7";
+        connection.unlock_code = Some(code.into());
+        assert!(!connection
+            .args()
+            .iter()
+            .any(|arg| arg == code || arg == "/UC"));
+        assert!(!format!("{connection:?}").contains(code));
+        let effective = |connection: &V8Connection| {
+            let args = connection.designer_args();
+            assert_eq!(args.iter().filter(|arg| *arg == "/UC").count(), 1);
+            args.windows(2).find(|pair| pair[0] == "/UC").unwrap()[1].clone()
+        };
+        assert_eq!(effective(&connection.clone().for_update(None)), code);
+        assert_eq!(
+            effective(&connection.clone().for_update(Some("window"))),
+            "window"
+        );
+        assert!(connection.add_designer_maintenance_code("verified".into()));
+        assert_eq!(effective(&connection), "verified");
+        for raw in ["/F /uc/path", "/S srv /P /UC", "File=/uc/path"] {
+            assert!(!V8Connection::from_connection_string(raw).has_raw_unlock_code());
+        }
+        for raw in ["/F base /uc code", "/S db -Uc=code", "/F base /UCcode"] {
+            assert!(V8Connection::from_connection_string(raw).has_raw_unlock_code());
+        }
     }
 
     /// Цель называется без секретов: путь файловой базы, имя в кластере и сервер —

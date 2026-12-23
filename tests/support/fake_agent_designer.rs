@@ -37,6 +37,12 @@ fn main() {
         }
         std::process::exit(3);
     };
+    if let Some(code) = value("/UC") {
+        // Модель платформы, повторившей код в диагностике запуска.
+        eprintln!("probe: {code}");
+        std::fs::write(value("/Out").expect("startup /Out"), format!("probe: {code}"))
+            .expect("write startup /Out");
+    }
     let port = value("/AgentPort").unwrap_or_default();
     let key = value("/AgentSSHHostKey").unwrap_or_default();
     let base = PathBuf::from(base);

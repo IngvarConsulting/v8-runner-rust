@@ -359,6 +359,12 @@
           ],
           "description": "Standalone server (`ibsrv`); declares the target kind. The Designer reaches it by\n`connection` — the direct gate `Srvr=<host>:<port>;Ref=<name>`; the agent by its SSH\n`gate`. At least one of the two is declared."
         },
+        "unlock-code": {
+          "description": "Session permission code for the Designer and the runner's own agent.",
+          "pattern": "\\S",
+          "type": "string",
+          "writeOnly": true
+        },
         "user": {
           "description": "Optional infobase user name passed to platform utilities.",
           "type": [
@@ -1155,7 +1161,12 @@
     "infobase": {
       "$ref": "#/$defs/InfobaseSchema",
       "deprecated": true,
-      "description": "One-cycle synonym for `infobases.origin`."
+      "description": "One-cycle synonym for `infobases.origin`.",
+      "not": {
+        "required": [
+          "unlock-code"
+        ]
+      }
     },
     "infobases": {
       "additionalProperties": {

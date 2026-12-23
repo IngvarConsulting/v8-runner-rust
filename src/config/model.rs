@@ -131,7 +131,7 @@ impl InfobaseSelector {
 }
 
 /// Connection and credentials for the target infobase.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct InfobaseConfig {
     /// Connection string to the infobase: `File=…` or `Srvr=…;Ref=…`. Next to
     /// `standalone` it is the server's direct gate, by which the Designer reaches it, or
@@ -144,6 +144,10 @@ pub struct InfobaseConfig {
 
     /// Optional infobase password passed to platform utilities.
     pub password: Option<String>,
+
+    /// Session permission code for the Designer and the runner's own agent.
+    #[serde(rename = "unlock-code", default, skip_serializing)]
+    pub unlock_code: Option<String>,
 
     /// Optional DBMS contract for server-based infobases.
     #[serde(default)]
@@ -184,6 +188,14 @@ pub struct InfobaseConfig {
     /// «у `cluster.managed` нет `connection`» её не касается.
     #[serde(skip)]
     pub connection_projected: bool,
+}
+
+impl std::fmt::Debug for InfobaseConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InfobaseConfig")
+            .finish_non_exhaustive()
+    }
 }
 
 /// The explicitly selected endpoint for native debugging of one infobase.
@@ -557,6 +569,7 @@ impl InfobaseConfig {
             connection: connection.into(),
             user: None,
             password: None,
+            unlock_code: None,
             dbms: None,
             web: None,
             debug: None,
@@ -631,6 +644,7 @@ impl InfobaseConfig {
             connection: connection.into(),
             user: None,
             password: None,
+            unlock_code: None,
             web: None,
             debug: None,
             standalone: None,
@@ -836,6 +850,7 @@ impl AppConfig {
             && conn.file_path().is_none();
         conn.user = self.infobase.user.clone();
         conn.password = self.infobase.password.clone();
+        conn.unlock_code = self.infobase.unlock_code.clone();
         conn
     }
 

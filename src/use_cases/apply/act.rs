@@ -1033,14 +1033,21 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let mut config = config(dir.path());
         config.infobase = InfobaseConfig::file(format!("File={}", dir.path().display()));
-        let runner = Scripted::new(vec![(0, "")]);
-        let context = forced("push");
+        for local in [None, Some("local-code")] {
+            config.infobase.unlock_code = local.map(str::to_owned);
+            let runner = Scripted::new(vec![(0, "")]);
+            let context = forced("push");
 
-        designer_apply(&context, &config, &runner, dir.path()).expect("applied");
+            designer_apply(&context, &config, &runner, dir.path()).expect("applied");
 
-        assert_eq!(runner.calls().len(), 1);
-        let outcome = context.sessions().outcome().expect("outcome");
-        assert_eq!(outcome.terminated, Some(Vec::new()));
+            let calls = runner.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].iter().filter(|arg| *arg == "/UC").count(), 1);
+            assert!(!calls[0].iter().any(|arg| arg == "local-code"));
+            assert!(!dir.path().join("1Cv8.cdn").exists());
+            let outcome = context.sessions().outcome().expect("outcome");
+            assert_eq!(outcome.terminated, Some(Vec::new()));
+        }
     }
 
     /// Файловую базу держит сеанс (файл открыт, как его держит клиент на Windows): отказ

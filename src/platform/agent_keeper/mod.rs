@@ -219,8 +219,17 @@ pub fn salt_dir(local_path: &Path) -> PathBuf {
 /// Отпечаток учётных данных базы: HMAC с солью рабочей копии, а не сами данные. Его считает
 /// команда и отдаёт сторожу при подъёме; с ним каждый `run` приходит к сторожу, и тот сверяет его
 /// с отпечатком данных своей сессии (`INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY`).
-pub fn credentials_digest(salt_dir: &Path, user: &str, password: &str) -> std::io::Result<String> {
-    crate::support::machine::account::account_key(salt_dir, &["agent-credentials", user, password])
+pub fn credentials_digest(
+    salt_dir: &Path,
+    user: &str,
+    password: &str,
+    unlock_code: Option<&str>,
+) -> std::io::Result<String> {
+    use crate::support::machine::account::account_key;
+    match unlock_code {
+        Some(code) => account_key(salt_dir, &["agent-credentials", user, password, code]),
+        None => account_key(salt_dir, &["agent-credentials", user, password]),
+    }
 }
 
 /// Слушатель канала для тестов соседних модулей.

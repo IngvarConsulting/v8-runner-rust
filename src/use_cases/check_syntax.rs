@@ -193,28 +193,36 @@ fn run_syntax_branch(
     };
 
     let mut result = build_result(CheckName::DesignerConfig, platform_result, started);
-    if let Some(password) = config
-        .infobase
-        .password
-        .as_deref()
-        .filter(|p| !p.is_empty())
-    {
-        mask_designer_diagnostics(&mut result, password);
+    let secrets = [
+        config.infobase.password.as_deref(),
+        config.infobase.unlock_code.as_deref(),
+    ];
+    let secrets: Vec<_> = secrets
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !secrets.is_empty() {
+        mask_designer_diagnostics(&mut result, &secrets);
     }
     result.provider = Some(receipt);
     conclude(result)
 }
 
-/// Маскирует поля после разбора отчёта, чтобы пароль не менял его структуру.
-fn mask_designer_diagnostics(result: &mut SyntaxCheckResult, password: &str) {
+/// Маскирует поля после разбора отчёта, чтобы реквизиты не меняли его структуру.
+fn mask_designer_diagnostics(result: &mut SyntaxCheckResult, secrets: &[&str]) {
     use crate::platform::secrets::mask_known_secrets;
 
     if let Some(stderr) = &mut result.stderr {
-        *stderr = mask_known_secrets(stderr, &[password]);
+        *stderr = mask_known_secrets(stderr, secrets);
     }
     // The parser splits the report into lines and trims the fields it keeps.
-    let mut parsed_secrets = vec![password];
-    parsed_secrets.extend(password.lines().map(str::trim));
+    let mut parsed_secrets = secrets.to_vec();
+    parsed_secrets.extend(
+        secrets
+            .iter()
+            .flat_map(|value| value.lines().map(str::trim)),
+    );
     let redact_parsed = |text: &mut String| {
         *text = mask_known_secrets(text, &parsed_secrets);
     };

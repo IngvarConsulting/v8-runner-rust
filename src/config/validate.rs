@@ -416,6 +416,15 @@ pub enum ConfigValidationError {
     #[error("declare the infobase debugger in v8project.local.yaml under infobases.<name>.debug")]
     InfobaseDebugBelongsToTheLocalLayer,
 
+    #[error("declare unlock-code only in v8project.local.yaml under infobases.<name>.unlock-code")]
+    UnlockCodeOutsideNamedInfobase,
+
+    #[error("infobases.<name>.unlock-code must be a non-empty string")]
+    InvalidUnlockCode,
+
+    #[error("infobases.<name>.unlock-code conflicts with /UC in connection")]
+    DuplicateUnlockCode,
+
     #[error(
         "{file} declares both `infobase` and `infobases`: `infobase` is the one-cycle synonym for `infobases.origin`, keep one of them"
     )]
@@ -3462,6 +3471,7 @@ mod tests {
                 connection: "Srvr=localhost;Ref=ib".to_owned(),
                 user: None,
                 password: None,
+                unlock_code: None,
                 dbms: None,
                 web: None,
                 debug: None,

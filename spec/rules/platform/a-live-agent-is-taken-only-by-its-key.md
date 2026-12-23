@@ -1,6 +1,7 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY
 check:
+  - tests/cli_live_agent_portable.rs::the_unlock_code_reaches_only_the_agent_launch_and_changes_require_a_stop
   - src/platform/live_registry.rs::a_full_socket_queue_still_reserves_the_channel
   - tests/cli_live_agent_portable.rs::a_different_workspace_or_user_cannot_take_the_base_before_agent_stop
   - tests/cli_live_agent_portable.rs::concurrent_holds_from_two_workspaces_start_one_agent_for_the_base
@@ -24,9 +25,9 @@ check:
 другим протоколом, и команда его не берёт. Команда берёт живого агента, только если
 совпали все части ключа. Ключ — это HMAC с солью рабочей копии, а соль лежит в
 `localPath/agent`, в каталоге, доступном только учётной записи. В открытом виде ключ не
-хранится, потому что в строке подключения бывает пароль. Пароль базы в ключ не входит.
-Сторож проверяет отпечаток учётных данных. При несовпадении он отказывает в работе,
-подключении и удержании, сохраняя процесс и действующую сессию. Для смены пароля
+хранится, потому что в строке подключения бывает пароль. Пароль базы и локальный код разрешения в ключ не входят.
+Сторож проверяет отпечаток учётных данных, включая `unlock-code`. При несовпадении он отказывает в работе,
+подключении и удержании, сохраняя процесс и действующую сессию. При смене пароля, добавлении, замене или удалении кода
 владелец выполняет `v8-runner agent stop`.
 
 На одной машине в пределах учётной записи ОС база может принадлежать только одному

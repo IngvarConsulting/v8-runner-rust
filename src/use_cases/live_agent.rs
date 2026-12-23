@@ -84,7 +84,7 @@ pub fn hold(
         &context.cancellation(),
         &holder,
     )
-    .map_err(crate::use_cases::agent_session::keeper_start_refusal)?;
+    .map_err(|error| crate::use_cases::agent_session::managed_start_refusal(config, error))?;
     Ok(AgentHoldResult {
         key: client.key().to_owned(),
         reused: client.reused(),

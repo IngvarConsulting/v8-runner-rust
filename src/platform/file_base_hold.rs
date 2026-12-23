@@ -115,21 +115,51 @@ pub fn session_lock(base: &Path) -> SessionLock {
     }
 }
 
+/// Only a currently active, recognised restriction is grounds for a suggestion.
+/// Neither an exit code nor a translated platform message identifies a session ban.
+pub(crate) fn unlock_hint(
+    connection: &crate::platform::connection::V8Connection,
+) -> Option<&'static str> {
+    if connection.designer_code().is_some() || connection.has_raw_unlock_code() {
+        return None;
+    }
+    let base = Path::new(connection.file_path()?);
+    if !base.is_absolute() {
+        return None;
+    }
+    let path = crate::support::path::resolve_from(base, Path::new(SESSION_LOCK_FILE));
+    let record = std::fs::read_to_string(path).ok()?;
+    let record = record
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .strip_prefix("{1,")?;
+    let (start, rest) = record.split_once(',')?;
+    let (end, fields) = rest.split_once(',')?;
+    let time = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M%S").ok();
+    let now = chrono::Local::now().naive_local();
+    if time(start)? > now || (end != "00010101000000" && now >= time(end)?) {
+        return None;
+    }
+    let (_, rest) = quoted_field(fields)?;
+    let (permission, rest) = quoted_field(rest.strip_prefix(',')?)?;
+    let (_, tail) = quoted_field(rest.strip_prefix(',')?)?;
+    (!permission.is_empty() && tail == ",0}").then_some(
+        "New sessions are restricted. Set infobases.<name>.unlock-code in v8project.local.yaml to use a session permission code."
+    )
+}
+
 /// Первая строка в кавычках записи `1Cv8.cdn`; `""` внутри — кавычка.
 fn lock_message(record: &str) -> Option<String> {
-    let start = record.find('"')? + 1;
-    let mut message = String::new();
-    let mut chars = record[start..].chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            if chars.peek() == Some(&'"') {
-                chars.next();
-                message.push('"');
-            } else {
-                return Some(message);
-            }
-        } else {
-            message.push(c);
+    let (message, _) = quoted_field(&record[record.find('"')?..])?;
+    Some(message.replace("\"\"", "\""))
+}
+
+fn quoted_field(input: &str) -> Option<(&str, &str)> {
+    let field = input.strip_prefix('"')?;
+    let mut chars = field.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        if c == '"' && chars.next_if(|(_, ch)| *ch == '"').is_none() {
+            return Some((&field[..index], &field[index + 1..]));
         }
     }
     None
@@ -347,6 +377,34 @@ mod tests {
         })
         .is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "replacement");
+    }
+
+    #[test]
+    fn unlock_code_hint_needs_an_active_restriction_and_no_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_LOCK_FILE);
+        let mut conn = crate::platform::connection::V8Connection::for_file(dir.path());
+        assert_eq!(unlock_hint(&conn), None);
+        for record in [
+            "broken",
+            r#"{1,20000101000000,20010101000000,"","value","",0}"#,
+            r#"{1,20990101000000,00010101000000,"","value","",0}"#,
+            r#"{1,20000101000000,00010101000000,"","","",0}"#,
+            r#"{1,20000101000000,00010101000000,"","value""#,
+        ] {
+            std::fs::write(&path, record).unwrap();
+            assert_eq!(unlock_hint(&conn), None);
+        }
+        std::fs::write(
+            &path,
+            r#"{1,20000101000000,00010101000000,"a ""quote"", wait","value","",0}"#,
+        )
+        .unwrap();
+        let hint = unlock_hint(&conn).unwrap();
+        assert!(hint.contains("infobases.<name>.unlock-code"));
+        assert!(!hint.contains("value"));
+        conn.unlock_code = Some("wrong".into());
+        assert_eq!(unlock_hint(&conn), None);
     }
 
     #[test]
