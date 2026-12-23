@@ -6,6 +6,7 @@ check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_repo_locks.rs::preview_needs_no_project_password_or_connection
   - tests/cli_repo_locks.rs::network_locks_still_require_a_repository_password
+  - tests/cli_repo_file.rs::file_locks_report_denied_access_without_data
   - tests/cli_repo_file.rs::file_locks_allow_concurrent_write_access
   - src/platform/repository/file.rs::rejects_changed_results_and_replacement_without_blocking_writers
   - src/platform/repository/file/container.rs::rejects_reused_data_and_index_pages

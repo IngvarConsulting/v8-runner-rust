@@ -512,6 +512,7 @@ JSON-ответа содержит новое имя.
 
 ```sh
 v8-runner repo locks ./repo --login reader --platform-version 8.5.4.2028 --filter-owner Alpha
+v8-runner repo locks '\\server\share\repo' --login reader --platform-version 8.5.4.2072 --json-message
 v8-runner repo locks tcp://host:1542/repo --login reader --platform-version 8.5.4.2028
 v8-runner repo locks http://host/path/storage.1ccr/repo --login reader --platform-version 8.5.4.2028 --filter-owner Alpha --json-message
 ```
