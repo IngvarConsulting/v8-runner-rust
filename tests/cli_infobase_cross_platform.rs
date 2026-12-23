@@ -1709,7 +1709,12 @@ fn test_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
     let memory = root.join(".local/infobases/dev");
     fs::create_dir_all(&memory).unwrap();
     let work = root.join("work");
-    let cases = [&["yaxunit", "all"][..], &["va"]];
+    let reports = root.join("reports");
+    let cases = [
+        &["yaxunit", "all"][..],
+        &["yaxunit", "--junit-dir", reports.to_str().unwrap()],
+        &["va"],
+    ];
     for connection in ["Srvr=test;Ref=sample", "File=./ib"] {
         fs::write(
             root.join("v8project.local.yaml"),
