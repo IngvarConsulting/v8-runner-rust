@@ -11,7 +11,7 @@ use crate::platform::process::{
     ProcessError, ProcessExecutionPolicy, ProcessRequest, ProcessRunner,
 };
 use crate::platform::result::PlatformCommandResult;
-use crate::platform::secrets::mask_text;
+use crate::platform::secrets::{mask_known_secrets, mask_text};
 use crate::platform::session_list::SessionTerminate;
 
 #[derive(Debug, Error)]
@@ -755,7 +755,7 @@ impl<'a> DesignerDsl<'a> {
             "/DisableStartupDialogs".to_owned(),
             "/DisableStartupMessages".to_owned(),
         ];
-        args.extend(self.connection.args());
+        args.extend(self.connection.designer_args());
         if let Some(log_file) = log_file {
             args.push("/Out".to_owned());
             args.push(log_file.display().to_string());
@@ -806,7 +806,7 @@ impl<'a> DesignerDsl<'a> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.binary.hash(&mut hasher);
-        self.connection.args().hash(&mut hasher);
+        self.connection.designer_args().hash(&mut hasher);
         hasher.finish()
     }
 
@@ -866,11 +866,12 @@ impl<'a> DesignerDsl<'a> {
                 }
             }
         }
-        let timing = crate::support::timing::platform(|| {
-            // Credentials and the log path precede the verb. Never search their values.
+        // Credentials and the log path precede the verb. Never search their values.
+        let operation = || {
             let prefix = self.base_args_with_log(log_file);
-            designer_operation(args.strip_prefix(prefix.as_slice()).unwrap_or_default())
-        });
+            args.strip_prefix(prefix.as_slice()).unwrap_or_default()
+        };
+        let timing = crate::support::timing::platform(|| designer_operation(operation()));
         let execution = self
             .runner
             .run_with_policy(
@@ -888,7 +889,7 @@ impl<'a> DesignerDsl<'a> {
             .map_err(DesignerError::Spawn);
         drop(timing);
 
-        let (mut platform_log_path, platform_log, platform_log_read_error) =
+        let (mut platform_log_path, mut platform_log, platform_log_read_error) =
             if let Some(path) = log_file {
                 match crate::support::fs::read_platform_log(path) {
                     Ok(contents) => (Some(path.to_path_buf()), Some(contents), None),
@@ -905,23 +906,38 @@ impl<'a> DesignerDsl<'a> {
                 (None, None, None)
             };
 
-        // У парсеров остаётся исходный ответ. Файл /Out после отказа или прерывания
-        // закрываем маской и для служебных команд, включая чтение поколения.
-        if !execution
+        // Keep /Out for local /UC, including generation probes. Clean the file even
+        // when the tool echoed a credential on success or the process was interrupted.
+        let code = self.connection.designer_code();
+        let failed = !execution
             .as_ref()
-            .is_ok_and(|result| result.outcome().is_ok())
-        {
+            .is_ok_and(|result| result.outcome().is_ok());
+        if failed || code.is_some() {
             let secrets = [
                 self.connection.password.as_deref().unwrap_or_default(),
-                self.connection.maintenance_code().unwrap_or_default(),
+                code.unwrap_or_default(),
             ];
             platform_log_path = platform_log_path
-                .filter(|path| redact_failed_log(path, platform_log.as_deref(), &secrets));
+                .filter(|path| redact_platform_log(path, platform_log.as_deref(), &secrets));
         }
         let mut process = execution?;
-        if let Some(code) = self.connection.maintenance_code() {
+        if process.exit_code == 1 && args.first().is_some_and(|mode| mode == "DESIGNER") {
+            if let Some(hint) = crate::platform::file_base_hold::unlock_hint(&self.connection) {
+                process.stderr = format!("{hint}\n{}", process.stderr);
+            }
+        }
+        if let Some(code) = code {
             process.stdout = mask_text(&process.stdout, &[code]);
             process.stderr = mask_text(&process.stderr, &[code]);
+            if let Some(log) = &mut platform_log {
+                // Parse structured replies before masking their diagnostic fields.
+                // A short code can be part of a name, generation, line number or login signature.
+                match operation().first().map(String::as_str) {
+                    Some("/GetConfigGenerationID" | "/CheckConfig") => {}
+                    Some("/DumpDBCfgList") if !failed => {}
+                    _ => *log = mask_known_secrets(log, &[code]),
+                }
+            }
         }
         Ok(PlatformCommandResult {
             process,
@@ -933,7 +949,7 @@ impl<'a> DesignerDsl<'a> {
 }
 
 /// Keep only a safe diagnostic. An interrupted UTF-16 log can be undecodable.
-fn redact_failed_log(path: &Path, log: Option<&str>, secrets: &[&str]) -> bool {
+fn redact_platform_log(path: &Path, log: Option<&str>, secrets: &[&str]) -> bool {
     use std::io::Write;
     if let Some(log) = log {
         let masked = mask_text(log, secrets);
@@ -1035,7 +1051,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let log = crate::support::fs::read_platform_log(&path).ok();
         assert!(log.is_none());
-        assert!(!super::redact_failed_log(
+        assert!(!super::redact_platform_log(
             &path,
             log.as_deref(),
             &["secret"]
@@ -1043,7 +1059,9 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[derive(Default)]
     struct DirectGateRunner {
+        exit_code: i32,
         calls: std::cell::RefCell<Vec<Vec<String>>>,
         reply: &'static str,
     }
@@ -1057,11 +1075,12 @@ mod tests {
         {
             policy.mark_started_for_test();
             self.calls.borrow_mut().push(request.args.clone());
-            if request
-                .args
-                .iter()
-                .any(|arg| arg == "/GetConfigGenerationID")
-            {
+            if request.args.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "/GetConfigGenerationID" | "/DumpDBCfgList" | "/CheckConfig"
+                )
+            }) {
                 let log = request
                     .args
                     .windows(2)
@@ -1070,9 +1089,9 @@ mod tests {
                 fs::write(&log[1], self.reply).expect("probe reply");
             }
             Ok(crate::platform::process::ProcessResult {
-                exit_code: 0,
-                stdout: String::new(),
-                stderr: String::new(),
+                exit_code: self.exit_code,
+                stdout: self.reply.into(),
+                stderr: self.reply.into(),
                 interruption: None,
             })
         }
@@ -1088,6 +1107,121 @@ mod tests {
     }
 
     #[test]
+    fn designer_unlock_code_keeps_generation_and_masks_the_log() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("generation.log");
+        let token = "0123456789abcdef0123456789abcdef01234567";
+        for (code, reply) in [
+            (
+                "Код \"окна\" 42",
+                "Код \"окна\" 42\n0123456789abcdef0123456789abcdef01234567",
+            ),
+            ("123", token),
+        ] {
+            let runner = DirectGateRunner {
+                reply,
+                ..Default::default()
+            };
+            let mut connection = V8Connection::from_connection_string("File=demo");
+            connection.unlock_code = Some(code.to_owned());
+            let dsl = DesignerDsl::new(
+                "1cv8.exe".into(),
+                connection,
+                &runner,
+                Some(path.clone()),
+                ProcessExecutionPolicy::default(),
+            );
+            assert_eq!(
+                dsl.config_generation_id(None).unwrap().as_deref(),
+                Some(token)
+            );
+            let calls = runner.calls.borrow();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].windows(2).any(|pair| pair == ["/UC", code]));
+            assert!(!fs::read_to_string(&path).unwrap().contains(code));
+        }
+    }
+
+    #[test]
+    fn a_short_unlock_code_preserves_structured_replies() {
+        let dir = tempdir().unwrap();
+        let log = dir.path().join("designer.log");
+        let runner = DirectGateRunner {
+            reply: "Расширение1",
+            ..Default::default()
+        };
+        let mut connection = V8Connection::from_connection_string("File=demo");
+        connection.unlock_code = Some("1".to_owned());
+        let dsl = DesignerDsl::new(
+            "1cv8.exe".into(),
+            connection,
+            &runner,
+            Some(log.clone()),
+            ProcessExecutionPolicy::default(),
+        );
+        let list = dsl.dump_db_cfg_list_all_extensions().unwrap();
+        let names = crate::platform::extension_inventory::parse_extension_name_list(
+            list.platform_log.as_deref().unwrap(),
+            &["1"],
+        )
+        .unwrap();
+        assert_eq!(names, ["Расширение1"]);
+        assert!(!fs::read_to_string(&log).unwrap().contains('1'));
+        let syntax = dsl.check_config(&[]).unwrap();
+        assert_eq!(syntax.platform_log.as_deref(), Some("Расширение1"));
+        let runner = DirectGateRunner {
+            exit_code: 1,
+            reply: "Пользователь ИБ не идентифицирован",
+            ..Default::default()
+        };
+        let mut connection = V8Connection::from_connection_string("File=demo");
+        connection.unlock_code = Some("ИБ".to_owned());
+        let dsl = DesignerDsl::new(
+            "1cv8.exe".into(),
+            connection,
+            &runner,
+            None,
+            ProcessExecutionPolicy::default(),
+        );
+        let probe = dsl.probe_infobase(dir.path()).unwrap();
+        assert_eq!(probe.platform_log.as_deref(), Some(runner.reply));
+        assert!(!fs::read_to_string(dir.path().join("login.log"))
+            .unwrap()
+            .contains("ИБ"));
+    }
+
+    #[test]
+    fn designer_unlock_code_is_masked_before_reporting_a_failure() {
+        let dir = tempdir().unwrap();
+        let log = dir.path().join("failure.log");
+        let runner = DirectGateRunner {
+            exit_code: 1,
+            reply: "error: Код \"входа\" 7",
+            ..Default::default()
+        };
+        let mut connection = V8Connection::from_connection_string("File=demo");
+        connection.unlock_code = Some("Код \"входа\" 7".to_owned());
+        let dsl = DesignerDsl::new(
+            "1cv8.exe".into(),
+            connection,
+            &runner,
+            Some(log.clone()),
+            ProcessExecutionPolicy::default(),
+        );
+        let report = dsl.dump_db_cfg_list_all_extensions().unwrap();
+        assert_eq!(report.process.exit_code, 1);
+        for text in [
+            report.process.stdout,
+            report.process.stderr,
+            report.platform_log.unwrap(),
+            fs::read_to_string(&log).unwrap(),
+        ] {
+            assert!(!text.contains("входа"));
+            assert!(text.contains("***"));
+        }
+    }
+
+    #[test]
     fn only_a_ready_direct_gate_dispatches_the_designer_request() {
         let config: crate::config::model::AppConfig = serde_yaml::from_str(
             "basePath: .\ninfobase: { connection: 'Srvr=server:1541;Ref=demo', user: Admin, password: stub-password, standalone: {} }",
@@ -1099,8 +1233,8 @@ mod tests {
         ] {
             let dir = tempdir().expect("temporary log directory");
             let runner = DirectGateRunner {
-                calls: Default::default(),
                 reply,
+                ..Default::default()
             };
             let policy = ProcessExecutionPolicy::default();
             let work = policy.work.clone().expect("work marker");
@@ -1160,8 +1294,8 @@ infobase: { connection: 'Srvr=server:1541;Ref=demo', user: Admin, password: stub
 
         // Два шага одной команды — две операции, одна проба.
         let runner = DirectGateRunner {
-            calls: Default::default(),
             reply: "0123456789abcdef0123456789abcdef01234567",
+            ..Default::default()
         };
         let command = ProcessExecutionPolicy::default();
         dump(&runner, &command).expect("first step");
@@ -1175,8 +1309,8 @@ infobase: { connection: 'Srvr=server:1541;Ref=demo', user: Admin, password: stub
 
         // Отказ пробы не запоминается: следующий шаг пробует снова.
         let refusing = DirectGateRunner {
-            calls: Default::default(),
             reply: "not a generation",
+            ..Default::default()
         };
         let command = ProcessExecutionPolicy::default();
         assert!(dump(&refusing, &command).is_err());

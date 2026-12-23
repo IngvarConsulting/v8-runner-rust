@@ -870,6 +870,17 @@ fn launch(home: &KeeperHome, start: KeeperStart) -> Result<ManagedAgent, AgentEr
         at_open,
     } = start;
     let root = home.paths().root();
+    // /Out нужен до первой сессии. При /UC платформа может повторить код,
+    // поэтому исходный вывод доступен только на время запуска.
+    let private_out = credentials
+        .unlock_code
+        .as_ref()
+        .map(|_| crate::support::temp::private_temp_dir_in(root, "startup-"))
+        .transpose()
+        .map_err(|source| AgentError::Workspace {
+            path: root.to_owned(),
+            source,
+        })?;
     let agent = AgentLaunch {
         v8: launch.v8,
         infobase_args: launch.infobase_args,
@@ -878,19 +889,34 @@ fn launch(home: &KeeperHome, start: KeeperStart) -> Result<ManagedAgent, AgentEr
         host_key_dir: home.host_keys(),
         base_dir: home.base_dir(),
         workdir: home.workdir(),
-        process_log: root.join("agent.process"),
+        process_log: private_out
+            .as_ref()
+            .map_or(root, |dir| dir.path())
+            .join("agent.process"),
         user: credentials.user,
         password: credentials.password,
+        unlock_code: credentials.unlock_code,
         // Журнал разговора пишет команда у себя: сторож журнала запросов не ведёт.
         transcript_log: None,
     };
-    ManagedAgent::launch_for_keeper(
+    let started = ManagedAgent::launch_for_keeper(
         &ProcessExecutor,
         agent,
         Duration::from_millis(launch.startup_timeout_ms.max(1)),
         &WaitPolicy::for_keeper(CancellationToken::new(), false),
         at_open,
-    )
+    );
+    // A failed launch keeps the agent home as evidence. Remove private /Out
+    // separately once the terminated process releases its Windows file handle.
+    // A live process may still hold /Out until the normal home cleanup at stop.
+    if let Some(out) = private_out {
+        if started.is_err() {
+            if let Err(error) = out.close_waiting_for_windows_sharing(Duration::from_secs(5)) {
+                warn!(%error, "failed to remove the private agent startup log");
+            }
+        }
+    }
+    started
 }
 
 /// Жив ли процесс `pid`, стартовавший в `started`: повторно выданный pid тем же процессом

@@ -843,6 +843,7 @@ pub(crate) fn run_designer_restore(
     if target_mode == RestoreTargetMode::Create && connection.file_path().is_some() {
         connection.user = None;
         connection.password = None;
+        connection.unlock_code = None;
         connection.use_file_arg_for_spaced_path();
     }
     // Загрузка снимка подменяет базу целиком: фаза критическая, как у `restore-ib`

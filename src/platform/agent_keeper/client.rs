@@ -42,23 +42,30 @@ pub struct KeeperLaunch {
     pub managed_sessions: Option<crate::platform::rac::ManagedSessionTarget>,
 }
 
-/// Учётные данные базы: сторож открывает ими сессию агента. В командную строку и журнал они не
-/// попадают. `digest` — их отпечаток ([`credentials_digest`]) с солью рабочей копии: его
+/// Сторож получает реквизиты базы через stdin. Имя и пароль идут по SSH,
+/// код разрешения — в /UC Конфигуратора. `digest` — их отпечаток ([`credentials_digest`]) с солью рабочей копии: его
 /// считает команда, и с ним сторож сверяет каждый запрос.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Credentials {
     pub user: String,
     pub password: String,
+    pub unlock_code: Option<String>,
     pub digest: String,
 }
 
 impl Credentials {
     /// Учётные данные с отпечатком по соли из `salt_dir` (`localPath/agent`).
-    pub fn new(user: String, password: String, salt_dir: &Path) -> std::io::Result<Self> {
-        let digest = credentials_digest(salt_dir, &user, &password)?;
+    pub fn new(
+        user: String,
+        password: String,
+        unlock_code: Option<String>,
+        salt_dir: &Path,
+    ) -> std::io::Result<Self> {
+        let digest = credentials_digest(salt_dir, &user, &password, unlock_code.as_deref())?;
         Ok(Self {
             user,
             password,
+            unlock_code,
             digest,
         })
     }
@@ -2369,6 +2376,7 @@ mod tests {
             credentials: Credentials {
                 user: "Администратор".to_owned(),
                 password: "secret".to_owned(),
+                unlock_code: Some("secret-code".to_owned()),
                 digest: "digest".to_owned(),
             },
             at_open: AtOpen::Connect,

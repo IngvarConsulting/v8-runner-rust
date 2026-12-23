@@ -671,6 +671,65 @@ fn a_password_change_requires_an_explicit_stop() {
 }
 
 #[test]
+fn the_unlock_code_reaches_only_the_agent_launch_and_changes_require_a_stop() {
+    if in_a_closed_job() {
+        return;
+    }
+    let owner = Bench::new();
+    let local = owner.dir.path().join("v8project.local.yaml");
+    let set_code = |value: &str| {
+        fs::write(
+            &local,
+            format!("infobases:\n  origin:\n    unlock-code: '{value}'\n"),
+        )
+        .unwrap();
+    };
+    let rejected = || {
+        let before = owner.agent_commands();
+        let (status, refusal) = owner.download();
+        assert_ne!(status, 0);
+        let text = refusal.to_string();
+        assert!(text.contains("agent stop"));
+        assert!(!text.contains("fixture-uc"));
+        assert_eq!(owner.agent_commands(), before);
+    };
+    let code = r#"fixture-uc доступ "разрешён""#;
+    let (status, first) = owner.download();
+    assert_eq!(status, 0, "{first}");
+    let home = owner.homes();
+    set_code(code);
+    rejected();
+    assert_eq!(owner.launches(), 1);
+    assert_eq!(owner.run(&["agent", "stop"]).0, 0);
+
+    let run = owner.download_command().output().unwrap();
+    assert!(run.status.success());
+    assert!(!String::from_utf8_lossy(&run.stdout).contains("fixture-uc"));
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("fixture-uc"));
+    assert_eq!(owner.homes(), home, "the code is not part of the agent key");
+    assert!(!json!(owner.records()).to_string().contains("fixture-uc"));
+    let argv = fs::read_to_string(owner.marks.join("designer-argv.txt")).unwrap();
+    let args: Vec<_> = argv.split('\0').collect();
+    assert_eq!(args.iter().filter(|&&arg| arg == "/UC").count(), 1);
+    assert!(args.windows(2).any(|pair| pair == ["/UC", code]));
+    let out = args.windows(2).find(|pair| pair[0] == "/Out").unwrap();
+    assert!(!Path::new(out[1]).exists(), "startup log survived");
+    assert!(!home[0].join("agent.stderr.log").exists());
+    assert!(!owner.agent_commands().join("\n").contains("fixture-uc"));
+    let pid = owner.designer_pid();
+    set_code("fixture-uc changed");
+    rejected();
+    fs::remove_file(&local).unwrap();
+    rejected();
+    set_code(code);
+    let (status, reused) = owner.download();
+    assert_eq!(status, 0);
+    assert_eq!(live(&reused)["reused"], true);
+    assert_eq!(owner.designer_pid(), pid);
+    assert_eq!(owner.launches(), 2);
+}
+
+#[test]
 fn a_different_workspace_or_user_cannot_take_the_base_before_agent_stop() {
     if in_a_closed_job() {
         return;

@@ -27,12 +27,13 @@ pub fn local_config_schema_url() -> String {
 pub fn main_config_schema_json() -> Value {
     let mut schema = serde_json::to_value(schema_for!(MainConfigSchema)).expect("schema json");
     set_schema_id(&mut schema, &main_config_schema_url());
-    // The deprecated project infobase shares the local syntax except for this machine-local choice.
+    // The deprecated project infobase cannot declare machine-local fields.
     if let Some(properties) = schema_object_mut(&mut schema, &["InfobaseSchema"])
         .and_then(|definition| definition.get_mut("properties"))
         .and_then(Value::as_object_mut)
     {
         properties.remove("debug");
+        properties.remove("unlock-code");
     }
     if let Some(definitions) = schema.get_mut("$defs").and_then(Value::as_object_mut) {
         definitions.remove("InfobaseDebugConfig");
@@ -477,7 +478,7 @@ struct LocalOverlayConfigSchema {
         deserialize_with = "deserialize_non_null_optional",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "InfobaseSchema")]
+    #[schemars(with = "InfobaseSchema", extend("not" = json!({"required": ["unlock-code"]})))]
     infobase: Option<InfobaseSchema>,
     /// Machine-local tool discovery and launch overrides.
     #[serde(
@@ -620,6 +621,12 @@ struct InfobaseSchema {
     /// Optional infobase password passed to platform utilities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
+    /// Session permission code for the Designer and the runner's own agent.
+    // The loader checks the raw value before deserializing InfobaseConfig. A type
+    // error here could expose the value of an unquoted numeric code.
+    #[serde(rename = "unlock-code", default, skip_serializing)]
+    #[schemars(with = "String", extend("pattern" = json!(r"\S")))]
+    unlock_code: Option<serde_yaml::Value>,
     /// Optional DBMS settings for server-based infobases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dbms: Option<InfobaseDbmsSchema>,
@@ -1460,6 +1467,30 @@ mod tests {
                 assert_no_object_key(&schema, alias);
             }
         }
+    }
+
+    #[test]
+    fn unlock_code_is_only_a_named_local_infobase_field() {
+        let local = local_config_schema_json();
+        let valid = "infobases:\n  origin:\n    unlock-code: 'код \"с пробелами\"'\n";
+        assert_schema_valid(&local, valid);
+        assert_overlay_loader_ok(valid);
+        for value in ["null", "''", "'  '", "true", "123", "[hidden]"] {
+            let overlay = format!("infobases:\n  origin:\n    unlock-code: {value}\n");
+            assert_schema_invalid(&local, &overlay);
+            let error = assert_overlay_loader_error(&overlay).to_string();
+            assert!(
+                error.contains("unlock-code") && !error.contains(value),
+                "{error}"
+            );
+        }
+        let legacy = "infobase:\n  unlock-code: hidden\n";
+        assert_schema_invalid(&local, legacy);
+        let err = assert_overlay_loader_error(legacy).to_string();
+        assert!(err.contains("unlock-code") && !err.contains("hidden"));
+        let project = minimal_project_config_without_base_path().replace("infobase:\n", legacy);
+        assert_schema_invalid(&main_config_schema_json(), &project);
+        assert_config_loader_error(&project, "infobases.<name>.unlock-code");
     }
 
     #[test]

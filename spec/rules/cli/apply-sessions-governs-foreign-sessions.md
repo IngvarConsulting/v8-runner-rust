@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS
 check:
+  - src/platform/connection.rs::unlock_code_is_specific_to_designer_and_yields_to_a_maintenance_window
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - src/use_cases/apply/act.rs::a_direct_standalone_uses_the_native_termination_key_once
   - src/use_cases/apply/sessions.rs::a_cleanup_failure_is_reported_after_the_successful_apply
@@ -134,7 +135,7 @@ SSH-шлюза автономного сервера, который отказ�
   Конфигуратора. Для управляемого файлового `ibsrv` при отказе после завершения
   сеансов без признаков занятости раннер предлагает `standalone restart`.
 - Для файловой базы раннер создаёт временный `1Cv8.cdn`. Конфигуратор получает
-  `/UC`. Если клиент мешает применению, даём ему до минуты на штатное завершение.
+  только `/UC` этого окна, даже при заданном `unlock-code`. Если клиент мешает применению, даём ему до минуты на штатное завершение.
   Прямые клиенты закрываются самостоятельно. Для файловой веб-публикации с 8.5.4
   доступен ключ завершения HTTP-сеансов у агента и Конфигуратора. При сохранении
   занятости управляемый Apache можно остановить на время применения и вернуть

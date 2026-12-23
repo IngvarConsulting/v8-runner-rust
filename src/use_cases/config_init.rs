@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
-use crate::config::loader::{layered_origin, INFOBASE_SECTION_SYNONYM};
+use crate::config::loader::{layered_origin, validate_unlock_codes, INFOBASE_SECTION_SYNONYM};
 use crate::config::schema::main_config_schema_url;
 use crate::domain::config_init::{
     ConfigInitResult, ConfigInitSourceSet, LocalLayerInitResult, OriginChange, OriginDeclaration,
@@ -662,6 +662,8 @@ fn local_config_with_origin(
     }
     let effective = layered.as_ref().unwrap_or(&document);
     let connection = origin.map_or(default_connection, |origin| &origin.connection);
+    validate_unlock_codes(effective, Some(connection))
+        .map_err(|error| AppError::Validation(error.to_string()))?;
     let declared = |content: String| LocalLayerPlan {
         content: Some(content),
         origin: OriginDeclaration {
@@ -2078,6 +2080,43 @@ mod tests {
 
     fn read(path: &Path) -> String {
         std::fs::read_to_string(path).expect("read file")
+    }
+
+    #[test]
+    fn init_rejects_unlock_code_on_the_legacy_section_without_writing() {
+        let legacy = "infobase:\n  unlock-code: hidden\n";
+        for (project, local) in [
+            (Some(legacy), None),
+            (None, Some(legacy)),
+            (Some("workPath: build\n"), Some(legacy)),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            let primary = dir.path().join("v8project.yaml");
+            let overlay = dir.path().join("v8project.local.yaml");
+            std::fs::write(dir.path().join("Configuration.xml"), "<Configuration/>")
+                .expect("main xml");
+            if let Some(project) = project {
+                std::fs::write(&primary, project).expect("project");
+            }
+            if let Some(local) = local {
+                std::fs::write(&overlay, local).expect("local");
+            }
+            let error = execute(&ConfigInitRequest {
+                project_dir: dir.path().to_path_buf(),
+                output_path: "v8project.yaml".into(),
+                force: false,
+                connection: None,
+                format: ConfigFormatRequest::Designer,
+            })
+            .expect_err("legacy unlock code")
+            .to_string();
+            assert!(
+                error.contains("unlock-code") && !error.contains("hidden"),
+                "{error}"
+            );
+            assert_eq!(std::fs::read_to_string(&primary).ok().as_deref(), project);
+            assert_eq!(std::fs::read_to_string(&overlay).ok().as_deref(), local);
+        }
     }
 
     #[test]

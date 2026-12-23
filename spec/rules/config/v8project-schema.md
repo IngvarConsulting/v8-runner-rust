@@ -1,8 +1,9 @@
 ---
 id: CTR.CONFIG.V8PROJECT-SCHEMA
-version: 19
+version: 20
 artifact: docs/schemas/v8project.schema.json
 check:
+  - src/config/schema.rs::unlock_code_is_only_a_named_local_infobase_field
   - src/config/schema.rs::both_schemas_reject_removed_agent_settings
   - src/config/loader.rs::removed_agent_settings_are_unknown_in_both_layers
   - src/config/schema.rs::schemas_and_loader_reject_removed_server_settings
@@ -14,6 +15,8 @@ check:
 ---
 
 # Опубликованные схемы конфигурации
+
+**Что изменила версия 20.** В местном файле у именованной базы разрешён непустой строковый ключ `infobases.<имя>.unlock-code`. В прежней секции `infobase` он запрещён.
 
 **Что изменила версия 19.** Проектный и локальный файлы отклоняют `tools.designer_agent.live` и `tools.designer_agent.live-max` как неизвестные поля.
 

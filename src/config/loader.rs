@@ -509,6 +509,7 @@ fn build_config(
     // Форма слитого документа: `workPath` из местного слоя дополняет проектный файл, а
     // карту `infobases` главная граница читает, не публикуя, — в проектном файле её
     // отвергли выше, до границы.
+    validate_unlock_codes(&root, None)?;
     validate_main_config_schema_boundary(root.clone())
         .map_err(|error| ConfigLoadError::UnsupportedShape(error.to_string()))?;
     let has_selected_infobase = if matches!(
@@ -765,6 +766,54 @@ fn origin_section(document: &serde_yaml::Value) -> Option<&serde_yaml::Mapping> 
         .and_then(serde_yaml::Value::as_mapping)
 }
 
+fn reject_legacy_unlock_code(root: &serde_yaml::Value) -> Result<(), ConfigValidationError> {
+    if root
+        .get("infobase")
+        .and_then(|ib| ib.get("unlock-code"))
+        .is_some()
+    {
+        return Err(ConfigValidationError::UnlockCodeOutsideNamedInfobase);
+    }
+    Ok(())
+}
+
+/// Check the merged declarations. A project synonym can supply the connection while
+/// the local map supplies the code. During init an address may still be about to be added.
+pub(crate) fn validate_unlock_codes(
+    root: &serde_yaml::Value,
+    new_origin_connection: Option<&str>,
+) -> Result<(), ConfigValidationError> {
+    reject_legacy_unlock_code(root)?;
+    let Some(bases) = root
+        .get("infobases")
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return Ok(());
+    };
+    for (name, base) in bases {
+        let Some(code) = base.get("unlock-code") else {
+            continue;
+        };
+        if code.as_str().is_none_or(|value| value.trim().is_empty()) {
+            return Err(ConfigValidationError::InvalidUnlockCode);
+        }
+        let connection = base
+            .get("connection")
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                new_origin_connection.filter(|_| name.as_str() == Some(DEFAULT_INFOBASE_NAME))
+            });
+        if connection.is_some_and(|value| {
+            crate::platform::connection::V8Connection::from_connection_string(value)
+                .has_raw_unlock_code()
+        }) {
+            return Err(ConfigValidationError::DuplicateUnlockCode);
+        }
+    }
+    Ok(())
+}
+
 /// Прежний ключ `infobase:` один цикл выпуска читается как `infobases.origin` — в
 /// каждом файле отдельно, чтобы проектный файл с прежним ключом и местный слой с
 /// новым сливались по полям, как сливались до переименования. Оба ключа в одном
@@ -775,6 +824,7 @@ fn fold_infobase_synonym(
     root: &mut serde_yaml::Value,
     file: ConfigFile<'_>,
 ) -> Result<Option<String>, ConfigValidationError> {
+    reject_legacy_unlock_code(root)?;
     let (old, new) = INFOBASE_SECTION_SYNONYM;
     let mapping = root_mapping_mut(root)?;
     let has_old = mapping.contains_key(yaml_key(old));
@@ -999,6 +1049,7 @@ pub fn load_declared_infobases(
             merge_yaml_values(&mut declared, serde_yaml::Value::Mapping(layer));
         }
     }
+    validate_unlock_codes(&declared, None)?;
     let mut infobases: std::collections::BTreeMap<String, InfobaseConfig> =
         match root_mapping_mut(&mut declared)?.remove(yaml_key("infobases")) {
             Some(value) if !value.is_null() => serde_yaml::from_value(value)?,
@@ -2553,6 +2604,51 @@ source-set:
         selector: &InfobaseSelector,
     ) -> Result<super::LoadedConfig, ConfigLoadError> {
         load_config(config_path.to_str(), None, selector)
+    }
+
+    #[test]
+    fn unlock_code_follows_only_the_selected_name() {
+        let dir = tempdir().expect("tempdir");
+        let config_path =
+            write_minimal_project_config(dir.path(), &minimal_config_without_base_path(""));
+        std::fs::write(
+            dir.path().join(LOCAL_CONFIG_FILE_NAME),
+            "infobases:\n  origin:\n    unlock-code: ' код \"первый\" '\n  other:\n    connection: 'File=other'\n    unlock-code: second-code\n",
+        )
+        .expect("local overlay");
+        for (selector, expected) in [
+            (InfobaseSelector::Default, Some(" код \"первый\" ")),
+            (InfobaseSelector::Name("other".into()), Some("second-code")),
+            (InfobaseSelector::Connection("File=other".into()), None),
+        ] {
+            let config = load(&config_path, &selector).expect("load").config;
+            assert_eq!(config.v8_connection().unlock_code.as_deref(), expected);
+            let json = serde_json::to_string(&config).expect("json");
+            let debug = format!("{config:?}");
+            for secret in ["первый", "second-code"] {
+                assert!(!json.contains(secret) && !debug.contains(secret));
+            }
+        }
+    }
+
+    #[test]
+    fn unlock_code_conflict_is_refused_after_merging_layers() {
+        let dir = tempdir().expect("tempdir");
+        for arg in ["/UC raw-value", "/uc=raw-value", "/UCraw-value"] {
+            let project = minimal_config_without_base_path("")
+                .replace("File=build/ib", &format!("/F build/ib {arg}"));
+            let config_path = write_minimal_project_config(dir.path(), &project);
+            std::fs::write(
+                dir.path().join(LOCAL_CONFIG_FILE_NAME),
+                "infobases:\n  origin:\n    unlock-code: local-value\n",
+            )
+            .expect("local overlay");
+            let error = load(&config_path, &InfobaseSelector::Default)
+                .expect_err("two sources of /UC")
+                .to_string();
+            assert!(error.contains("unlock-code") && error.contains("/UC"));
+            assert!(!error.contains("raw-value") && !error.contains("local-value"));
+        }
     }
 
     /// Проектный `infobase:` и местная карта — одна база `origin`, слитая по полям, и

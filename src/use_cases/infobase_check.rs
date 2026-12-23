@@ -137,7 +137,11 @@ fn check_with_designer(
             _ => {}
         }
         let infobase = &config.infobase;
-        let secrets = [infobase.user.as_deref(), infobase.password.as_deref()];
+        let secrets = [
+            infobase.user.as_deref(),
+            infobase.password.as_deref(),
+            infobase.unlock_code.as_deref(),
+        ];
         let secrets: Vec<_> = secrets
             .into_iter()
             .flatten()
@@ -146,12 +150,13 @@ fn check_with_designer(
         let log = result
             .platform_log
             .as_deref()
-            .filter(|log| !probe_lines(log).any(|line| line == SESSIONS));
+            .filter(|log| !probe_lines(log).any(|line| line == SESSIONS))
+            .map(|log| crate::platform::secrets::mask_known_secrets(log, &secrets));
         let evidence = super::ibcmd_diagnostics::format_failure_evidence(
             format!("the Designer could not open the infobase (exit code {code})"),
             &result.process.stdout,
             &result.process.stderr,
-            log,
+            log.as_deref(),
             None,
         );
         let message = crate::platform::secrets::mask_text(&evidence, &secrets);

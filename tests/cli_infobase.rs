@@ -2522,6 +2522,34 @@ printf '%s\n' 76cf68b0126837418abc9e878db8df1300000000 > "$out"
     write_shell_script(&binary, "touch 1cv8u.pfl\nexit 0");
     assert_eq!(run()["error"]["code"], "invalid_output");
 
+    let local = root.join("v8project.local.yaml");
+    fs::write(
+        &local,
+        "infobases:\n  origin:\n    unlock-code: ' Код \"окна\" 17 '\n",
+    )
+    .unwrap();
+    write_shell_script(
+        &binary,
+        r#"
+previous=''
+for argument in "$@"; do
+  [ "$previous" != /Out ] || out="$argument"
+  [ "$previous" != /UC ] || code="$argument"
+  previous="$argument"
+done
+[ "$code" = ' Код "окна" 17 ' ] || exit 25
+printf 'rejected:%s' "$code" > "$out"
+printf 'refusal:%s' "$code" >&2
+exit 1
+"#,
+    );
+    let refusal = run();
+    assert_eq!(refusal["error"]["code"], "connection_failed");
+    let message = refusal["error"]["message"].as_str().unwrap();
+    assert!(message.contains("rejected:***") && message.contains("refusal:***"));
+    assert!(!refusal.to_string().contains("окна"));
+    fs::remove_file(&local).unwrap();
+
     let file_config = fs::read_to_string(&config).unwrap();
     let credentials = "Пользователь ИБ не идентифицирован";
     let busy = "Ошибка блокировки информационной базы для конфигурирования.\nВозможно, информационная база уже открыта Конфигуратором.";

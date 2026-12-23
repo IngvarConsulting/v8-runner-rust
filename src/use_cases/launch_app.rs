@@ -152,6 +152,14 @@ fn run_launch(
 
     let additional_launch_keys = effective_enterprise_launch_keys(config, args, &launch);
     let mut connection = config.v8_connection();
+    if args.target == LaunchTargetRequest::Designer
+        && connection.unlock_code.is_some()
+        && crate::platform::connection::has_unlock_switch(&launch.raw_args)
+    {
+        return Err(UseCaseFailure::without_payload(AppError::Validation(
+            "launch designer: use either unlock-code or an explicit /UC".to_owned(),
+        )));
+    }
     if args.interactive_login {
         validate_interactive_login(
             &address,
@@ -203,7 +211,12 @@ fn run_launch(
 
     if args.dry_run {
         let connection = config.v8_connection();
-        let secrets: Vec<&str> = connection.password.as_deref().into_iter().collect();
+        let secrets: Vec<&str> = connection
+            .password
+            .as_deref()
+            .into_iter()
+            .chain(connection.designer_code())
+            .collect();
         let masked = mask_preview_args(&process_request.args, &secrets);
         log_live_stage(
             ProgressPhase::Preview,

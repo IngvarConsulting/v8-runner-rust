@@ -522,15 +522,27 @@ impl std::fmt::Display for AgentEndpoint {
 
 /// Как открыть сессию: точка входа и учётные данные. Пустая пара — законные учётные
 /// данные базы без пользователей.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AgentSessionRequest {
     pub endpoint: AgentEndpoint,
     pub user: String,
     pub password: String,
+    pub unlock_code: Option<String>,
     pub transcript_log: Option<PathBuf>,
 
     /// Чей ключ считать своим на том конце.
     pub host_key: HostKeyExpectation,
+}
+
+impl AgentSessionRequest {
+    /// Код разрешения нужен здесь только для маскирования. Вход по SSH использует имя и пароль.
+    fn secrets(&self) -> [&str; 3] {
+        [
+            &self.user,
+            &self.password,
+            self.unlock_code.as_deref().unwrap_or_default(),
+        ]
+    }
 }
 
 /// Ожидание ответа: отмена, класс безопасности и — если он вообще есть — срок.
@@ -1088,9 +1100,8 @@ impl AgentSession {
                 None => open.await,
             }
         });
-        let (connection, channel, fingerprint) = session.map_err(|error| {
-            with_ssh_reason(error, disconnect.get(), &[&request.user, &request.password])
-        })?;
+        let (connection, channel, fingerprint) = session
+            .map_err(|error| with_ssh_reason(error, disconnect.get(), &request.secrets()))?;
 
         let transcript = match request.transcript_log.as_ref() {
             Some(path) => Some(
@@ -1308,7 +1319,7 @@ impl AgentSession {
         loop {
             let raw = self.read_reply(command, policy)?;
             let mut batch = parse_batch(&raw)?;
-            let secrets = [self.request.user.as_str(), self.request.password.as_str()];
+            let secrets = self.request.secrets();
             if let Some(log) = self.transcript.as_mut() {
                 let mut display = serde_json::to_value(&batch).expect("agent messages serialize");
                 mask_agent_display(&mut display, &secrets);
@@ -1339,7 +1350,7 @@ impl AgentSession {
             DISCONNECT_COMMAND if reply.outcome().is_ok() => self.infobase = AtOpen::Idle,
             _ => {}
         }
-        let secrets = [self.request.user.as_str(), self.request.password.as_str()];
+        let secrets = self.request.secrets();
         drop(timing);
         log_reply(command, &secrets, &reply, started.elapsed());
         if let Some((reason, observed)) = self.awaited_interruption {
@@ -1856,7 +1867,7 @@ impl AgentSession {
     }
 
     fn display_command(&self, command: &str) -> String {
-        let secrets = [self.request.user.as_str(), self.request.password.as_str()];
+        let secrets = self.request.secrets();
         crate::platform::secrets::mask_text(command, &secrets)
     }
 
@@ -2078,7 +2089,7 @@ fn mask_agent_display(value: &mut serde_json::Value, secrets: &[&str]) {
     }
 }
 
-/// Запуск Конфигуратора в агентском режиме. Из ключей базы берётся только адрес:
+/// Запуск Конфигуратора в агентском режиме с адресом базы и её кодом разрешения.
 /// `/N` и `/P` в этом режиме игнорируются, учётные данные идут через SSH.
 pub struct AgentLaunch {
     pub v8: PathBuf,
@@ -2093,6 +2104,7 @@ pub struct AgentLaunch {
     pub host_key_dir: PathBuf,
     pub user: String,
     pub password: String,
+    pub unlock_code: Option<String>,
     pub transcript_log: Option<PathBuf>,
     pub base_dir: PathBuf,
     /// Текущий каталог процесса агента. Агент пишет туда файл настроек пользователя
@@ -2109,6 +2121,9 @@ impl AgentLaunch {
     fn args(&self, port: u16, host_key: &Path) -> Vec<String> {
         let mut args = vec!["DESIGNER".to_owned()];
         args.extend(self.infobase_args.iter().cloned());
+        if let Some(code) = &self.unlock_code {
+            args.extend(["/UC".to_owned(), code.clone()]);
+        }
         args.push("/AgentMode".to_owned());
         args.push("/AgentPort".to_owned());
         args.push(port.to_string());
@@ -2129,8 +2144,14 @@ impl AgentLaunch {
             program: self.v8.clone(),
             args: self.args(port, host_key),
             workdir: Some(self.workdir.clone()),
-            stdout_log_path: Some(self.process_log.with_extension("stdout.log")),
-            stderr_log_path: Some(self.process_log.with_extension("stderr.log")),
+            stdout_log_path: self
+                .unlock_code
+                .is_none()
+                .then(|| self.process_log.with_extension("stdout.log")),
+            stderr_log_path: self
+                .unlock_code
+                .is_none()
+                .then(|| self.process_log.with_extension("stderr.log")),
             startup_probe: Some(Duration::from_millis(300)),
             windows_verbatim_args: Vec::new(),
         }
@@ -2228,6 +2249,7 @@ impl ManagedAgent {
             },
             user: launch.user.clone(),
             password: launch.password.clone(),
+            unlock_code: launch.unlock_code.clone(),
             transcript_log: launch.transcript_log.clone(),
             host_key: host_key.expectation(),
         };
@@ -2292,7 +2314,7 @@ impl ManagedAgent {
             // Порт, занятый после выхода, — структурный признак «порт занят»; прочее
             // называет `/Out` агента.
             if let Some(status) = process.exited() {
-                let out = out_evidence(&launch.out_file());
+                let out = out_evidence(&launch.out_file(), &session.secrets());
                 return Err(match port_taken(port) {
                     Some(detail) => AgentError::PortTaken {
                         port,
@@ -2384,9 +2406,10 @@ impl Drop for ManagedAgent {
 const OUT_EVIDENCE_CHARS: usize = 400;
 
 /// Текст `/Out` агента для отказа — улика, а не решение; нет файла или текста — пометка.
-fn out_evidence(path: &Path) -> String {
+fn out_evidence(path: &Path, secrets: &[&str]) -> String {
     crate::support::fs::read_platform_log(path)
         .ok()
+        .map(|text| crate::platform::secrets::mask_known_secrets(&text, secrets))
         .and_then(|text| crate::support::fs::evidence_lines(&text))
         .map_or_else(
             || "no /Out text".to_owned(),
@@ -3072,6 +3095,7 @@ mod tests {
             },
             user: std::env::var("V8_GATE_USER").unwrap_or_default(),
             password: std::env::var("V8_GATE_PASSWORD").unwrap_or_default(),
+            unlock_code: None,
             transcript_log: None,
             host_key: HostKeyExpectation::Unpinned,
         };
@@ -3469,6 +3493,16 @@ mod tests {
     }
 
     #[test]
+    fn agent_startup_evidence_masks_the_unlock_code_before_truncating() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("startup.log");
+        let code = r#"fixture-uc доступ "разрешён""#;
+        let prefix = "x".repeat(OUT_EVIDENCE_CHARS - 12);
+        std::fs::write(&path, format!("{prefix}{code}")).unwrap();
+        assert_eq!(out_evidence(&path, &[code]), format!("{prefix}***"));
+    }
+
+    #[test]
     fn launch_args_carry_only_the_agent_keys_and_the_infobase_address() {
         let launch = AgentLaunch {
             v8: PathBuf::from("/opt/1cv8/1cv8"),
@@ -3478,6 +3512,7 @@ mod tests {
             host_key_dir: PathBuf::from("/work/agent/host-keys"),
             user: String::new(),
             password: String::new(),
+            unlock_code: None,
             transcript_log: None,
             base_dir: PathBuf::from("/work/agent"),
             workdir: PathBuf::from("/work/agent/workdir"),
@@ -3517,6 +3552,7 @@ mod tests {
             host_key_dir: PathBuf::from("/work/agent/host-keys"),
             user: String::new(),
             password: String::new(),
+            unlock_code: None,
             transcript_log: None,
             base_dir: PathBuf::from("/work/agent/base"),
             workdir: PathBuf::from("/work/agent/workdir"),
@@ -3545,6 +3581,7 @@ mod tests {
             host_key_dir: PathBuf::from("/work/agent/host-keys"),
             user: String::new(),
             password: String::new(),
+            unlock_code: None,
             transcript_log: None,
             base_dir: PathBuf::from("/work/agent"),
             workdir: PathBuf::from("/work/agent/workdir"),
@@ -3597,6 +3634,7 @@ mod tests {
             },
             user: String::new(),
             password: String::new(),
+            unlock_code: None,
             transcript_log: None,
             host_key: HostKeyExpectation::Unpinned,
         };

@@ -576,7 +576,7 @@ impl KeeperError {
         match self {
             Self::Launch { failure } | Self::Agent { failure } => failure.into_agent(),
             Self::CredentialsMismatch => AgentError::Keeper {
-                detail: "the live agent was opened with other credentials; run agent stop before changing the password".to_owned(),
+                detail: "the live agent was opened with other credentials; run agent stop before changing the password or unlock-code".to_owned(),
             },
             Self::Closing => AgentError::LiveAgentGone {
                 detail: "the live agent is being removed".to_owned(),
