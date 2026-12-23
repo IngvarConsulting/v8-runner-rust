@@ -115,6 +115,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "cache clean",
+        preview: Preview::Runs,
+        base: Base::Ignores,
+    },
+    Leaf {
         path: "repo locks",
         preview: Preview::Runs,
         base: Base::Ignores,

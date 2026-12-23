@@ -496,6 +496,10 @@ const UNLOCKED_SCENARIOS: &[(&str, &str)] = &[
         "отладчик гасит сервер при отсоединении, даже пока идёт другая команда (INV.USE-CASES.DEBUG-SERVER-COMMANDS-TAKE-NO-LOCK)",
     ),
     (
+        "crate::use_cases::cache::execute",
+        "cache clean работает в профиле пользователя без проекта и workPath",
+    ),
+    (
         "crate::use_cases::repo_locks::execute",
         "repo locks читает хранилище по сети без проекта и workPath",
     ),
@@ -6765,6 +6769,12 @@ fn the_runner_creates_nothing_outside_the_working_copy() {
             "temp_dir()",
             1,
             "ключ хоста агента, когда путь workPath не в ASCII: агент другого пути не прочтёт, и файл уходит после первой сессии",
+        ),
+        (
+            "src/support/machine.rs",
+            "\"APPDATA\"",
+            1,
+            "читатель пути к перемещаемому профилю для явной очистки кешей 1С не создаёт файлы раннера",
         ),
         (
             "src/support/machine.rs",

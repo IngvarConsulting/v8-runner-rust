@@ -192,6 +192,18 @@ fn every_previewable_command_answers_in_the_form_declared_for_it() {
             payload["command"], previewed.command,
             "{context}: {payload}"
         );
+        if *leaf == "cache clean" {
+            // Windows owns this profile. Unix must refuse even in preview and preserve the report.
+            assert_ne!(code, 0, "{context}: {payload}");
+            assert_eq!(payload["ok"], false);
+            assert_eq!(payload["data"]["dry_run"], true);
+            assert!(
+                payload["error"].to_string().contains("Windows"),
+                "{payload}"
+            );
+            assert_data_matches_its_command_form(&payload, &context);
+            continue;
+        }
         // Отказ называется до сверки формы: отказ общей формой иначе уронил бы проверку
         // сообщением о форме, не сказав, что превью отказало. Отказ роняет проверку и так.
         if payload["ok"] != true || code != 0 {

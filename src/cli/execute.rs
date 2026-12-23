@@ -111,6 +111,7 @@ pub fn execute_command(
     let _signal_guard = CliSignalGuard::install(cancellation.clone());
     match command {
         Command::Version => unreachable!("version command is handled outside cli::execute"),
+        Command::Cache(_) => unreachable!("cache clean runs without a project"),
         Command::Repo(args) => execute_repo_operation(
             config,
             args,
@@ -656,6 +657,7 @@ pub fn command_name(command: &Command) -> CommandName {
     match command {
         Command::Version => unreachable!("version command does not map to execution use cases"),
         Command::Bootstrap(_) => CommandName::Bootstrap,
+        Command::Cache(_) => CommandName::CacheClean,
         Command::Repo(repo) => {
             use crate::cli::args::RepoCommand;
             match repo {
@@ -2367,6 +2369,48 @@ fn repository_lock_lines(locks: &[crate::platform::repository::Lock]) -> Vec<Str
         .collect()
 }
 
+pub(crate) fn execute_cache(
+    command: &crate::cli::args::CacheCommand,
+    presenter: &Presenter,
+) -> Result<(), UseCaseError> {
+    let crate::cli::args::CacheCommand::Clean { apply } = command;
+    let cancellation = CancellationToken::new();
+    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let name = CommandName::CacheClean;
+    let context = ExecutionContext::cli(name).with_cancellation(cancellation);
+    let outcome = crate::use_cases::cache::execute(&context, *apply);
+    present_outcome(presenter, name, outcome, |report, presenter, _| {
+        let mut bytes = 0;
+        for entry in &report.directories {
+            let status = if report.dry_run {
+                "preview"
+            } else if entry.removed {
+                "removed"
+            } else {
+                "retained"
+            };
+            bytes += entry.bytes;
+            presenter.print_bare(&format!(
+                "{status}\t{}\t{} bytes",
+                entry.path.display(),
+                entry.bytes
+            ));
+        }
+        for problem in &report.errors {
+            presenter.print_bare(&format!("{}: {}", problem.path.display(), problem.reason));
+        }
+        let what = if report.dry_run {
+            "selected"
+        } else {
+            "removed"
+        };
+        presenter.print_bare(&format!(
+            "{what}: {bytes} bytes, errors: {}",
+            report.errors.len()
+        ));
+    })
+}
+
 pub(crate) fn execute_repo(
     command: &crate::cli::args::RepoCommand,
     dry_run: bool,
@@ -3164,6 +3208,7 @@ wire_form_is_itself!(
     PullAllResult,
     DownloadAllResult,
     DistResult,
+    crate::use_cases::cache::Report,
     crate::use_cases::repo_operations::Receipt
 );
 

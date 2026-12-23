@@ -150,6 +150,9 @@ pub enum Command {
     Status(StatusArgs),
     /// Hold, release, stop or list the live Designer agent that outlives commands
     Agent(AgentArgs),
+    /// Inspect or clean 1C platform caches in the current user's profile
+    #[command(subcommand)]
+    Cache(CacheCommand),
     /// Manage a configuration repository with Designer or list locks without a project
     #[command(subcommand)]
     Repo(RepoCommand),
@@ -196,6 +199,16 @@ pub struct RemoveBackupArgs {
     /// The superseded backup directory beside the published target
     #[arg(long, value_name = "DIR")]
     pub path: std::path::PathBuf,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CacheCommand {
+    /// Preview all 1C caches in the Windows profile without checking bases or sessions
+    Clean {
+        /// Remove caches across all workspaces, including active bases. Continue after errors
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

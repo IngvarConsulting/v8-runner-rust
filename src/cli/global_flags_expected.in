@@ -58,6 +58,7 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
     "repo lock",
     "repo unlock",
     "repo commit",
+    "cache clean",
     "repo locks",
     "dbms start",
     "dbms stop",
@@ -107,6 +108,7 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
 const LEAVES_IGNORING_THE_BASE: &[&str] = &[
     "version",
     "clone",
+    "cache clean",
     "repo locks",
     "make",
     "convert",

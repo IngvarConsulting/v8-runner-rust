@@ -16,6 +16,9 @@
     "apply": [
       "apply"
     ],
+    "cache clean": [
+      "cache-clean"
+    ],
     "check": [
       "check"
     ],

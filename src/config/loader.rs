@@ -1168,7 +1168,8 @@ impl CapturedConfigRoute {
         }
         let mut route = Vec::new();
         for path in project.ancestors().collect::<Vec<_>>().into_iter().rev() {
-            let file = open_config_entry(path, true)?;
+            let file =
+                crate::support::path::open_direct_entry(path, true, "working-copy configuration")?;
             let stamp = ConfigObjectStamp::read(&file)?;
             route.push(CapturedConfigDirectory {
                 path: path.to_path_buf(),
@@ -1187,7 +1188,11 @@ impl CapturedConfigRoute {
 
     fn recheck(&self) -> Result<(), ConfigLoadError> {
         for directory in &self.directories {
-            let named = open_config_entry(&directory.path, true)?;
+            let named = crate::support::path::open_direct_entry(
+                &directory.path,
+                true,
+                "working-copy configuration",
+            )?;
             if crate::support::path::open_file_identity(&directory.file)?
                 != directory.stamp.identity
                 || crate::support::path::open_file_identity(&named)? != directory.stamp.identity
@@ -1254,7 +1259,11 @@ impl CapturedConfigRoute {
         }
         #[cfg(not(unix))]
         {
-            open_config_entry(&self.project().path.join(name), false)
+            crate::support::path::open_direct_entry(
+                &self.project().path.join(name),
+                false,
+                "working-copy configuration",
+            )
         }
     }
 }
@@ -1520,54 +1529,6 @@ impl Drop for ConfigDirectoryChanges {
             windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification(self.0);
         }
     }
-}
-
-fn open_config_entry(path: &Path, directory: bool) -> std::io::Result<std::fs::File> {
-    let reject_alias = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "working-copy configuration uses an indirect filesystem route",
-        )
-    };
-    if crate::support::path::is_indirect_entry(&std::fs::symlink_metadata(path)?) {
-        return Err(reject_alias());
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(
-            libc::O_NONBLOCK | libc::O_NOFOLLOW | if directory { libc::O_DIRECTORY } else { 0 },
-        );
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
-        if directory {
-            options.access_mode(FILE_READ_ATTRIBUTES);
-            options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-        } else {
-            options.share_mode(FILE_SHARE_READ);
-        }
-    }
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if crate::support::path::is_indirect_entry(&metadata) {
-        return Err(reject_alias());
-    }
-    if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "working-copy configuration has an unexpected filesystem object",
-        ));
-    }
-    Ok(file)
 }
 
 impl<'a> CapturedYamlFile<'a> {
@@ -4741,7 +4702,9 @@ source-set:
         .unwrap();
         let primary_bytes = fs::read(&primary).unwrap();
         let local_bytes = fs::read(&local).unwrap();
-        let project_directory = super::open_config_entry(&project, true).unwrap();
+        let project_directory =
+            crate::support::path::open_direct_entry(&project, true, "working-copy configuration")
+                .unwrap();
         let project_stamp = super::ConfigObjectStamp::read(&project_directory).unwrap();
         let sibling = ancestor.join("unrelated-sibling");
         assert!(!sibling.exists());
@@ -4756,7 +4719,12 @@ source-set:
                     assert!(!sibling.exists());
                     assert_eq!(fs::read(&primary).unwrap(), primary_bytes);
                     assert_eq!(fs::read(&local).unwrap(), local_bytes);
-                    let named_project = super::open_config_entry(&during, true).unwrap();
+                    let named_project = crate::support::path::open_direct_entry(
+                        &during,
+                        true,
+                        "working-copy configuration",
+                    )
+                    .unwrap();
                     assert!(
                         super::ConfigObjectStamp::read(&named_project).unwrap() == project_stamp,
                         "unrelated ancestor-child work does not change the named project"
@@ -5074,7 +5042,9 @@ source-set:
             .unwrap();
             fs::write(path.join(LOCAL_CONFIG_FILE_NAME), &declaring_local).unwrap();
         }
-        let held_directory = super::open_config_entry(&project, true).unwrap();
+        let held_directory =
+            crate::support::path::open_direct_entry(&project, true, "working-copy configuration")
+                .unwrap();
         let project_stamp = super::ConfigObjectStamp::read(&held_directory).unwrap();
         assert_named_project_declares(&project, &declaring_primary, &declaring_local);
         let during = project.clone();

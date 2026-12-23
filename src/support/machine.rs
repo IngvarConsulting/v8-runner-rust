@@ -512,6 +512,12 @@ pub mod account {
         ))
     }
 
+    /// The two Windows profile roots used by 1C. Never create a missing directory.
+    pub(crate) fn windows_profile_roots() -> [Option<PathBuf>; 2] {
+        let env = |key: &str| std::env::var_os(key);
+        [windows_local_app_data(&env), absolute_env(&env, "APPDATA")]
+    }
+
     /// Location of the Windows account's local application data, without creating it.
     pub(crate) fn windows_local_app_data(
         env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
