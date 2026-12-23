@@ -50,6 +50,8 @@ Useful global flags:
 
 In a project use `repo <bind|unbind|lock|unlock|commit> <directory-or-url> --login <account>` with `V8_RUNNER_REPO_PASSWORD` even for directories. Select the infobase with `--infobase` or use origin. Repeat `--object <full-1C-name>` for lock, unlock and commit. Children are excluded. Commit requires `--comment`. Ask before `bind --replace`, `bind --rebind` or `unbind --force`. On failure check for partial changes before retrying. Null `data.locks` means no observation.
 
+On Windows, preview all 1C caches with `cache clean`. Add `--apply` only to remove them across workspaces, including active bases. Check `data.errors` for partial failures.
+
 For current locks run `repo locks <directory-or-url> --login <account> --platform-version <full-build> [--filter-owner <name>] --json-message`. TCP/HTTP require `V8_RUNNER_REPO_PASSWORD`. A directory uses OS read permissions only. Anyone with file access can see locks regardless of `--login`. No project is needed. Only a successful read with `data.locks: []` confirms no matches. Preview returns null.
 
 ## First Pass

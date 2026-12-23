@@ -65,6 +65,8 @@ flowchart TB
 
 Для пяти команд изменения хранилища [repo_operations](../../../src/use_cases/repo_operations.rs) передаёт [действие](../../../src/domain/repository.rs) Конфигуратору. Адаптер Конфигуратора формирует ключи и XML выбранных объектов.
 
+[`cache clean`](../../../src/use_cases/cache.rs) находит кеши профиля Windows и выполняет один и тот же обход для превью и удаления. Команда не загружает проект и не проверяет базы или сеансы.
+
 У `repo locks` сценарий [repo_locks](../../../src/use_cases/repo_locks.rs) отбирает владельцев.
 [Клиент хранилища](../../../src/platform/repository.rs) получает захваты по TCP, HTTP или [из каталога](../../../src/platform/repository/file.rs) и сопоставляет их с именами пользователей и объектов.
 

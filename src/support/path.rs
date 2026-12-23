@@ -3,6 +3,59 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+/// Open without following the final link. On Windows a held directory cannot be renamed.
+pub(crate) fn open_direct_entry(
+    path: &Path,
+    directory: bool,
+    subject: &str,
+) -> std::io::Result<std::fs::File> {
+    let reject_alias = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{subject} uses an indirect filesystem route"),
+        )
+    };
+    if is_indirect_entry(&std::fs::symlink_metadata(path)?) {
+        return Err(reject_alias());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            libc::O_NONBLOCK | libc::O_NOFOLLOW | if directory { libc::O_DIRECTORY } else { 0 },
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
+        if directory {
+            options.access_mode(FILE_READ_ATTRIBUTES);
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        } else {
+            options.share_mode(FILE_SHARE_READ);
+        }
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if is_indirect_entry(&metadata) {
+        return Err(reject_alias());
+    }
+    if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{subject} has an unexpected filesystem object"),
+        ));
+    }
+    Ok(file)
+}
+
 pub(crate) fn is_indirect_entry(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {

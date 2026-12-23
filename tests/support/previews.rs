@@ -226,6 +226,12 @@ pub fn with_preview(dir: &Path) -> Vec<Previewed> {
             work.clone(),
         ),
         row(
+            &["cache", "clean"],
+            "cache clean",
+            "cache clean",
+            work.clone(),
+        ),
+        row(
             &[
                 "repo",
                 "locks",

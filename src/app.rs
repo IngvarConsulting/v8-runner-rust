@@ -143,6 +143,15 @@ pub fn run() -> i32 {
         crate::output::events::open(command_name(&cli.command));
     }
     let startup_refusal = startup_refusal.or_else(|| match &cli.command {
+        // Global flags can precede either subcommand. Check after clap propagated them.
+        Command::Cache(crate::cli::args::CacheCommand::Clean { apply: true })
+            if cli.dry_run =>
+        {
+            Some(UseCaseError::new(
+                UseCaseErrorKind::Validation,
+                "cache clean: --dry-run and --apply cannot be combined",
+            ))
+        }
         Command::Test(args) => execute::validate_test_infobase_selection(
             args,
             &crate::config::model::InfobaseSelector::from_flag(cli.infobase.as_deref()),
@@ -225,6 +234,13 @@ pub fn run() -> i32 {
                 Err(error) => error.exit_code(),
             };
         }
+    }
+
+    if let Command::Cache(command) = &cli.command {
+        return match execute::execute_cache(command, &presenter) {
+            Ok(()) => 0,
+            Err(error) => error.exit_code(),
+        };
     }
 
     if let Command::Repo(command @ crate::cli::args::RepoCommand::Locks { .. }) = &cli.command {
@@ -418,6 +434,7 @@ pub fn run() -> i32 {
         | Command::DebugServer(_)
         | Command::Diff(_)
         | Command::Load(_)
+        | Command::Cache(_)
         | Command::Repo(_)
         | Command::Dist(_)
         | Command::Test(_)

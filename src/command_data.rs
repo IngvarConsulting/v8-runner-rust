@@ -138,6 +138,7 @@ command_data_forms! {
     "repo lock", "repo-lock" => crate::use_cases::repo_operations::Receipt;
     "repo unlock", "repo-unlock" => crate::use_cases::repo_operations::Receipt;
     "repo commit", "repo-commit" => crate::use_cases::repo_operations::Receipt;
+    "cache clean", "cache-clean" => crate::use_cases::cache::Report;
     "repo locks", "repo-locks" => crate::use_cases::repo_locks::LocksResult;
     "agent status", "agent-status" => crate::domain::live_agent::AgentStatusResult;
     "status", "status" => crate::domain::status::StatusResult;

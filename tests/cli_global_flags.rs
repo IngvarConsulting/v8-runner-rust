@@ -91,6 +91,7 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
 
 /// Листья, которые базы не выбирают вовсе.
 const IGNORING_THE_BASE: &[(&[&str], &str)] = &[
+    (&["cache", "clean"], "cache clean"),
     (&["version"], "version"),
     (
         &[
