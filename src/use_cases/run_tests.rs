@@ -30,6 +30,7 @@ use tracing::debug;
 const STACK_TRACE_LIMIT: usize = 500;
 
 mod coordinator;
+mod export;
 mod helpers;
 
 use self::helpers::{
@@ -432,7 +433,10 @@ fn open_junit(artifacts: &RunArtifacts) -> std::io::Result<Option<(PathBuf, fs::
     Ok(Some((path, file)))
 }
 
-fn parse_junit_report(artifacts: &mut RunArtifacts) -> crate::parsers::NormalizedParse<TestReport> {
+fn parse_junit_report(
+    artifacts: &mut RunArtifacts,
+    snapshot: Option<&mut Vec<u8>>,
+) -> crate::parsers::NormalizedParse<TestReport> {
     let (path, file) = match open_junit(artifacts) {
         Ok(Some(report)) => report,
         Ok(None) => {
@@ -457,8 +461,18 @@ fn parse_junit_report(artifacts: &mut RunArtifacts) -> crate::parsers::Normalize
             "JUnit report is empty",
         )]);
     }
-    let reader = BufReader::new(file);
-    let mut normalized = junit::parse_normalized(reader);
+    // Keep exactly the bytes consumed by the parser only when copying native XML.
+    let mut normalized = if let Some(bytes) = snapshot {
+        use std::io::Read;
+        if let Err(error) = file.read_to_end(bytes) {
+            return crate::parsers::NormalizedParse::default().with_errors(vec![
+                test_execution_error(TestErrorKind::JunitMalformed, error.to_string()),
+            ]);
+        }
+        junit::parse_normalized(bytes.as_slice())
+    } else {
+        junit::parse_normalized(BufReader::new(file))
+    };
     if normalized.errors.is_empty() {
         return normalized;
     }
@@ -555,23 +569,23 @@ fn retain_run_artifacts(artifacts: &RunArtifacts) -> ArtifactSet {
     if check_run_dir(artifacts).is_err() {
         return ArtifactSet::default();
     }
-    let junit_xml = match open_junit(artifacts) {
-        Ok(Some((path, _))) => path
-            .strip_prefix(&artifacts.canonical_run_dir)
-            .ok()
-            .map(|relative| artifacts.run_dir.join(relative)),
-        _ => None,
-    };
+    // A client may have left a partial report before timeout or cancellation.
+    let junit_xml = artifacts.parsed_report.as_ref().and_then(|_| {
+        let (path, _) = open_junit(artifacts).ok()??;
+        let relative = path.strip_prefix(&artifacts.canonical_run_dir).ok()?;
+        Some(artifacts.run_dir.join(relative))
+    });
     if check_run_dir(artifacts).is_err() {
         return ArtifactSet::default();
     }
     crate::domain::test::RetainedPaths {
-        run_dir: artifacts.run_dir.clone(),
-        config_json: artifacts.config_json.clone(),
+        allure_results: None,
+        run_dir: Some(artifacts.run_dir.clone()),
+        config_json: Some(artifacts.config_json.clone()),
         junit_xml,
-        yaxunit_log: artifacts.runner_log.clone(),
-        platform_log: artifacts.platform_log.clone(),
-        sentinel: artifacts.sentinel.clone(),
+        yaxunit_log: Some(artifacts.runner_log.clone()),
+        platform_log: Some(artifacts.platform_log.clone()),
+        sentinel: Some(artifacts.sentinel.clone()),
     }
     .into_artifact_set()
 }
@@ -1028,9 +1042,16 @@ mod tests {
         let retained = retain_run_artifacts(&artifacts);
         let retained_paths = crate::domain::test::RetainedPaths::from_artifact_set(&retained)
             .expect("retained paths");
-        assert!(retained_paths.run_dir.join("junit/passed.xml").is_file());
         assert!(retained_paths
             .run_dir
+            .as_ref()
+            .unwrap()
+            .join("junit/passed.xml")
+            .is_file());
+        assert!(retained_paths
+            .run_dir
+            .as_ref()
+            .unwrap()
             .join("junit/nested/failed.XML")
             .is_file());
 
@@ -1127,7 +1148,7 @@ mod tests {
         std::fs::write(&artifacts.sentinel, "another run").unwrap();
 
         assert!(resolve_vanessa_junit_path(&mut artifacts).is_err());
-        let parsed = parse_junit_report(&mut artifacts);
+        let parsed = parse_junit_report(&mut artifacts, None);
         assert!(parsed.payload.is_none());
         assert_eq!(parsed.errors[0].code, TestErrorKind::JunitMalformed.code());
         assert!(retain_run_artifacts(&artifacts).items.is_empty());
@@ -1137,13 +1158,103 @@ mod tests {
     }
 
     #[test]
+    fn export_requires_the_original_report_even_for_allure_only() {
+        let dir = tempdir().unwrap();
+        let mut artifacts = create_artifacts(dir.path());
+        let xml = br#"<testsuite name="suite"><testcase name="pass"/></testsuite>"#;
+        std::fs::write(&artifacts.junit_xml, xml).unwrap();
+        let unfinished = retain_run_artifacts(&artifacts);
+        assert!(unfinished
+            .get_by_role(crate::domain::artifact::ARTIFACT_ROLE_REPORT)
+            .is_none());
+        assert!(unfinished.root_dir.is_some());
+        let mut bytes = Vec::new();
+        let report = parse_junit_report(&mut artifacts, Some(&mut bytes))
+            .payload
+            .unwrap();
+        let mut args = selection_request();
+        args.junit_dir = Some(dir.path().join("xml"));
+        let mut files = super::ArtifactSet::default();
+        std::fs::write(&artifacts.junit_xml, "changed after parsing").unwrap();
+        super::export::publish(&args, &artifacts, &report, Some(&bytes), None, &mut files).unwrap();
+        assert_eq!(std::fs::read(&files.items[0].path).unwrap(), xml);
+
+        std::fs::rename(&artifacts.junit_xml, dir.path().join("old.xml")).unwrap();
+        std::fs::write(&artifacts.junit_xml, xml).unwrap();
+        args.allure_dir = Some(dir.path().join("allure"));
+        for snapshot in [Some(bytes.as_slice()), None] {
+            let mut files = super::ArtifactSet::default();
+            assert!(
+                super::export::publish(&args, &artifacts, &report, snapshot, None, &mut files)
+                    .is_err()
+            );
+            assert!(files.items.is_empty());
+            assert!(!args.allure_dir.as_ref().unwrap().exists());
+            args.junit_dir = None;
+        }
+    }
+
+    #[test]
+    fn allure_suite_problems_are_fixtures_not_extra_cases() {
+        let dir = tempdir().unwrap();
+        let mut artifacts = create_artifacts(dir.path());
+        let xml = r#"<testsuites>
+          <testsuite name="mixed" context="server"><error message="setup"/><failure message="suite"/>
+            <testcase name="ok"><properties><property name="tag" value="smoke"/></properties></testcase>
+            <testcase name="failed"><failure message="assertion">stack</failure></testcase>
+            <testcase name="error"><error message="unexpected"/></testcase>
+          </testsuite>
+          <testsuite name="empty"><error message="setup"/></testsuite>
+        </testsuites>"#;
+        std::fs::write(&artifacts.junit_xml, xml).unwrap();
+        let report = parse_junit_report(&mut artifacts, None).payload.unwrap();
+        let mut args = selection_request();
+        let out = dir.path().join("allure");
+        args.allure_dir = Some(out.clone());
+        super::export::publish(
+            &args,
+            &artifacts,
+            &report,
+            None,
+            None,
+            &mut Default::default(),
+        )
+        .unwrap();
+        let mut statuses = Vec::new();
+        let mut counts = Vec::new();
+        for file in std::fs::read_dir(out).unwrap() {
+            let item: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(file.unwrap().path()).unwrap()).unwrap();
+            if let Some(children) = item["children"].as_array() {
+                counts.push((children.len(), item["befores"].as_array().unwrap().len()));
+            } else {
+                statuses.push(item["status"].as_str().unwrap().to_owned());
+                if item["name"] == "ok" {
+                    assert!(item["labels"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|tag| tag["value"] == "smoke"));
+                }
+                if item["name"] == "failed" {
+                    assert_eq!(item["statusDetails"]["trace"], "stack");
+                }
+            }
+        }
+        statuses.sort();
+        counts.sort();
+        assert_eq!(statuses, ["broken", "failed", "passed"]);
+        assert_eq!(counts, [(0, 1), (3, 2)]);
+    }
+
+    #[test]
     fn junit_rechecks_the_parsed_report_before_retention() {
         use crate::domain::artifact::ARTIFACT_ROLE_REPORT;
         let dir = tempdir().unwrap();
         let mut artifacts = create_artifacts(dir.path());
         let report = r#"<testsuite name="suite"><testcase name="pass"/></testsuite>"#;
         std::fs::write(&artifacts.junit_xml, report).unwrap();
-        assert!(parse_junit_report(&mut artifacts).payload.is_some());
+        assert!(parse_junit_report(&mut artifacts, None).payload.is_some());
         assert!(retain_run_artifacts(&artifacts)
             .get_by_role(ARTIFACT_ROLE_REPORT)
             .is_some());
@@ -1161,7 +1272,7 @@ mod tests {
         let mut artifacts = create_artifacts(dir.path());
         let report = r#"<testsuite name="suite"><testcase name="pass"/></testsuite>"#;
         std::fs::write(&artifacts.junit_xml, report).unwrap();
-        assert!(parse_junit_report(&mut artifacts).payload.is_some());
+        assert!(parse_junit_report(&mut artifacts, None).payload.is_some());
         std::fs::remove_file(&artifacts.junit_xml).unwrap();
         std::fs::write(&artifacts.junit_xml, report).unwrap();
         assert!(super::open_junit(&artifacts).is_err());
@@ -1177,7 +1288,7 @@ mod tests {
         let previous = dir.path().join("previous.xml");
         std::fs::write(&previous, "<testsuite/>").unwrap();
         std::fs::hard_link(previous, &artifacts.junit_xml).unwrap();
-        let parsed = parse_junit_report(&mut artifacts);
+        let parsed = parse_junit_report(&mut artifacts, None);
         assert_eq!(parsed.errors[0].code, TestErrorKind::JunitMalformed.code());
         let paths = crate::domain::test::RetainedPaths::from_artifact_set(&retain_run_artifacts(
             &artifacts,
@@ -1194,7 +1305,7 @@ mod tests {
         std::fs::write(&artifacts.platform_log, b"enterprise /Out").expect("platform log");
 
         materialize_vanessa_runner_log(&artifacts).expect("materialize log");
-        let junit_parse = parse_junit_report(&mut artifacts);
+        let junit_parse = parse_junit_report(&mut artifacts, None);
         assert!(junit_parse.payload.is_none());
         assert_eq!(
             junit_parse.errors[0].code,
@@ -1205,8 +1316,8 @@ mod tests {
         let retained_paths = crate::domain::test::RetainedPaths::from_artifact_set(&retained)
             .expect("retained paths");
         assert!(retained_paths.junit_xml.is_none());
-        assert!(retained_paths.yaxunit_log.exists());
-        assert_eq!(retained_paths.yaxunit_log, artifacts.runner_log);
+        assert!(retained_paths.yaxunit_log.as_ref().unwrap().exists());
+        assert_eq!(retained_paths.yaxunit_log, Some(artifacts.runner_log));
     }
 
     #[test]
@@ -1232,6 +1343,8 @@ mod tests {
         );
 
         let args = crate::use_cases::request::TestRequest {
+            junit_dir: None,
+            allure_dir: None,
             full: false,
             source_set: None,
             scope: crate::use_cases::request::TestScopeRequest::All,
@@ -1284,6 +1397,8 @@ mod tests {
 
     fn selection_request() -> TestRequest {
         TestRequest {
+            junit_dir: None,
+            allure_dir: None,
             full: false,
             source_set: None,
             scope: TestScopeRequest::All,

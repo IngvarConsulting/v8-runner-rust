@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const ARTIFACT_ROLE_RUN_DIR: &str = "run_dir";
 pub const ARTIFACT_ROLE_CONFIG: &str = "config";
+pub const ARTIFACT_ROLE_ALLURE: &str = "allure_results";
 pub const ARTIFACT_ROLE_REPORT: &str = "report";
 pub const ARTIFACT_ROLE_RUNNER_LOG: &str = "runner_log";
 pub const ARTIFACT_ROLE_PLATFORM_LOG: &str = "platform_log";

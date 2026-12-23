@@ -52,6 +52,12 @@ fn main() {
     }
 
     if let Some(fixture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_JUNIT") {
+        let write_junit = |report| {
+            fs::copy(&fixture, report).expect("write JUnit fixture");
+            if let Ok(code) = std::env::var("V8_RUNNER_FAKE_PLATFORM_JUNIT_EXIT") {
+                std::process::exit(code.parse().expect("fixture exit code"));
+            }
+        };
         if let Some(params) = arguments.iter().find_map(|argument| {
             argument
                 .to_str()?
@@ -59,7 +65,7 @@ fn main() {
                 .strip_prefix("StartFeaturePlayer;VAParams=")
         }) {
             let run_dir = Path::new(params).parent().expect("Vanessa run directory");
-            fs::copy(fixture, run_dir.join("junit/report.xml")).expect("write Vanessa fixture");
+            write_junit(run_dir.join("junit/report.xml"));
             return;
         }
         if let Some(config) = arguments.iter().find_map(|argument| {
@@ -72,7 +78,7 @@ fn main() {
                 fs::copy(config, capture).expect("capture YaXUnit configuration");
             }
             let run_dir = Path::new(config).parent().expect("YaXUnit run directory");
-            fs::copy(fixture, run_dir.join("report.xml")).expect("write YaXUnit fixture");
+            write_junit(run_dir.join("report.xml"));
             return;
         }
     }

@@ -1,8 +1,13 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 10
+version: 11
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - src/use_cases/run_tests.rs::export_requires_the_original_report_even_for_allure_only
+  - src/use_cases/run_tests.rs::allure_suite_problems_are_fixtures_not_extra_cases
+  - tests/cli_infobase_cross_platform.rs::test_exports_full_reports_in_one_run_for_both_engines
+  - tests/cli_infobase_cross_platform.rs::test_export_rejects_invalid_reports_and_preserves_existing_files
+  - tests/cli_infobase_cross_platform.rs::test_export_parallel_platforms_and_retries
   - src/use_cases/run_tests.rs::junit_rejects_a_different_run_at_the_original_path
   - src/use_cases/run_tests.rs::junit_rechecks_the_parsed_report_before_retention
   - src/use_cases/run_tests.rs::junit_does_not_read_or_publish_a_hard_link_to_another_report
@@ -17,6 +22,20 @@ check:
 ---
 
 # `data` команды `test`
+
+**Что изменила версия 11.** У `test yaxunit` и `test va` один запуск даёт
+по запросу `--junit-dir` исходный XML и по `--allure-dir` результаты Allure из
+полного отчёта до сокращения вывода. Ключи независимы. Без указания области
+с ключом выгрузки YaXUnit запускает все тесты. Файлы добавляются в каталоги
+под уникальными именами. При неподтверждённом JUnit результаты не публикуются.
+
+После уборки успешного запуска в `retained_paths` остаются только запрошенные
+`junit_xml` (файл) и `allure_results` (каталог). При сохранении каталога
+прогона сохраняются и прежние пути диагностики. Если запрошены и
+`--retain-junit`, и `--junit-dir`, `junit_xml` указывает на выгруженную копию.
+При валидном отчёте с падениями оба движка во всех режимах возвращают
+`test_failures`, в том числе при ненулевом коде клиента. Код остаётся в диагностике.
+Ошибки набора учитываются отдельно от числа тестов.
 
 **Что изменила версия 10.** Команда запускает тесты на готовой ИБ. В ответе нет шага `build` и ошибки `build_failed`. Результат обновления ИБ возвращает отдельный `push`.
 

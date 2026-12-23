@@ -147,8 +147,10 @@ jobs:
         include:
           - os: ubuntu-latest
             target_os: Linux
+            engine: yaxunit
           - os: windows-latest
             target_os: Windows
+            engine: va
     env:
       V8TR_CI_TARGET_OS: ${{ matrix.target_os }}
     steps:
@@ -310,6 +312,21 @@ jobs:
         run: |
           V8_RUNNER_CI_SCOPE=happy-path bash scripts/test/ci-rust.sh
 
+      - name: Export synthetic test reports
+        id: reports
+        env:
+          V8_RUNNER_CI_ENGINE: ${{ matrix.engine }}
+          V8_RUNNER_CI_REPORTS: ${{ runner.temp }}/ci-reports
+        run: cargo test --locked --test cli_infobase_cross_platform test_export_parallel_platforms_and_retries -- --exact
+
+      - name: Collect synthetic reports even on failure
+        if: always() && steps.reports.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: reports-${{ matrix.engine }}
+          path: ${{ runner.temp }}/ci-reports
+          if-no-files-found: error
+
       - name: Upload deploy-ready artifacts
         if: success() && steps.live.outputs.live_available == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -321,3 +338,23 @@ jobs:
             target/manual-tests/live-cli-designer/artifacts/external-processor/*.epf
             target/manual-tests/live-cli-designer/artifacts/external-report/*.erf
           if-no-files-found: error
+
+  merged-reports:
+    name: Verify merged Allure report
+    needs: happy-path
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: reports-*
+          path: reports
+          merge-multiple: true
+      - name: Generate one site and verify results
+        run: |
+          npx --yes --ignore-scripts --package=allure@3.34.1 allure generate reports/allure-results -o site
+          python3 scripts/test/check_allure.py reports site
