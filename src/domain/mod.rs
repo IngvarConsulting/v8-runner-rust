@@ -52,6 +52,7 @@ pub mod platforms;
 pub mod progress;
 /// Web publication domain models.
 pub mod publish;
+pub(crate) mod repository;
 /// Ответ команды `reset`.
 pub mod reset;
 /// Shared runner models.

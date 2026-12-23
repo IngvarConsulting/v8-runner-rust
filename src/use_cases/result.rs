@@ -652,6 +652,7 @@ carries_dispatch!(
     crate::domain::diff::DiffResult,
     crate::domain::load::LoadResult,
     crate::domain::infobase_export::DistResult,
+    crate::use_cases::repo_operations::Receipt,
     crate::domain::launch::LaunchResult,
     crate::domain::publish::PublishResult,
     crate::use_cases::full_pull_publication::FullPullReady<'_>,

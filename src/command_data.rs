@@ -133,6 +133,11 @@ command_data_forms! {
     "agent hold", "agent-hold" => crate::domain::live_agent::AgentHoldResult;
     "agent release", "agent-release" => crate::domain::live_agent::AgentReleaseResult;
     "agent stop", "agent-stop" => crate::domain::live_agent::AgentStopResult;
+    "repo bind", "repo-bind" => crate::use_cases::repo_operations::Receipt;
+    "repo unbind", "repo-unbind" => crate::use_cases::repo_operations::Receipt;
+    "repo lock", "repo-lock" => crate::use_cases::repo_operations::Receipt;
+    "repo unlock", "repo-unlock" => crate::use_cases::repo_operations::Receipt;
+    "repo commit", "repo-commit" => crate::use_cases::repo_operations::Receipt;
     "repo locks", "repo-locks" => crate::use_cases::repo_locks::LocksResult;
     "agent status", "agent-status" => crate::domain::live_agent::AgentStatusResult;
     "status", "status" => crate::domain::status::StatusResult;

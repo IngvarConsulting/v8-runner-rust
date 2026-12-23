@@ -43,7 +43,6 @@ pub fn execute(
             let wanted = owner.to_lowercase();
             rows.retain(|row| row.owner.to_lowercase() == wanted);
         }
-        rows.sort_unstable_by(|a, b| (&a.name, &a.object_id).cmp(&(&b.name, &b.object_id)));
         Some(rows)
     };
     if let Some(error) =

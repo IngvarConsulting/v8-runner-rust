@@ -53,6 +53,11 @@ const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_WITH_PREVIEW: &[&str] = &[
     "clone",
+    "repo bind",
+    "repo unbind",
+    "repo lock",
+    "repo unlock",
+    "repo commit",
     "repo locks",
     "dbms start",
     "dbms stop",

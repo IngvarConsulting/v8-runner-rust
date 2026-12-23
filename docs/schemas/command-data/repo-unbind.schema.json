@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "Lock": {
+      "additionalProperties": false,
+      "properties": {
+        "captured_at": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "object_id": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "object_id",
+        "name",
+        "owner",
+        "captured_at"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/repo-unbind.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "dry_run": {
+      "type": "boolean"
+    },
+    "duration_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "exit_code": {
+      "format": "int32",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "force": {
+      "type": "boolean"
+    },
+    "locks": {
+      "items": {
+        "$ref": "#/$defs/Lock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "objects": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "provider_dispatched": {
+      "type": "boolean"
+    },
+    "rebind": {
+      "type": "boolean"
+    },
+    "replace": {
+      "type": "boolean"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "dry_run",
+    "provider_dispatched",
+    "duration_ms",
+    "objects",
+    "replace",
+    "rebind",
+    "force",
+    "exit_code",
+    "locks"
+  ],
+  "title": "Receipt",
+  "type": "object"
+}

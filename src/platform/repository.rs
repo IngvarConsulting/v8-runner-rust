@@ -43,7 +43,7 @@ pub(crate) enum Repository<'a> {
 pub(crate) struct Server<'a> {
     endpoint: Endpoint,
     alias: String,
-    version: &'a str,
+    version: Option<&'a str>,
 }
 
 impl<'a> Repository<'a> {
@@ -55,6 +55,12 @@ impl<'a> Repository<'a> {
         {
             return Err("Use a full --platform-version such as 8.5.4.2028");
         }
+        Self::from_address(address, Some(version))
+    }
+
+    // A configured executable may lack build metadata. Designer can still run,
+    // but a follow-up CRS read must never guess the protocol version.
+    pub fn from_address(address: &'a str, version: Option<&'a str>) -> Result<Self, &'static str> {
         if address.trim().is_empty() || address.chars().any(char::is_control) {
             return Err("Expected a repository directory or server address");
         }
@@ -79,14 +85,16 @@ impl<'a> Repository<'a> {
     }
 
     pub fn locks(&self, login: &str, cancel: CancellationToken) -> Result<Vec<Lock>, Failure> {
-        match self {
+        let mut rows = match self {
             Self::Directory(path) => file::locks(path, &cancel),
             Self::Server(server) => {
-                let password = std::env::var("V8_RUNNER_REPO_PASSWORD")
+                let password = std::env::var(crate::platform::secrets::REPOSITORY_PASSWORD_ENV)
                     .map_err(|_| Failure::MissingPassword)?;
                 server.locks(login, &password, cancel)
             }
-        }
+        }?;
+        rows.sort_unstable_by(|a, b| (&a.name, &a.object_id).cmp(&(&b.name, &b.object_id)));
+        Ok(rows)
     }
 }
 
@@ -116,6 +124,7 @@ impl Server<'_> {
 
     async fn read(&self, login: &str, password: &str) -> Result<Vec<Lock>, Failure> {
         // The CRS wire format mandates this representation. Never store or log it.
+        let build = self.version.ok_or(Failure::Invalid)?;
         let mut digest = md5::Context::new();
         for unit in password.encode_utf16() {
             digest.consume(unit.to_le_bytes());
@@ -130,7 +139,7 @@ impl Server<'_> {
             let body = format!(
                 r#"<?xml version="1.0" encoding="utf-8"?><crs:call xmlns:crs="http://v8.1c.ru/8.2/crs" alias="{}" name="{method}" version="{}">{auth}{binding}<crs:params>{params}</crs:params></crs:call>"#,
                 escape(&self.alias),
-                self.version
+                build
             );
             self.endpoint.send(body)
         };
@@ -156,7 +165,7 @@ impl Server<'_> {
         }
         let mut locks = Vec::new();
         for (version, mut batch) in batches {
-            let params = if self.version.starts_with("8.3.25.") {
+            let params = if build.starts_with("8.3.25.") {
                 format!("<crs:verNum>{version}</crs:verNum>")
             } else {
                 format!(r#"<crs:verNum value="{version}"/>"#)

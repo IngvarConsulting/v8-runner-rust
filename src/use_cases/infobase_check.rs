@@ -28,11 +28,7 @@ pub(crate) fn check(
         return Err(error.into());
     }
     let mut connection = config.v8_connection();
-    let args = connection.infobase_args();
-    if !matches!(args.as_slice(), [switch, _]
-        if ["/F", "-F", "/S", "-S", "/IBConnectionString"]
-            .iter().any(|allowed| switch.eq_ignore_ascii_case(allowed)))
-    {
+    if !connection.has_single_address() {
         return Err(UseCaseError::new(
             UseCaseErrorKind::Validation,
             "infobase check requires a single address; specify the user and password in the selected infobase settings",

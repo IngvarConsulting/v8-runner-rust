@@ -227,7 +227,7 @@ pub fn run() -> i32 {
         }
     }
 
-    if let Command::Repo(command) = &cli.command {
+    if let Command::Repo(command @ crate::cli::args::RepoCommand::Locks { .. }) = &cli.command {
         return match execute::execute_repo(command, cli.dry_run, &presenter) {
             Ok(()) => 0,
             Err(error) => error.exit_code(),
@@ -400,7 +400,6 @@ pub fn run() -> i32 {
 
     let result = match &cli.command {
         Command::Version => unreachable!("version command is handled before config loading"),
-        Command::Repo(_) => unreachable!("repo is handled before config loading"),
         Command::Bootstrap(_) => unreachable!("bootstrap command is handled before config loading"),
         Command::ConfigInit(_) | Command::Download(_) => {
             unreachable!("new command names are normalised in canonical_command")
@@ -419,6 +418,7 @@ pub fn run() -> i32 {
         | Command::DebugServer(_)
         | Command::Diff(_)
         | Command::Load(_)
+        | Command::Repo(_)
         | Command::Dist(_)
         | Command::Test(_)
         | Command::Dump(_)
@@ -558,7 +558,8 @@ pub(crate) fn load_cli_config(
         crate::config::loader::load_config_for_debug_lease_stop(config_path, workdir)
     } else if matches!(
         &cli.command,
-        Command::Sessions(_)
+        Command::Repo(_)
+            | Command::Sessions(_)
             | Command::Infobase(InfobaseArgs {
                 command: InfobaseCommand::Check
             })

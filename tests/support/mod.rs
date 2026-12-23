@@ -23,6 +23,27 @@ use tempfile::{tempdir, TempDir};
 /// агента он не поднимает.
 pub const DESIGNER_LEADS: &str = "providers:\n  push: designer\n  apply: designer\n  pull: designer\n  download: designer\n  infobase.dump: designer\n  infobase.restore: designer\n";
 
+pub fn compile_fake_designer(target_dir: &Path) -> PathBuf {
+    fs::create_dir_all(target_dir).expect("platform dir");
+    let target = target_dir.join(format!("1cv8{}", std::env::consts::EXE_SUFFIX));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_platform.rs");
+    let compile = Command::new("rustc")
+        .arg("--edition=2021")
+        .arg(&source)
+        .arg("-o")
+        .arg(&target)
+        .output()
+        .expect("run rustc for fake platform");
+    assert!(
+        compile.status.success(),
+        "failed to compile {}: {}",
+        source.display(),
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    target
+}
+
 pub fn temp_workspace() -> TempDir {
     tempdir().expect("tempdir")
 }

@@ -25,6 +25,11 @@ include!(concat!(
 const SUCCEEDS_HERE: &[&str] = &[
     "clone",
     "repo locks",
+    "repo bind",
+    "repo unbind",
+    "repo lock",
+    "repo unlock",
+    "repo commit",
     "push",
     "dist",
     "upload",
@@ -375,7 +380,7 @@ fn a_preview_refuses_before_naming_a_plan_when_the_platform_is_missing() {
 
     for preview in previews(dir.path()) {
         let (code, payload) = run(dir.path(), &preview);
-        if preview.first().is_some_and(|arg| arg == "repo") {
+        if matches!(preview.as_slice(), [group, verb, ..] if group == "repo" && verb == "locks") {
             // The native repository client has no platform executable to locate.
             assert_eq!(code, 0, "{payload}");
             assert_eq!(payload["data"]["dry_run"], true);

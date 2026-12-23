@@ -80,6 +80,7 @@ pub mod provider_selection;
 pub mod publish_infobase;
 mod replacement_files;
 pub mod repo_locks;
+pub(crate) mod repo_operations;
 /// Transport-neutral request DTOs consumed by use cases.
 pub mod request;
 /// `reset` и владелец акта отката.

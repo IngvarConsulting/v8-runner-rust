@@ -1329,6 +1329,7 @@ fn build_command(
         })?;
     let mut cmd = Command::new(&request.program);
     cmd.env_remove(crate::platform::secrets::MAINTENANCE_CODE_ENV);
+    cmd.env_remove(crate::platform::secrets::REPOSITORY_PASSWORD_ENV);
     // This private host/runner protocol must never become a child's launch policy.
     cmd.env_remove("V8_RUNNER_CLIENT_OWNER");
     append_args(&mut cmd, &line.args, &request.windows_verbatim_args);

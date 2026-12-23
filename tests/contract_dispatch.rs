@@ -243,6 +243,49 @@ fn rows(dir: &Path) -> Vec<Dispatching> {
         given(&["diff", "--against", "db"], "diff"),
         given(&["load", "--path", &artifact], "upload"),
         given(&["dist", "--output", &exported], "dist"),
+        given(&["repo", "bind", "repo", "--login", "reader"], "repo-bind"),
+        given(
+            &["repo", "unbind", "repo", "--login", "reader"],
+            "repo-unbind",
+        ),
+        given(
+            &[
+                "repo",
+                "lock",
+                "repo",
+                "--login",
+                "reader",
+                "--object",
+                "Справочник.Товары",
+            ],
+            "repo-lock",
+        ),
+        given(
+            &[
+                "repo",
+                "unlock",
+                "repo",
+                "--login",
+                "reader",
+                "--object",
+                "Справочник.Товары",
+            ],
+            "repo-unlock",
+        ),
+        given(
+            &[
+                "repo",
+                "commit",
+                "repo",
+                "--login",
+                "reader",
+                "--object",
+                "Справочник.Товары",
+                "--comment",
+                "Test",
+            ],
+            "repo-commit",
+        ),
         // Формы выгрузки несут признак только в превью: боевой ответ его не называет,
         // хотя работу исполнитель получил.
         given(
@@ -298,6 +341,7 @@ fn run(dir: &Path, arguments: &[String], path: &str) -> Value {
     let output = support::confirmed_command(dir, arguments)
         .current_dir(dir)
         .env_remove("V8TR_CONFIG")
+        .env("V8_RUNNER_REPO_PASSWORD", "sample")
         .env("PATH", path)
         .arg("--json-message")
         .args(arguments)

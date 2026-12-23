@@ -150,7 +150,7 @@ pub enum Command {
     Status(StatusArgs),
     /// Hold, release, stop or list the live Designer agent that outlives commands
     Agent(AgentArgs),
-    /// Inspect a 1C configuration repository without a project
+    /// Manage a configuration repository with Designer or list locks without a project
     #[command(subcommand)]
     Repo(RepoCommand),
     /// Remove the replaced tree of a finished publication: the runner starts it itself after
@@ -200,6 +200,37 @@ pub struct RemoveBackupArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum RepoCommand {
+    /// Connect the selected infobase. A failed attempt may leave a binding.
+    Bind {
+        #[command(flatten)]
+        target: RepoTarget,
+        /// Allow replacing a nonempty configuration with the repository version
+        #[arg(long)]
+        replace: bool,
+        /// Allow moving this repository user from another infobase
+        #[arg(long)]
+        rebind: bool,
+    },
+    /// Disconnect the selected infobase. Existing locks may remain in the repository.
+    Unbind {
+        #[command(flatten)]
+        target: RepoTarget,
+        /// Force disconnection even with local changes or locks
+        #[arg(long)]
+        force: bool,
+    },
+    /// Lock only the named objects. Some locks can succeed even on failure.
+    Lock(RepoSelection),
+    /// Release the named locks without discarding changed objects
+    Unlock(RepoSelection),
+    /// Commit the named objects with a version comment
+    Commit {
+        #[command(flatten)]
+        selection: RepoSelection,
+        /// Nonempty comment for the new repository version
+        #[arg(long)]
+        comment: String,
+    },
     /// List current locks. TCP and HTTP require V8_RUNNER_REPO_PASSWORD.
     Locks {
         /// Repository directory, tcp://host[:port]/repo or http://host/path/storage.1ccr/repo
@@ -214,6 +245,24 @@ pub enum RepoCommand {
         #[arg(long)]
         filter_owner: Option<String>,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct RepoTarget {
+    /// Repository directory, tcp://host[:port]/repo or http://host/path/storage.1ccr/repo
+    pub address: String,
+    /// Repository account. Set V8_RUNNER_REPO_PASSWORD for all three address types
+    #[arg(long)]
+    pub login: String,
+}
+
+#[derive(Args, Debug)]
+pub struct RepoSelection {
+    #[command(flatten)]
+    pub target: RepoTarget,
+    /// Full 1C name such as Справочник.Товары. Repeat for each object, children are excluded
+    #[arg(long = "object", required = true, value_name = "NAME")]
+    pub objects: Vec<String>,
 }
 
 #[derive(Args, Debug)]

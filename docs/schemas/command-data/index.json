@@ -108,8 +108,23 @@
     "push": [
       "push"
     ],
+    "repo bind": [
+      "repo-bind"
+    ],
+    "repo commit": [
+      "repo-commit"
+    ],
+    "repo lock": [
+      "repo-lock"
+    ],
     "repo locks": [
       "repo-locks"
+    ],
+    "repo unbind": [
+      "repo-unbind"
+    ],
+    "repo unlock": [
+      "repo-unlock"
     ],
     "reset": [
       "reset"

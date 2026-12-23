@@ -12,6 +12,23 @@ use support::v8_runner_command;
 use synonyms::{Previous, SYNONYMS};
 
 #[test]
+fn repo_operations_name_their_own_required_arguments() {
+    for verb in ["bind", "unbind", "lock", "unlock", "commit"] {
+        let text = help(&["repo".into(), verb.into()], "--help");
+        assert!(
+            text.contains("--login") && text.contains("V8_RUNNER_REPO_PASSWORD"),
+            "{text}"
+        );
+        assert!(!text.contains("--platform-version"), "{text}");
+        assert_eq!(text.contains("--object"), !verb.ends_with("bind"), "{text}");
+        assert_eq!(text.contains("--comment"), verb == "commit", "{text}");
+        assert_eq!(text.contains("--rebind"), verb == "bind", "{text}");
+        assert_eq!(text.contains("--replace"), verb == "bind", "{text}");
+        assert_eq!(text.contains("--force"), verb == "unbind", "{text}");
+    }
+}
+
+#[test]
 fn root_help_splits_commands_and_global_options() {
     let output = v8_runner_command()
         .args(["--help"])
