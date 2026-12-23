@@ -51,6 +51,7 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
         &["tools", "download", "client-mcp"],
         "tools download client-mcp",
     ),
+    (&["test", "yaxunit", "--allure-dir", "out"], "test yaxunit"),
     (&["test", "yaxunit", "all"], "test yaxunit all"),
     (
         &["test", "yaxunit", "module", "ОбщийМодуль"],

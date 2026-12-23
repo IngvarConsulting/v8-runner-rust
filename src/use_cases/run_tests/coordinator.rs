@@ -290,7 +290,7 @@ pub(super) fn run_tests(
             result,
         ));
     }
-    let enterprise = match build_enterprise_dsl(
+    let (enterprise, platform_version) = match build_enterprise_dsl(
         context,
         config,
         &artifacts,
@@ -409,8 +409,9 @@ pub(super) fn run_tests(
     };
 
     let parse_junit_started = Instant::now();
+    let mut xml = args.junit_dir.as_ref().map(|_| Vec::new());
     let mut junit_parse = match report_path {
-        Ok(()) => parse_junit_report(&mut artifacts),
+        Ok(()) => parse_junit_report(&mut artifacts, xml.as_mut()),
         Err(error) => {
             crate::parsers::NormalizedParse::default().with_errors(vec![test_execution_error(
                 TestErrorKind::JunitMalformed,
@@ -471,6 +472,7 @@ pub(super) fn run_tests(
                 .with_target(parse_target.display().to_string())
                 .with_errors(vec![error.clone()]),
             );
+            artifacts.parsed_report = None;
             let retained_paths = Some(retain_run_artifacts(&artifacts));
             let diagnostics = collect_diagnostics(&platform_result, vec![message.clone()], config);
             let outcome = with_retained_artifacts(
@@ -505,6 +507,23 @@ pub(super) fn run_tests(
     }
     mask_report(&mut report, config);
 
+    let mut exported = ArtifactSet::default();
+    let export_error = export::publish(
+        args,
+        &artifacts,
+        &report,
+        xml.as_deref(),
+        platform_version.as_deref(),
+        &mut exported,
+    )
+    .err()
+    .map(|error| {
+        format!(
+            "cannot export test reports: {}",
+            sanitize_text_full(&error.to_string(), config)
+        )
+    });
+
     let rendered_report = match mode {
         TestOutputMode::Full => report.clone(),
         TestOutputMode::Compact => compact_report(&report),
@@ -514,9 +533,16 @@ pub(super) fn run_tests(
         || report.summary.errors > 0
         || report.suites.iter().any(|suite| !suite.problems.is_empty());
     let process_failed = platform_result.process.outcome().is_err();
-    let diagnostics = collect_diagnostics(&platform_result, Vec::new(), config);
+    let mut diagnostics = collect_diagnostics(&platform_result, Vec::new(), config);
+    if process_failed && has_test_failures {
+        diagnostics.push(format!(
+            "enterprise test run exited with code {}",
+            platform_result.process.exit_code
+        ));
+    }
+    diagnostics.extend(export_error.iter().cloned());
 
-    let failed = if has_test_failures && (yaxunit || !process_failed) {
+    let failed = if has_test_failures {
         Some((
             TestErrorKind::TestFailures,
             "test run reported failures".to_owned(),
@@ -535,14 +561,18 @@ pub(super) fn run_tests(
             "JUnit reported no selected tests".to_owned(),
         ))
     } else {
-        None
+        export_error.map(|message| (TestErrorKind::TestSetupFailed, message))
     };
     if let Some((kind, message)) = failed {
         debug!(
             process_failed,
             has_test_failures, "retaining failed test artifacts"
         );
-        let retained_paths = Some(retain_run_artifacts(&artifacts));
+        let retained_paths = Some(export::combine(
+            args,
+            retain_run_artifacts(&artifacts),
+            exported,
+        ));
         let outcome = with_retained_artifacts(
             ExecutionOutcome::new(test_execution_status(Some(kind.clone()), false))
                 .with_diagnostics(diagnostics)
@@ -595,13 +625,14 @@ pub(super) fn run_tests(
         .with_diagnostics(diagnostics)
         .with_metrics(ExecutionMetrics::from(&report.summary))
         .with_payload(rendered_report);
-    let outcome = if let Some(paths) = retained {
-        outcome.with_artifacts(paths)
+    let paths = if let Some(paths) = retained {
+        export::combine(args, paths, exported)
     } else {
         debug!(path = %artifacts.run_dir.display(), "cleaning successful test run directory");
         cleanup_run_dir(&artifacts);
-        outcome
+        exported
     };
+    let outcome = with_retained_artifacts(outcome, (!paths.items.is_empty()).then_some(paths));
     Ok(make_test_result(
         target,
         mode,

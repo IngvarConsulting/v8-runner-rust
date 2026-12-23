@@ -325,6 +325,13 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "test yaxunit",
+        preview: Preview::Absent(
+            "the run prepares its own directory and files, and its preview is not written yet",
+        ),
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "test yaxunit all",
         preview: Preview::Absent(
             "the run prepares its own directory and files, and its preview is not written yet",

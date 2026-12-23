@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::domain::artifact::{
-    ArtifactKind, ArtifactRef, ArtifactSet, ARTIFACT_ROLE_CONFIG, ARTIFACT_ROLE_PLATFORM_LOG,
-    ARTIFACT_ROLE_REPORT, ARTIFACT_ROLE_RUNNER_LOG, ARTIFACT_ROLE_RUN_DIR, ARTIFACT_ROLE_SENTINEL,
+    ArtifactKind, ArtifactRef, ArtifactSet, ARTIFACT_ROLE_ALLURE, ARTIFACT_ROLE_CONFIG,
+    ARTIFACT_ROLE_PLATFORM_LOG, ARTIFACT_ROLE_REPORT, ARTIFACT_ROLE_RUNNER_LOG,
+    ARTIFACT_ROLE_RUN_DIR, ARTIFACT_ROLE_SENTINEL,
 };
 use crate::domain::execution::{
     ExecutionError, ExecutionMetrics, ExecutionOutcome, ExecutionStatus, StepResult,
@@ -108,57 +109,85 @@ impl TestErrorKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RetainedPaths {
-    pub run_dir: PathBuf,
-    pub config_json: PathBuf,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PathBuf")]
+    pub run_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PathBuf")]
+    pub config_json: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PathBuf")]
     pub junit_xml: Option<PathBuf>,
-    pub yaxunit_log: PathBuf,
-    pub platform_log: PathBuf,
-    pub sentinel: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PathBuf")]
+    pub allure_results: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PathBuf")]
+    pub yaxunit_log: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PathBuf")]
+    pub platform_log: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PathBuf")]
+    pub sentinel: Option<PathBuf>,
 }
 
 impl RetainedPaths {
     pub fn into_artifact_set(self) -> ArtifactSet {
-        let mut set = ArtifactSet::with_root(self.run_dir.clone());
-        set.push(
-            ArtifactRef::new(ArtifactKind::RunDirectory, self.run_dir)
-                .with_role(ARTIFACT_ROLE_RUN_DIR),
-        );
-        set.push(
-            ArtifactRef::new(ArtifactKind::Config, self.config_json)
-                .with_role(ARTIFACT_ROLE_CONFIG),
-        );
-        if let Some(junit_xml) = self.junit_xml {
-            set.push(
-                ArtifactRef::new(ArtifactKind::Report, junit_xml).with_role(ARTIFACT_ROLE_REPORT),
-            );
+        let mut set = self
+            .run_dir
+            .as_ref()
+            .map(ArtifactSet::with_root)
+            .unwrap_or_default();
+        for (path, role, kind) in [
+            (
+                self.run_dir,
+                ARTIFACT_ROLE_RUN_DIR,
+                ArtifactKind::RunDirectory,
+            ),
+            (self.config_json, ARTIFACT_ROLE_CONFIG, ArtifactKind::Config),
+            (self.junit_xml, ARTIFACT_ROLE_REPORT, ArtifactKind::Report),
+            (
+                self.allure_results,
+                ARTIFACT_ROLE_ALLURE,
+                ArtifactKind::Report,
+            ),
+            (
+                self.yaxunit_log,
+                ARTIFACT_ROLE_RUNNER_LOG,
+                ArtifactKind::RunnerLog,
+            ),
+            (
+                self.platform_log,
+                ARTIFACT_ROLE_PLATFORM_LOG,
+                ArtifactKind::PlatformLog,
+            ),
+            (
+                self.sentinel,
+                ARTIFACT_ROLE_SENTINEL,
+                ArtifactKind::Sentinel,
+            ),
+        ] {
+            if let Some(path) = path {
+                set.push(ArtifactRef::new(kind, path).with_role(role));
+            }
         }
-        set.push(
-            ArtifactRef::new(ArtifactKind::RunnerLog, self.yaxunit_log)
-                .with_role(ARTIFACT_ROLE_RUNNER_LOG),
-        );
-        set.push(
-            ArtifactRef::new(ArtifactKind::PlatformLog, self.platform_log)
-                .with_role(ARTIFACT_ROLE_PLATFORM_LOG),
-        );
-        set.push(
-            ArtifactRef::new(ArtifactKind::Sentinel, self.sentinel)
-                .with_role(ARTIFACT_ROLE_SENTINEL),
-        );
         set
     }
 
     pub fn from_artifact_set(set: &ArtifactSet) -> Option<Self> {
-        Some(Self {
-            run_dir: set.get_by_role(ARTIFACT_ROLE_RUN_DIR)?.to_path_buf(),
-            config_json: set.get_by_role(ARTIFACT_ROLE_CONFIG)?.to_path_buf(),
-            junit_xml: set
-                .get_by_role(ARTIFACT_ROLE_REPORT)
-                .map(std::path::Path::to_path_buf),
-            yaxunit_log: set.get_by_role(ARTIFACT_ROLE_RUNNER_LOG)?.to_path_buf(),
-            platform_log: set.get_by_role(ARTIFACT_ROLE_PLATFORM_LOG)?.to_path_buf(),
-            sentinel: set.get_by_role(ARTIFACT_ROLE_SENTINEL)?.to_path_buf(),
-        })
+        let path = |role| set.get_by_role(role).map(std::path::Path::to_path_buf);
+        let paths = Self {
+            run_dir: path(ARTIFACT_ROLE_RUN_DIR),
+            config_json: path(ARTIFACT_ROLE_CONFIG),
+            junit_xml: path(ARTIFACT_ROLE_REPORT),
+            allure_results: path(ARTIFACT_ROLE_ALLURE),
+            yaxunit_log: path(ARTIFACT_ROLE_RUNNER_LOG),
+            platform_log: path(ARTIFACT_ROLE_PLATFORM_LOG),
+            sentinel: path(ARTIFACT_ROLE_SENTINEL),
+        };
+        (paths.run_dir.is_some() || paths.junit_xml.is_some() || paths.allure_results.is_some())
+            .then_some(paths)
     }
 }
 
@@ -355,12 +384,13 @@ mod tests {
     #[test]
     fn retained_paths_roundtrip_to_artifact_set() {
         let retained = RetainedPaths {
-            run_dir: PathBuf::from("/tmp/run"),
-            config_json: PathBuf::from("/tmp/config.json"),
+            allure_results: None,
+            run_dir: Some(PathBuf::from("/tmp/run")),
+            config_json: Some(PathBuf::from("/tmp/config.json")),
             junit_xml: Some(PathBuf::from("/tmp/report.xml")),
-            yaxunit_log: PathBuf::from("/tmp/yaxunit.log"),
-            platform_log: PathBuf::from("/tmp/platform.log"),
-            sentinel: PathBuf::from("/tmp/sentinel"),
+            yaxunit_log: Some(PathBuf::from("/tmp/yaxunit.log")),
+            platform_log: Some(PathBuf::from("/tmp/platform.log")),
+            sentinel: Some(PathBuf::from("/tmp/sentinel")),
         };
 
         let set = retained.clone().into_artifact_set();
@@ -410,12 +440,13 @@ mod tests {
     #[test]
     fn test_run_result_derives_read_model_from_outcome() {
         let retained = RetainedPaths {
-            run_dir: PathBuf::from("/tmp/run"),
-            config_json: PathBuf::from("/tmp/config.json"),
+            allure_results: None,
+            run_dir: Some(PathBuf::from("/tmp/run")),
+            config_json: Some(PathBuf::from("/tmp/config.json")),
             junit_xml: Some(PathBuf::from("/tmp/report.xml")),
-            yaxunit_log: PathBuf::from("/tmp/yaxunit.log"),
-            platform_log: PathBuf::from("/tmp/platform.log"),
-            sentinel: PathBuf::from("/tmp/sentinel"),
+            yaxunit_log: Some(PathBuf::from("/tmp/yaxunit.log")),
+            platform_log: Some(PathBuf::from("/tmp/platform.log")),
+            sentinel: Some(PathBuf::from("/tmp/sentinel")),
         };
         let outcome = ExecutionOutcome::new(ExecutionStatus::Failed)
             .with_diagnostics(vec!["diag".to_owned()])

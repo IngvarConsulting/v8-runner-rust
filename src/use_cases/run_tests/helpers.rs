@@ -285,7 +285,7 @@ pub(super) fn build_enterprise_dsl<'a>(
     client_mode: LaunchClientModeRequest,
     address: ClientAddress,
     timeout_override_ms: Option<u64>,
-) -> Result<EnterpriseDsl<'a>, AppError> {
+) -> Result<(EnterpriseDsl<'a>, Option<String>), AppError> {
     let mut utilities = PlatformUtilities::from_config(config);
     let utility = match client_mode {
         LaunchClientModeRequest::Designer => UtilityType::V8,
@@ -294,22 +294,33 @@ pub(super) fn build_enterprise_dsl<'a>(
     };
     let location = utilities.locate(utility).map_err(AppError::from)?;
     let additional_launch_keys = effective_enterprise_launch_keys(config, prepared_run, launch);
-    Ok(EnterpriseDsl::new(
-        location.path,
-        config.v8_connection(),
-        address,
-        additional_launch_keys,
-        client_mode.into(),
-        runner,
-        artifacts.platform_log.clone(),
-        context.process_policy(
-            InterruptionSafetyClass::GracefulThenKill,
-            Some(
-                timeout_override_ms
-                    .map(Duration::from_millis)
-                    .unwrap_or_else(|| Duration::from_secs(config.tests.execution_timeout_seconds)),
+    let version = match location.version {
+        Some(crate::platform::locator::UtilityVersion::Platform(version)) => {
+            Some(version.to_string())
+        }
+        _ => None,
+    };
+    Ok((
+        EnterpriseDsl::new(
+            location.path,
+            config.v8_connection(),
+            address,
+            additional_launch_keys,
+            client_mode.into(),
+            runner,
+            artifacts.platform_log.clone(),
+            context.process_policy(
+                InterruptionSafetyClass::GracefulThenKill,
+                Some(
+                    timeout_override_ms
+                        .map(Duration::from_millis)
+                        .unwrap_or_else(|| {
+                            Duration::from_secs(config.tests.execution_timeout_seconds)
+                        }),
+                ),
             ),
         ),
+        version,
     ))
 }
 

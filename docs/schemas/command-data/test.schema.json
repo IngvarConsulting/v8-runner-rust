@@ -311,14 +311,14 @@
     "RetainedPaths": {
       "additionalProperties": false,
       "properties": {
+        "allure_results": {
+          "type": "string"
+        },
         "config_json": {
           "type": "string"
         },
         "junit_xml": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "platform_log": {
           "type": "string"
@@ -333,13 +333,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "run_dir",
-        "config_json",
-        "yaxunit_log",
-        "platform_log",
-        "sentinel"
-      ],
       "type": "object"
     },
     "TestCase": {

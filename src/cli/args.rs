@@ -1002,6 +1002,13 @@ pub struct ExtensionActivateArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct TestArgs {
+    /// Export the native JUnit XML to this directory (recommended for CI)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub junit_dir: Option<std::path::PathBuf>,
+    /// Export Allure Results to this directory in the same test run
+    #[arg(long, global = true, value_name = "PATH")]
+    pub allure_dir: Option<std::path::PathBuf>,
+
     #[arg(long, global = true)]
     pub full: bool,
 
@@ -1029,7 +1036,7 @@ pub struct TestLaunchOptionsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum TestRunner {
-    /// Run YaXUnit tests
+    /// Run YaXUnit tests (with --junit-dir or --allure-dir the default scope is all)
     Yaxunit(TestYaxunitArgs),
     /// Run Vanessa Automation feature scenarios
     Va(TestVaArgs),
@@ -1051,7 +1058,7 @@ pub struct TestYaxunitArgs {
     pub retain_junit: bool,
 
     #[command(subcommand)]
-    pub scope: TestScope,
+    pub scope: Option<TestScope>,
 }
 
 #[derive(Args, Debug, Default)]
@@ -1879,7 +1886,7 @@ mod tests {
                 match args.runner {
                     TestRunner::Yaxunit(yaxunit) => {
                         assert!(
-                            matches!(yaxunit.scope, TestScope::Module { name } if name == "Foo")
+                            matches!(yaxunit.scope, Some(TestScope::Module { name }) if name == "Foo")
                         );
                     }
                     _ => panic!("unexpected test runner"),
@@ -1923,7 +1930,7 @@ mod tests {
         assert_eq!(args.debug.as_deref(), Some("http://127.0.0.1:12961"));
         assert!(matches!(
             args.scope,
-            TestScope::Rerun { tests } if tests == ["Проверка.Ошибка.Сервер", "Проверка.Другой"]
+            Some(TestScope::Rerun { tests }) if tests == ["Проверка.Ошибка.Сервер", "Проверка.Другой"]
         ));
     }
 

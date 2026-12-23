@@ -4808,7 +4808,18 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
     match &args.runner {
         TestRunner::Yaxunit(yaxunit) => {
             validate_yaxunit_options(yaxunit)?;
-            let scope = map_yaxunit_scope(&yaxunit.scope)?;
+            let scope = match &yaxunit.scope {
+                Some(scope) => map_yaxunit_scope(scope)?,
+                None if args.junit_dir.is_some() || args.allure_dir.is_some() => {
+                    TestScopeRequest::All
+                }
+                None => {
+                    return Err(UseCaseError::new(
+                        UseCaseErrorKind::Validation,
+                        "test yaxunit requires a scope (all, module, procedure or rerun)",
+                    ))
+                }
+            };
             let mut execution = build_yaxunit_execution(config, &args.launch, client_mode)?;
             execution.policy.retain_artifacts_on_success = yaxunit.retain_junit;
             execution.launch.debugger_url = yaxunit
@@ -4817,6 +4828,8 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
                 .map(|url| parse_debugger_url(url, "--debug"))
                 .transpose()?;
             Ok(TestRequest {
+                junit_dir: args.junit_dir.clone(),
+                allure_dir: args.allure_dir.clone(),
                 execution,
                 full: args.full,
                 source_set: yaxunit.source_set.clone(),
@@ -4824,6 +4837,8 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
             })
         }
         TestRunner::Va(_) => Ok(TestRequest {
+            junit_dir: args.junit_dir.clone(),
+            allure_dir: args.allure_dir.clone(),
             execution: build_vanessa_execution(config, &args.launch, client_mode)?,
             full: args.full,
             source_set: None,
@@ -4864,7 +4879,7 @@ fn validate_yaxunit_options(args: &TestYaxunitArgs) -> Result<(), UseCaseError> 
         && (args.debug.is_some()
             || matches!(
                 args.scope,
-                TestScope::Procedure { .. } | TestScope::Rerun { .. }
+                Some(TestScope::Procedure { .. } | TestScope::Rerun { .. })
             ))
     {
         return validate("test yaxunit --debug, procedure and rerun require --source-set");
@@ -6231,30 +6246,29 @@ fn append_retained_test_artifacts(details: &mut Vec<String>, result: &TestRunRes
         return;
     };
 
-    push_unique_detail(
-        details,
-        format!("[artifact] run_dir -> {}", paths.run_dir.display()),
-    );
-    if let Some(report) = paths.junit_xml {
-        push_unique_detail(
-            details,
-            format!("[artifact] report -> {}", report.display()),
-        );
+    for (role, path) in [
+        ("run_dir", paths.run_dir),
+        ("report", paths.junit_xml),
+        ("allure_results", paths.allure_results),
+    ] {
+        if let Some(path) = path {
+            push_unique_detail(details, format!("[artifact] {role} -> {}", path.display()));
+        }
     }
-    if result.execution.is_ok() {
-        return;
+    if !result.execution.is_ok() {
+        if let Some(path) = paths.yaxunit_log {
+            push_unique_detail(
+                details,
+                format!("[artifact] runner_log -> {}", path.display()),
+            );
+        }
+        if let Some(path) = paths.platform_log {
+            push_unique_detail(
+                details,
+                format!("[diagnostic] platform_log -> {}", path.display()),
+            );
+        }
     }
-    push_unique_detail(
-        details,
-        format!("[artifact] runner_log -> {}", paths.yaxunit_log.display()),
-    );
-    push_unique_detail(
-        details,
-        format!(
-            "[diagnostic] platform_log -> {}",
-            paths.platform_log.display()
-        ),
-    );
 }
 
 fn should_hide_success_test_diagnostic(diagnostic: &str) -> bool {
@@ -7080,6 +7094,8 @@ mod tests {
         let request = map_test_request(
             &config,
             &TestArgs {
+                junit_dir: None,
+                allure_dir: None,
                 full: true,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
@@ -7087,9 +7103,9 @@ mod tests {
                     source_set: None,
                     debug: None,
                     retain_junit: false,
-                    scope: TestScope::Module {
+                    scope: Some(TestScope::Module {
                         name: "ModuleA".to_owned(),
-                    },
+                    }),
                 }),
             },
         )
@@ -7111,6 +7127,8 @@ mod tests {
         let work = tempdir().expect("tempdir");
         let config = sample_config(work.path());
         let args = TestArgs {
+            junit_dir: None,
+            allure_dir: None,
             full: false,
             client_mode: Some("thin".into()),
             launch: TestLaunchOptionsArgs::default(),
@@ -7118,10 +7136,10 @@ mod tests {
                 source_set: Some("NamedTests".into()),
                 debug: Some("http://127.0.0.1:12961".into()),
                 retain_junit: false,
-                scope: TestScope::Procedure {
+                scope: Some(TestScope::Procedure {
                     module: "Проверка".into(),
                     name: "Успех".into(),
-                },
+                }),
             }),
         };
 
@@ -7162,6 +7180,8 @@ mod tests {
         let error = map_test_request(
             &config,
             &TestArgs {
+                junit_dir: None,
+                allure_dir: None,
                 full: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
@@ -7169,9 +7189,9 @@ mod tests {
                     source_set: None,
                     debug: None,
                     retain_junit: false,
-                    scope: TestScope::Module {
+                    scope: Some(TestScope::Module {
                         name: "   ".to_owned(),
-                    },
+                    }),
                 }),
             },
         )
@@ -7212,6 +7232,8 @@ mod tests {
         let request = map_test_request(
             &config,
             &TestArgs {
+                junit_dir: None,
+                allure_dir: None,
                 full: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
@@ -7900,6 +7922,8 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Test(TestArgs {
+                junit_dir: None,
+                allure_dir: None,
                 full: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
@@ -7907,7 +7931,7 @@ mod tests {
                     source_set: None,
                     debug: None,
                     retain_junit: false,
-                    scope: TestScope::All,
+                    scope: Some(TestScope::All),
                 }),
             }),
             &CommandLineTarget::default(),
@@ -8033,6 +8057,8 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Test(TestArgs {
+                junit_dir: None,
+                allure_dir: None,
                 full: false,
                 client_mode: None,
                 launch: TestLaunchOptionsArgs::default(),
@@ -8040,9 +8066,9 @@ mod tests {
                     source_set: None,
                     debug: None,
                     retain_junit: false,
-                    scope: TestScope::Module {
+                    scope: Some(TestScope::Module {
                         name: "   ".to_owned(),
-                    },
+                    }),
                 }),
             }),
             &CommandLineTarget::default(),

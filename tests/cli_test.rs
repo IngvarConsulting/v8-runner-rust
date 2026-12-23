@@ -1844,6 +1844,7 @@ fn test_timeout_retains_artifacts() {
 
     let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
     assert_eq!(payload["data"]["execution"]["status"], "timed_out");
+    assert!(payload["data"]["retained_paths"].get("junit_xml").is_none());
     let platform_log = payload["data"]["retained_paths"]["platform_log"]
         .as_str()
         .expect("platform log");

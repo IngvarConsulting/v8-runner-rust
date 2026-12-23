@@ -1772,6 +1772,55 @@ v8-runner test va --feature login --filter-tag @smoke
 - `--full` включает полный вывод успешных кейсов и расширенные stack traces.
 - `tests.*.timeouts.total_ms` остаётся активным пользовательским контрактом таймаутов.
 
+#### Отчёты тестов в CI
+
+```sh
+v8-runner test yaxunit --junit-dir artifacts/junit --allure-dir artifacts/allure-results
+v8-runner test va --junit-dir artifacts/junit --allure-dir artifacts/allure-results
+```
+
+Каждая команда выполняет один прогон. Ключи можно использовать отдельно. При выгрузке
+без явной области YaXUnit запускает все тесты. Относительные пути считаются от текущего
+каталога. Раннер создаёт каталоги и добавляет файлы с уникальными именами.
+Для CI вместо `--retain-junit` удобнее `--junit-dir`. Если заданы оба ключа,
+сохраняется и каталог прогона, а `data.retained_paths.junit_xml` указывает на
+выгруженную копию исходного XML. Учитывайте содержимое исходного XML при выборе
+доступа к артефактам.
+
+В `data.retained_paths.allure_results` возвращается каталог Allure Results.
+В Allure входят и успешные тесты при кратком выводе. После уборки временных
+файлов остаются только пути выгруженных отчётов. При сохранении каталога
+прогона доступны и пути диагностики. Если отчёт подтверждает падения,
+оба движка возвращают `test_failures` даже при ненулевом коде клиента.
+Без пригодного отчёта результатам доверять нельзя, команда сообщает ошибку
+чтения JUnit.
+
+В каждом задании CI собирайте артефакты при любом исходе тестов. Например,
+в GitHub Actions после запуска тестов добавьте шаг
+
+```yaml
+- uses: actions/upload-artifact@v7
+  if: always()
+  with:
+    name: reports-${{ matrix.engine }}-${{ runner.os }}
+    path: artifacts/
+```
+
+В итоговом задании укажите зависимость от заданий с тестами и `if: always()`.
+Скачайте артефакты в общий каталог и один раз соберите сайт. На машинах,
+выполняющих тесты, Allure CLI не требуется.
+
+```yaml
+- uses: actions/download-artifact@v8
+  with:
+    pattern: reports-*
+    merge-multiple: true
+    path: reports
+- run: npx --yes --package=allure@3.34.1 allure generate reports/allure-results -o site
+```
+
+[Проверка в CI](../.github/workflows/ci.yml) использует синтетические тесты обоих движков.
+
 ### `check`
 
 ```bash

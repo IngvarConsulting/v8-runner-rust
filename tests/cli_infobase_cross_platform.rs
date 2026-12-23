@@ -1396,11 +1396,8 @@ fn designer_configuration_and_dt_exports_publish_through_native_cli() {
     assert_eq!(fs::read(&dt).expect("published DT"), b"payload");
 }
 
-#[test]
-fn test_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
-    let dir = tempdir().unwrap();
-    let root = dir.path();
-    let platform = compile_fake_designer(&root.join("platform"));
+fn test_engines_config(root: &Path, version: &str) -> PathBuf {
+    let platform = compile_fake_designer(&root.join("platform").join(version).join("bin"));
     fs::copy(
         &platform,
         platform.with_file_name(format!("1cv8c{}", std::env::consts::EXE_SUFFIX)),
@@ -1428,6 +1425,266 @@ tools:
         ),
     )
     .unwrap();
+    config
+}
+
+fn run_report_fixture(config: &Path, xml: Option<&str>, exit_code: i32, args: &[&str]) -> Value {
+    let root = config.parent().unwrap();
+    let fixture = root.join("fixture.xml");
+    let calls = root.join("calls");
+    let mut command = support::v8_runner_command();
+    command.args(["--infobase", "origin"]);
+    if let Some(xml) = xml {
+        fs::write(&fixture, xml).unwrap();
+        command.env("V8_RUNNER_FAKE_PLATFORM_JUNIT", fixture);
+    } else {
+        command.env_remove("V8_RUNNER_FAKE_PLATFORM_JUNIT");
+    }
+    fs::write(&calls, []).unwrap();
+    let output = command
+        .current_dir(root)
+        .arg("--config")
+        .arg(config)
+        .args(["--json-message", "test"])
+        .args(args)
+        .env("V8_RUNNER_FAKE_PLATFORM_JUNIT_EXIT", exit_code.to_string())
+        .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &calls)
+        .output()
+        .expect("run report fixture");
+    let mut receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        output.status.success(),
+        receipt["ok"],
+        "{args:?}: {receipt}"
+    );
+    if receipt["data"]["report"].is_object() {
+        assert_eq!(
+            fs::read_to_string(calls).unwrap().lines().count(),
+            1,
+            "{args:?}"
+        );
+    }
+    receipt["data"].take()
+}
+
+const PASSED_XML: &str =
+    r#"<testsuite name="Suite"><testcase name="pass" time="0.125"/></testsuite>"#;
+const MIXED_XML: &str = r#"<testsuite name="Suite"><testcase name="pass" time="0.125"/><testcase name="fail"><failure message="assertion"/></testcase></testsuite>"#;
+
+#[test]
+fn test_exports_full_reports_in_one_run_for_both_engines() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = test_engines_config(root, "8.5.4.2028");
+    for engine in ["yaxunit", "va"] {
+        for (xml, exit) in [(PASSED_XML, 0), (MIXED_XML, 17)] {
+            for (junit, allure) in [(false, false), (true, false), (false, true), (true, true)] {
+                let out = tempdir().unwrap();
+                let junit_dir = out.path().join("junit");
+                let allure_dir = out.path().join("allure");
+                let mut args = vec![engine];
+                if engine == "yaxunit" && !(junit && allure) {
+                    args.push("all");
+                }
+                if junit {
+                    args.extend(["--junit-dir", junit_dir.to_str().unwrap()]);
+                }
+                if allure {
+                    args.extend(["--allure-dir", allure_dir.to_str().unwrap()]);
+                }
+                let data = run_report_fixture(&config, Some(xml), exit, &args);
+                assert_eq!(data["ok"], exit == 0, "{args:?}: {data}");
+                assert_eq!(data["mode"], "compact");
+                let report = &data["report"];
+                let failures = usize::from(exit != 0);
+                assert_eq!(report["summary"]["passed"], 1);
+                assert_eq!(report["summary"]["failed"], failures);
+                assert_eq!(report["summary"]["total"], 1 + failures);
+                assert_eq!(report["suites"].as_array().unwrap().len(), failures);
+                let paths = &data["retained_paths"];
+                if exit == 0 {
+                    if !junit && !allure {
+                        assert!(paths.is_null());
+                    } else {
+                        assert_eq!(
+                            paths.as_object().unwrap().len(),
+                            usize::from(junit) + usize::from(allure)
+                        );
+                    }
+                } else {
+                    assert_eq!(data["error_kind"], "test_failures");
+                    assert_eq!(data["execution"]["status"], "failed");
+                    assert!(data["diagnostics"].to_string().contains("17"));
+                    for key in [
+                        "run_dir",
+                        "config_json",
+                        "platform_log",
+                        "yaxunit_log",
+                        "sentinel",
+                    ] {
+                        assert!(paths[key].is_string(), "{key}: {paths}");
+                    }
+                    assert!(Path::new(paths["run_dir"].as_str().unwrap()).is_dir());
+                }
+                assert_eq!(junit_dir.exists(), junit);
+                if junit {
+                    let path = Path::new(paths["junit_xml"].as_str().unwrap());
+                    assert_eq!(
+                        path.parent().unwrap().canonicalize().unwrap(),
+                        junit_dir.canonicalize().unwrap()
+                    );
+                    assert_eq!(fs::read_to_string(path).unwrap(), xml);
+                }
+                assert_eq!(allure_dir.exists(), allure);
+                assert_eq!(paths.get("allure_results").is_some(), allure);
+                if allure {
+                    let path = Path::new(paths["allure_results"].as_str().unwrap());
+                    assert_eq!(
+                        path.canonicalize().unwrap(),
+                        allure_dir.canonicalize().unwrap()
+                    );
+                    assert_allure_cases(path, failures);
+                }
+            }
+        }
+    }
+
+    let data = run_report_fixture(
+        &config,
+        Some(PASSED_XML),
+        0,
+        &["yaxunit", "all", "--retain-junit", "--junit-dir", "out"],
+    );
+    assert_eq!(data["ok"], true);
+    let paths = &data["retained_paths"];
+    let run_dir = Path::new(paths["run_dir"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(run_dir.join("report.xml")).unwrap(),
+        PASSED_XML
+    );
+    let exported = root.join(paths["junit_xml"].as_str().unwrap());
+    assert_eq!(
+        exported.parent().unwrap().canonicalize().unwrap(),
+        root.join("out").canonicalize().unwrap()
+    );
+    assert_eq!(fs::read_to_string(exported).unwrap(), PASSED_XML);
+}
+
+fn assert_allure_cases(dir: &Path, failures: usize) {
+    let results: Vec<Value> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().ends_with("-result.json"))
+        .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+        .collect();
+    assert_eq!(results.len(), 1 + failures);
+    let pass = results.iter().find(|case| case["name"] == "pass").unwrap();
+    assert_eq!(pass["status"], "passed");
+    assert_eq!(
+        pass["stop"].as_u64().unwrap() - pass["start"].as_u64().unwrap(),
+        125
+    );
+    if failures > 0 {
+        let fail = results.iter().find(|case| case["name"] == "fail").unwrap();
+        assert_eq!(fail["status"], "failed");
+        assert!(fail["statusDetails"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("assertion"));
+    }
+}
+
+#[test]
+fn test_export_rejects_invalid_reports_and_preserves_existing_files() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = test_engines_config(root, "8.5.4.2028");
+    for engine in ["yaxunit", "va"] {
+        let args = [engine, "--junit-dir", "xml", "--allure-dir", "results"];
+        for (xml, error) in [
+            (None, "junit_not_produced"),
+            (Some(""), "junit_empty"),
+            (Some("<testsuite"), "junit_malformed"),
+        ] {
+            let data = run_report_fixture(&config, xml, 1, &args);
+            assert_eq!(data["error_kind"], error, "{data}");
+            let paths = &data["retained_paths"];
+            assert!(paths.get("junit_xml").is_none());
+            assert!(paths.get("allure_results").is_none());
+            assert!(paths["run_dir"].is_string());
+            for name in ["xml", "results"] {
+                let path = root.join(name);
+                assert!(!path.exists() || fs::read_dir(path).unwrap().next().is_none());
+            }
+        }
+    }
+    let blocked = root.join("blocked");
+    fs::write(&blocked, "keep").unwrap();
+    let args = ["va", "--junit-dir", "xml", "--allure-dir", "blocked"];
+    for (xml, code) in [(PASSED_XML, 0), (MIXED_XML, 17)] {
+        let data = run_report_fixture(&config, Some(xml), code, &args);
+        assert_eq!(data["ok"], false, "{data}");
+        if code != 0 {
+            assert_eq!(data["error_kind"], "test_failures");
+        }
+        assert!(data["diagnostics"].to_string().contains("cannot export"));
+        assert!(data["retained_paths"]["run_dir"].is_string());
+        assert!(data["retained_paths"].get("junit_xml").is_none());
+        assert!(data["retained_paths"].get("allure_results").is_none());
+    }
+    assert_eq!(fs::read_to_string(blocked).unwrap(), "keep");
+}
+
+/// The CI jobs collect only this synthetic output, never the project's run directory.
+#[test]
+fn test_export_parallel_platforms_and_retries() {
+    let workspace = tempdir().unwrap();
+    let output = std::env::var_os("V8_RUNNER_CI_REPORTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace.path().join("reports"));
+    let engine = std::env::var("V8_RUNNER_CI_ENGINE").unwrap_or_else(|_| "yaxunit".into());
+    let junit = output.join("junit");
+    let allure = output.join("allure-results");
+    let xml = r#"<testsuite name="Suite"><testcase name="variant" context="A" time="0.1"/>
+        <testcase name="variant" context="B" time="0.2"/>
+        <testcase name="fail"><failure message="assertion"/></testcase></testsuite>"#;
+    let run = |version: &str, count: usize| {
+        let config = test_engines_config(&workspace.path().join(version), version);
+        for _ in 0..count {
+            let args = [
+                &engine[..],
+                "--junit-dir",
+                junit.to_str().unwrap(),
+                "--allure-dir",
+                allure.to_str().unwrap(),
+            ];
+            let data = run_report_fixture(&config, Some(xml), 1, &args);
+            assert_eq!(data["error_kind"], "test_failures");
+            assert_eq!(data["report"]["summary"]["passed"], 2);
+        }
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| run("8.3.27.2342", 1));
+        run("8.5.4.2028", 2);
+    });
+    assert_eq!(fs::read_dir(junit).unwrap().count(), 3);
+    let mut identities = std::collections::HashMap::new();
+    for item in fs::read_dir(allure).unwrap() {
+        let result: Value =
+            serde_json::from_slice(&fs::read(item.unwrap().path()).unwrap()).unwrap();
+        let key = result["historyId"].as_str().unwrap().to_owned();
+        *identities.entry(key).or_insert(0) += 1;
+    }
+    let mut attempts: Vec<_> = identities.into_values().collect();
+    attempts.sort();
+    assert_eq!(attempts, [1, 1, 1, 2, 2, 2]);
+}
+
+#[test]
+fn test_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = test_engines_config(root, "8.5.4.2028");
     let report = root.join("fixture.xml");
     fs::write(
         &report,
@@ -1452,7 +1709,12 @@ tools:
     let memory = root.join(".local/infobases/dev");
     fs::create_dir_all(&memory).unwrap();
     let work = root.join("work");
-    let cases = [&["yaxunit", "all"][..], &["va"]];
+    let reports = root.join("reports");
+    let cases = [
+        &["yaxunit", "all"][..],
+        &["yaxunit", "--junit-dir", reports.to_str().unwrap()],
+        &["va"],
+    ];
     for connection in ["Srvr=test;Ref=sample", "File=./ib"] {
         fs::write(
             root.join("v8project.local.yaml"),

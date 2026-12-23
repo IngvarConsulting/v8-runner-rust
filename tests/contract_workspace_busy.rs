@@ -28,6 +28,7 @@ const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
     ("repo locks", "читает хранилище без проекта"),
     ("extensions list", "чтение со своими файлами"),
     ("extensions info", "чтение со своими файлами"),
+    ("test yaxunit", "тесты на готовой базе с выгрузкой отчётов"),
     ("test yaxunit all", "тесты на готовой базе"),
     ("test yaxunit module", "тесты на готовой базе"),
     ("test yaxunit procedure", "тесты на готовой базе"),

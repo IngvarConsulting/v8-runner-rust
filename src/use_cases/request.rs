@@ -115,6 +115,8 @@ pub struct LoadRequest {
 /// Transport-neutral request for the `test` use case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestRequest {
+    pub junit_dir: Option<std::path::PathBuf>,
+    pub allure_dir: Option<std::path::PathBuf>,
     /// Shared runner execution block reused by future test/package scenarios.
     pub execution: ScenarioExecutionRequest,
     /// Include successful test cases in the report.
