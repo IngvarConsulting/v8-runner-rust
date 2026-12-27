@@ -10,6 +10,7 @@ pub enum Issue {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ModuleIssue {
+    pub occurrences: Vec<Occurrence>,
     pub path: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
@@ -19,6 +20,7 @@ pub struct ModuleIssue {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ObjectIssue {
+    pub occurrences: Vec<Occurrence>,
     pub object: String,
     pub message: String,
     pub severity: IssueSeverity,
@@ -26,6 +28,9 @@ pub struct ObjectIssue {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EdtIssue {
+    pub occurrences: Vec<Occurrence>,
+    pub source_set: Option<String>,
+    pub project: Option<String>,
     pub path: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
@@ -34,10 +39,27 @@ pub struct EdtIssue {
     pub check: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum IssueSeverity {
     Error,
     Warning,
     Info,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct Occurrence {
+    #[schemars(required, extend("type" = ["string", "null"]))]
+    pub context: Option<String>,
+    pub count: usize,
+}
+
+impl Issue {
+    pub fn occurrences(&self) -> &[Occurrence] {
+        match self {
+            Self::Module(issue) => &issue.occurrences,
+            Self::Object(issue) => &issue.occurrences,
+            Self::Edt(issue) => &issue.occurrences,
+        }
+    }
 }

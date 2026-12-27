@@ -3,7 +3,7 @@ use std::path::Path;
 
 use tracing::warn;
 
-use crate::domain::issue::{EdtIssue, Issue, IssueSeverity};
+use crate::domain::issue::{EdtIssue, Issue, IssueSeverity, Occurrence};
 
 /// Parse `1cedtcli validate --file` log content into structured EDT issues.
 ///
@@ -75,6 +75,12 @@ fn parse_current_issue_table(columns: &[&str]) -> Option<Issue> {
     }
 
     Some(Issue::Edt(EdtIssue {
+        source_set: None,
+        project: non_empty(columns[3]),
+        occurrences: vec![Occurrence {
+            context: None,
+            count: 1,
+        }],
         path: path.to_owned(),
         line: line_num,
         column: column_num,
@@ -128,6 +134,12 @@ fn parse_legacy_issue_table(columns: &[&str]) -> Option<Issue> {
     }
 
     Some(Issue::Edt(EdtIssue {
+        source_set: None,
+        project: None,
+        occurrences: vec![Occurrence {
+            context: None,
+            count: 1,
+        }],
         path: path.to_owned(),
         line: line_num,
         column: column_num,

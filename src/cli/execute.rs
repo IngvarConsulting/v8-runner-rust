@@ -6752,12 +6752,14 @@ fn render_syntax_text(result: &SyntaxCheckResult, presenter: &Presenter, request
     let issues_label = matches!(result.status, SyntaxCheckStatus::IssuesFound)
         .then(|| format!("{subject} found issues"));
     let mut details = vec![format!(
-        "status: {} (exit {}, errors {}, warnings {}, info {}, duration {} ms)",
+        "status: {} (exit {}, errors {}, warnings {}, info {}, messages {}, unique {}, duration {} ms)",
         render_syntax_status(result.status),
         result.exit_code,
         result.summary.errors,
         result.summary.warnings,
         result.summary.info,
+        result.summary.raw_messages,
+        result.summary.unique_issues,
         result.duration_ms
     )];
 
@@ -6954,7 +6956,7 @@ fn render_test_step_label(name: &str) -> String {
 }
 
 fn render_issue(issue: &Issue) -> String {
-    match issue {
+    let mut text = match issue {
         Issue::Module(issue) => {
             let location = match (issue.line, issue.column) {
                 (Some(line), Some(column)) => format!("{}:{}:{}", issue.path, line, column),
@@ -6981,13 +6983,19 @@ fn render_issue(issue: &Issue) -> String {
                 _ => issue.path.clone(),
             };
             format!(
-                "{} {} {}",
+                "{} [{}] {} {}",
                 render_severity(&issue.severity),
+                issue.source_set.as_deref().unwrap_or("unknown"),
                 location,
                 issue.message
             )
         }
+    };
+    for occurrence in issue.occurrences() {
+        let context = occurrence.context.as_deref().unwrap_or("unknown");
+        text.push_str(&format!(" [{context} ×{}]", occurrence.count));
     }
+    text
 }
 
 fn render_severity(severity: &IssueSeverity) -> &'static str {

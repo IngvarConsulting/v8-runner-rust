@@ -45,6 +45,8 @@ impl std::fmt::Display for CheckName {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SyntaxIssueSummary {
+    pub raw_messages: usize,
+    pub unique_issues: usize,
     pub errors: usize,
     pub warnings: usize,
     pub info: usize,

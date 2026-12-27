@@ -1,8 +1,11 @@
 ---
 id: CTR.WIRE.CHECK-DATA
-version: 8
+version: 9
 artifact: docs/schemas/command-data/check.schema.json
 check:
+  - src/use_cases/check_syntax.rs::check_groups_module_messages_by_location_and_counts_each_context
+  - src/use_cases/check_syntax.rs::check_keeps_ambiguous_findings_and_groups_before_masking
+  - src/use_cases/check_syntax.rs::edt_groups_only_complete_locations_with_the_same_rule_and_severity
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/cli_syntax.rs::a_preview_that_cannot_find_the_platform_still_reports_no_dispatch
@@ -47,6 +50,23 @@ check:
 теперь `syntax_designer-config_*.log`; у ветки EDT в имя входит ещё и набор исходников —
 `syntax_edt_<набор>_*.log`.
 
+**Что изменила версия 9.** В пределах одной проверки набора одинаковые замечания
+модуля идут одной записью в порядке первого появления. Совпасть должны вид замечания,
+путь с именем расширения при его наличии, строка, столбец, важность и текст до маскировки.
+У EDT дополнительно совпадают код проверки и проект из таблицы (`project`).
+Поле `source_set` называет проверяемый набор.
+Замечания об объектах без точных координат и сообщения EDT без позиции или кода
+остаются отдельными. Список `occurrences` содержит для каждого контекста его имя
+`context` и число сообщений `count`. Если журнал не называет контекст, передаётся
+`null`. Режимы команды его не подменяют.
+
+Сводка содержит число разобранных сообщений `raw_messages` и число замечаний после
+группировки `unique_issues`. Счётчики важности учитывают каждое исходное сообщение.
+Если раннер сам добавил описание сбоя без разобранных сообщений, у него пустой
+`occurrences`. Оно по-прежнему учитывается в `errors` и не входит в два новых счётчика.
+Группировка сохраняет исходный журнал, код выхода и вердикт. Экспорт в SARIF (#19)
+должен использовать эти же группы без повторного объединения.
+
 **Что изменила версия 8.** У квитанции исполнителя в `endpoint` управляемого агента новое поле `live`: взяла ли команда уже живого агента (`reused`), его держатели (`holders`), остался ли он жить (`kept`) и почему нет (`reason`) ([правило](a-receipt-says-whether-the-agent-was-live.md)).
 
 **Что изменила версия 7.** Общая квитанция `provider` получила необязательное поле `reason` (`whole` или `by_changes`) — почему цепочка умолчаний стоит в этом порядке. У этой команды поле допускается схемой, но не пишется: объём упорядочивает цепочку только у `push` и `pull` файловой базы ([правило](../use-cases/the-agent-leads-a-default-chain.md)).
@@ -68,6 +88,7 @@ check:
   "issues": [
     {
       "kind": "module",
+      "occurrences": [{"context": "Сервер", "count": 1}, {"context": "Тонкий клиент", "count": 1}],
       "path": "src/cf/CommonModules/Демо/Ext/Module.bsl",
       "line": 42,
       "column": 5,
@@ -76,7 +97,9 @@ check:
     }
   ],
   "summary": {
-    "errors": 1,
+    "raw_messages": 2,
+    "unique_issues": 1,
+    "errors": 2,
     "warnings": 0,
     "info": 0
   },
@@ -96,6 +119,8 @@ check:
   "check_name": "designer-config",
   "issues": [],
   "summary": {
+    "raw_messages": 0,
+    "unique_issues": 0,
     "errors": 0,
     "warnings": 0,
     "info": 0

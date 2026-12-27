@@ -95,6 +95,10 @@ Designer module syntax:
 v8-runner check --server --thin-client
 ```
 
+For JSON checks read `data.status` first. Compare `summary.raw_messages` with
+`summary.unique_issues` and inspect `issues[].occurrences` for counts by execution
+context. A null context means the tool did not identify it.
+
 Designer configuration syntax:
 
 ```bash
