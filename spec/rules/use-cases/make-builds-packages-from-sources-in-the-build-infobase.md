@@ -10,6 +10,7 @@ check:
   - src/use_cases/artifacts.rs::designer_loads_the_configuration_before_the_extension
   - src/use_cases/artifacts.rs::an_extension_after_another_configuration_set_reloads_the_main_one
   - src/use_cases/artifacts.rs::an_external_set_is_built_on_top_of_the_configuration
+  - src/use_cases/artifacts.rs::external_builds_load_only_the_declared_configuration_in_either_order
   - src/use_cases/artifacts.rs::an_ibcmd_walk_and_designer_share_the_build_infobase
   - src/use_cases/artifacts.rs::a_second_make_only_dumps_and_a_modified_module_loads_partially
   - src/use_cases/artifacts.rs::a_failed_dump_invalidates_the_build_base_for_the_next_make
