@@ -604,7 +604,7 @@ pub(crate) fn commit_prepared(
 
 #[cfg(test)]
 mod tests {
-    use super::analyze;
+    use super::{analyze, BuildRequest, PushMode};
     use crate::change_detection::analyzer::{
         commit_full_snapshot, AnalysisOutcome, ChangeKind, ContextAnalysis,
     };
@@ -668,12 +668,17 @@ mod tests {
         }
 
         fn analyze(&self) -> ContextAnalysis {
-            self.analyze_with(false).expect("analysis")
+            self.analyze_with(None).expect("analysis")
         }
 
-        fn analyze_with(&self, preview: bool) -> Result<ContextAnalysis, AppError> {
-            let execution = ExecutionContext::cli(CommandName::Status);
-            let mut analyses = analyze(&execution, &[self.set()], &self.work(), preview, true)?;
+        fn analyze_with(&self, push: Option<&BuildRequest>) -> Result<ContextAnalysis, AppError> {
+            let command = if push.is_some() {
+                CommandName::Build
+            } else {
+                CommandName::Status
+            };
+            let execution = ExecutionContext::cli(command);
+            let mut analyses = analyze(&execution, &[self.set()], &self.work(), push, true)?;
             Ok(analyses.remove(0))
         }
     }
@@ -806,14 +811,20 @@ mod tests {
         project.write("Module.bsl", "one");
         let before = fs::read(&index).expect("index");
 
-        project.analyze_with(true).expect("preview");
+        let preview = BuildRequest {
+            load: PushMode::Changes,
+            source_set: None,
+            dry_run: true,
+            apply: Default::default(),
+        };
+        project.analyze_with(Some(&preview)).expect("preview");
         assert_eq!(
             fs::read(&index).expect("index"),
             before,
             "a preview writes no index"
         );
 
-        project.analyze_with(false).expect("analysis");
+        project.analyze();
         assert_eq!(
             fs::read(&index).expect("index"),
             before,
@@ -881,7 +892,7 @@ mod tests {
             .commit(&set, &work)
             .unwrap();
         let execution = ExecutionContext::cli(CommandName::Status);
-        let analysis = analyze(&execution, &[set], &work, false, true)
+        let analysis = analyze(&execution, &[set], &work, None, true)
             .unwrap()
             .remove(0);
         let changes = changes(&analysis);
