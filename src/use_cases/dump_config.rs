@@ -100,7 +100,16 @@ pub fn execute(
         command = context.command().as_str(),
         "executing dump use case"
     );
-    let outcome = if context.external_full_pull().is_some()
+    let outcome = if context.source_history().is_some()
+        && (config.format != SourceFormat::Designer
+            || !matches!(args.mode, DumpModeRequest::Full)
+            || !args.discard_uncommitted
+            || context.external_full_pull().is_some())
+    {
+        Err(UseCaseFailure::without_payload(AppError::Validation(
+            "source history requires a built-in full DESIGNER pull with --force".into(),
+        )))
+    } else if context.external_full_pull().is_some()
         && (config.format != SourceFormat::Designer
             || !matches!(args.mode, DumpModeRequest::Full)
             || !args.discard_uncommitted
@@ -428,6 +437,8 @@ fn remember_dump_writes(
 /// Что выгрузка сообщает сверх ответа платформы.
 #[derive(Debug, Default)]
 struct DumpNotes {
+    /// A replaced publication root cannot confirm any record, including the generation.
+    unverified_publication: bool,
     /// Без отметки неизвестных удалений новое поколение разрешило бы ложный пропуск.
     removal_marker_failed: bool,
     transfer: Option<crate::change_detection::analyzer::DumpTransfers>,
@@ -475,7 +486,7 @@ impl DumpNotes {
         before: Option<&str>,
         after: Option<&str>,
     ) -> Option<String> {
-        if self.removal_marker_failed && before == after {
+        if self.unverified_publication || (self.removal_marker_failed && before == after) {
             return None;
         }
         crate::use_cases::exchange_guard::record_after_dump(config, set, provider, before, after)
@@ -571,7 +582,7 @@ fn prepare_full_dump(
 }
 
 /// Seal the platform output before publication; only that tree may become the baseline.
-/// No storage is opened until publication succeeds, including cancellation checks.
+/// Memory is advanced only after successful publication.
 fn publish_full_dump(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -612,36 +623,67 @@ fn publish_full_dump(
     if let Some(error) = interruption_before_publish(context, "dump publication") {
         return Err(publication.cleanup_failure(error));
     }
-    let external_binding = context
-        .external_full_pull()
-        .map(|_| {
+    let stage = publication.staging_path();
+    let history = context.source_history();
+    let binding = (context.external_full_pull().is_some() || history.is_some())
+        .then(|| {
             super::full_pull_publication::PreparedPublicationBinding::capture(
-                publication.staging_path(),
+                stage,
                 &resolved.target_path,
             )
         })
-        .transpose()?;
+        .transpose()
+        .map_err(|error| publication.cleanup_failure(error))?;
 
-    let prepare = || {
-        if config.format == SourceFormat::Designer && !snapshot_only {
-            SourceSetInventory::new(config)
-                .designer_context(&resolved.source_set_name)
-                .filter(|source| source.persists_snapshot())
-                .map(|source| {
-                    crate::change_detection::analyzer::prepare_full_snapshot(
-                        source,
-                        publication.staging_path(),
-                    )
-                })
-        } else {
-            None
+    let validate_history_stage = || {
+        let Some(binding) = binding.as_ref().filter(|_| history.is_some()) else {
+            return Ok(());
+        };
+        let valid = std::fs::symlink_metadata(stage).is_ok_and(|metadata| {
+            metadata.is_dir() && !crate::support::path::is_indirect_entry(&metadata)
+        });
+        if valid && binding.validate_stage(stage).is_ok() {
+            return Ok(());
         }
+        // Retaining our sidecar would let the next orphan sweep delete a
+        // replacement directory which was never owned by this invocation.
+        let warning = crate::support::fs::remove_owned_stage_marker(
+            stage,
+            target,
+            publication.run_id(),
+            &resolved.platform_target_identity,
+        );
+        let message = "full-pull history stage changed before publication";
+        Err(AppError::Runtime(match warning {
+            Some(detail) => format!("{message}: {detail}"),
+            None => message.into(),
+        }))
     };
-    // Пока ibcmd отвечает, читаем только файлы. Перенос описи и публикация ждут оба результата.
+    validate_history_stage()?;
+    let prepare =
+        || {
+            if config.format != SourceFormat::Designer || snapshot_only {
+                return Ok(None);
+            }
+            let inventory = SourceSetInventory::new(config);
+            let source = inventory
+                .designer_context(&resolved.source_set_name)
+                .filter(|source| source.persists_snapshot());
+            if history.is_some() {
+                return Ok(None);
+            }
+            Ok::<_, AppError>(source.map(|source| {
+                crate::change_detection::analyzer::prepare_full_snapshot(source, stage)
+            }))
+        };
+    // The platform generation check can overlap preparation, never publication.
     let snapshot = match read_generation {
         Some(read) => beside("dump-snapshot", prepare, read).1,
         None => prepare(),
     };
+    // Do not clean up a foreign directory substituted while the client replied.
+    validate_history_stage()?;
+    let snapshot = snapshot.map_err(|error| publication.cleanup_failure(error))?;
     if let Some(error) = interruption_before_publish(context, "full dump snapshot preparation") {
         return Err(publication.cleanup_failure(error));
     }
@@ -659,8 +701,26 @@ fn publish_full_dump(
         carry_the_left_version_file_over(resolved, publication.staging_path()).map(|()| prepared)
     })
     .map_err(|error| publication.cleanup_failure(error))?;
+    let mut observation = None;
+    if history.is_some() {
+        let inventory = SourceSetInventory::new(config);
+        let result = inventory
+            .designer_context(&resolved.source_set_name)
+            .filter(|source| source.persists_snapshot())
+            .ok_or_else(|| AppError::Validation("observation requires source-set memory".into()))
+            .and_then(|source| {
+                super::source_changes::staged_observation(context, source, &config.work_path, stage)
+            });
+        validate_history_stage()?;
+        observation = Some(result.map_err(|e| publication.cleanup_failure(e))?);
+        if let Some(error) = interruption_before_publish(context, "confirming source observation") {
+            return Err(publication.cleanup_failure(error));
+        }
+    }
     if let Some(external) = context.external_full_pull() {
-        let binding = external_binding.expect("external publication captured its binding");
+        let binding = binding
+            .as_ref()
+            .expect("external publication captured its binding");
         binding.validate_stage(publication.staging_path())?;
         let published_source = crate::change_detection::source_sets::SourceSetsService::new(config)
             .designer_context_for_published_root(
@@ -776,39 +836,73 @@ fn publish_full_dump(
             context,
             DUMP_BACKUP_PREFIX,
             "failed to publish staged dump",
-            |_| resolved.check_new_set(context),
+            |_| {
+                validate_history_stage()?;
+                resolved.check_new_set(context)
+            },
             BackupRemoval::AfterMemory(&mut previous_tree),
         )
-        .map_err(|error| publication.cleanup_failure(error))?;
+        .map_err(|error| {
+            if validate_history_stage().is_err() {
+                error
+            } else {
+                publication.cleanup_failure(error)
+            }
+        })?;
     debug!(target = %resolved.platform_target_path.display(), "published staged dump");
-    let copy_warning = SourceSetInventory::new(config)
-        .designer_context(&resolved.source_set_name)
-        .and_then(super::version_file::RunnerVersionFile::of)
-        .and_then(|version| version.record_prepared(version_snapshot).err())
-        .map(|error| {
-            format!("sources published but the runner version copy was not updated: {error}")
+    let binding_error = binding
+        .as_ref()
+        .and_then(|binding| binding.validate_published(target).err());
+    let unverified_publication = binding_error.is_some();
+    let (memory_warning, copy_warning) = if let Some(error) = binding_error {
+        (
+            Some(format!(
+                "sources published but memory was not updated: {error}; repeat a full pull"
+            )),
+            None,
+        )
+    } else {
+        // Publication can replace a symlink. Bind both records to the resulting
+        // source root without reading the published files, even after cancellation.
+        let inventory = SourceSetInventory::new(config);
+        let source = inventory.designer_context(&resolved.source_set_name);
+        let copy_warning = source
+            .and_then(super::version_file::RunnerVersionFile::of)
+            .and_then(|version| version.record_prepared(version_snapshot).err())
+            .map(|error| {
+                format!("sources published but the runner version copy was not updated: {error}")
+            });
+        let memory_warning = snapshot.and_then(|prepared| {
+            let Some(source) = source else {
+                return Some(format!(
+                    "sources published for '{}', but hash memory was not updated: source context is missing; repeat a full pull to refresh memory",
+                    resolved.source_set_name
+                ));
+            };
+            prepared
+                .and_then(|snapshot| commit_full_snapshot(source, &config.work_path, &snapshot))
+                .err()
+                .map(|error| format!(
+                    "sources published for '{}', but hash memory was not updated: {error}; repeat a full pull to refresh memory",
+                    resolved.source_set_name
+                ))
         });
-
-    // Cancellation observed during publication must not leave a successfully published
-    // tree unrecorded. This local commit starts no process and has no cancellation check.
-    let memory_warning = snapshot.and_then(|prepared| {
-        // Publication can replace a symlink with a real directory. Bind the prepared
-        // bytes to the resulting source root, without scanning its contents again.
-        let published_inventory = SourceSetInventory::new(config);
-        let Some(source) = published_inventory.designer_context(&resolved.source_set_name) else {
-            return Some(format!(
-                "sources published for '{}', but hash memory was not updated: source context is missing; repeat a full pull to refresh memory",
-                resolved.source_set_name
-            ));
-        };
-        prepared
-            .and_then(|snapshot| commit_full_snapshot(source, &config.work_path, &snapshot))
-            .err()
-            .map(|error| format!(
-                "sources published for '{}', but hash memory was not updated: {error}; repeat a full pull to refresh memory",
-                resolved.source_set_name
-            ))
-    });
+        let memory_warning = memory_warning.or_else(|| {
+            let receipt = observation.as_mut()?;
+            let Some(source) = source else {
+                return Some("published source is missing; repeat a full pull".into());
+            };
+            receipt
+                .commit(context, source, &config.work_path)
+                .err()
+                .map(|e| {
+                    format!(
+                        "sources published but observation was not saved: {e}; repeat a full pull"
+                    )
+                })
+        });
+        (memory_warning, copy_warning)
+    };
     Ok(DumpNotes {
         discarded: None,
         message: join_publication_warnings(publication_warnings(
@@ -821,9 +915,8 @@ fn publish_full_dump(
             published.deferred_interruption,
             |reason| dump_publication_warning(context.command(), reason),
         )),
-        transfer: None,
-        removal_marker_failed: false,
-        evidence: None,
+        unverified_publication,
+        ..DumpNotes::default()
     })
 }
 
@@ -1757,9 +1850,7 @@ fn finalize_edt_dump(
                 publish_phase.deferred_interruption,
                 |reason| dump_publication_warning(context.command(), reason),
             )),
-            transfer: None,
-            removal_marker_failed: false,
-            evidence: None,
+            ..DumpNotes::default()
         }
         .after(inherited_message),
     ))
@@ -2652,6 +2743,60 @@ mod tests {
     }
 
     #[test]
+    fn full_pull_with_history_publishes_without_listing_or_hashing_files() {
+        use crate::change_detection::scanner::{HASH_OPENS, TREE_LISTINGS};
+        use crate::domain::source_history::{Analysis, HistoryReply, Position, Query};
+        use crate::use_cases::context::{CommandName, HistoryChannel};
+
+        #[derive(Debug)]
+        struct History;
+        impl HistoryChannel for History {
+            fn request(
+                &self,
+                query: &Query,
+                _: &mut dyn FnMut() -> Option<AppError>,
+            ) -> Result<Option<HistoryReply>, AppError> {
+                assert!(query.position.is_none());
+                Ok(Some(HistoryReply::Watch {
+                    base: None,
+                    position: Position {
+                        epoch: "watch-test".into(),
+                        number: 0,
+                    },
+                    paths: Vec::new(),
+                }))
+            }
+
+            fn record(&self, analysis: Analysis) {
+                assert_eq!(analysis.hashed, 0);
+                if analysis.stored.is_some() {
+                    assert_eq!(analysis.stored, analysis.checked);
+                }
+            }
+        }
+
+        let (_dir, config, resolved, publication) = publication_fixture();
+        let context =
+            ExecutionContext::cli(CommandName::Dump).with_source_history(Arc::new(History));
+        TREE_LISTINGS.set(0);
+        HASH_OPENS.set(0);
+        let notes =
+            super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+        assert!(notes.message.is_none(), "{:?}", notes.message);
+        assert_eq!(TREE_LISTINGS.get(), 0);
+        assert_eq!(HASH_OPENS.get(), 0);
+        let inventory = SourceSetInventory::new(&config);
+        let source = inventory.designer_context("main").unwrap();
+        let memory = crate::change_detection::hash_storage::HashStorage::new(
+            source.storage_path(&config.work_path).unwrap(),
+        )
+        .observation()
+        .unwrap()
+        .unwrap();
+        assert_eq!(memory.1.epoch, "watch-test");
+    }
+
+    #[test]
     fn an_identical_full_dump_replaces_the_tree_and_records_the_staged_files() {
         use crate::change_detection::hash_storage::HashStorage;
         use crate::support::path::filesystem_object_identity;
@@ -2678,8 +2823,13 @@ mod tests {
         )
         .unwrap();
         let context = ExecutionContext::cli(crate::use_cases::context::CommandName::Dump);
+        use crate::change_detection::scanner::{HASH_OPENS, TREE_LISTINGS};
+        TREE_LISTINGS.set(0);
+        HASH_OPENS.set(0);
         let notes =
             super::publish_full_dump(&context, &config, &resolved, &publication, None).unwrap();
+        assert_eq!(TREE_LISTINGS.get(), 1);
+        assert_eq!(HASH_OPENS.get(), 1);
         assert!(notes.discarded.is_none());
         assert_eq!(filesystem_object_identity(root).unwrap(), expected_root);
         assert_eq!(filesystem_object_identity(&file).unwrap(), expected_file);

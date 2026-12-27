@@ -17,6 +17,7 @@ use crate::support::path::{filesystem_object_identity, open_file_stamp, FileStam
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static TREE_LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static HASH_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static METADATA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORKER_START_LIMIT: std::cell::Cell<Option<usize>> =
@@ -263,6 +264,8 @@ pub(super) fn list_in_scope(
     scope: ScanScope,
 ) -> Result<Listing, ScanError> {
     check_interruption(interrupted)?;
+    #[cfg(test)]
+    TREE_LISTINGS.set(TREE_LISTINGS.get() + 1);
     let listing_started = std::time::Instant::now();
     let scan_started_at =
         mtime_nanos(std::time::SystemTime::now(), root).map_err(|source| ScanError::Mtime {

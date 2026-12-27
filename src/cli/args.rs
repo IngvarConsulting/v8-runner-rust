@@ -1124,6 +1124,10 @@ pub enum TestScope {
     after_help = "Without keys: incremental dump - changed objects are written over the source tree; in a Designer-format project nothing else in it is touched.\nWith --object: partial dump of the named objects only.\nWith --force: full dump that replaces the source tree with the infobase state.\nEDT-format project: every dump replaces the whole project directory, with or without keys.\nSave local changes before pulling. Files written by the dump may overwrite local edits. A directory replacement also removes extra files. The runner does not check version control.\nAn unchanged generation answers up_to_date unless removals remain unresolved.\nWith --all: every configuration and extension set in turn, each as `pull <SET>` (with --force, each one replaced); the infobase is asked which extensions it has, and each one without a set is declared in v8project.yaml as src/ext/<Name> once it has been pulled there (relative to basePath); the project with the new sets is validated before the first dump. A new set requires an empty or absent directory unless --force is given. --dry-run reads nothing from the infobase: it previews the configuration set, names the extension sets that would be pulled if installed and the src/ext/<Name> template."
 )]
 pub struct DumpArgs {
+    /// Confirm the staged DESIGNER tree via JSONL v2 before replacing the source directory.
+    #[arg(long, requires = "discard_uncommitted", conflicts_with_all = ["publication_stdio", "snapshot_only", "all", "objects", "mode"])]
+    pub source_history_stdio: bool,
+
     /// Let a caller authorize the executor and publish a full dump through versioned JSONL stdin/stdout.
     #[arg(long, value_name = "STAGE-DIRECTORY", requires = "discard_uncommitted", conflicts_with_all = ["json_message", "all", "objects", "mode"])]
     pub publication_stdio: Option<std::path::PathBuf>,

@@ -732,6 +732,40 @@ pub(crate) fn module_input_keys(
     changes: &[FileChange],
     set: &SourceSetContext,
 ) -> Option<BTreeSet<String>> {
+    module_keys(changes, set, |path, kind| {
+        kind == ChangeKind::Modified && module_loads_alone(path)
+    })
+}
+
+/// A directory observation has no rows for unchanged owners. Probe only
+/// potential inputs, including descriptors for modules which need their owners.
+pub(crate) fn observed_input_keys(
+    changes: &[FileChange],
+    set: &SourceSetContext,
+) -> Option<BTreeSet<String>> {
+    if changes.iter().any(|c| c.kind == ChangeKind::Deleted)
+        && !changes.iter().any(|c| {
+            c.kind == ChangeKind::Modified
+                && c.path
+                    .strip_prefix(set.path())
+                    .is_ok_and(|rel| rel.as_os_str().eq_ignore_ascii_case(CONFIGURATION_XML))
+        })
+    {
+        // A removal without an updated root cannot be loaded partially.
+        return None;
+    }
+    // A touched top-level descriptor may have just been added above an
+    // existing orphan subtree. Without the previous tree this is ambiguous.
+    module_keys(changes, set, |path, kind| {
+        kind == ChangeKind::Deleted || top_level_descriptor(path).is_none()
+    })
+}
+
+fn module_keys(
+    changes: &[FileChange],
+    set: &SourceSetContext,
+    accepts: fn(&Path, ChangeKind) -> bool,
+) -> Option<BTreeSet<String>> {
     if changes.is_empty() {
         return None;
     }
@@ -740,13 +774,16 @@ pub(crate) fn module_input_keys(
     let scope = ScanScope::for_context(set);
     for change in changes {
         let relative = change.path.strip_prefix(root).ok()?;
-        if change.kind != ChangeKind::Modified
-            || !is_representable(relative)
-            || !module_loads_alone(relative)
-        {
+        if !is_representable(relative) || !accepts(relative, change.kind) {
             return None;
         }
+        if change.kind == ChangeKind::Deleted {
+            continue;
+        }
         keys.insert(slash_path(relative)?);
+        if !is_bsl(relative) {
+            continue;
+        }
         for descriptor in owner_descriptors(&change.path, root, scope) {
             keys.insert(slash_path(descriptor.strip_prefix(root).ok()?)?);
         }

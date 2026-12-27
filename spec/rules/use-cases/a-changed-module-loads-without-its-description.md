@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.A-CHANGED-MODULE-LOADS-WITHOUT-ITS-DESCRIPTION
 check:
+  - tests/cli_source_history.rs::watch_module_with_unknown_origin_includes_the_existing_descriptor
   - src/change_detection/partial_load.rs::a_changed_common_module_loads_without_its_description
   - src/change_detection/partial_load.rs::a_changed_form_module_loads_without_the_form_description
   - src/change_detection/partial_load.rs::a_changed_module_and_its_changed_description_load_together
@@ -41,6 +42,7 @@ check:
 
 Описания существующих файлов рядом с модулем и выше по дереву остаются в списке, когда:
 
+- наблюдение за путями не позволяет отличить правку от добавления модуля;
 - модуль добавлен, а его объект уже был: применение нового модуля без описаний не замерено;
 - добавлен сам объект: список несёт корневое описание и все файлы объекта
   (`INV.USE-CASES.A-LOAD-IS-PARTIAL-UNLESS-NOTHING-TO-COMPARE`);

@@ -1,8 +1,11 @@
 ---
 id: CTR.WIRE.SOURCE-HISTORY
-version: 6
+version: 7
 artifact: docs/schemas/source-history.schema.json
 check:
+  - tests/cli_source_history.rs::staged_history_confirms_the_dump_before_replacement_and_preserves_late_edits
+  - tests/cli_source_history.rs::unconfirmed_stage_never_replaces_sources_or_memory
+  - tests/cli_source_history.rs::full_pull_preview_never_requests_a_staged_version
   - src/cli/source_history.rs::generated_source_history_schema_is_current
   - src/cli/source_history.rs::history_requires_the_expected_request_and_binding
   - src/cli/source_history.rs::history_rejects_malformed_frames_and_unknown_versions
@@ -20,6 +23,15 @@ check:
 
 # Передача состава проекта через stdin и stdout
 
+**Что изменила версия 7.** Встроенный `pull --force` одного набора DESIGNER
+запрашивает наблюдение за закрытой стадией до замены. В JSONL v2 ответ `watch`
+содержит `base=null`, начальную позицию новой эпохи `watch-` с номером 0, пустой
+`paths` и `count=0`. При `status` и `push` над такой памятью `base` повторяет
+позицию ИБ. За заголовком идут отсортированные уникальные пути `paths` и `count`.
+Смена эпохи, уменьшение номера и непустая разница при равных номерах недопустимы.
+Без подтверждения публикация или обычная загрузка останавливается. Превью
+`pull` не запрашивает позицию.
+
 **Что изменила версия 5.** Схема терминального ответа включает общий конверт
 версии 15. Поле `error.target_present` относится только к `infobase restore`
 и в этом протоколе не передаётся.
@@ -27,9 +39,9 @@ check:
 **Что изменила версия 4.** Терминальный ответ использует общий конверт версии 14 без кода `unsupported_value`.
 
 `--source-history-stdio` без значения включает [JSONL v2](../../../docs/source-history.md)
-для `status` и `push`. С версии 6 команда `test` не принимает ключ и возвращает обычный отчёт.
+для `status`, `push` и встроенного `pull --force`. С версии 6 команда `test` не принимает ключ и возвращает обычный отчёт.
 Для каждой привязки раннер запрашивает состав однократно. Получатель возвращает
-`project` либо явно сообщает `unavailable`. Кадр занимает строку UTF-8 с LF.
+`project`, `watch` либо явно сообщает `unavailable`. Кадр занимает строку UTF-8 с LF.
 При чтении `project` за полями заголовка идут `entries` и последним `count`.
 Отсутствующие, повторные и неизвестные поля запрещены. Ошибка или обрыв канала
 останавливает команду до загрузки. Время ожидания начала ответа и простоя при

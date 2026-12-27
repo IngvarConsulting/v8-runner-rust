@@ -421,13 +421,13 @@ impl<'a> SourceSetInventory<'a> {
         &self,
         execution: &crate::use_cases::context::ExecutionContext,
         contexts: &[SourceSetContext],
-        preview: bool,
+        args: &crate::use_cases::request::BuildRequest,
     ) -> Result<Vec<ContextAnalysis>, crate::support::error::AppError> {
         crate::use_cases::source_changes::analyze(
             execution,
             contexts,
             &self.config.work_path,
-            preview,
+            Some(args),
             self.config.format == crate::config::model::SourceFormat::Designer,
         )
     }

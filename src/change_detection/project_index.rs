@@ -72,10 +72,35 @@ pub(crate) struct Binding {
 
 impl Binding {
     pub fn new(set: &SourceSetContext, work: &Path, config: Option<&Path>, designer: bool) -> Self {
-        let root = set
-            .path()
-            .canonicalize()
-            .unwrap_or_else(|_| set.path().to_owned());
+        Self::for_root(set, work, config, designer, None)
+    }
+
+    // A stage is a private, one-use root. Never read or advance the working
+    // directory's cursor, even if a previous publication used the same path.
+    pub fn staged(
+        set: &SourceSetContext,
+        work: &Path,
+        config: Option<&Path>,
+        stage: &Path,
+    ) -> Result<Self, AppError> {
+        let binding = Self::for_root(set, work, config, true, Some(stage));
+        if binding.root_id.is_none() {
+            return Err(AppError::Runtime(
+                "cannot confirm the staged directory identity".into(),
+            ));
+        }
+        Ok(binding)
+    }
+
+    fn for_root(
+        set: &SourceSetContext,
+        work: &Path,
+        config: Option<&Path>,
+        designer: bool,
+        stage: Option<&Path>,
+    ) -> Self {
+        let path = stage.unwrap_or_else(|| set.path());
+        let root = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         let id = filesystem_object_identity(&root)
             .ok()
             .filter(|i| i.reliable());
@@ -98,7 +123,7 @@ impl Binding {
         ));
         let path = id
             .as_ref()
-            .filter(|_| designer)
+            .filter(|_| designer && stage.is_none())
             .map(|_| work.join(format!("source-{key}.redb")));
         Self {
             key,
@@ -110,6 +135,18 @@ impl Binding {
             path,
         }
     }
+    // A watch belongs to one base. Never reuse or publish a complete project
+    // index under a cursor which only witnesses changes since a dump.
+    pub fn observed(mut self, set: &SourceSetContext) -> Result<(Self, String), AppError> {
+        let id = self.root_id.as_ref().ok_or_else(|| {
+            AppError::Runtime("cannot verify the observed directory identity".into())
+        })?;
+        let root = digest(id);
+        self.key = digest(("watch", self.key, set.storage_identity()));
+        self.path = None;
+        Ok((self, root))
+    }
+
     fn valid(&self, name: &str) -> bool {
         safe(name)
             && scanner::is_push_source_rel_path(name, self.scope, self.aliases)
@@ -334,6 +371,27 @@ impl ProjectIndex {
             let _ = self.rows.set(rows);
         }
         self.rows.get()
+    }
+
+    pub fn observed_path(&self, name: &str) -> Result<Option<std::fs::Metadata>, AppError> {
+        if !self.binding.valid(name) {
+            return Err(AppError::Validation("invalid observed source path".into()));
+        }
+        let mut path = self.binding.root.clone();
+        let mut last = None;
+        for part in name.split('/') {
+            path.push(part);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if !crate::support::path::is_indirect_entry(&meta) => last = Some(meta),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                _ => {
+                    return Err(AppError::Validation(
+                        "cannot confirm observed source path".into(),
+                    ))
+                }
+            }
+        }
+        Ok(last)
     }
 
     pub fn same_root(&self, path: &Path) -> bool {
@@ -588,8 +646,9 @@ impl ProjectIndex {
             return Err(ChangeDetectionError::Interrupted);
         }
         let mut rows = Rows::new();
+        let mut read_now = 0;
         for (candidate, (hash, attributes, read)) in list.files.into_iter().zip(hashed) {
-            self.report.hashed += u64::from(read);
+            read_now += u64::from(read);
             if candidate.path != root.join(&candidate.rel_path)
                 || rows
                     .insert(
@@ -609,7 +668,8 @@ impl ProjectIndex {
         self.next.position = None;
         self.next.bases.clear();
         self.next.count = rows.len();
-        self.report.reused = rows.len() as u64 - self.report.hashed;
+        self.report.hashed += read_now;
+        self.report.reused = rows.len() as u64 - read_now;
         self.report.mode = if self.report.reused == 0 {
             Mode::Scan
         } else {

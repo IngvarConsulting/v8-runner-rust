@@ -324,7 +324,7 @@ fn analysis_or_analyze(
 ) -> Result<Option<AnalysisByName>, BuildExecutionFailure> {
     match analysis {
         Some(analysis) => Ok(Some(analysis)),
-        None => analyze_contexts_by_name(context, inventory, contexts, args.dry_run)
+        None => analyze_contexts_by_name(context, inventory, contexts, args)
             .map(Some)
             .map_err(BuildExecutionFailure::without_payload),
     }
@@ -1090,7 +1090,7 @@ pub(super) fn run_build_edt(
     let selected_edt_contexts = edt_contexts_for_source_sets(&inventory, &ordered_source_sets);
 
     let edt_analysis_by_name = Some(
-        analyze_contexts_by_name(context, &inventory, &selected_edt_contexts, args.dry_run)
+        analyze_contexts_by_name(context, &inventory, &selected_edt_contexts, args)
             .map_err(BuildExecutionFailure::without_payload)?,
     );
     let mut checked_copies = AnalysisByName::new();

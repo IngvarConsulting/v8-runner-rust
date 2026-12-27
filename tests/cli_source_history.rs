@@ -334,6 +334,520 @@ fn changed(terminal: &Value, name: &str) -> u64 {
         .unwrap()
 }
 
+#[derive(Clone, Copy, Debug)]
+enum AfterPull {
+    Clean,
+    Edit,
+    Delete,
+}
+
+impl AfterPull {
+    const CASES: [Self; 3] = [Self::Clean, Self::Edit, Self::Delete];
+
+    fn apply(self, project: &Project) {
+        match self {
+            Self::Clean => {}
+            Self::Edit => project.edit(),
+            Self::Delete => fs::remove_file(project.root.path().join("main/Module.bsl")).unwrap(),
+        }
+    }
+
+    fn assert_push(self, result: &Value) {
+        let mode = &result["data"]["steps"][0]["mode"];
+        match self {
+            Self::Clean => assert_eq!(mode, "skipped", "{result}"),
+            Self::Edit => assert_eq!(mode["partial"]["file_count"], 1, "{result}"),
+            Self::Delete => assert_eq!(mode, "full", "{result}"),
+        }
+    }
+}
+
+fn watch_position(number: u64) -> Value {
+    json!({"epoch": "watch-one", "number": number})
+}
+
+fn watch_reply(request: &Value, number: u64, paths: &[&str]) -> String {
+    format!(
+        r#"{{"version":2,"phase":"watch","nonce":{},"binding":{},"base":{},"position":{},"paths":{},"count":{}}}"#,
+        request["nonce"],
+        request["binding"],
+        request["position"],
+        watch_position(number),
+        json!(paths),
+        paths.len()
+    )
+}
+
+fn watched_project() -> Project {
+    let project = Project::new(&["main"]);
+    project.exchange(&["pull", "main", "--force"], 1, true, |request| {
+        watch_reply(request, 0, &[])
+    });
+    project
+}
+
+#[test]
+fn watch_only_advances_after_import_and_keeps_an_edit_for_retry() {
+    let mut project = watched_project();
+    project.edit();
+    let event = |request: &Value| {
+        assert_eq!(request["position"], watch_position(0));
+        watch_reply(request, 1, &["Module.bsl"])
+    };
+    let status = project.exchange(&["status"], 1, true, event);
+    assert_eq!(changed(&status, "main"), 1);
+    assert_eq!(analysis(&status, "main")["hashed"], 0);
+    let preview = project.exchange(&["push", "--dry-run"], 1, true, event);
+    AfterPull::Edit.assert_push(&preview["result"]);
+    project.generation = "2".repeat(40);
+    let refused = project.exchange(&["push"], 1, false, event);
+    assert_eq!(refused["result"]["error"]["code"], "non_fast_forward");
+    assert!(!fs::read_to_string(project.root.path().join("calls.log"))
+        .unwrap()
+        .contains("\"import\""));
+    for terminal in [&status, &preview, &refused] {
+        assert_eq!(analysis(terminal, "main")["checked"], watch_position(1));
+        assert_eq!(analysis(terminal, "main")["stored"], watch_position(0));
+    }
+    project.generation = "1".repeat(40);
+    let pushed = project.exchange(&["push"], 1, true, event);
+    AfterPull::Edit.assert_push(&pushed["result"]);
+    assert_eq!(analysis(&pushed, "main")["stored"], watch_position(1));
+}
+
+#[test]
+fn watch_requires_the_history_channel_for_an_ordinary_push() {
+    let project = watched_project();
+    project.edit();
+    let standalone = project
+        .command()
+        .args(["--json-message", "push"])
+        .output()
+        .unwrap();
+    assert_eq!(standalone.status.code(), Some(3), "{standalone:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&standalone.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {standalone:?}"))["error"]["code"],
+        "runtime_failure"
+    );
+    assert!(!fs::read_to_string(project.root.path().join("calls.log"))
+        .unwrap()
+        .contains("\"import\""));
+}
+
+#[test]
+fn forced_push_replaces_lost_observation_with_standalone_memory() {
+    let project = watched_project();
+    project.edit();
+    let push = |args: &[&str], success| {
+        let output = project
+            .command()
+            .args(["--json-message", "push"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(push(&["--full"], false)["error"]["code"], "runtime_failure");
+    assert_eq!(
+        push(&["--force", "--dry-run"], true)["data"]["steps"][0]["mode"],
+        "full"
+    );
+    assert_eq!(push(&[], false)["error"]["code"], "runtime_failure");
+    assert!(!fs::read_to_string(project.root.path().join("calls.log"))
+        .unwrap()
+        .contains("\"import\""));
+    assert_eq!(push(&["--force"], true)["data"]["steps"][0]["mode"], "full");
+    AfterPull::Clean.assert_push(&push(&[], true));
+}
+
+#[test]
+fn watch_rejects_missing_discontinuous_and_invalid_history_before_import() {
+    let project = watched_project();
+    project.edit();
+    project.exchange(&["push"], 1, true, |request| {
+        watch_reply(request, 2, &["Module.bsl"])
+    });
+    fs::write(project.root.path().join("main/Module.bsl"), "newer").unwrap();
+    let calls = project.root.path().join("calls.log");
+    let imports = || {
+        fs::read_to_string(&calls)
+            .unwrap()
+            .matches("\"import\"")
+            .count()
+    };
+    let before = imports();
+    for reply in [
+        unavailable as fn(&Value) -> String,
+        baseline_reply,
+        |r| watch_reply(r, 1, &[]),
+        |r| watch_reply(r, 2, &["Module.bsl"]),
+        |r| {
+            watch_reply(r, 3, &["Module.bsl"]).replace(
+                &watch_position(3).to_string(),
+                &json!({"epoch":"watch-new","number":3}).to_string(),
+            )
+        },
+        |r| watch_reply(r, 3, &[]).replace(r#""number":2"#, r#""number":1"#),
+        |r| watch_reply(r, 3, &["../outside"]),
+        |r| watch_reply(r, 3, &["Module.bsl", "Module.bsl"]),
+        |r| watch_reply(r, 3, &["Module.bsl", "Configuration.xml"]),
+        |r| watch_reply(r, 3, &[]).replace(r#""count":0"#, r#""count":1"#),
+    ] {
+        let refused = project.exchange(&["push"], 1, false, |request| {
+            assert_eq!(request["position"], watch_position(2));
+            reply(request)
+        });
+        let report = analysis(&refused, "main");
+        assert_eq!(report["stored"], watch_position(2));
+        assert_eq!(report["hashed"], 0);
+    }
+    assert_eq!(imports(), before);
+    let retry = project.exchange(&["push"], 1, true, |request| {
+        assert_eq!(request["position"], watch_position(2));
+        watch_reply(request, 3, &["Module.bsl"])
+    });
+    AfterPull::Edit.assert_push(&retry["result"]);
+    assert_eq!(imports(), before + 1);
+}
+
+#[test]
+fn watch_eof_does_not_advance_a_pending_edit() {
+    let project = watched_project();
+    project.edit();
+    let result = raw_exchange_for(
+        &project,
+        "push",
+        |request, input, _| {
+            let response = watch_reply(request, 1, &["Module.bsl"]);
+            input
+                .take()
+                .unwrap()
+                .write_all(response.as_bytes())
+                .unwrap();
+        },
+        3,
+    );
+    assert_eq!(analysis(&result, "main")["stored"], watch_position(0));
+    let retry = project.exchange(&["push"], 1, true, |request| {
+        assert_eq!(request["position"], watch_position(0));
+        watch_reply(request, 1, &["Module.bsl"])
+    });
+    AfterPull::Edit.assert_push(&retry["result"]);
+}
+
+#[test]
+fn watch_edit_while_platform_applies_the_import_remains_pending() {
+    use std::io::Read;
+
+    let project = Project::new(&["main", "Tests"]);
+    project.exchange(&["pull", "Tests", "--force"], 1, true, |request| {
+        // The fake dump uses a nameless descriptor for all source sets.
+        fs::write(Path::new(request["root"].as_str().unwrap()).join("Configuration.xml"),
+            "<MetaDataObject><Configuration><Properties><Name>Tests</Name></Properties></Configuration></MetaDataObject>"
+        ).unwrap();
+        watch_reply(request, 0, &[])
+    });
+    let module = project.root.path().join("Tests/Module.bsl");
+    fs::write(&module, "selected").unwrap();
+    // The existing fake platform waits on this gate inside 'apply' for Tests.
+    // Do not race a file edit against process scheduling or a timer.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let edit = std::thread::spawn(move || {
+        let mut socket = None;
+        assert!(
+            support::wait_until(Duration::from_secs(20), Duration::from_millis(10), || {
+                socket = listener.accept().ok();
+                socket.is_some()
+            }),
+            "expected platform apply"
+        );
+        let (mut gate, _) = socket.unwrap();
+        gate.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut ready = [0];
+        gate.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [1]);
+        fs::write(module, "edited during apply").unwrap();
+        gate.write_all(&[1]).unwrap();
+    });
+    let (pushed, _) = Project::stream(
+        project
+            .command()
+            .args(["--json-message", "push", "Tests", PROJECT])
+            .env("V8_RUNNER_FAKE_COLD", "1")
+            .env("V8_RUNNER_FAKE_COLD_COLLISION_GATE", address.to_string()),
+        1,
+        true,
+        |request| {
+            assert_eq!(request["position"], watch_position(0));
+            watch_reply(request, 1, &["Module.bsl"])
+        },
+    );
+    edit.join().unwrap();
+    assert_eq!(analysis(&pushed, "Tests")["stored"], watch_position(1));
+    let (next, _) = Project::stream(
+        project
+            .command()
+            .args(["--json-message", "push", "Tests", "--dry-run", PROJECT])
+            .env("V8_RUNNER_FAKE_COLD", "1"),
+        1,
+        true,
+        |request| {
+            assert_eq!(request["position"], watch_position(1));
+            watch_reply(request, 2, &["Module.bsl"])
+        },
+    );
+    AfterPull::Edit.assert_push(&next["result"]);
+    assert_eq!(analysis(&next, "Tests")["stored"], watch_position(1));
+}
+
+#[test]
+fn watch_module_with_unknown_origin_includes_the_existing_descriptor() {
+    let project = Project::new(&["main"]);
+    project.exchange(&["pull", "main", "--force"], 1, true, |request| {
+        let stage = Path::new(request["root"].as_str().unwrap());
+        fs::create_dir_all(stage.join("Catalogs/Items/Ext")).unwrap();
+        fs::write(stage.join("Catalogs/Items.xml"), "<Catalog/>").unwrap();
+        watch_reply(request, 0, &[])
+    });
+    let module = "Catalogs/Items/Ext/ObjectModule.bsl";
+    fs::write(project.root.path().join("main").join(module), "new").unwrap();
+    let preview = project.exchange(&["push", "--dry-run"], 1, true, |request| {
+        watch_reply(request, 1, &[module])
+    });
+    assert_eq!(
+        preview["result"]["data"]["steps"][0]["mode"]["partial"]["file_count"], 2,
+        "{preview}"
+    );
+    assert_eq!(analysis(&preview, "main")["stored"], watch_position(0));
+}
+
+#[test]
+fn watch_repairs_corrupt_memory_only_after_publishing() {
+    let project = Project::new(&["main"]);
+    let path = project
+        .root
+        .path()
+        .join(".local/infobases/origin/hashes/main.redb");
+    assert!(path.exists());
+    fs::write(&path, "broken").unwrap();
+    project.exchange(&["pull", "main", "--force"], 1, false, unavailable);
+    assert_eq!(fs::read(&path).unwrap(), b"broken");
+    project.exchange(&["pull", "main", "--force"], 1, true, |query| {
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+        watch_reply(query, 0, &[])
+    });
+    project.exchange(&["push"], 1, true, |query| {
+        assert_eq!(query["position"], watch_position(0));
+        watch_reply(query, 0, &[])
+    });
+}
+
+#[test]
+fn watch_full_push_counts_only_reused_rows_from_the_current_scan() {
+    let project = watched_project();
+    project.edit();
+    let pushed = project.exchange(&["push", "--full"], 1, true, |request| {
+        watch_reply(request, 1, &["Module.bsl"])
+    });
+    let report = analysis(&pushed, "main");
+    assert_eq!(report["stored"], watch_position(1));
+    assert_eq!(report["reused"], 0);
+    assert_eq!(pushed["result"]["data"]["steps"][0]["mode"], "full");
+}
+
+#[test]
+fn watch_new_descriptor_alone_requires_full_import_of_an_existing_subtree() {
+    let project = Project::new(&["main"]);
+    project.exchange(&["pull", "main", "--force"], 1, true, |request| {
+        // An orphaned directory already exists when observation begins.
+        let ext = Path::new(request["root"].as_str().unwrap()).join("Catalogs/New/Ext");
+        fs::create_dir_all(&ext).unwrap();
+        fs::write(ext.join("ObjectModule.bsl"), "existing module").unwrap();
+        watch_reply(request, 0, &[])
+    });
+    fs::write(
+        project.root.path().join("main/Catalogs/New.xml"),
+        "<Catalog/>",
+    )
+    .unwrap();
+    let preview = project.exchange(&["push", "--dry-run"], 1, true, |request| {
+        assert_eq!(request["position"], watch_position(0));
+        watch_reply(request, 1, &["Catalogs/New.xml"])
+    });
+    assert_eq!(preview["result"]["data"]["steps"][0]["mode"], "full");
+    let report = analysis(&preview, "main");
+    assert_eq!(report["checked"], watch_position(1));
+    assert_eq!(report["stored"], watch_position(0));
+    assert_eq!(report["hashed"], 0);
+}
+
+#[test]
+fn staged_history_confirms_the_dump_before_replacement_and_preserves_late_edits() {
+    for change in AfterPull::CASES {
+        let project = Project::new(&["main"]);
+        project.edit();
+        // The previous memory must not happen to match the new export.
+        let seeded = project
+            .command()
+            .args(["--json-message", "push"])
+            .output()
+            .unwrap();
+        assert!(
+            seeded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&seeded.stdout)
+        );
+        let root = project.root.path();
+        let old = root.join("main/old");
+        fs::write(&old, "original").unwrap();
+        let pull = project.exchange(&["pull", "main", "--force"], 1, true, |request| {
+            assert_eq!(request["source_set"], "main");
+            assert!(request["position"].is_null());
+            let stage = Path::new(request["root"].as_str().unwrap());
+            assert_eq!(
+                stage.parent().unwrap().canonicalize().unwrap(),
+                root.join("work/stage").canonicalize().unwrap()
+            );
+            assert!(old.is_file());
+            watch_reply(request, 0, &[])
+        });
+        let report = analysis(&pull, "main");
+        assert_eq!(report["mode"], "project");
+        assert_eq!(report["hashed"], 0);
+        assert_eq!(report["checked"], watch_position(0));
+        assert_eq!(report["stored"], watch_position(0));
+        assert!(!old.exists());
+        change.apply(&project);
+        let push = project.exchange(&["push"], 1, true, |request| {
+            assert_eq!(request["position"], watch_position(0));
+            assert_ne!(request["binding"], report["binding"]);
+            assert_eq!(
+                Path::new(request["root"].as_str().unwrap())
+                    .canonicalize()
+                    .unwrap(),
+                root.join("main").canonicalize().unwrap()
+            );
+            match change {
+                AfterPull::Clean => watch_reply(request, 0, &[]),
+                _ => watch_reply(request, 1, &["Module.bsl"]),
+            }
+        });
+        change.assert_push(&push["result"]);
+        let next = if matches!(change, AfterPull::Clean) {
+            0
+        } else {
+            1
+        };
+        assert_eq!(analysis(&push, "main")["stored"], watch_position(next));
+        if next == 0 {
+            assert_eq!(analysis(&push, "main")["hashed"], 0);
+        }
+        project.exchange(&["push"], 1, true, |request| {
+            assert_eq!(request["position"], watch_position(next));
+            watch_reply(request, next, &[])
+        });
+    }
+}
+
+#[test]
+fn unconfirmed_stage_never_replaces_sources_or_memory() {
+    let project = Project::new(&["main"]);
+    project.edit();
+    let before = project.snapshot("main");
+    let memory = project.snapshot(".local/infobases/origin");
+    for reply in [
+        unavailable as fn(&Value) -> String,
+        baseline_reply,
+        edit_event_without_anchor,
+        wrong_stage_nonce,
+    ] {
+        let refused = project.exchange(&["pull", "main", "--force"], 1, false, reply);
+        let report = analysis(&refused, "main");
+        assert_eq!(report["hashed"], 0);
+        assert_eq!(report["mode"], "unavailable");
+        assert!(report["stored"].is_null());
+        assert!(project.snapshot("main") == before);
+        assert!(project.snapshot(".local/infobases/origin") == memory);
+    }
+
+    fn edit_event_without_anchor(request: &Value) -> String {
+        answer(request, position(0), 1, json!([]))
+    }
+    fn wrong_stage_nonce(request: &Value) -> String {
+        let mut wrong = request.clone();
+        wrong["nonce"] = json!("another");
+        baseline_reply(&wrong)
+    }
+}
+
+#[test]
+fn replacing_the_stage_during_confirmation_stops_publication() {
+    let project = Project::new(&["main"]);
+    project.edit();
+    let before = project.snapshot("main");
+    let memory = project.snapshot(".local/infobases/origin");
+    let mut replaced = PathBuf::new();
+    project.exchange(&["pull", "main", "--force"], 1, false, |request| {
+        let stage = Path::new(request["root"].as_str().unwrap());
+        replaced = stage.to_owned();
+        fs::rename(stage, project.root.path().join("moved")).unwrap();
+        fs::create_dir(stage).unwrap();
+        fs::write(stage.join("Module.bsl"), "another stage").unwrap();
+        assert!(stage.with_extension("meta.json").is_file());
+        watch_reply(request, 0, &[])
+    });
+    assert_eq!(
+        fs::read_to_string(replaced.join("Module.bsl")).unwrap(),
+        "another stage"
+    );
+    assert!(!replaced.with_extension("meta.json").exists());
+    assert!(project.snapshot("main") == before);
+    assert!(project.snapshot(".local/infobases/origin") == memory);
+}
+
+#[test]
+fn full_pull_preview_never_requests_a_staged_version() {
+    let project = Project::new(&["main"]);
+    let calls = project.root.path().join("calls.log");
+    let before = fs::read(&calls).unwrap();
+    project.exchange(
+        &["pull", "main", "--force", "--dry-run"],
+        0,
+        true,
+        |_| unreachable!(),
+    );
+    assert_eq!(fs::read(calls).unwrap(), before);
+}
+
+#[test]
+fn first_standalone_push_detects_changes_after_a_full_pull_without_arguments() {
+    for change in AfterPull::CASES {
+        let project = Project::new(&["main"]);
+        let root = project.root.path();
+        change.apply(&project);
+        let calls = root.join("calls.log");
+        let before = fs::read_to_string(&calls).unwrap();
+        let output = project
+            .command()
+            .args(["--json-message", "push"])
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{result}");
+        change.assert_push(&result);
+        let after = fs::read_to_string(calls).unwrap();
+        if matches!(change, AfterPull::Clean) {
+            assert_eq!(before, after);
+        } else {
+            assert!(after[before.len()..].contains("\"import\""), "{after}");
+        }
+    }
+}
+
 #[test]
 fn confirmed_history_reuses_unchanged_files_and_preserves_unpushed_edits() {
     let project = Project::new(&["main"]);
@@ -918,11 +1432,19 @@ fn raw_exchange(
     write: impl FnOnce(&Value, &mut Option<std::process::ChildStdin>, &mut std::process::Child),
     exit: i32,
 ) -> Value {
-    let project = Project::new(&["main"]);
+    raw_exchange_for(&Project::new(&["main"]), "status", write, exit)
+}
+
+fn raw_exchange_for(
+    project: &Project,
+    command: &str,
+    write: impl FnOnce(&Value, &mut Option<std::process::ChildStdin>, &mut std::process::Child),
+    exit: i32,
+) -> Value {
     let mut guard = support::RunnerGuard(
         project
             .command()
-            .args(["--json-message", "status", PROJECT])
+            .args(["--json-message", command, PROJECT])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
