@@ -336,6 +336,7 @@ command-specific validation, а не ослабление `push`, source `pull`,
 - `workPath/hash-storages` — общий кеш EDT и внешних артефактов
 - `workPath/source-<binding>.redb` — индекс исходников DESIGNER и позиция
   [канала проекта](source-history.md). Память обмена каждой базы хранится отдельно.
+  Позиция `pull --force --source-history-stdio` хранится в памяти выбранной ИБ вместе с идентификатором каталога, отдельно от общего индекса.
 - `workPath/edt-workspace`
 - `workPath/designer/<набор>` — выгрузки внешних обработок и отчётов формата EDT
 - `workPath/infobases/<база>/designer/<набор>` — у формата EDT выгрузка набора в формат

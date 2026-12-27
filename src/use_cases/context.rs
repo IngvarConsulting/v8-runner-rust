@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::capability::SessionEndpoint;
-use crate::domain::source_history::{Analysis, Project, Query};
+use crate::domain::source_history::{Analysis, HistoryReply, Query};
 use crate::platform::process::{
     GateProbes, ProcessExecutionPolicy, ProcessInterruptionSafety, WorkGiven,
 };
@@ -420,7 +420,7 @@ pub(crate) trait HistoryChannel: Send + Sync + std::fmt::Debug {
         &self,
         query: &Query,
         interrupted: &mut dyn FnMut() -> Option<crate::support::error::AppError>,
-    ) -> Result<Option<Project>, crate::support::error::AppError>;
+    ) -> Result<Option<HistoryReply>, crate::support::error::AppError>;
     fn record(&self, analysis: Analysis);
 }
 

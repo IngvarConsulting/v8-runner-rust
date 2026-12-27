@@ -1,3 +1,4 @@
+use crate::domain::source_history::Position;
 use redb::{
     Database, DatabaseError, ReadableTable, StorageError as RedbStorageError, TableDefinition,
     TableError, TransactionError,
@@ -14,8 +15,10 @@ pub const FILES_HASH: TableDefinition<&str, &str> = TableDefinition::new("files_
 pub const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 /// `redb` table naming the base and source directory the snapshot describes.
 const IDENTITY: TableDefinition<&str, &str> = TableDefinition::new("identity");
-/// Key of the single row in [`IDENTITY`].
+/// Key of the infobase and source directory in [`IDENTITY`].
 const IDENTITY_KEY: &str = "target";
+/// Physical directory and the position confirmed for this infobase.
+const OBSERVATION_KEY: &str = "observation";
 /// Metadata key storing the latest scan watermark.
 pub const META_KEY_WATERMARK: &str = "watermark";
 /// Metadata key storing optimistic-lock generation.
@@ -27,6 +30,8 @@ pub const META_KEY_HASH_KIND: &str = "hash_kind";
 const GIT_BLOB_KIND: u64 = 1;
 /// [`META_KEY_HASH_KIND`] of a memory of blob ids of the bytes, without git's filters.
 const RAW_BLOB_KIND: u64 = 2;
+/// Older runners see unknown kinds as legacy memory and refuse an ordinary push.
+const OBSERVED_KIND: u64 = 3;
 
 /// How the hashes of one memory were taken. One memory holds one kind (#575): ids of two
 /// hashers never meet in one memory, and a memory of another kind compares with nothing.
@@ -43,6 +48,8 @@ pub enum HashKind {
     /// the files itself.
     #[default]
     RawBlob,
+    /// A confirmed position in the source provider's history, without per-file hashes.
+    Observed,
 }
 
 impl HashKind {
@@ -50,6 +57,7 @@ impl HashKind {
         match value {
             Some(GIT_BLOB_KIND) => Self::GitBlob,
             Some(RAW_BLOB_KIND) => Self::RawBlob,
+            Some(OBSERVED_KIND) => Self::Observed,
             _ => Self::Legacy,
         }
     }
@@ -57,6 +65,7 @@ impl HashKind {
     const fn stored(self) -> u64 {
         match self {
             Self::GitBlob => GIT_BLOB_KIND,
+            Self::Observed => OBSERVED_KIND,
             // Legacy is never written: a commit names the hasher it used.
             Self::RawBlob | Self::Legacy => RAW_BLOB_KIND,
         }
@@ -195,6 +204,9 @@ impl StorageError {
     }
 }
 
+/// Root, cursor, generation and owner from the same read transaction.
+pub(crate) type Observation = (String, Position, u64, Option<String>);
+
 /// `redb`-backed hash storage for one logical source-set.
 #[derive(Debug, Clone)]
 pub struct HashStorage {
@@ -210,6 +222,82 @@ impl HashStorage {
     /// Return the underlying storage file path.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn observation(&self) -> Result<Option<Observation>, StorageError> {
+        if !self.path.try_exists().map_err(|e| StorageError::Hard {
+            path: self.path.clone(),
+            reason: e.to_string(),
+        })? {
+            return Ok(None);
+        }
+        let db = Database::open(&self.path).map_err(|e| map_database_error(&self.path, e))?;
+        let tx = db
+            .begin_read()
+            .map_err(|e| map_tx_error(&self.path, e, "begin read"))?;
+        let meta = optional_table(&tx, META, &self.path)?;
+        if read_hash_kind(meta.as_ref(), &self.path)? != HashKind::Observed {
+            return Ok(None);
+        }
+        let malformed = || StorageError::Hard {
+            path: self.path.clone(),
+            reason: "missing or invalid source history position".into(),
+        };
+        let generation = read_generation(meta.as_ref(), &self.path)?;
+        let table = optional_table(&tx, IDENTITY, &self.path)?.ok_or_else(malformed)?;
+        let row = table
+            .get(OBSERVATION_KEY)
+            .map_err(|e| map_storage_error(&self.path, "read observation", e))?
+            .ok_or_else(malformed)?;
+        let (root, position): (String, Position) =
+            serde_json::from_str(row.value()).map_err(|_| malformed())?;
+        if generation == 0 || root.is_empty() || position.epoch.is_empty() {
+            return Err(malformed());
+        }
+        Ok(Some((
+            root,
+            position,
+            generation,
+            read_identity(&tx, &self.path)?,
+        )))
+    }
+
+    /// Replace a snapshot or advance the observed position in one transaction.
+    /// Dropping both file tables avoids looking up every row of the previous snapshot.
+    pub(crate) fn commit_observation(
+        &self,
+        root: &str,
+        position: &Position,
+        expected_generation: u64,
+        identity: Option<&str>,
+    ) -> Result<(), StorageError> {
+        // A full pull may repair unreadable memory, but never move it before
+        // publication or replace a valid competing generation.
+        if expected_generation == 0 && self.current_generation().is_err_and(|e| e.is_recoverable())
+        {
+            self.preserve_corrupt_memory()?;
+        }
+        let value = serde_json::to_string(&(root, position))
+            .map_err(|e| map_storage_error(&self.path, "encode observation", e))?;
+        self.commit(
+            None,
+            expected_generation,
+            identity,
+            HashKind::Observed,
+            |tx, stored| {
+                if stored != HashKind::Observed {
+                    tx.delete_table(FILES_MTIME)
+                        .map_err(|e| map_table_error(&self.path, e))?;
+                    tx.delete_table(FILES_HASH)
+                        .map_err(|e| map_table_error(&self.path, e))?;
+                }
+                tx.open_table(IDENTITY)
+                    .map_err(|e| map_table_error(&self.path, e))?
+                    .insert(OBSERVATION_KEY, value.as_str())
+                    .map_err(|e| map_storage_error(&self.path, "write observation", e))?;
+                Ok(())
+            },
+        )
     }
 
     /// Whether the stored state should be discarded and rebuilt from disk.
@@ -411,6 +499,12 @@ impl HashStorage {
             identity,
             delta.hash_kind,
             |mtime, hash, stored| {
+                if stored == HashKind::Observed {
+                    return Err(StorageError::Hard {
+                        path: self.path.clone(),
+                        reason: "cannot replace a source history position with a file delta".into(),
+                    });
+                }
                 if stored != delta.hash_kind {
                     // Rows of another kind compare with nothing: the delta is the whole memory.
                     return sync_file_tables(&self.path, mtime, hash, &delta.upserts);
@@ -435,8 +529,6 @@ impl HashStorage {
         )
     }
 
-    /// One write transaction: the generation check, the file rows `rows` writes, the identity,
-    /// the watermark and the next generation — [`first_generation`] for a memory without one.
     fn commit_rows(
         &self,
         watermark: u64,
@@ -448,6 +540,46 @@ impl HashStorage {
             &mut redb::Table<&str, &str>,
             HashKind,
         ) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        if hash_kind == HashKind::Observed {
+            return Err(StorageError::Hard {
+                path: self.path.clone(),
+                reason: "observed memory requires a source history position".into(),
+            });
+        }
+        self.commit(
+            Some(watermark),
+            expected_generation,
+            identity,
+            hash_kind,
+            |tx, stored| {
+                let mut mtime = tx
+                    .open_table(FILES_MTIME)
+                    .map_err(|e| map_table_error(&self.path, e))?;
+                let mut hash = tx
+                    .open_table(FILES_HASH)
+                    .map_err(|e| map_table_error(&self.path, e))?;
+                rows(&mut mtime, &mut hash, stored)?;
+                if stored == HashKind::Observed {
+                    tx.open_table(IDENTITY)
+                        .map_err(|e| map_table_error(&self.path, e))?
+                        .remove(OBSERVATION_KEY)
+                        .map_err(|e| map_storage_error(&self.path, "remove observation", e))?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// The generation check, memory, owner and next generation are atomic for both
+    /// representations. A new memory starts with [`first_generation`].
+    fn commit(
+        &self,
+        watermark: Option<u64>,
+        expected_generation: u64,
+        identity: Option<&str>,
+        hash_kind: HashKind,
+        write: impl FnOnce(&redb::WriteTransaction, HashKind) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         self.ensure_parent_dir()?;
         let db = Database::create(&self.path).map_err(|e| map_database_error(&self.path, e))?;
@@ -477,13 +609,7 @@ impl HashStorage {
                     .map_err(|e| map_storage_error(&self.path, "read hash kind", e))?
                     .map(|v| v.value()),
             );
-            let mut mtime = tx
-                .open_table(FILES_MTIME)
-                .map_err(|e| map_table_error(&self.path, e))?;
-            let mut hash = tx
-                .open_table(FILES_HASH)
-                .map_err(|e| map_table_error(&self.path, e))?;
-            rows(&mut mtime, &mut hash, stored_kind)?;
+            write(&tx, stored_kind)?;
             meta.insert(META_KEY_HASH_KIND, hash_kind.stored())
                 .map_err(|e| map_storage_error(&self.path, "write hash kind", e))?;
             if let Some(identity) = identity {
@@ -491,10 +617,20 @@ impl HashStorage {
                     .map_err(|e| map_table_error(&self.path, e))?
                     .insert(IDENTITY_KEY, identity)
                     .map_err(|e| map_storage_error(&self.path, "write identity", e))?;
+            } else if hash_kind == HashKind::Observed || stored_kind == HashKind::Observed {
+                tx.open_table(IDENTITY)
+                    .map_err(|e| map_table_error(&self.path, e))?
+                    .remove(IDENTITY_KEY)
+                    .map_err(|e| map_storage_error(&self.path, "clear identity", e))?;
             }
 
-            meta.insert(META_KEY_WATERMARK, watermark)
-                .map_err(|e| map_storage_error(&self.path, "write watermark", e))?;
+            if let Some(watermark) = watermark {
+                meta.insert(META_KEY_WATERMARK, watermark)
+                    .map_err(|e| map_storage_error(&self.path, "write watermark", e))?;
+            } else {
+                meta.remove(META_KEY_WATERMARK)
+                    .map_err(|e| map_storage_error(&self.path, "clear watermark", e))?;
+            }
             let next_generation = if current_generation == 0 {
                 first_generation(&self.path)?
             } else {
@@ -566,6 +702,11 @@ impl HashStorage {
         watermark: u64,
         identity: Option<&str>,
     ) -> Result<(), StorageError> {
+        self.preserve_corrupt_memory()?;
+        self.commit_snapshot_with_identity(snapshot, hash_kind, watermark, 0, identity)
+    }
+
+    fn preserve_corrupt_memory(&self) -> Result<(), StorageError> {
         if self.path.exists() {
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::SystemTime::UNIX_EPOCH)
@@ -577,7 +718,7 @@ impl HashStorage {
                 reason: format!("failed to rename corrupt db to '{}': {e}", backup.display()),
             })?;
         }
-        self.commit_snapshot_with_identity(snapshot, hash_kind, watermark, 0, identity)
+        Ok(())
     }
 
     fn ensure_parent_dir(&self) -> Result<(), StorageError> {
@@ -1036,6 +1177,117 @@ mod tests {
         (0..files)
             .map(|n| (format!("f{n}.xml"), state(n, "same")))
             .collect()
+    }
+
+    #[test]
+    fn observed_memory_replaces_the_snapshot_without_visiting_file_rows() {
+        use super::{HashKind, Position};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = HashStorage::new(dir.path().join("base.redb"));
+        assert!(storage.observation().unwrap().is_none());
+        storage
+            .commit_snapshot_with_identity(&many(200), HashKind::RawBlob, 5, 0, Some("old"))
+            .unwrap();
+        assert!(storage.observation().unwrap().is_none());
+        let generation = storage.current_generation().unwrap();
+        let position = Position {
+            epoch: "watch-1".into(),
+            number: 0,
+        };
+        row_audit::take();
+        storage
+            .commit_observation("dir", &position, generation, Some("base"))
+            .unwrap();
+        let summary = storage.load_summary().unwrap();
+        assert_eq!(summary.hash_kind, HashKind::Observed);
+        assert_eq!(summary.files, 0);
+        assert_eq!(summary.watermark, None);
+        assert!(!summary.is_blank());
+        assert!(!summary.is_legacy());
+        assert!(storage.load_snapshot().unwrap().entries.is_empty());
+        assert_eq!(
+            storage.observation().unwrap(),
+            Some(("dir".into(), position, generation + 1, Some("base".into())))
+        );
+        assert_eq!(
+            row_audit::take(),
+            row_audit::Rows {
+                read: 0,
+                written: 0
+            }
+        );
+
+        storage
+            .commit_snapshot_with_identity(
+                &many(3),
+                HashKind::RawBlob,
+                8,
+                generation + 1,
+                Some("base"),
+            )
+            .unwrap();
+        assert!(storage.observation().unwrap().is_none());
+        let snapshot = storage.load_snapshot().unwrap();
+        assert_eq!(snapshot.hash_kind, HashKind::RawBlob);
+        assert_eq!(snapshot.watermark, Some(8));
+        assert_eq!(rows(&snapshot.entries), rows(&many(3)));
+    }
+
+    #[test]
+    fn only_a_current_observation_can_advance_the_position() {
+        use super::Position;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = HashStorage::new(dir.path().join("base.redb"));
+        let mut position = Position {
+            epoch: "watch-1".into(),
+            number: 0,
+        };
+        storage
+            .commit_observation("dir", &position, 0, None)
+            .unwrap();
+        let generation = storage.current_generation().unwrap();
+        position.number = 3;
+        storage
+            .commit_observation("dir", &position, generation, None)
+            .unwrap();
+        assert!(matches!(
+            storage.commit_observation("unrelated", &position, generation, Some("other")),
+            Err(StorageError::ConcurrentStateModified { .. })
+        ));
+        assert!(matches!(
+            storage.commit_delta_with_identity(&StorageDelta::default(), 0, generation + 1, None),
+            Err(StorageError::Hard { .. })
+        ));
+        assert_eq!(
+            storage.observation().unwrap(),
+            Some(("dir".into(), position, generation + 1, None))
+        );
+    }
+
+    #[test]
+    fn a_missing_observation_is_never_an_empty_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = HashStorage::new(dir.path().join("base.redb"));
+        let position = super::Position {
+            epoch: "watch-1".into(),
+            number: 0,
+        };
+        storage
+            .commit_observation("dir", &position, 0, Some("base"))
+            .unwrap();
+        {
+            let db = Database::open(storage.path()).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(super::IDENTITY)
+                .unwrap()
+                .remove(super::OBSERVATION_KEY)
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(matches!(
+            storage.observation(),
+            Err(StorageError::Hard { .. })
+        ));
     }
 
     #[test]

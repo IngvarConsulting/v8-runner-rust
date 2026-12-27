@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.PUSH-FORCE-OVERWRITES-THE-BASE
 check:
+  - tests/cli_source_history.rs::forced_push_replaces_lost_observation_with_standalone_memory
   - tests/cli_infobase_cross_platform.rs::an_obsolete_marker_never_blocks_push_preview
   - tests/cli_push_generation.rs::a_push_force_loads_without_memory_and_remembers_the_generation
   - tests/cli_push_generation.rs::a_push_into_a_base_that_moved_ahead_is_refused_before_the_load

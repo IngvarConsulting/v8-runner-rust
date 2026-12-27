@@ -1136,6 +1136,62 @@
         "binding"
       ],
       "type": "object"
+    },
+    "WatchResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binding": {
+          "type": "string"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "pattern": "^watch$",
+          "type": "string"
+        },
+        "position": {
+          "$ref": "#/$defs/Position"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 2,
+          "minimum": 2,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "phase",
+        "nonce",
+        "binding",
+        "position",
+        "paths",
+        "count",
+        "base"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/source-history.schema.json",
@@ -1146,6 +1202,9 @@
     },
     {
       "$ref": "#/$defs/ProjectResponse"
+    },
+    {
+      "$ref": "#/$defs/WatchResponse"
     },
     {
       "$ref": "#/$defs/Unavailable"

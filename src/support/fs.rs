@@ -1316,6 +1316,34 @@ impl<E> DirectorySwapError<E> {
     }
 }
 
+pub(crate) fn remove_owned_stage_marker(
+    staging_dir: &Path,
+    target_dir: &Path,
+    run_id: &str,
+    target_identity: &str,
+) -> Option<String> {
+    // Some callers (tools download) do not create a stage marker. A matching
+    // filename alone never authorizes deleting a neighbouring file or tree.
+    let marker = metadata_sidecar_path(staging_dir);
+    let keep = || format!("leaving unverified stage metadata '{}'", marker.display());
+    match std::fs::symlink_metadata(&marker) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Ok(meta) if meta.is_file() && is_plain_filesystem_entry(&meta) => {}
+        _ => return Some(keep()),
+    }
+    if !read_temp_dir_metadata(staging_dir)
+        .is_ok_and(|data| data.identifies_stage(run_id, target_dir, target_identity))
+    {
+        return Some(keep());
+    }
+    std::fs::remove_file(&marker).err().map(|error| {
+        format!(
+            "failed to remove stage metadata '{}': {error}",
+            marker.display()
+        )
+    })
+}
+
 pub fn swap_dir_with_recheck<E>(
     staging_dir: &Path,
     target_dir: &Path,
@@ -1332,28 +1360,8 @@ pub fn swap_dir_with_recheck<E>(
         )
     })?;
     let backup_dir = parent.join(format!("{backup_prefix}-{run_id}"));
-    // Some callers (tools download) do not create a stage marker. A matching
-    // filename alone never authorizes deleting a neighbouring file or tree.
-    let marker = metadata_sidecar_path(staging_dir);
-    let cleanup_marker = || {
-        let keep = || format!("leaving unverified stage metadata '{}'", marker.display());
-        match std::fs::symlink_metadata(&marker) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return None,
-            Ok(meta) if meta.is_file() && is_plain_filesystem_entry(&meta) => {}
-            _ => return Some(keep()),
-        }
-        if !read_temp_dir_metadata(staging_dir)
-            .is_ok_and(|data| data.identifies_stage(run_id, target_dir, target_identity))
-        {
-            return Some(keep());
-        }
-        std::fs::remove_file(&marker).err().map(|error| {
-            format!(
-                "failed to remove stage metadata '{}': {error}",
-                marker.display()
-            )
-        })
-    };
+    let cleanup_marker =
+        || remove_owned_stage_marker(staging_dir, target_dir, run_id, target_identity);
     // Both forward moves share their time limit. A rollback gets its own, even if the stage
     // could not be installed before that limit expired.
     let forward_deadline = Instant::now() + wait;

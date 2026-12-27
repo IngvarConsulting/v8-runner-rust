@@ -92,10 +92,31 @@ fn files_for_load(
     paths: Option<&[PathBuf]>,
 ) -> Result<std::sync::Arc<BTreeMap<String, String>>, AppError> {
     source_changes::check_selected_root(execution, source)?;
-    if paths.is_some() {
-        source_changes::partial_files(execution, source)
+    if let Some(paths) = paths {
+        let selected =
+            source_changes::partial_files(execution, source).ok_or_else(|| missing(source))?;
+        // Loading the root requires the sources of all declared objects. A
+        // watch only selected touched paths and their potential owners.
+        if paths.iter().any(|p| {
+            p.strip_prefix(source.path()).is_ok_and(|rel| {
+                rel.as_os_str()
+                    .eq_ignore_ascii_case(partial_load::CONFIGURATION_XML)
+            })
+        }) {
+            let complete = source_changes::selected_files(execution, source)?
+                .ok_or_else(|| missing(source))?;
+            if !std::sync::Arc::ptr_eq(&selected, &complete)
+                && !selected
+                    .iter()
+                    .all(|(name, hash)| complete.get(name) == Some(hash))
+            {
+                return Err(missing(source));
+            }
+            return Ok(complete);
+        }
+        Some(selected)
     } else {
-        source_changes::selected_files(execution, source)
+        source_changes::selected_files(execution, source)?
     }
     .ok_or_else(|| missing(source))
 }

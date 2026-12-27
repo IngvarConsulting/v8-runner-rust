@@ -328,10 +328,24 @@ fn plan_partial_or_full_load(
     let decision = if edt_extension || nothing_to_compare(&changes, &prepared) {
         LoadDecision::Full
     } else {
-        crate::use_cases::source_changes::partial_files(execution, source_context)
-            .map_or(LoadDecision::Full, |files| {
-                partial_load::decide_selected(&changes, source_context, &files)
-            })
+        crate::use_cases::source_changes::partial_files(execution, source_context).map_or(
+            LoadDecision::Full,
+            |files| {
+                let decision = partial_load::decide_selected(&changes, source_context, &files);
+                // Touched paths do not distinguish an edit from the first
+                // creation of a module inside an unchanged object.
+                match decision {
+                    LoadDecision::Partial(paths)
+                        if prepared.delta.hash_kind
+                            == crate::change_detection::hash_storage::HashKind::Observed =>
+                    {
+                        partial_load::with_module_descriptors(&paths, source_context, &files)
+                            .map_or(LoadDecision::Full, LoadDecision::Partial)
+                    }
+                    other => other,
+                }
+            },
+        )
     };
 
     match decision {

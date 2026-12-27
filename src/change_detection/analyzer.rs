@@ -1080,7 +1080,7 @@ fn map_storage_hard(
     }
 }
 
-fn map_commit_error(
+pub(crate) fn map_commit_error(
     context: &SourceSetContext,
     storage_path: &Path,
     err: StorageError,

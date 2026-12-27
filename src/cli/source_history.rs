@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde::de::{self, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::source_history::{Analysis, Position, Project, Query};
+use crate::domain::source_history::{Analysis, HistoryReply, Position, Project, Query};
 use crate::output::presenter::Presenter;
 use crate::output::text::JsonPresenter;
 use crate::support::error::AppError;
@@ -48,7 +48,7 @@ impl HistoryChannel for StdioHistory {
         &self,
         query: &Query,
         interrupted: &mut dyn FnMut() -> Option<AppError>,
-    ) -> Result<Option<Project>, AppError> {
+    ) -> Result<Option<HistoryReply>, AppError> {
         let mut failed = self
             .failed
             .lock()
@@ -100,7 +100,7 @@ fn read_reply(
     nonce: &str,
     binding: &str,
     interrupted: &mut dyn FnMut() -> Option<AppError>,
-) -> Result<Option<Project>, AppError> {
+) -> Result<Option<HistoryReply>, AppError> {
     let (send, input) = mpsc::sync_channel(2);
     std::thread::Builder::new()
         .spawn(move || {
@@ -184,7 +184,11 @@ impl Read for Frame<'_> {
     }
 }
 
-fn parse_reply(reader: impl Read, nonce: &str, binding: &str) -> Result<Option<Project>, AppError> {
+fn parse_reply(
+    reader: impl Read,
+    nonce: &str,
+    binding: &str,
+) -> Result<Option<HistoryReply>, AppError> {
     use serde::Deserializer;
     let mut input = serde_json::Deserializer::from_reader(reader);
     input
@@ -199,10 +203,10 @@ struct Reply<'a> {
 }
 
 impl<'de> Visitor<'de> for Reply<'_> {
-    type Value = Option<Project>;
+    type Value = Option<HistoryReply>;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a project or unavailable response")
+        formatter.write_str("a project, watch or unavailable response")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -213,7 +217,7 @@ impl<'de> Visitor<'de> for Reply<'_> {
         let mut binding = None;
         let mut base = None;
         let mut position = None;
-        let mut has_entries = false;
+        let mut payload = None;
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "version" if version.is_none() => version = Some(map.next_value::<u32>()?),
@@ -226,8 +230,8 @@ impl<'de> Visitor<'de> for Reply<'_> {
                 "position" if position.is_none() => {
                     position = Some(map.next_value::<WirePosition>()?.0)
                 }
-                "entries" => {
-                    has_entries = true;
+                "entries" | "paths" => {
+                    payload = Some(key);
                     break;
                 }
                 _ => return Err(invalid()),
@@ -239,18 +243,33 @@ impl<'de> Visitor<'de> for Reply<'_> {
         {
             return Err(invalid());
         }
-        if !has_entries
+        if payload.is_none()
             && phase.as_deref() == Some("unavailable")
             && base.is_none()
             && position.is_none()
         {
             return Ok(None);
         }
-        if !has_entries || phase.as_deref() != Some("project") {
-            return Err(invalid());
-        }
         let base = base.ok_or_else(invalid)?;
         let position = position.ok_or_else(invalid)?;
+        if phase.as_deref() == Some("watch") && payload.as_deref() == Some("paths") {
+            let paths: Vec<String> = map.next_value()?;
+            if map.next_key::<String>()?.as_deref() != Some("count")
+                || map.next_value::<u64>()? != paths.len() as u64
+                || map.next_key::<String>()?.is_some()
+                || !paths.windows(2).all(|p| p[0] < p[1])
+            {
+                return Err(invalid());
+            }
+            return Ok(Some(HistoryReply::Watch {
+                base,
+                position,
+                paths,
+            }));
+        }
+        if phase.as_deref() != Some("project") || payload.as_deref() != Some("entries") {
+            return Err(invalid());
+        }
         let entries: Vec<(String, Option<String>)> = map.next_value()?;
         if map.next_key::<String>()?.as_deref() != Some("count")
             || map.next_value::<u64>()? != entries.len() as u64
@@ -266,11 +285,11 @@ impl<'de> Visitor<'de> for Reply<'_> {
         {
             return Err(invalid());
         }
-        Ok(Some(Project {
+        Ok(Some(HistoryReply::Project(Project {
             base,
             position,
             entries,
-        }))
+        })))
     }
 }
 
@@ -318,6 +337,22 @@ mod tests {
 
     #[derive(schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
+    #[allow(dead_code, reason = "schema for a continuous directory observation")]
+    struct WatchResponse {
+        #[schemars(range(min = 2, max = 2))]
+        version: u32,
+        #[schemars(regex(pattern = "^watch$"))]
+        phase: String,
+        nonce: String,
+        binding: String,
+        base: Option<Position>,
+        position: Position,
+        paths: Vec<String>,
+        count: u64,
+    }
+
+    #[derive(schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
     #[allow(dead_code, reason = "schema for explicit unavailability")]
     struct Unavailable {
         #[schemars(range(min = 2, max = 2))]
@@ -334,6 +369,7 @@ mod tests {
     enum Message {
         Query(Request<'static>),
         Project(ProjectResponse),
+        Watch(WatchResponse),
         Unavailable(Unavailable),
         Result(crate::output::presenter::Terminal<'static, serde_json::Value>),
     }
@@ -352,6 +388,7 @@ mod tests {
         for (name, field) in [
             ("Request", "position"),
             ("ProjectResponse", "base"),
+            ("WatchResponse", "base"),
             ("Analysis", "checked"),
             ("Analysis", "stored"),
         ] {

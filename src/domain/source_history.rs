@@ -19,6 +19,16 @@ pub(crate) struct Query {
     pub position: Option<Position>,
 }
 
+#[derive(Debug)]
+pub(crate) enum HistoryReply {
+    Project(Project),
+    Watch {
+        base: Option<Position>,
+        position: Position,
+        paths: Vec<String>,
+    },
+}
+
 #[derive(schemars::JsonSchema, Debug)]
 pub(crate) struct Project {
     pub base: Option<Position>,

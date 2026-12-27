@@ -1451,7 +1451,7 @@ fn execute_build(
                             result,
                             &error,
                         ));
-                    } else if presenter.source_history().is_some() {
+                    } else {
                         print_command_use_case_error(presenter, CommandName::Build, &error);
                     }
                 } else {
@@ -3096,8 +3096,11 @@ fn execute_dump(
         );
     }
     // Совет о полной замене называет `pull <SET> --force` с глобальными ключами этого вызова.
-    let context = cli_context(config, CommandName::Dump, cancellation)
-        .with_command_line(command_line.clone());
+    let context = super::source_history::attach(
+        cli_context(config, CommandName::Dump, cancellation)
+            .with_command_line(command_line.clone()),
+        presenter,
+    );
     if args.all {
         let request = PullAllRequest {
             project_file: required_primary_config_path(command_line.config.clone())
@@ -7344,6 +7347,7 @@ mod tests {
         assert_eq!(
             map_dump_request(
                 &DumpArgs {
+                    source_history_stdio: false,
                     publication_stdio: None,
                     snapshot_only: false,
                     prepare_merge_baseline: false,
@@ -7366,6 +7370,7 @@ mod tests {
         assert_eq!(
             map_dump_request(
                 &DumpArgs {
+                    source_history_stdio: false,
                     publication_stdio: None,
                     snapshot_only: false,
                     prepare_merge_baseline: false,
@@ -7599,6 +7604,7 @@ mod tests {
     #[test]
     fn a_previous_pull_mode_means_no_key_and_full_names_force() {
         let args = |mode: Option<PreviousDumpMode>, objects: &[&str], force: bool| DumpArgs {
+            source_history_stdio: false,
             publication_stdio: None,
             snapshot_only: false,
             prepare_merge_baseline: false,

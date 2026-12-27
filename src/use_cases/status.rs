@@ -151,7 +151,7 @@ fn changed_files(
         execution,
         contexts,
         &config.work_path,
-        false,
+        None,
         config.format == SourceFormat::Designer,
     )?;
     interrupted(execution, "during source analysis")?;

@@ -3525,9 +3525,13 @@ fn a_full_pull_records_the_staged_tree_it_publishes() {
 }
 
 fn full_dump_memory_follows_each_publication(tokens: &str) -> bool {
-    let Some(prepared) = tokens.find("prepare_full_snapshot(") else {
+    let mut preparations = tokens.match_indices("prepare_full_snapshot(");
+    let Some((prepared, _)) = preparations.next() else {
         return false;
     };
+    if preparations.next().is_some() {
+        return false;
+    }
     let Some(external) = tokens.find("external.publish(") else {
         return false;
     };
@@ -3548,6 +3552,7 @@ fn the_full_dump_memory_guard_rejects_writes_before_either_publication() {
     let valid = "prepare_full_snapshot( external.publish( commit_full_snapshot( .publish_dir( commit_full_snapshot(";
     assert!(full_dump_memory_follows_each_publication(valid));
     for invalid in [
+        "prepare_full_snapshot( prepare_full_snapshot( external.publish( commit_full_snapshot( .publish_dir( commit_full_snapshot(",
         "prepare_full_snapshot( commit_full_snapshot( external.publish( .publish_dir( commit_full_snapshot(",
         "prepare_full_snapshot( external.publish( commit_full_snapshot( commit_full_snapshot( .publish_dir(",
         "external.publish( prepare_full_snapshot( commit_full_snapshot( .publish_dir( commit_full_snapshot(",

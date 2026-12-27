@@ -244,7 +244,7 @@ fn analysis_before_selection(
         return Ok(None);
     };
     let contexts = designer_contexts_for_source_sets(&inventory, &source_sets);
-    analyze_contexts_by_name(context, &inventory, &contexts, args.dry_run).map(Some)
+    analyze_contexts_by_name(context, &inventory, &contexts, args).map(Some)
 }
 
 /// Отказ до работы исполнителя с пустой формой ответа: без формы конверт `--json-message`
@@ -517,9 +517,9 @@ fn analyze_contexts_by_name(
     context: &ExecutionContext,
     inventory: &SourceSetInventory<'_>,
     contexts: &[SourceSetContext],
-    preview: bool,
+    args: &BuildArgs,
 ) -> Result<AnalysisByName, AppError> {
-    let analyses = inventory.analyze_contexts(context, contexts, preview)?;
+    let analyses = inventory.analyze_contexts(context, contexts, args)?;
     if let Some(error) = crate::use_cases::interruption::pending_interruption_error(
         context,
         "during source analysis",
@@ -5380,7 +5380,7 @@ exit 22
                 &execution,
                 std::slice::from_ref(&source),
                 &config.work_path,
-                false,
+                None,
                 true,
             )
             .unwrap()
@@ -5505,7 +5505,7 @@ exit 22
             &execution,
             std::slice::from_ref(&source),
             &config.work_path,
-            false,
+            None,
             true,
         )
         .unwrap();
@@ -5555,13 +5555,15 @@ exit 22
             }
         )
         .is_err());
-        assert!(source_changes::selected_files(&execution, &source).is_none());
+        assert!(source_changes::selected_files(&execution, &source)
+            .unwrap()
+            .is_none());
         let execution = ExecutionContext::cli(CommandName::Build);
         source_changes::analyze(
             &execution,
             std::slice::from_ref(&source),
             &config.work_path,
-            false,
+            None,
             true,
         )
         .unwrap();
@@ -5578,17 +5580,21 @@ exit 22
         })
         .is_err());
         assert_eq!(writes, 2);
-        assert!(source_changes::selected_files(&execution, &source).is_none());
+        assert!(source_changes::selected_files(&execution, &source)
+            .unwrap()
+            .is_none());
         source_changes::analyze(
             &execution,
             std::slice::from_ref(&source),
             &config.work_path,
-            false,
+            None,
             true,
         )
         .unwrap();
         fs::remove_file(&module).unwrap();
         assert!(LoadInputs::selected(&execution, &config, &source, Some(&[xml])).is_err());
-        assert!(source_changes::selected_files(&execution, &source).is_none());
+        assert!(source_changes::selected_files(&execution, &source)
+            .unwrap()
+            .is_none());
     }
 }
