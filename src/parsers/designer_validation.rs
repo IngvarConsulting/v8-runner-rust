@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::domain::issue::{Issue, IssueSeverity, ModuleIssue, ObjectIssue};
+use crate::domain::issue::{Issue, IssueSeverity, ModuleIssue, ObjectIssue, Occurrence};
 
 static MODULE_ISSUE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\{(?:(?P<extension>[[:word:]А-Яа-яЁё_]+)\s)?(?P<path>[^}]+)\((?P<line>\d+),(?P<column>\d+)\)}:\s*(?P<message>.+)$")
@@ -27,14 +27,8 @@ pub fn parse(content: &str) -> Vec<Issue> {
             continue;
         }
 
-        if let Some(issue) = parse_module_issue(trimmed) {
-            if lines
-                .peek()
-                .is_some_and(|next_line| is_module_context(next_line.trim()))
-            {
-                let _ = lines.next();
-            }
-            issues.push(issue);
+        if let Some(issue) = parse_module_issue(trimmed, &mut lines) {
+            issues.push(Issue::Module(issue));
             continue;
         }
 
@@ -55,7 +49,10 @@ pub fn parse_path(path: &Path) -> std::io::Result<Vec<Issue>> {
     Ok(parse(&std::fs::read_to_string(path)?))
 }
 
-fn parse_module_issue(line: &str) -> Option<Issue> {
+fn parse_module_issue(
+    line: &str,
+    lines: &mut std::iter::Peekable<std::str::Lines<'_>>,
+) -> Option<ModuleIssue> {
     let captures = MODULE_ISSUE_RE.captures(line)?;
     let extension = captures
         .name("extension")
@@ -69,13 +66,18 @@ fn parse_module_issue(line: &str) -> Option<Issue> {
     let column = captures.name("column")?.as_str().parse().ok()?;
     let message = captures.name("message")?.as_str().trim().to_owned();
 
-    Some(Issue::Module(ModuleIssue {
+    let context = lines
+        .next_if(|line| is_module_context(line.trim()))
+        .and_then(|code| execution_context(code.trim()))
+        .map(str::to_owned);
+    Some(ModuleIssue {
+        occurrences: vec![Occurrence { context, count: 1 }],
         path,
         line: Some(line_num),
         column: Some(column),
         severity: classify_severity(&message),
         message,
-    }))
+    })
 }
 
 fn parse_object_issue(line: &str) -> Option<Issue> {
@@ -103,6 +105,10 @@ fn parse_object_issue(line: &str) -> Option<Issue> {
     };
 
     Some(Issue::Object(ObjectIssue {
+        occurrences: vec![Occurrence {
+            context: None,
+            count: 1,
+        }],
         object,
         message: message.to_owned(),
         severity,
@@ -137,7 +143,18 @@ fn classify_severity(message: &str) -> IssueSeverity {
 }
 
 fn is_module_context(line: &str) -> bool {
-    MODULE_CONTEXT_RE.is_match(line)
+    MODULE_CONTEXT_RE.is_match(line) || (!line.starts_with('{') && line.contains("<<?>>"))
+}
+
+fn execution_context(code: &str) -> Option<&str> {
+    let body = code.strip_suffix(')')?;
+    // В самой строке кода тоже может встречаться текст пометы.
+    let context = ["(Проверка:", "(Check:"]
+        .into_iter()
+        .filter_map(|marker| body.rsplit_once(marker).map(|(_, tail)| tail))
+        .min_by_key(|tail| tail.len())?
+        .trim();
+    (!context.is_empty()).then_some(context)
 }
 
 fn contains_issue_marker(message: &str) -> bool {
@@ -165,7 +182,7 @@ fn contains_warning_marker(lower_message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{parse, parse_path};
-    use crate::domain::issue::{Issue, IssueSeverity, ObjectIssue};
+    use crate::domain::issue::{Issue, IssueSeverity, ObjectIssue, Occurrence};
     use tempfile::tempdir;
 
     const DESIGNER_VALIDATION_FIXTURE: &str = include_str!(concat!(
@@ -276,6 +293,19 @@ mod tests {
     }
 
     #[test]
+    fn takes_the_last_execution_marker_even_when_the_code_mentions_another_language() {
+        let issues = parse(
+            r#"{Test.Module(1,2)}: Error
+    A = <<?>>Method("(Проверка: пример)"); (Check: Server)"#,
+        );
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            issues[0].occurrences()[0].context.as_deref(),
+            Some("Server")
+        );
+    }
+
+    #[test]
     fn ignores_success_message() {
         let issues = parse("Синтаксических ошибок не обнаружено!");
 
@@ -289,6 +319,10 @@ mod tests {
                 r#"ОбщаяКоманда.ОбщаяКоманда1.МодульКоманды Пустой обработчик: "ОбработкаКоманды""#
             ),
             vec![Issue::Object(ObjectIssue {
+                occurrences: vec![Occurrence {
+                    context: None,
+                    count: 1
+                }],
                 object: "ОбщаяКоманда.ОбщаяКоманда1.МодульКоманды".to_owned(),
                 message: r#"Пустой обработчик: "ОбработкаКоманды""#.to_owned(),
                 severity: IssueSeverity::Error,
@@ -314,11 +348,19 @@ YAXUNIT Обработка.ЮТПомощникДляСозданияТесто�
             parse(log),
             vec![
                 Issue::Object(ObjectIssue {
+                    occurrences: vec![Occurrence {
+                        context: None,
+                        count: 1
+                    }],
                     object: "client_mcp ОбщийМодуль.Мсп_ЗадачиКлиент.Модуль".to_owned(),
                     message: r#"Не обнаружено ссылок на функцию: "ВыполнитьОповещение""#.to_owned(),
                     severity: IssueSeverity::Error,
                 }),
                 Issue::Object(ObjectIssue {
+                    occurrences: vec![Occurrence {
+                        context: None,
+                        count: 1
+                    }],
                     object:
                         "YAXUNIT Обработка.ЮТПомощникДляСозданияТестовыхДанных.Форма.Форма.Форма"
                             .to_owned(),

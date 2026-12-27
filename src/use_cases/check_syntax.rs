@@ -227,13 +227,22 @@ fn mask_designer_diagnostics(result: &mut SyntaxCheckResult, secrets: &[&str]) {
         *text = mask_known_secrets(text, &parsed_secrets);
     };
     for issue in &mut result.issues {
-        let (subject, message) = match issue {
-            Issue::Module(issue) => (&mut issue.path, &mut issue.message),
-            Issue::Object(issue) => (&mut issue.object, &mut issue.message),
+        let (subject, message, occurrences) = match issue {
+            Issue::Module(issue) => (&mut issue.path, &mut issue.message, &mut issue.occurrences),
+            Issue::Object(issue) => (
+                &mut issue.object,
+                &mut issue.message,
+                &mut issue.occurrences,
+            ),
             Issue::Edt(_) => continue,
         };
         redact_parsed(subject);
         redact_parsed(message);
+        for item in occurrences {
+            if let Some(context) = &mut item.context {
+                redact_parsed(context);
+            }
+        }
     }
 }
 
@@ -657,7 +666,16 @@ fn check_edt_projects(
                 run.log_read_warning.as_deref(),
                 Some(project.log_path.as_path()),
             )),
-            Ok(()) | Err(_) => issues.extend(run.issues),
+            Ok(()) | Err(_) => {
+                let mut findings = run.issues;
+                group_issues(&mut findings);
+                for issue in &mut findings {
+                    if let Issue::Edt(issue) = issue {
+                        issue.source_set = Some(project.name.to_owned());
+                    }
+                }
+                issues.extend(findings);
+            }
         }
         if alone {
             single_platform_log_path = Some(project.log_path);
@@ -1210,6 +1228,7 @@ fn build_result(
     let log_read_warning = platform_log_read_error;
     let status = verdict(exit_code, log_read_warning.is_some());
 
+    group_issues(&mut issues);
     if status != SyntaxCheckStatus::Clean && issues.is_empty() {
         issues.push(fallback_issue(
             exit_code,
@@ -1277,18 +1296,77 @@ fn verdict(exit_code: i32, log_unreadable: bool) -> SyntaxCheckStatus {
     status
 }
 
+/// Один журнал Конфигуратора или один проект EDT. Сравниваем до маскировки.
+/// Ключ ссылается на неизменные поля, накапливаем только счётчики в первой записи.
+fn group_issues(issues: &mut Vec<Issue>) {
+    use std::collections::hash_map::{Entry, HashMap};
+    let mut groups = HashMap::new();
+    for issue in issues.iter_mut() {
+        let (path, line, column, rule, severity, message, occurrences) = match issue {
+            Issue::Module(m) => (
+                &m.path,
+                m.line,
+                m.column,
+                None,
+                &m.severity,
+                &m.message,
+                &mut m.occurrences,
+            ),
+            Issue::Edt(e) if e.check.is_some() => (
+                &e.path,
+                e.line,
+                e.column,
+                Some((&e.project, &e.check)),
+                &e.severity,
+                &e.message,
+                &mut e.occurrences,
+            ),
+            // У объекта нет координат, у части сообщений EDT нет кода проверки.
+            Issue::Object(_) | Issue::Edt(_) => continue,
+        };
+        let (Some(line), Some(column)) = (line, column) else {
+            continue;
+        };
+        let key = (path, line, column, rule, severity, message);
+        match groups.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(occurrences);
+            }
+            Entry::Occupied(mut slot) => {
+                let first = slot.get_mut();
+                for item in occurrences.drain(..) {
+                    if let Some(previous) = first.iter_mut().find(|o| o.context == item.context) {
+                        previous.count += item.count;
+                    } else {
+                        first.push(item);
+                    }
+                }
+            }
+        }
+    }
+    issues.retain(|issue| !issue.occurrences().is_empty());
+}
+
 fn summarize_issues(issues: &[Issue]) -> SyntaxIssueSummary {
     let mut summary = SyntaxIssueSummary {
+        raw_messages: 0,
+        unique_issues: 0,
         errors: 0,
         warnings: 0,
         info: 0,
     };
 
     for issue in issues {
+        let count: usize = issue.occurrences().iter().map(|o| o.count).sum();
+        summary.raw_messages += count;
+        summary.unique_issues += usize::from(count > 0);
+        // Синтетическое описание отказа по-прежнему даёт одну ошибку,
+        // но не является сообщением платформы.
+        let weight = count.max(1);
         match issue_severity(issue) {
-            IssueSeverity::Error => summary.errors += 1,
-            IssueSeverity::Warning => summary.warnings += 1,
-            IssueSeverity::Info => summary.info += 1,
+            IssueSeverity::Error => summary.errors += weight,
+            IssueSeverity::Warning => summary.warnings += weight,
+            IssueSeverity::Info => summary.info += weight,
         }
     }
 
@@ -1328,6 +1406,7 @@ fn fallback_issue(
     };
 
     Issue::Object(ObjectIssue {
+        occurrences: vec![],
         object: "Designer".to_owned(),
         message,
         severity: IssueSeverity::Error,
@@ -1362,6 +1441,9 @@ fn fallback_edt_issue(
     };
 
     Issue::Edt(EdtIssue {
+        source_set: Some(project_name.to_owned()),
+        project: None,
+        occurrences: vec![],
         path: project_name.to_owned(),
         line: None,
         column: None,
@@ -1420,6 +1502,7 @@ mod tests {
         // EDT: findings may only tighten the answer. Recognising nothing keeps the exit code's
         // verdict; recognising something can add `IssuesFound` but never `Clean`.
         let finding = vec![Issue::Object(crate::domain::issue::ObjectIssue {
+            occurrences: vec![],
             object: "Catalogs.Items".to_owned(),
             message: "unreadable wording".to_owned(),
             severity: IssueSeverity::Error,
@@ -1448,6 +1531,94 @@ mod tests {
     /// Отказ утилиты с этим кодом, каким его отдаёт слой платформы.
     fn failed(code: i32) -> Result<(), std::num::NonZeroI32> {
         Err(std::num::NonZeroI32::new(code).expect("a failure carries a non-zero code"))
+    }
+
+    fn designer_result(log: &str, exit_code: i32) -> crate::domain::syntax::SyntaxCheckResult {
+        super::build_result(
+            crate::domain::syntax::CheckName::DesignerConfig,
+            crate::platform::result::PlatformCommandResult {
+                process: crate::platform::process::ProcessResult {
+                    exit_code,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    interruption: None,
+                },
+                platform_log_path: None,
+                platform_log: Some(log.into()),
+                platform_log_read_error: None,
+            },
+            std::time::Instant::now(),
+        )
+    }
+
+    #[test]
+    fn check_groups_module_messages_by_location_and_counts_each_context() {
+        let log = "{ОбщийМодуль.Тест.Модуль(11,9)}: Переменная не определена (ОшибкаТеста)
+    А = <<?>>ОшибкаТеста; (Проверка: Сервер)
+{ОбщийМодуль.Тест.Модуль(12,9)}: Переменная не определена (ОшибкаТеста)
+    А = <<?>>ОшибкаТеста; (Проверка: Сервер)
+{ОбщийМодуль.Тест.Модуль(11,9)}: Переменная не определена (ОшибкаТеста)
+    А = <<?>>ОшибкаТеста; (Проверка: Тонкий клиент)
+{ОбщийМодуль.Тест.Модуль(11,9)}: Переменная не определена (ОшибкаТеста)
+{1}: А = <<?>>ОшибкаТеста; (Проверка: Сервер)";
+        let result = designer_result(log, 101);
+        assert_eq!(result.status, SyntaxCheckStatus::IssuesFound);
+        assert_eq!(result.exit_code, 101);
+        assert_eq!(result.summary.errors, 4);
+        assert_eq!(result.summary.raw_messages, 4);
+        assert_eq!(result.summary.unique_issues, 2);
+        assert_eq!(result.issues.len(), 2);
+        let contexts = result.issues[0]
+            .occurrences()
+            .iter()
+            .map(|o| (o.context.as_deref(), o.count))
+            .collect::<Vec<_>>();
+        assert_eq!(contexts, [(Some("Сервер"), 2), (Some("Тонкий клиент"), 1)]);
+        assert_eq!(result.issues[1].occurrences()[0].count, 1);
+    }
+
+    #[test]
+    fn check_keeps_ambiguous_findings_and_groups_before_masking() {
+        let mut result = designer_result(
+            "{X Common.Module(1,2)}: Error one\n  <<?>>value (Проверка: secret)\n\
+             {X Common.Module(1,2)}: Error two\n\
+             {X Common.Module(1,3)}: Error one\n\
+             {Y Common.Module(1,2)}: Error one\n\
+             {X Other.Module(1,2)}: Error one\n\
+             Catalog.Items Error message\nCatalog.Items Error message",
+            101,
+        );
+        super::mask_designer_diagnostics(&mut result, &["secret", "one", "two"]);
+        assert_eq!(result.issues.len(), 7);
+        assert!(!serde_json::to_string(&result).unwrap().contains("secret"));
+        assert!(result.issues[1].occurrences()[0].context.is_none());
+        let failure = designer_result("", 17);
+        assert_eq!(failure.status, SyntaxCheckStatus::ToolFailed);
+        assert_eq!(failure.summary.raw_messages, 0);
+        assert_eq!(failure.summary.unique_issues, 0);
+        assert_eq!(failure.summary.errors, 1);
+        assert!(failure.issues[0].occurrences().is_empty());
+    }
+
+    #[test]
+    fn edt_groups_only_complete_locations_with_the_same_rule_and_severity() {
+        let mut issues = crate::parsers::edt_validation::parse(
+            "ERROR\tModule\t1\t2\tR1\ttext\nERROR\tModule\t1\t2\tR1\ttext\n\
+             WARNING\tModule\t1\t2\tR1\ttext\nERROR\tModule\t1\t2\tR2\ttext\n\
+             ERROR\tModule\t1\t2\ttext\nERROR\tModule\t1\t2\ttext\n\
+             ERROR\tModule\t1\t-\tR1\ttext\nERROR\tModule\t1\t-\tR1\ttext",
+        );
+        super::group_issues(&mut issues);
+        assert_eq!(issues.len(), 7);
+        assert_eq!(issues[0].occurrences()[0].count, 2);
+        assert_eq!(super::summarize_issues(&issues).warnings, 1);
+
+        let mut projects = crate::parsers::edt_validation::parse(
+            "2026-03-20T01:07:56+0300\tERROR\tCategory\tA\tR1\tModule\tline 1 column 2\ttext\n\
+             2026-03-20T01:07:56+0300\tERROR\tCategory\tB\tR1\tModule\tline 1 column 2\ttext",
+        );
+        super::group_issues(&mut projects);
+        assert_eq!(projects.len(), 2);
     }
 
     /// The unsafe side is the default: a line whose severity nobody recognises is an error.
@@ -2276,6 +2447,9 @@ mod tests {
     #[test]
     fn a_session_verdict_is_read_from_its_output() {
         let finding = vec![Issue::Edt(crate::domain::issue::EdtIssue {
+            source_set: None,
+            project: None,
+            occurrences: vec![],
             path: "Catalogs.Items".to_owned(),
             line: None,
             column: None,

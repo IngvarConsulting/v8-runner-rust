@@ -436,6 +436,7 @@ fn assert_designer_syntax_masks_diagnostics(password: &str, masked_suffix: &str)
         data["issues"][0],
         json!({
             "kind": "module",
+            "occurrences": [{"context": null, "count": 1}],
             "path": format!("CommonModules.TestModule{masked_suffix}"),
             "line": 4,
             "column": 2,
@@ -447,6 +448,7 @@ fn assert_designer_syntax_masks_diagnostics(password: &str, masked_suffix: &str)
         data["issues"][1],
         json!({
             "kind": "object",
+            "occurrences": [{"context": null, "count": 1}],
             "object": format!("Catalogs.Demo{masked_suffix}"),
             "message": "object error: ***",
             "severity": "ERROR",

@@ -43,6 +43,12 @@
             "message": {
               "type": "string"
             },
+            "occurrences": {
+              "items": {
+                "$ref": "#/$defs/Occurrence"
+              },
+              "type": "array"
+            },
             "path": {
               "type": "string"
             },
@@ -52,6 +58,7 @@
           },
           "required": [
             "kind",
+            "occurrences",
             "path",
             "message",
             "severity"
@@ -71,12 +78,19 @@
             "object": {
               "type": "string"
             },
+            "occurrences": {
+              "items": {
+                "$ref": "#/$defs/Occurrence"
+              },
+              "type": "array"
+            },
             "severity": {
               "$ref": "#/$defs/IssueSeverity"
             }
           },
           "required": [
             "kind",
+            "occurrences",
             "object",
             "message",
             "severity"
@@ -115,15 +129,34 @@
             "message": {
               "type": "string"
             },
+            "occurrences": {
+              "items": {
+                "$ref": "#/$defs/Occurrence"
+              },
+              "type": "array"
+            },
             "path": {
               "type": "string"
             },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "severity": {
               "$ref": "#/$defs/IssueSeverity"
+            },
+            "source_set": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
             "kind",
+            "occurrences",
             "path",
             "message",
             "severity"
@@ -234,6 +267,27 @@
         "reused",
         "holders",
         "kept"
+      ],
+      "type": "object"
+    },
+    "Occurrence": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "context",
+        "count"
       ],
       "type": "object"
     },
@@ -465,6 +519,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "raw_messages": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unique_issues": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "warnings": {
           "format": "uint",
           "minimum": 0,
@@ -472,6 +536,8 @@
         }
       },
       "required": [
+        "raw_messages",
+        "unique_issues",
         "errors",
         "warnings",
         "info"

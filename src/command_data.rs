@@ -508,6 +508,7 @@ mod tests {
         let mut issue = serde_json::json!({
             "kind": "module",
             "path": "src/cf/CommonModules/Демо/Ext/Module.bsl",
+            "occurrences": [{"context": null, "count": 1}],
             "line": 42,
             "column": 5,
             "severity": "ERROR",
@@ -521,7 +522,7 @@ mod tests {
                 "exit_code": 1,
                 "check_name": "designer-config",
                 "issues": [issue],
-                "summary": {"errors": 1, "warnings": 0, "info": 0},
+                "summary": {"errors": 1, "warnings": 0, "info": 0, "raw_messages": 1, "unique_issues": 1},
                 "duration_ms": 321
             })
         };
@@ -529,6 +530,9 @@ mod tests {
             validator.is_valid(&document(&issue)),
             "the declared shape of a variant is accepted"
         );
+        let mut missing_context = issue.clone();
+        missing_context["occurrences"][0] = serde_json::json!({"count": 1});
+        assert!(!validator.is_valid(&document(&missing_context)));
         issue["invented"] = Value::String("field".to_owned());
         assert!(
             !validator.is_valid(&document(&issue)),
