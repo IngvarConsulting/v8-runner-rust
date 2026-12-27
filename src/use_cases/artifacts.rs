@@ -698,8 +698,8 @@ fn run_external_build(
     )
 }
 
-/// Внешние обработки в базе сборки: сперва основная конфигурация проекта —
-/// как в базе проекта, на которой их собирали прежде, — затем каждая обработка.
+/// Внешние файлы собираются поверх корня их зависимостей. Без dependsOn
+/// сохраняется выбор основной конфигурации проекта.
 fn build_external_in(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -709,8 +709,25 @@ fn build_external_in(
     runner: &dyn ProcessRunner,
 ) -> PublicationAttempt {
     let inventory = SourceSetInventory::new(config);
-    let main = configuration_source_set(&inventory)
-        .map_err(|error| (error, ArtifactSet::default(), None))?;
+    let fail = |error| (error, ArtifactSet::default(), None);
+    let external = inventory.named(&resolved.source_set_name).map_err(fail)?;
+    let main = if external.depends_on.is_empty() {
+        configuration_source_set(&inventory).map_err(fail)?
+    } else {
+        crate::config::source_dependencies::dependency_order(
+            inventory.ordered_source_sets(),
+            Some(&external.name),
+        )
+        .map_err(|message| fail(AppError::Validation(message)))?
+        .into_iter()
+        .find(|set| set.purpose == SourceSetPurpose::Configuration)
+        .ok_or_else(|| {
+            fail(AppError::Validation(format!(
+                "source-set '{}' dependency graph has no CONFIGURATION",
+                external.name
+            )))
+        })?
+    };
     let env = BuildEnvironment {
         context,
         config,
@@ -2272,11 +2289,14 @@ fi"#;
                     .map(|stem| stem.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 fs::create_dir_all(Path::new(xml).parent().expect("parent")).expect("dump dir");
+                let kind = if args.last().is_some_and(|file| file.ends_with(".erf")) {
+                    "ExternalReport"
+                } else {
+                    "ExternalDataProcessor"
+                };
                 fs::write(
                     xml,
-                    format!(
-                        "<ExternalDataProcessor><Properties><Name>{name}</Name></Properties></ExternalDataProcessor>"
-                    ),
+                    format!("<{kind}><Properties><Name>{name}</Name></Properties></{kind}>"),
                 )
                 .expect("external descriptor");
             }
@@ -3071,6 +3091,83 @@ fi"#;
             "{calls:?}"
         );
         assert!(resolved.output_path.join("Tool.epf").is_file());
+    }
+
+    #[test]
+    fn external_builds_load_only_the_declared_configuration_in_either_order() {
+        for (purpose, mode, kind, file) in [
+            (
+                SourceSetPurpose::ExternalDataProcessors,
+                ArtifactsModeRequest::ExternalDataProcessorEpf,
+                "ExternalDataProcessor",
+                "Tool.epf",
+            ),
+            (
+                SourceSetPurpose::ExternalReports,
+                ArtifactsModeRequest::ExternalReportErf,
+                "ExternalReport",
+                "Tool.erf",
+            ),
+        ] {
+            for (unrelated_index, dependency) in
+                [(0, "configuration"), (1, "configuration"), (0, "ext-sales")]
+            {
+                let dir = tempdir().unwrap();
+                let (mut config, _) = project(dir.path());
+                mark_sources(&config);
+                let unrelated = SourceSetConfig {
+                    name: "unrelated".into(),
+                    path: "missing".into(),
+                    purpose: SourceSetPurpose::Configuration,
+                    depends_on: vec![],
+                };
+                config.source_sets.insert(unrelated_index, unrelated);
+                let tools = config.base_path.join("tools");
+                fs::create_dir(&tools).unwrap();
+                fs::write(
+                    tools.join("Tool.xml"),
+                    format!("<{kind}><Properties><Name>Tool</Name></Properties></{kind}>"),
+                )
+                .unwrap();
+                add_external_source_set(&mut config, "tools", purpose);
+                config.source_sets.last_mut().unwrap().depends_on = vec![dependency.into()];
+                config
+                    .source_sets
+                    .iter_mut()
+                    .find(|set| set.name == "ext-sales")
+                    .unwrap()
+                    .depends_on = vec!["configuration".into()];
+                let request =
+                    external_request(mode, dir.path().join("out").to_str().unwrap(), "tools");
+                let runner = Recorder::new();
+                for full in [true, false] {
+                    let resolved = resolve_target(&config, &request).unwrap();
+                    let mut session = BuildSession::default();
+                    if full {
+                        session.request_full();
+                    }
+                    build_external_in(
+                        &ExecutionContext::cli(CommandName::Artifacts),
+                        &config,
+                        &resolved,
+                        fake_designer(),
+                        &mut session,
+                        &runner,
+                    )
+                    .expect("external build");
+                    assert!(resolved.output_path.join(file).is_file());
+                    assert_eq!(*runner.loaded_xml.lock().unwrap(), ["configuration"]);
+                }
+                assert_eq!(
+                    position(
+                        &runner.calls(),
+                        "/LoadExternalDataProcessorOrReportFromFiles"
+                    )
+                    .len(),
+                    2
+                );
+            }
+        }
     }
 
     /// Обход Конфигуратором собирает внешние обработки в той же базе: основная конфигурация в
