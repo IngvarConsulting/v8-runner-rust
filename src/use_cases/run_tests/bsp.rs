@@ -274,7 +274,7 @@ fn run(
     })?;
     if !launched
         .external_epf_wait
-        .is_some_and(|w| w.wait.exit_code == Some(0))
+        .is_some_and(|w| crate::platform::enterprise::client_succeeded(&w.wait))
     {
         return Err((
             TestErrorKind::EnterpriseExitedNonZero,

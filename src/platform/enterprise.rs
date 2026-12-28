@@ -11,6 +11,11 @@ use crate::platform::process::{
 };
 use crate::platform::result::PlatformCommandResult;
 
+/// A bounded wait confirms successful completion only for a normal zero exit.
+pub(crate) fn client_succeeded(wait: &crate::domain::launch::ClientWaitResult) -> bool {
+    !wait.timed_out && wait.exit_code == Some(0)
+}
+
 #[derive(Debug, Error)]
 pub enum EnterpriseError {
     #[error("failed to execute enterprise process: {0}")]
