@@ -47,7 +47,7 @@ pub struct LaunchResult {
     pub mcp_readiness: Option<McpReadinessResult>,
     /// Direct external EPF wait outcome when explicitly requested.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_epf_wait: Option<ExternalEpfWaitResult>,
+    pub external_epf_wait: Option<Box<ExternalEpfWaitResult>>,
     /// Bounded thin-client wait without an external EPF.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_wait: Option<Box<ClientWaitResult>>,
@@ -242,7 +242,7 @@ pub struct ExternalEpfWaitResult {
     #[schemars(required, with = "EpfWaitStatus")]
     pub wait_status: Option<EpfWaitStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub diagnostic: Option<Box<EpfDiagnostic>>,
+    pub diagnostic: Option<EpfDiagnostic>,
     #[serde(flatten)]
     pub wait: ClientWaitResult,
 }

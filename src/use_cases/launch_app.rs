@@ -338,7 +338,7 @@ fn run_launch(
         // Select the wire projection once for every terminal outcome.
         let (external_epf_wait, client_wait) = match plan.execute_path {
             Some(execute_path) => (
-                Some(ExternalEpfWaitResult {
+                Some(Box::new(ExternalEpfWaitResult {
                     execute_path,
                     wait,
                     launch_status: Some(EpfLaunchStatus::Started),
@@ -349,18 +349,18 @@ fn run_launch(
                         WaitEnd::Blocked(block) => block.status(),
                     }),
                     diagnostic: match &end {
-                        WaitEnd::Blocked(block) => Some(Box::new(block.diagnostic())),
+                        WaitEnd::Blocked(block) => Some(block.diagnostic()),
                         WaitEnd::Interrupted(_, false) => {
-                            Some(Box::new(crate::domain::launch::EpfDiagnostic {
+                            Some(crate::domain::launch::EpfDiagnostic {
                                 source: "process".into(),
                                 event: "wait_failed".into(),
                                 message: "Ожидание прервано из-за ошибки наблюдения за процессом."
                                     .into(),
-                            }))
+                            })
                         }
                         _ => None,
                     },
-                }),
+                })),
                 None,
             ),
             None => (None, Some(Box::new(wait))),

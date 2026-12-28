@@ -61,7 +61,7 @@ fn watch(observer: &Observer, pid: i32, stop: Receiver<()>) -> Option<Block> {
                 if modal
                     .CurrentName()
                     .ok()
-                    .is_none_or(|s| s.to_string() != "1С:Предприятие")
+                    .is_none_or(|s| s != "1С:Предприятие")
                 {
                     continue;
                 }
