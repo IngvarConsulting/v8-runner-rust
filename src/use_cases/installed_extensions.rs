@@ -9,7 +9,7 @@ use crate::domain::extensions::InstalledExtension;
 use crate::domain::progress::ProgressPhase;
 use crate::platform::agent::WaitPolicy;
 use crate::platform::extension_inventory::{
-    is_extension_identifier, parse_extension_inventory, parse_extension_name_list,
+    is_extension_name, parse_extension_inventory, parse_extension_name_list,
 };
 use crate::platform::locator::UtilityType;
 use crate::platform::result::PlatformCommandResult;
@@ -69,9 +69,9 @@ pub(crate) fn read_installed_extensions(
             utilities,
         } => read_with_selected_tool(context, config, operation, provider, binary, utilities)?,
     };
-    if let Some(name) = names.iter().find(|name| !is_extension_identifier(name)) {
+    if let Some(name) = names.iter().find(|name| !is_extension_name(name)) {
         return Err(AppError::InvalidOutput(format!(
-            "the infobase lists an extension whose name is not an identifier: {name:?}"
+            "the infobase lists an invalid extension name: {name:?}"
         )));
     }
     Ok(names)

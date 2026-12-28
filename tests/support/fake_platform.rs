@@ -83,6 +83,15 @@ fn main() {
         }
     }
 
+    if arguments.iter().any(|arg| arg == "/DumpDBCfgList") {
+        if let Ok(names) = std::env::var("V8_RUNNER_FAKE_EXTENSION_LIST") {
+            write_artifact(
+                Path::new(platform_log.expect("Designer /Out")),
+                names.as_bytes(),
+            );
+            return;
+        }
+    }
     let checking = arguments.iter().any(|arg| arg == "/CheckConfig");
     let refusing_generation = std::env::var_os("V8_RUNNER_FAKE_EXPECT_DESIGNER_PASSWORD").is_some()
         && arguments.iter().any(|arg| arg == "/GetConfigGenerationID");

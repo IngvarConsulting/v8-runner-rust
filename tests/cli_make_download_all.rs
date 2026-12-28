@@ -786,6 +786,12 @@ fn package_names_that_collide_or_name_a_device_are_refused_before_work() {
             "device name",
             &["make", "download"][..],
         ),
+        (
+            "- name: Gone\n",
+            "- name: Aux.Report\n",
+            "device name",
+            &["make", "download"][..],
+        ),
         // Внешний набор `Sales.cfe` — каталог `out/Sales.cfe`, тот же путь, что пакет
         // расширения `Sales`; `download` внешние наборы не обходит.
         (

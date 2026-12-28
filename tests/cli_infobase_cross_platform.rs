@@ -892,6 +892,64 @@ tools:
 }
 
 #[test]
+fn bulk_exports_keep_simple_and_dotted_extension_names() {
+    let root = tempdir().expect("tempdir");
+    let platform = compile_fake_designer(&root.path().join("platform"));
+    let config = write_config(root.path(), &platform);
+    let yaml = fs::read_to_string(&config).expect("config");
+    let names = ["Демо", "Демо.Документ"];
+    fs::create_dir(root.path().join("project/main")).expect("main sources");
+    let mut sets =
+        String::from("source-set:\n  - { name: main, type: CONFIGURATION, path: project/main }\n");
+    for name in names {
+        fs::create_dir(root.path().join("project").join(name)).expect("extension sources");
+        sets.push_str(&format!(
+            "  - {{ name: {name}, type: EXTENSION, path: project/{name} }}\n"
+        ));
+    }
+    fs::write(&config, yaml.replace("source-set: []", &sets)).expect("project");
+    for args in [
+        &["pull", "--all"][..],
+        &["download", "--state", "db", "--output", "out"][..],
+    ] {
+        let calls = root.path().join(format!("{}.calls", args[0]));
+        let result = support::v8_runner_command()
+            .current_dir(root.path())
+            .arg("--json-message")
+            .args(args)
+            .env("V8_RUNNER_FAKE_EXTENSION_LIST", names.join("\r\n"))
+            .env("V8_RUNNER_FAKE_PLATFORM_CALLS", &calls)
+            .output()
+            .expect("run bulk export");
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let argv = fs::read_to_string(calls).expect("designer arguments");
+        for name in names {
+            assert!(
+                argv.contains(&format!("\"-Extension\", \"{name}\"")),
+                "{argv}"
+            );
+        }
+    }
+    for name in names {
+        assert!(root
+            .path()
+            .join("project")
+            .join(name)
+            .join("Configuration.xml")
+            .is_file());
+        assert!(root
+            .path()
+            .join("out")
+            .join(format!("{name}.cfe"))
+            .is_file());
+    }
+}
+
+#[test]
 fn download_state_db_passes_a_dotted_extension_name_to_the_provider() {
     const NAME: &str = "Демо.Документ";
     let root = tempdir().expect("tempdir");

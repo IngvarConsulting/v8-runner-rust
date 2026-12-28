@@ -207,10 +207,17 @@ pub fn is_extension_identifier(value: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch.is_alphanumeric())
 }
 
+/// Имя расширения может состоять из нескольких идентификаторов 1С через точку.
+pub fn is_extension_name(value: &str) -> bool {
+    value.split('.').all(is_extension_identifier)
+}
+
 /// Имя устройства Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) без
 /// учёта регистра. Идентификатором 1С оно быть может, а каталогом в Windows — нет.
 pub fn is_windows_device_name(value: &str) -> bool {
-    let upper = value.to_ascii_uppercase();
+    // Windows распознаёт устройство и с суффиксом, например AUX.Report.cfe.
+    let stem = value.split_once('.').map_or(value, |(stem, _)| stem);
+    let upper = stem.to_ascii_uppercase();
     match upper.as_str() {
         "CON" | "PRN" | "AUX" | "NUL" => true,
         _ => ["COM", "LPT"].iter().any(|prefix| {
@@ -223,7 +230,7 @@ pub fn is_windows_device_name(value: &str) -> bool {
 
 /// Разбирает `/Out` вызова `/DumpDBCfgList -AllExtensions`: одно имя на строку, BOM снят
 /// при чтении журнала, пустой вывод — расширений нет (замер #187). Строка, которая не
-/// является идентификатором, — неверный вывод, а не имя: текст сообщения платформы именем
+/// является именем расширения, — неверный вывод, а не имя: текст сообщения платформы именем
 /// расширения не становится.
 pub fn parse_extension_name_list(output: &str, secrets: &[&str]) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
@@ -232,7 +239,7 @@ pub fn parse_extension_name_list(output: &str, secrets: &[&str]) -> Result<Vec<S
         if name.is_empty() {
             continue;
         }
-        if !is_extension_identifier(name) {
+        if !is_extension_name(name) {
             let diagnostic = mask_text(line, secrets);
             let diagnostic = diagnostic.trim();
             return Err(format!(
@@ -342,7 +349,9 @@ mod tests {
             assert!(is_extension_identifier(reserved), "{reserved}");
             assert!(is_windows_device_name(reserved), "{reserved}");
         }
+        assert!(is_windows_device_name("Aux.Report"));
         for ordinary in [
+            "Report.Aux",
             "CONSOLE",
             "COM",
             "COM10",
@@ -356,13 +365,23 @@ mod tests {
     }
 
     /// Список Конфигуратора — имена по строке; пустой вывод — пустой список, а строка,
-    /// не являющаяся идентификатором, — отказ, а не имя.
+    /// не являющаяся именем расширения, — отказ, а не имя.
     #[test]
     fn the_designer_name_list_is_read_line_by_line_and_fail_closed() {
         assert_eq!(
             parse_extension_name_list("Расширение1\r\nРасширение2\r\n\r\n", &[]),
             Ok(vec!["Расширение1".to_owned(), "Расширение2".to_owned()])
         );
+        assert_eq!(
+            parse_extension_name_list("Демо\nДемо.Документ\n", &[]),
+            Ok(vec!["Демо".to_owned(), "Демо.Документ".to_owned()])
+        );
+        for invalid in [".A", "A.", "A..B", "A.1B", "A/B", r"A\B"] {
+            assert!(
+                parse_extension_name_list(invalid, &[]).is_err(),
+                "{invalid}"
+            );
+        }
         assert_eq!(parse_extension_name_list("", &[]), Ok(Vec::new()));
         assert_eq!(parse_extension_name_list("\n  \n", &[]), Ok(Vec::new()));
         assert!(parse_extension_name_list("Ext\nОшибка в параметрах.\n", &[]).is_err());
