@@ -285,7 +285,7 @@ fn run_launch(
         enum WaitEnd {
             Exited(Option<i32>),
             TimedOut(Option<i32>),
-            Interrupted(AppError, bool),
+            Interrupted(AppError),
             Blocked(Block),
         }
         let monitor = observer.and_then(|observer| observer.start(pid));
@@ -299,13 +299,7 @@ fn run_launch(
             Ok(Break(block)) => WaitEnd::Blocked(block),
             Ok(Continue(outcome)) if outcome.timed_out => WaitEnd::TimedOut(outcome.exit_code),
             Ok(Continue(outcome)) => WaitEnd::Exited(outcome.exit_code),
-            Err(error) => {
-                let cancelled = matches!(
-                    error,
-                    crate::platform::process::ProcessError::Cancelled { .. }
-                );
-                WaitEnd::Interrupted(AppError::from(error), cancelled)
-            }
+            Err(error) => WaitEnd::Interrupted(AppError::from(error)),
         };
         let (message, exit_code, timed_out) = match &end {
             WaitEnd::Exited(exit_code) => (
@@ -322,7 +316,7 @@ fn run_launch(
                 true,
             ),
             WaitEnd::Blocked(block) => (block.message().to_owned(), None, false),
-            WaitEnd::Interrupted(error, _) => (
+            WaitEnd::Interrupted(error) => (
                 format!("Thin client wait ended before the client exited on its own: {error}"),
                 None,
                 false,
@@ -345,12 +339,12 @@ fn run_launch(
                     wait_status: Some(match &end {
                         WaitEnd::Exited(_) => EpfWaitStatus::Exited,
                         WaitEnd::TimedOut(_) => EpfWaitStatus::TimedOut,
-                        WaitEnd::Interrupted(..) => EpfWaitStatus::Cancelled,
+                        WaitEnd::Interrupted(_) => EpfWaitStatus::Cancelled,
                         WaitEnd::Blocked(block) => block.status(),
                     }),
                     diagnostic: match &end {
                         WaitEnd::Blocked(block) => Some(block.diagnostic()),
-                        WaitEnd::Interrupted(_, false) => {
+                        WaitEnd::Interrupted(error) if error.cancellation().is_none() => {
                             Some(crate::domain::launch::EpfDiagnostic {
                                 source: "process".into(),
                                 event: "wait_failed".into(),
@@ -387,7 +381,7 @@ fn run_launch(
                 AppError::Runtime(message),
                 result,
             )),
-            WaitEnd::Interrupted(error, _) => Err(UseCaseFailure::after_possible_work(
+            WaitEnd::Interrupted(error) => Err(UseCaseFailure::after_possible_work(
                 error,
                 context.work(),
                 || result,

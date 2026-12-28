@@ -24,12 +24,15 @@ impl Journal {
         if !base.is_absolute() || user.is_empty() {
             return None;
         }
-        let file = fs::read_dir(base.join("1Cv8Log"))
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "lgp"))
-            .max()?;
+        let file = fs::read_dir(crate::support::path::resolve_from(
+            base,
+            std::path::Path::new("1Cv8Log"),
+        ))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lgp"))
+        .max()?;
         let offset = file.metadata().ok()?.len();
         Some(Self { file, offset, user })
     }
