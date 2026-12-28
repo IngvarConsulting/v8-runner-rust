@@ -147,6 +147,16 @@ mod tests {
         let path = r"C:\x.epf";
         assert_eq!(classify(&names, path, || None), Some(Block::Confirm));
         assert_eq!(classify(&names, r"C:\y.epf", || None), None);
+        let original = names[1].clone();
+        for marker in [
+            "Предупреждение безопасности",
+            "Открывается ",
+            "Разрешить открывать данный файл?",
+        ] {
+            names[1] = original.replace(marker, "Другой текст");
+            assert_eq!(classify(&names, path, || None), None);
+        }
+        names[1] = original;
         names.pop();
         assert_eq!(classify(&names, path, || None), None);
     }
