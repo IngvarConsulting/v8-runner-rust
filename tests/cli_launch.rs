@@ -1895,6 +1895,7 @@ fn thin_application_parameter_wait_preserves_values_without_execute() {
         let payload: Value = serde_json::from_slice(&output.stdout).expect("json");
         assert!(payload["data"].get("external_epf_wait").is_none());
         let wait = &payload["data"]["client_wait"];
+        assert!(wait.get("wait_status").is_none());
         assert_eq!(wait["exit_code"], 7);
         assert_eq!(wait["timed_out"], false);
         assert_eq!(wait["pid"], payload["data"]["pid"]);
@@ -1952,6 +1953,8 @@ fn thin_external_epf_wait_returns_structured_exit_and_artifacts() {
     let wait = &payload["data"]["external_epf_wait"];
     assert!(wait["pid"].as_u64().is_some());
     assert_eq!(wait["execute_path"], epf.display().to_string());
+    assert_eq!(wait["launch_status"], "started");
+    assert_eq!(wait["wait_status"], "exited");
     assert_eq!(wait["exit_code"], 7);
     assert_eq!(wait["timed_out"], false);
     assert_eq!(wait["output_path"], output.display().to_string());
@@ -2028,6 +2031,14 @@ fn thin_external_epf_wait_timeout_terminates_client_group_case(with_epf: bool) {
         }]["timed_out"],
         true
     );
+    if with_epf {
+        assert_eq!(
+            payload["data"]["external_epf_wait"]["wait_status"],
+            "timed_out"
+        );
+    } else {
+        assert!(payload["data"]["client_wait"].get("wait_status").is_none());
+    }
     // Группу убивают, а снимают её записи асинхронно, поэтому исчезновение потомка —
     // тоже условие, а не мгновенный снимок.
     wait_until(
@@ -3197,6 +3208,9 @@ fn an_epf_wait_interrupted_after_the_client_started_answers_in_its_form_case(wit
     }];
     assert!(wait["exit_code"].is_null(), "{payload}");
     assert_eq!(wait["timed_out"], false, "{payload}");
+    if with_epf {
+        assert_eq!(wait["wait_status"], "cancelled");
+    }
     assert_data_matches_one_of(
         &payload["data"],
         "`launch` wait interrupted after the client started",

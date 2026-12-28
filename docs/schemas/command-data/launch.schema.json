@@ -44,10 +44,40 @@
       "pattern": "^http://.+:[0-9]+$",
       "type": "string"
     },
+    "EpfDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "event",
+        "message"
+      ],
+      "type": "object"
+    },
     "ExternalEpfWaitResult": {
       "additionalProperties": false,
       "description": "Legacy EPF wire projection; execute_path remains required and non-null.",
       "properties": {
+        "diagnostic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpfDiagnostic"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "execute_path": {
           "type": "string"
         },
@@ -58,6 +88,12 @@
             "integer",
             "null"
           ]
+        },
+        "launch_status": {
+          "enum": [
+            "started"
+          ],
+          "type": "string"
         },
         "output_path": {
           "description": "Where the client was asked to write its output.",
@@ -76,10 +112,22 @@
         "timed_out": {
           "description": "`true` when the client was terminated at the declared timeout.",
           "type": "boolean"
+        },
+        "wait_status": {
+          "enum": [
+            "exited",
+            "timed_out",
+            "cancelled",
+            "rejected",
+            "confirmation_required"
+          ],
+          "type": "string"
         }
       },
       "required": [
         "execute_path",
+        "launch_status",
+        "wait_status",
         "pid",
         "timed_out",
         "output_path",
