@@ -2905,6 +2905,34 @@ fn execute_test(
     presenter: &Presenter,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
+    if let TestRunner::Bsp {
+        report,
+        sources,
+        sarif,
+    } = &args.runner
+    {
+        if args.junit_dir.is_some()
+            || args.allure_dir.is_some()
+            || args.client_mode.as_deref().is_some_and(|m| m != "thin")
+            || args.launch != Default::default()
+        {
+            return Err(render_pre_dispatch_error(presenter, CommandName::Test, UseCaseError::new(UseCaseErrorKind::Validation,"test bsp supports the thin client without extra launch keys and exports XML and SARIF only")));
+        }
+        let context = cli_context(config, CommandName::Test, cancellation);
+        return with_cli_workspace_lock(
+            config,
+            presenter,
+            CommandName::Test,
+            BaseAccess::FileLockOnly,
+            false,
+            || {
+                present_test(
+                    presenter,
+                    run_tests::bsp::execute(&context, config, report, sources, sarif),
+                )
+            },
+        );
+    }
     let request = map_test_request(config, args)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Test, error))?;
     if request.source_set.is_some()
@@ -2933,33 +2961,45 @@ fn execute_test(
         BaseAccess::FileLockOnly,
         // превью у прогона тестов нет.
         false,
-        || match run_tests::execute(&context, &effective_config, &request) {
-            Ok(result) => {
-                if presenter.is_json() {
-                    let envelope = test_envelope(&result);
-                    presenter.print_envelope(&envelope);
-                } else {
-                    render_test_text(&result, presenter);
-                }
-                Ok(())
-            }
-            Err(failure) => {
-                let error = failure.error;
-                if presenter.is_json() {
-                    if let Some(result) = failure.payload {
-                        let envelope = with_cli_error(test_envelope(&result), &error);
-                        presenter.print_envelope(&envelope);
-                    }
-                } else {
-                    if let Some(result) = failure.payload.as_ref() {
-                        render_test_text(result, presenter);
-                    }
-                    presenter.print_error(&error.to_string());
-                }
-                Err(error)
-            }
+        || {
+            present_test(
+                presenter,
+                run_tests::execute(&context, &effective_config, &request),
+            )
         },
     )
+}
+
+fn present_test(
+    presenter: &Presenter,
+    result: crate::use_cases::result::UseCaseResult<TestRunResult>,
+) -> Result<(), UseCaseError> {
+    match result {
+        Ok(result) => {
+            if presenter.is_json() {
+                let envelope = test_envelope(&result);
+                presenter.print_envelope(&envelope);
+            } else {
+                render_test_text(&result, presenter);
+            }
+            Ok(())
+        }
+        Err(failure) => {
+            let error = failure.error;
+            if presenter.is_json() {
+                if let Some(result) = failure.payload {
+                    let envelope = with_cli_error(test_envelope(&result), &error);
+                    presenter.print_envelope(&envelope);
+                }
+            } else {
+                if let Some(result) = failure.payload.as_ref() {
+                    render_test_text(result, presenter);
+                }
+                presenter.print_error(&error.to_string());
+            }
+            Err(error)
+        }
+    }
 }
 
 fn execute_dist(
@@ -4839,6 +4879,7 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
                 scope,
             })
         }
+        TestRunner::Bsp { .. } => unreachable!("BSP has a separate report protocol"),
         TestRunner::Va(_) => Ok(TestRequest {
             junit_dir: args.junit_dir.clone(),
             allure_dir: args.allure_dir.clone(),
@@ -6249,6 +6290,13 @@ fn append_retained_test_artifacts(details: &mut Vec<String>, result: &TestRunRes
         return;
     };
 
+    if let Some(artifacts) = &result.execution.artifacts {
+        for role in ["bsp_xml", "sarif"] {
+            if let Some(path) = artifacts.get_by_role(role) {
+                push_unique_detail(details, format!("[artifact] {role} -> {}", path.display()));
+            }
+        }
+    }
     for (role, path) in [
         ("run_dir", paths.run_dir),
         ("report", paths.junit_xml),

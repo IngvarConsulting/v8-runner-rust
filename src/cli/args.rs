@@ -115,7 +115,7 @@ pub enum Command {
     Load(LoadArgs),
     /// Create a CF distribution or a CFU update from an already applied configuration
     Dist(DistArgs),
-    /// Run YaXUnit or Vanessa Automation tests on a prepared infobase
+    /// Run BSP checks, YaXUnit or Vanessa Automation on a prepared infobase
     Test(TestArgs),
     /// Pull infobase state back into project files
     #[command(name = "pull", alias = "dump")]
@@ -1036,6 +1036,18 @@ pub struct TestLaunchOptionsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum TestRunner {
+    /// Check BSP integration on a file infobase using a trusted report and Designer XML
+    Bsp {
+        /// Path to ПроверкаВнедренияБСП.erf
+        #[arg(long)]
+        report: std::path::PathBuf,
+        /// Configuration directory containing Configuration.xml
+        #[arg(long)]
+        sources: std::path::PathBuf,
+        /// Write SARIF 2.1.0 to a new file
+        #[arg(long)]
+        sarif: std::path::PathBuf,
+    },
     /// Run YaXUnit tests (with --junit-dir or --allure-dir the default scope is all)
     Yaxunit(TestYaxunitArgs),
     /// Run Vanessa Automation feature scenarios

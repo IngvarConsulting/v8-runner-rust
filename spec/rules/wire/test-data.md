@@ -3,6 +3,9 @@ id: CTR.WIRE.TEST-DATA
 version: 11
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - src/use_cases/run_tests/bsp.rs::bsp_preserves_fields_and_does_not_invent_locations
+  - src/use_cases/run_tests/bsp.rs::empty_bsp_check_has_no_sarif_results
+  - src/use_cases/run_tests/bsp.rs::malformed_bsp_reports_are_never_clean
   - src/use_cases/run_tests.rs::export_requires_the_original_report_even_for_allure_only
   - src/use_cases/run_tests.rs::allure_suite_problems_are_fixtures_not_extra_cases
   - tests/cli_infobase_cross_platform.rs::test_exports_full_reports_in_one_run_for_both_engines
@@ -22,6 +25,10 @@ check:
 ---
 
 # `data` команды `test`
+
+`test bsp` возвращает полный отчёт по замечаниям. Каждое замечание даёт один
+неуспешный случай с подсистемой, объектом, проверкой и описанием. Пустой отчёт
+успешен. XML и SARIF остаются в артефактах с ролями `bsp_xml` и `sarif`.
 
 **Что изменила версия 11.** У `test yaxunit` и `test va` один запуск даёт
 по запросу `--junit-dir` исходный XML и по `--allure-dir` результаты Allure из

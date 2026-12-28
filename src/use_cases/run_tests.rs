@@ -29,6 +29,7 @@ use tracing::debug;
 
 const STACK_TRACE_LIMIT: usize = 500;
 
+pub mod bsp;
 mod coordinator;
 mod export;
 mod helpers;

@@ -2380,3 +2380,65 @@ fn ibcmd_dt_transfers_refuse_windows_during_provider_selection() {
         }
     }
 }
+
+#[test]
+fn bsp_requires_a_prepared_base_and_never_replaces_sarif() {
+    let sandbox = tempdir().expect("workspace");
+    let root = sandbox.path();
+    let config = write_config(root, &root.join("missing-platform"));
+    let report = root.join("test.erf");
+    let destination = root.join("existing.sarif");
+    fs::write(&report, "fixture").unwrap();
+    fs::write(root.join("Configuration.xml"), "fixture").unwrap();
+    fs::remove_file(root.join("ib/1Cv8.1CD")).unwrap();
+    let run = |selection: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
+            .arg("--config")
+            .arg(&config)
+            .args(selection)
+            .args(["--json-message", "test", "bsp", "--report"])
+            .arg(&report)
+            .arg("--sources")
+            .arg(root)
+            .arg("--sarif")
+            .arg(&destination)
+            .output()
+            .expect("run bsp");
+        assert!(!output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let server = run(&["--infobase", "Srvr=localhost;Ref=test;"]);
+    assert_eq!(
+        server["error"]["message"], "test bsp requires a file infobase",
+        "{server}"
+    );
+    assert!(!root.join("work/temp/bsp").exists());
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{original}  enterprise:\n    additional-launch-keys: ['/WShttps://example.invalid/base']\n")).unwrap();
+    let extra = run(&[]);
+    assert!(
+        extra["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("additional-launch-keys"),
+        "{extra}"
+    );
+    assert!(!root.join("work/temp/bsp").exists());
+    fs::write(&config, original).unwrap();
+    let missing = run(&[]);
+    assert_eq!(
+        missing["data"]["error_kind"], "infobase_unavailable",
+        "{missing}"
+    );
+    assert!(!destination.exists());
+    fs::write(&destination, "keep").unwrap();
+    let existing = run(&[]);
+    assert!(
+        existing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--sarif"),
+        "{existing}"
+    );
+    assert_eq!(fs::read_to_string(destination).unwrap(), "keep");
+}
