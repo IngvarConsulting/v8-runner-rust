@@ -216,7 +216,11 @@ impl<'a> Backend<'a> {
                     self.context,
                     self.config,
                     self.runner,
-                    &rac::with_cluster_auth(command, cluster_auth(self.config)),
+                    &rac::with_cluster_read_auth(
+                        command,
+                        cluster_auth(self.config),
+                        super::cluster_admin::cluster_key(self.config),
+                    ),
                     "rac session list",
                     None,
                 )?
@@ -517,6 +521,12 @@ fn rac_call(
 ) -> Result<String, AppError> {
     let policy = context.process_policy(InterruptionSafetyClass::GracefulThenKill, Some(TIMEOUT));
     let output = runner.run_with_policy(command, &policy)?;
+    if super::cluster_admin::cluster_key(config).is_some() && output.outcome().is_err() {
+        return Err(AppError::Platform(format!(
+            "cluster administrator level: {operation} exited with code {}",
+            output.exit_code
+        )));
+    }
     let hint = cluster_auth(config)
         .user
         .is_none()

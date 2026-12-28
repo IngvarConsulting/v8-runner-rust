@@ -1213,6 +1213,9 @@ struct ClusterCreation<'a> {
 
 impl<'a> ClusterCreation<'a> {
     fn of(config: &'a AppConfig) -> Result<Self, AppError> {
+        if super::cluster_admin::cluster_key(config).is_some() {
+            return Err(super::cluster_admin::unsupported_key());
+        }
         let creation = cluster_creation(config)?;
         let database = format!(
             "the database '{}' on '{}'",

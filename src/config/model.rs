@@ -220,6 +220,9 @@ pub struct InfobaseClusterConfig {
     #[serde(default)]
     pub user: Option<String>,
 
+    /// Absolute path to the cluster administrator private key for sessions list.
+    #[serde(default)]
+    pub key: Option<String>,
     /// Cluster administrator password.
     #[serde(default)]
     pub password: Option<String>,

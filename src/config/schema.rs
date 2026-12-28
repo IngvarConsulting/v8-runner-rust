@@ -765,6 +765,9 @@ struct InfobaseClusterSchema {
     /// will ask for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user: Option<String>,
+    /// Absolute path to the cluster administrator private key for sessions list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
     /// Cluster administrator password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,

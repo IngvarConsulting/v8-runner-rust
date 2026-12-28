@@ -210,6 +210,9 @@ pub enum ConfigValidationError {
     )]
     ClusterNotAllowedForFileConnection,
 
+    #[error("cluster administrator level: infobase.cluster.key requires an absolute path and infobase.cluster.user, without infobase.cluster.password")]
+    InvalidClusterKey,
+
     #[error(
         "infobase.cluster does not apply to a standalone server: ibsrv is one process instead of a cluster, and ras does not manage it"
     )]
@@ -1370,6 +1373,19 @@ fn validate_infobase_form(infobase: &InfobaseConfig) -> Result<(), ConfigValidat
         });
     }
     validate_managed_declarations(infobase)?;
+    if let Some(cluster) = &infobase.cluster {
+        if let Some(key) = &cluster.key {
+            if !std::path::Path::new(key).is_absolute()
+                || cluster
+                    .user
+                    .as_deref()
+                    .is_none_or(|user| user.trim().is_empty())
+                || cluster.password.is_some()
+            {
+                return Err(ConfigValidationError::InvalidClusterKey);
+            }
+        }
+    }
     // Строки у такой цели нет: её адрес знает раннер. Рядом с обычной базой она никому не мешает.
     if ManagedServer::of(infobase).is_some() {
         return Ok(());

@@ -19,15 +19,26 @@ pub struct Credentials<'a> {
     pub password: Option<&'a str>,
 }
 
-pub fn with_cluster_auth(
+pub fn with_cluster_auth(request: ProcessRequest, credentials: Credentials<'_>) -> ProcessRequest {
+    with_cluster_read_auth(request, credentials, None)
+}
+
+pub fn with_cluster_read_auth(
     mut request: ProcessRequest,
-    credentials: Credentials<'_>,
+    mut credentials: Credentials<'_>,
+    key: Option<&str>,
 ) -> ProcessRequest {
     let address = request
         .args
         .pop()
         .expect("rac request ends with its address");
+    if key.is_some() {
+        credentials.password = None;
+    }
     append_auth(&mut request.args, "cluster", credentials);
+    if let Some(key) = key {
+        request.args.push(format!("--cluster-key={key}"));
+    }
     request.args.push(address);
     request
 }

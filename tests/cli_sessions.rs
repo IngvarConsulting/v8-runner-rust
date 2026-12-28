@@ -142,6 +142,119 @@ esac"#,
     }
 
     #[test]
+    fn cluster_key_refuses_conflicts_and_other_logins_before_rac() {
+        let project = project("'session list') exit 0;;", "");
+        let local = project.config.with_file_name("v8project.local.yaml");
+        let settings = std::fs::read_to_string(&local).unwrap();
+        let key = project.config.display();
+        for (fields, command) in [
+            (format!("key: '{key}'"), &["sessions", "list"][..]),
+            (
+                format!("user: admin\n      key: '{key}'\n      password: secret-marker"),
+                &["sessions", "list"],
+            ),
+            (
+                "user: admin\n      key: relative".into(),
+                &["sessions", "list"],
+            ),
+            (
+                format!("user: admin\n      key: '{key}'"),
+                &["sessions", "terminate", "--all"],
+            ),
+        ] {
+            std::fs::write(&local, format!("{settings}      {fields}\n")).unwrap();
+            let (output, body) = run(&project.config, command);
+            assert!(!output.status.success(), "{body}");
+            assert!(
+                body.to_string().contains("cluster administrator level"),
+                "{body}"
+            );
+            assert!(!body.to_string().contains("secret-marker"));
+            assert!(!project.calls.exists());
+        }
+    }
+
+    #[test]
+    fn sessions_list_uses_only_the_cluster_key() {
+        for mode in ["key", "missing", "refused", "password", "anonymous"] {
+            let action = if mode == "refused" {
+                "'session list') echo private-material >&2; exit 1;;"
+            } else {
+                "'session list') exit 0;;"
+            };
+            let project = project(action, "    user: ib\n    password: ib-secret\n");
+            let root = project.config.parent().unwrap();
+            let key = root.join("private file.pem");
+            if mode != "missing" {
+                std::fs::write(&key, "private-material").unwrap();
+            }
+            let local = root.join("v8project.local.yaml");
+            let mut settings = std::fs::read_to_string(&local).unwrap();
+            if mode != "anonymous" {
+                settings.push_str("      user: admin\n");
+                if mode == "password" {
+                    settings.push_str("      password: cluster-secret\n");
+                } else {
+                    settings.push_str(&format!("      key: '{}'\n", key.display()));
+                }
+            }
+            std::fs::write(local, settings).unwrap();
+            let work = root.join("work");
+            let args = ["--workdir", work.to_str().unwrap(), "sessions", "list"];
+            let (output, body) = run(&project.config, &args);
+            let success = !matches!(mode, "missing" | "refused");
+            assert_eq!(output.status.success(), success, "{mode}: {body}");
+            if !success {
+                assert!(
+                    body.to_string().contains("cluster administrator level"),
+                    "{body}"
+                );
+            }
+            let calls = std::fs::read_to_string(&project.calls).unwrap_or_default();
+            let reads: Vec<_> = calls
+                .lines()
+                .filter(|line| {
+                    line.starts_with("infobase summary list") || line.starts_with("session list")
+                })
+                .collect();
+            assert_eq!(
+                reads.len(),
+                if mode == "missing" { 0 } else { 2 },
+                "{calls}"
+            );
+            for call in reads {
+                assert_eq!(call.contains("--cluster-user=admin"), mode != "anonymous");
+                assert_eq!(call.contains("--cluster-pwd="), mode == "password");
+                assert_eq!(
+                    call.contains(&format!("--cluster-key={}", key.display())),
+                    matches!(mode, "key" | "refused")
+                );
+                assert!(!call.contains("private-material"));
+            }
+            let plain = v8_runner_command()
+                .arg("--config")
+                .arg(&project.config)
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(plain.status.success(), success);
+            let log = std::fs::read_to_string(work.join("logs/mcp/actions.log")).unwrap();
+            for bytes in [
+                &output.stdout[..],
+                &output.stderr,
+                &plain.stdout,
+                &plain.stderr,
+                log.as_bytes(),
+            ] {
+                let text = String::from_utf8_lossy(bytes);
+                for secret in ["private-material", "ib-secret", "cluster-secret"] {
+                    assert!(!text.contains(secret), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sessions_list_skips_the_workspace_lock() {
         let project = project("'session list') exit 0;;", "");
         let work = project.config.with_file_name("work");

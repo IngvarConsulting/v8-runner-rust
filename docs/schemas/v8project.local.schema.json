@@ -187,6 +187,13 @@
           ],
           "description": "The central server agent (`ragent`) and its administrator."
         },
+        "key": {
+          "description": "Absolute path to the cluster administrator private key for sessions list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "managed": {
           "anyOf": [
             {

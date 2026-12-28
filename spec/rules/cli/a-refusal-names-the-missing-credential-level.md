@@ -1,6 +1,9 @@
 ---
 id: INV.CLI.A-REFUSAL-NAMES-THE-MISSING-CREDENTIAL-LEVEL
 check:
+  - tests/cli_sessions.rs::sessions_list_uses_only_the_cluster_key
+  - tests/cli_sessions.rs::cluster_key_refuses_conflicts_and_other_logins_before_rac
+  - src/use_cases/managed_stand/cluster.rs::recreate_never_uses_anonymous_registration_with_a_cluster_key
   - tests/cli_sessions.rs::lock_commands_name_the_missing_credential_level
   - tests/cli_sessions.rs::versioned_rac_maintains_without_infobase_flags
   - src/platform/rac.rs::maintenance_requires_complete_rac_capabilities
@@ -15,6 +18,12 @@ check:
 и `sessions terminate` запрашивают уровень кластера. Отказ при отсутствии нужных
 реквизитов называет уровень и ключ секции. На кластере без администраторов
 операции выполняются без реквизитов кластера. Если они заданы, раннер их передаёт.
+
+Для `sessions list` вместо пароля можно указать абсолютный путь `cluster.key`
+вместе с `cluster.user`. Сочетание ключа с `cluster.password` запрещено.
+Оба запроса списка баз и сеансов используют имя и путь к ключу. При отказе
+раннер не меняет способ входа. Другие операции, требующие входа администратора
+кластера, при указанном ключе получают отказ.
 
 Для `sessions deny`, `sessions allow` и проверки окна перед передачей файлов
 раннер требует пользователя базы, когда команды `info` и `update` принимают

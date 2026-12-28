@@ -1004,6 +1004,9 @@ impl Cluster<'_> {
                 }
                 _ => false,
             };
+        if existed {
+            require_supported_login(self.config)?;
+        }
         let database = match (&declared, existed) {
             (Some(database), _) => Some(database),
             (None, true) => {
@@ -1769,6 +1772,14 @@ pub(crate) enum ClusterBase {
     AlreadyRegistered(String),
 }
 
+fn require_supported_login(config: &AppConfig) -> Result<(), UseCaseError> {
+    use crate::use_cases::cluster_admin::{cluster_key, UNSUPPORTED_KEY};
+    if cluster_key(config).is_some() {
+        return Err(validation(UNSUPPORTED_KEY));
+    }
+    Ok(())
+}
+
 /// Цель `infobase create` в кластере раннера: кластер работает, база в СУБД, у PostgreSQL раннера
 /// БД ещё нет. Память цели остаётся прежней: меняются только адрес и доступ к СУБД.
 pub(super) fn cluster_base(
@@ -1778,6 +1789,7 @@ pub(super) fn cluster_base(
     runner: &dyn ProcessRunner,
     host: &dyn ServiceHost,
 ) -> Result<ClusterBase, UseCaseError> {
+    require_supported_login(config)?;
     super::refuse_a_stand_of_another_project(config)?;
     let no_locate = || Err(validation("a running cluster names its own utilities"));
     let cluster = cluster(config, context, runner, host, &no_locate)?;
@@ -1935,6 +1947,7 @@ fn registration(
     runner: &dyn ProcessRunner,
     host: &dyn ServiceHost,
 ) -> Result<Registered, UseCaseError> {
+    require_supported_login(config)?;
     let no_locate = || Err(validation("a running cluster names its own utilities"));
     let cluster = cluster(config, context, runner, host, &no_locate)?;
     let not_running = || {
@@ -4923,6 +4936,24 @@ pub(super) mod tests {
             })
             .expect("the old database is renamed back");
         assert!(dropped < renamed, "{statements:?}");
+    }
+
+    #[test]
+    fn recreate_never_uses_anonymous_registration_with_a_cluster_key() {
+        let host = Host::default();
+        let mut setup = recreate_setup(&host);
+        let cluster = setup.config.infobase.cluster.as_mut().unwrap();
+        cluster.user = Some("admin".into());
+        cluster.key = Some("admin.pem".into());
+        let error = super::registration_for_recreate(
+            &recreate_context(),
+            &setup.config,
+            &Runner { host: &host },
+            &host,
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("only by sessions list"));
     }
 
     /// Сеансы базы в кластере — отказ `infobase_sessions` с их перечнем до любых изменений.
