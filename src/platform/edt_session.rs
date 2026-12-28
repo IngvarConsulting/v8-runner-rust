@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-#[cfg(test)]
-use std::{collections::HashMap, sync::OnceLock};
 
 use thiserror::Error;
 use tokio::sync::{oneshot, Notify, OwnedSemaphorePermit, Semaphore};
@@ -367,7 +367,11 @@ impl EdtSessionManager {
     }
 
     pub(crate) fn has_live_session(&self) -> bool {
-        self.inner.active_pid.load(Ordering::SeqCst) != 0
+        self.inner
+            .active_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     pub(crate) async fn execute_observed(
@@ -537,7 +541,7 @@ impl EdtSessionManager {
             shutdown_started: AtomicBool::new(false),
             shutdown_timed_out: AtomicBool::new(false),
             shutdown_timeout,
-            active_pid: Arc::new(AtomicU32::new(0)),
+            active_stop: Mutex::new(None),
             worker: Mutex::new(None),
         });
         let worker_inner = inner.clone();
@@ -651,7 +655,7 @@ struct EdtSessionManagerInner {
     shutdown_started: AtomicBool,
     shutdown_timed_out: AtomicBool,
     shutdown_timeout: Duration,
-    active_pid: Arc<AtomicU32>,
+    active_stop: Mutex<Option<Box<dyn Fn() + Send>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -783,7 +787,6 @@ impl EdtSessionManagerInner {
         };
 
         let timeout = self.shutdown_timeout;
-        let pid = self.active_pid.clone();
         if wait_for_worker(&worker, timeout) {
             return match worker.join() {
                 Ok(()) => Ok(()),
@@ -791,8 +794,14 @@ impl EdtSessionManagerInner {
             };
         }
 
-        let pid = pid.swap(0, Ordering::SeqCst);
-        let _ = kill_process_group_by_pid(pid);
+        let stop = self
+            .active_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(stop) = stop {
+            stop();
+        }
         if wait_for_worker(&worker, timeout) {
             return match worker.join() {
                 Ok(()) => Ok(()),
@@ -929,72 +938,10 @@ const REQUEST_QUEUED: u8 = 0;
 const REQUEST_RUNNING: u8 = 1;
 const REQUEST_DONE: u8 = 2;
 
-#[cfg(unix)]
-fn kill_process_group_by_pid(pid: u32) -> std::io::Result<()> {
-    if pid == 0 {
-        return Ok(());
-    }
-    #[cfg(test)]
-    if kill_registered_test_session(pid) {
-        return Ok(());
-    }
-    unsafe {
-        let pgid = -(pid as i32);
-        if libc::kill(pgid, libc::SIGKILL) != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error);
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn kill_process_group_by_pid(_pid: u32) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(test)]
-fn test_session_kill_registry() -> &'static Mutex<HashMap<u32, Arc<AtomicBool>>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<u32, Arc<AtomicBool>>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 #[cfg(test)]
 fn next_test_session_pid() -> u32 {
     static NEXT_PID: AtomicU32 = AtomicU32::new(41);
     NEXT_PID.fetch_add(1, Ordering::SeqCst)
-}
-
-#[cfg(test)]
-fn register_test_session(pid: u32, killed: Arc<AtomicBool>) {
-    test_session_kill_registry()
-        .lock()
-        .expect("test session registry lock")
-        .insert(pid, killed);
-}
-
-#[cfg(test)]
-fn unregister_test_session(pid: u32) {
-    test_session_kill_registry()
-        .lock()
-        .expect("test session registry lock")
-        .remove(&pid);
-}
-
-#[cfg(test)]
-fn kill_registered_test_session(pid: u32) -> bool {
-    let Some(killed) = test_session_kill_registry()
-        .lock()
-        .expect("test session registry lock")
-        .get(&pid)
-        .cloned()
-    else {
-        return false;
-    };
-    killed.store(true, Ordering::SeqCst);
-    true
 }
 
 #[cfg(test)]
@@ -1190,7 +1137,6 @@ mod tests {
             behaviors: Vec<CommandBehavior>,
         ) -> Self {
             let killed = Arc::new(AtomicBool::new(false));
-            super::register_test_session(pid, killed.clone());
             Self {
                 pid,
                 commands,
@@ -1198,12 +1144,6 @@ mod tests {
                 behaviors: Mutex::new(behaviors.into()),
                 killed,
             }
-        }
-    }
-
-    impl Drop for FakeSession {
-        fn drop(&mut self) {
-            super::unregister_test_session(self.pid);
         }
     }
 
@@ -1308,6 +1248,11 @@ mod tests {
     }
 
     impl ManagedSession for FakeSession {
+        fn group_stop(&self) -> Box<dyn Fn() + Send> {
+            let killed = self.killed.clone();
+            Box::new(move || killed.store(true, Ordering::SeqCst))
+        }
+
         fn pid(&self) -> Option<u32> {
             Some(self.pid)
         }

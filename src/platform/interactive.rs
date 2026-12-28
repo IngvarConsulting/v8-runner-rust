@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ const EXECUTABLE_BUSY_MAX_RETRIES: usize = 5;
 const EXECUTABLE_BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
 const IO_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const PROMPT_DRAIN_GRACE: Duration = Duration::from_millis(20);
+#[cfg(not(unix))]
 /// Сколько ждать статуса ведущего, который уже выходит, но ещё не подобран ядром.
 const EXITING_LEADER_GRACE: Duration = Duration::from_secs(1);
 const STREAM_BUFFER_SIZE: usize = 1024;
@@ -184,7 +186,7 @@ pub struct InteractiveProcessExecutor {
     /// Только неподобранный ведущий: подбирают его `try_wait_child` и `kill_internal`, и оба
     /// тут же его убирают. Номер подобранного процесса свободен, и сигнал группе по нему мог
     /// бы попасть в чужую группу, занявшую этот номер.
-    child: Option<Child>,
+    child: Arc<Mutex<Option<Child>>>,
     stdin: Option<ChildStdin>,
     events: Receiver<ReaderEvent>,
     stdout_pending: Vec<u8>,
@@ -231,7 +233,7 @@ impl InteractiveProcessExecutor {
         spawn_reader(stderr, InteractiveStream::Stderr, sender);
 
         let mut executor = Self {
-            child: Some(child),
+            child: Arc::new(Mutex::new(Some(child))),
             stdin: Some(stdin),
             events: receiver,
             stdout_pending: Vec::new(),
@@ -257,7 +259,24 @@ impl InteractiveProcessExecutor {
 
     /// Returns the child process identifier while the executor is live.
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
+        self.child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(Child::id)
+    }
+
+    /// Рабочий поток остаётся единственным, кто подбирает процесс. Снятие
+    /// из другого потока видит тот же Child до подбора и пустое место после.
+    pub(super) fn group_stop(&self) -> Box<dyn Fn() + Send> {
+        #[cfg(unix)]
+        let child = self.child.clone();
+        Box::new(move || {
+            #[cfg(unix)]
+            if let Some(child) = child.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                let _ = super::process::signal_child_group(child, libc::SIGKILL);
+            }
+        })
     }
 
     /// Пишет команду в процесс и выталкивает её. Ошибка здесь значит, что команда в процесс не
@@ -312,7 +331,7 @@ impl InteractiveProcessExecutor {
         if self.poisoned {
             return Err(InteractiveProcessError::Poisoned);
         }
-        if self.terminated || self.child.is_none() {
+        if self.terminated || self.pid().is_none() {
             return Err(InteractiveProcessError::Terminated);
         }
 
@@ -351,7 +370,7 @@ impl InteractiveProcessExecutor {
         if self.poisoned {
             return Err(InteractiveProcessError::Poisoned);
         }
-        if self.terminated || self.child.is_none() {
+        if self.terminated || self.pid().is_none() {
             return Err(InteractiveProcessError::Terminated);
         }
         if policy.cancellation.is_cancelled() {
@@ -391,7 +410,7 @@ impl InteractiveProcessExecutor {
         &mut self,
         timeout: Duration,
     ) -> Result<ShutdownOutcome, InteractiveProcessError> {
-        if self.terminated || self.child.is_none() {
+        if self.terminated || self.pid().is_none() {
             return Err(InteractiveProcessError::Terminated);
         }
 
@@ -415,7 +434,7 @@ impl InteractiveProcessExecutor {
 
     /// Forces the entire child process group to terminate.
     pub fn kill(&mut self) -> Result<(), InteractiveProcessError> {
-        if self.terminated || self.child.is_none() {
+        if self.terminated || self.pid().is_none() {
             return Ok(());
         }
         self.kill_internal().map(|_| ())
@@ -749,7 +768,8 @@ impl InteractiveProcessExecutor {
     /// подобранного процесса свободен, и сигнал группе по нему мог бы попасть в чужую
     /// группу, занявшую тот же номер; поэтому в `self.child` живёт только неподобранный.
     fn try_wait_child(&mut self) -> Result<Option<ExitStatus>, InteractiveProcessError> {
-        let Some(child) = self.child.as_mut() else {
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(child) = slot.as_mut() else {
             return Ok(Some(exit_status_unavailable()));
         };
         #[cfg(test)]
@@ -762,7 +782,7 @@ impl InteractiveProcessExecutor {
         // тоже: сигналить по его номеру больше нельзя. При прочих ошибках ручка остаётся,
         // чтобы снятие и `Drop` ещё могли процесс подобрать.
         if matches!(status, Ok(Some(_))) || status.as_ref().is_err_and(reaped_elsewhere) {
-            self.child = None;
+            *slot = None;
         }
         status.map_err(|source| InteractiveProcessError::WaitFailed { source })
     }
@@ -771,19 +791,27 @@ impl InteractiveProcessExecutor {
     /// статус или `None`, когда процесса в исполнителе уже нет. Пока процесс не подобран,
     /// его номер держит даже зомби, так что сигнал достаётся только его группе.
     fn kill_internal(&mut self) -> Result<Option<ExitStatus>, InteractiveProcessError> {
-        let status = match self.child.as_mut() {
-            Some(child) => {
-                kill_process_group(child)
-                    .map_err(|source| InteractiveProcessError::KillFailed { source })?;
-                let waited = child.wait();
-                // Как и в `try_wait_child`: подобранный — здесь или кем-то другим — уходит,
-                // при прочих ошибках ручка остаётся для следующей попытки.
-                if waited.as_ref().map_or_else(reaped_elsewhere, |_| true) {
-                    self.child = None;
-                }
-                Some(waited.map_err(|source| InteractiveProcessError::WaitFailed { source })?)
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        // Не удерживаем блокировку во время wait: остановка EDT из другого
+        // потока ограничена по времени. На время снятия Child только у нас.
+        let child = slot.take();
+        drop(slot);
+        let status = if let Some(mut child) = child {
+            if let Err(source) = kill_process_group(&mut child) {
+                *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+                return Err(InteractiveProcessError::KillFailed { source });
             }
-            None => None,
+            match child.wait() {
+                Ok(status) => Some(status),
+                Err(source) => {
+                    if !reaped_elsewhere(&source) {
+                        *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+                    }
+                    return Err(InteractiveProcessError::WaitFailed { source });
+                }
+            }
+        } else {
+            None
         };
         self.stdin = None;
         self.terminated = true;
@@ -1107,34 +1135,9 @@ fn configure_process_group(command: &mut Command) {
 #[cfg(not(any(unix, windows)))]
 fn configure_process_group(_command: &mut Command) {}
 
-/// Снимает группу неподобранного процесса. `ESRCH` значит, что группы уже нет. `EPERM`
-/// macOS отвечает, когда сигнал в группе принять некому: ведущий уже выходит или стал
-/// зомби. Тогда ждут, пока его выход станет виден, но недолго: живой ведущий, которому
-/// сигнал не положен, остаётся ошибкой, иначе следующее ожидание длилось бы вечно.
 #[cfg(unix)]
 fn kill_process_group(child: &mut Child) -> std::io::Result<()> {
-    let pgid = -(child.id() as i32);
-    // SAFETY: `kill` только посылает сигнал; группу держит неподобранный ведущий.
-    if unsafe { libc::kill(pgid, libc::SIGKILL) } == 0 {
-        return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::ESRCH) => Ok(()),
-        Some(libc::EPERM) => {
-            let deadline = Instant::now() + EXITING_LEADER_GRACE;
-            loop {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err(error);
-                }
-                thread::sleep(Duration::from_millis(1));
-            }
-        }
-        _ => Err(error),
-    }
+    super::process::signal_child_group(child, libc::SIGKILL).map(|_| ())
 }
 
 #[cfg(not(unix))]
@@ -1540,6 +1543,18 @@ mod tests {
         executor
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn group_stop_and_reap_of_exited_leader() {
+        let dir = tempdir().unwrap();
+        let mut executor = executor_with_an_exited_leader(dir.path());
+        let stop = executor.group_stop();
+        stop();
+        assert_eq!(executor.kill_internal().unwrap().unwrap().code(), Some(5));
+        assert!(executor.pid().is_none());
+        stop();
+    }
+
     /// Потоки закрылись, а выход процесса `waitpid` ещё не показал: так бывает, когда трубы
     /// доходят до конца файла во время выхода. Ответ всё равно несёт настоящий код, а не
     /// выдуманный `-1`. На macOS снятие группы из одних зомби отвечает `EPERM`, и процесс
@@ -1683,7 +1698,8 @@ mod tests {
         )
         .expect("spawn helper");
         executor.stdin = None;
-        let child = executor.child.as_mut().expect("unreaped leader");
+        let mut slot = executor.child.lock().unwrap();
+        let child = slot.as_mut().expect("unreaped leader");
         let deadline = std::time::Instant::now() + TEST_PROCESS_EXIT_TIMEOUT;
         // `try_wait` на Windows процесс не забирает: ручка остаётся у исполнителя.
         while child.try_wait().expect("try_wait").is_none() {
@@ -1693,6 +1709,7 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+        drop(slot);
         executor.exit_unreported_polls = 1;
 
         let err = executor.on_streams_closed(&mut Vec::new(), &mut Vec::new());

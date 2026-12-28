@@ -982,15 +982,6 @@ impl ChildHandle {
         }
     }
 
-    /// Опрос снимаемого процесса, с тем же тестовым швом, что у `wait_interrupted`.
-    #[cfg(unix)]
-    fn try_wait_interrupted(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        match refused_interrupted_wait() {
-            Some(error) => Err(error),
-            None => self.try_wait(),
-        }
-    }
-
     #[cfg(not(unix))]
     fn start_kill(&mut self) -> std::io::Result<()> {
         match self {
@@ -1077,14 +1068,25 @@ fn startup_probe_status(
         return spawned.child.try_wait();
     }
     let pid = spawned.child.id();
+    if !leader_exited(pid)? {
+        return Ok(None);
+    }
+    if let Err(error) = signal_group(&spawned.child, libc::SIGKILL) {
+        warn!(pid, %error, "startup failed; process-group cleanup could not be confirmed");
+    }
+    spawned.child.wait().map(Some)
+}
+
+#[cfg(unix)]
+fn leader_exited(pid: u32) -> std::io::Result<bool> {
     loop {
-        // This module is the sole wait owner until startup returns. WNOWAIT
+        // This module is the sole wait owner while it owns the child. WNOWAIT
         // keeps its leader unreaped until the final group signal; it is not a
         // lock against an unrelated process-wide child reaper. An observation
         // error gives no authority to signal a numeric PGID.
         // SAFETY: zero is a valid initial value for the waitid output buffer.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: info is writable and pid identifies the child owned by spawned.
+        // SAFETY: info is writable and pid identifies the child owned by the caller.
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,
@@ -1101,19 +1103,7 @@ fn startup_probe_status(
             return Err(error);
         }
         // SAFETY: waitid initialized the siginfo output on success.
-        if unsafe { info.si_pid() } == 0 {
-            return Ok(None);
-        }
-        // SAFETY: the unreaped leader still reserves this exact process group.
-        if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } == -1 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                // Darwin can report EPERM for a zombie-only group. Preserve the
-                // observed early exit, but do not claim descendant cleanup.
-                warn!(pid, %error, "startup failed; process-group cleanup could not be confirmed");
-            }
-        }
-        return spawned.child.wait().map(Some);
+        return Ok(unsafe { info.si_pid() } != 0);
     }
 }
 
@@ -1951,7 +1941,7 @@ fn terminate_child_group(spawned: &mut SpawnedChild) {
 
     #[cfg(unix)]
     {
-        terminate_unix_process_group(spawned.child.id() as i32, libc::SIGKILL);
+        let _ = signal_group(&spawned.child, libc::SIGKILL);
     }
 
     #[cfg(all(not(unix), not(windows)))]
@@ -1979,7 +1969,7 @@ fn remove_child_group(spawned: &mut SpawnedChild) {
 
     #[cfg(unix)]
     {
-        terminate_unix_process_group(spawned.child.id() as i32, libc::SIGKILL);
+        let _ = signal_group(&spawned.child, libc::SIGKILL);
         let _ = spawned.child.wait();
     }
 
@@ -1999,22 +1989,24 @@ fn terminate_child_group_gracefully(spawned: &mut SpawnedChild, timeout: Duratio
 
     #[cfg(unix)]
     {
-        let pgid = spawned.child.id() as i32;
-        terminate_unix_process_group(pgid, libc::SIGTERM);
-
+        if matches!(signal_group(&spawned.child, libc::SIGTERM), Ok(false)) {
+            return;
+        }
+        // Не подбираем ведущего до последнего сигнала. Даже после его выхода
+        // потомкам нужно дать время завершиться по SIGTERM.
         let start = std::time::Instant::now();
         while start.elapsed() < timeout {
-            match spawned.child.try_wait_interrupted() {
-                // Лидера подобрал кто-то другой: конец его подтверждён, а номер уже не наш, и
-                // жёсткий сигнал по нему запрещён.
-                Err(error) if reaped_elsewhere(&error) => return,
-                // Опрос отказал иначе: конец группы не подтверждён, лидер не подобран и держит
-                // номер, так что группу снимают жёстко.
-                Err(_) => break,
-                Ok(_) if !unix_process_group_exists(pgid) => return,
-                Ok(_) => {}
+            if let Some(error) = refused_interrupted_wait() {
+                if reaped_elsewhere(&error) {
+                    return;
+                }
+                break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            match signal_group(&spawned.child, 0) {
+                Ok(false) => return,
+                Err(_) => break,
+                Ok(true) => std::thread::sleep(Duration::from_millis(10)),
+            }
         }
         terminate_child_group(spawned);
     }
@@ -2027,20 +2019,48 @@ fn terminate_child_group_gracefully(spawned: &mut SpawnedChild, timeout: Duratio
 }
 
 #[cfg(unix)]
-fn terminate_unix_process_group(pgid: i32, signal: i32) {
-    unsafe {
-        let _ = libc::kill(-pgid, signal);
-    }
+fn signal_group(child: &ChildHandle, signal: i32) -> std::io::Result<bool> {
+    let ChildHandle::Standard(child) = child;
+    signal_child_group(child, signal)
 }
 
+/// Возвращает false, если сигнал уже некому принять. До возврата вызывающий
+/// исключает параллельный подбор ведущего. WNOWAIT сохраняет номер за группой.
 #[cfg(unix)]
-fn unix_process_group_exists(pgid: i32) -> bool {
-    unsafe {
-        if libc::kill(-pgid, 0) == 0 {
-            return true;
+pub(super) fn signal_child_group(
+    child: &std::process::Child,
+    signal: i32,
+) -> std::io::Result<bool> {
+    let pid = child.id();
+    match leader_exited(pid) {
+        Err(error) if reaped_elsewhere(&error) => return Ok(false),
+        result => {
+            result?;
         }
     }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    // SAFETY: номер группы удерживает неподобранный ведущий.
+    if unsafe { libc::kill(-(pid as i32), signal) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) => {
+            // Darwin может отказать группе из одних зомби ещё до того,
+            // как ядро сообщит о выходе. Живой ведущий остаётся ошибкой.
+            let start = std::time::Instant::now();
+            loop {
+                match leader_exited(pid) {
+                    Ok(true) => return Ok(false),
+                    Err(e) if reaped_elsewhere(&e) => return Ok(false),
+                    Err(e) => return Err(e),
+                    Ok(false) if start.elapsed() >= Duration::from_secs(1) => return Err(error),
+                    Ok(false) => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+        }
+        _ => Err(error),
+    }
 }
 
 #[cfg(windows)]
@@ -3675,12 +3695,44 @@ mod tests {
         assert_eq!(&reply, b"pong");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_keeps_exited_leader_until_descendants_are_killed() {
+        use std::io::Read;
+
+        let dir = tempfile::Builder::new()
+            .prefix("v8g")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
+        let mut request = failed_detached_fixture_request(dir.path());
+        request.args[1] = format!("trap '' TERM; {}", request.args[1]);
+        request.startup_probe = None;
+        let mut spawned =
+            super::spawn_command(&request, ProcessIoMode::Detached, "fixture").unwrap();
+        let mut peer = accept_detached_fixture(&listener);
+        let pid = spawned.child.id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !super::leader_exited(pid).unwrap() {
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        super::terminate_child_group_gracefully(&mut spawned, Duration::from_millis(25));
+        let retained = super::leader_exited(pid);
+        assert_eq!(spawned.child.wait().unwrap().code(), Some(7));
+        assert!(retained.expect("the last signal must precede reaping"));
+        assert_eq!(
+            peer.read(&mut [0]).unwrap(),
+            0,
+            "descendant survived SIGKILL"
+        );
+    }
+
     /// Лидера снимаемого процесса подобрал кто-то другой, пока его жива группа: потомок,
     /// глухой к SIGTERM, держит её. `ECHILD` подтверждает конец лидера — ответ отмена, и
     /// по сохранённому номеру не уходит больше ни одного сигнала: потомок жив.
-    /// `Interruptible` шлёт свой SIGKILL до ожидания, когда о подборе ещё не известно, поэтому
-    /// у него проверяется путь после сигнала — подтверждение конца; `GracefulThenKill`
-    /// проходит снятие целиком — мягкий цикл и подтверждение.
+    /// Проверяем оба способа снятия, включая первый сигнал группе.
     #[cfg(unix)]
     #[test]
     fn an_interruption_after_the_leader_was_reaped_elsewhere_signals_nothing_more() {
@@ -3713,22 +3765,12 @@ mod tests {
                 WorkGiven::for_command(),
             );
 
-            let answer = match safety {
-                ProcessInterruptionSafety::Interruptible => super::answer_after_confirmed_end(
-                    &mut spawned,
-                    "fixture",
-                    &policy,
-                    ProcessInterruptionReason::Cancelled,
-                )
-                .map(Some),
-                ProcessInterruptionSafety::GracefulThenKill
-                | ProcessInterruptionSafety::CriticalNonAbortable => super::interrupt_child(
-                    &mut spawned,
-                    "fixture",
-                    &policy,
-                    ProcessInterruptionReason::Cancelled,
-                ),
-            };
+            let answer = super::interrupt_child(
+                &mut spawned,
+                "fixture",
+                &policy,
+                ProcessInterruptionReason::Cancelled,
+            );
 
             assert!(
                 matches!(answer, Ok(Some(ProcessError::Cancelled { .. }))),
