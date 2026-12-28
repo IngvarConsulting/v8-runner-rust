@@ -26,7 +26,7 @@ use crate::domain::infobase_export::{
     RestoreInfobaseSnapshotResult, RestoreTargetMode,
 };
 use crate::platform::designer::DesignerDsl;
-use crate::platform::extension_inventory::is_extension_identifier;
+use crate::platform::extension_inventory::is_extension_name;
 use crate::platform::ibcmd::{dt_transfer_refusal, IbcmdConnection};
 use crate::platform::locator::UtilityType;
 use crate::platform::process::ProcessError;
@@ -900,7 +900,7 @@ pub(crate) fn validate_configuration_request(
     request: &ExportConfigurationPackageRequest,
 ) -> Result<(), AppError> {
     if let ConfigurationSubject::Extension { name } = &request.subject {
-        if !name.split('.').all(is_extension_identifier) {
+        if !is_extension_name(name) {
             return Err(AppError::Validation(
                 "--extension must be a 1C identifier or a dot-separated sequence of 1C identifiers"
                     .to_owned(),
