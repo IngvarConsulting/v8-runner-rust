@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS
 check:
+  - src/use_cases/apply/sessions.rs::clustered_batch_load_requires_a_complete_designer_lock_report
   - src/platform/connection.rs::unlock_code_is_specific_to_designer_and_yields_to_a_maintenance_window
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
   - src/use_cases/apply/act.rs::a_direct_standalone_uses_the_native_termination_key_once
@@ -114,10 +115,13 @@ SSH-шлюза автономного сервера, который отказ�
 «закрыл, повторить». Если живые агенты раннера остаются подключёнными к этой базе, текст отказа
 называет их и выход `v8-runner agent release`.
 
-**Отказ `infobase_designer_busy`** (род `workspace`, выход 3): файловую базу держит чужой
-Конфигуратор. `push` отказывает уже на загрузке. Поле `sessions` той же формы: `list: null` —
-платформа не называет ни компьютер, ни пользователя, — `terminable: false`, `next` — тот же
-вызов без ключей. Конфигуратор раннер не закрывает: там могут быть несохранённые правки.
+**Отказ `infobase_designer_busy`** (род `workspace`, выход 3). При загрузке `push`
+распознаёт чужой Конфигуратор по блокировке файловой базы, а на кластере — по
+[точному ответу](../wire/infobase-check-data.md) пакетного Конфигуратора в журнале
+текущей полной или частичной загрузки. Неоднозначный отказ сохраняется.
+Сведения чужого сеанса из журнала в JSON не попадают. Поле `sessions` содержит
+`list: null`, `terminable: false`. Поле `next` предлагает тот же вызов без ключей.
+Раннер не закрывает Конфигуратор, поскольку там могут быть несохранённые правки.
 
 **Принудительное применение.** Раннер готовит выбранную ИБ перед применением.
 Остальные базы и их сеансы не затрагиваются. При ошибке и отмене раннер также

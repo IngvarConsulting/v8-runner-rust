@@ -271,6 +271,29 @@ fn file_base_dir(config: &AppConfig) -> Option<std::path::PathBuf> {
     config.v8_connection().file_infobase_dir(&config.base_path)
 }
 
+/// У пакетного Конфигуратора есть журнал именно этой попытки загрузки.
+pub(crate) fn batch_designer_load_error(
+    context: &crate::use_cases::context::ExecutionContext,
+    config: &AppConfig,
+    error: AppError,
+    log: Option<&str>,
+) -> AppError {
+    if config.target_kind() == TargetKind::Cluster
+        && error.cancellation().is_none()
+        && crate::use_cases::infobase_check::classify_login_failure(log)
+            == UseCaseErrorKind::InfobaseDesignerBusy
+    {
+        // Исходная ошибка содержит имена компьютера и пользователя чужого сеанса.
+        return refusal(
+            context.sessions(),
+            config,
+            Holder::Designer,
+            &AppError::Runtime("Designer configuration lock during load".to_owned()),
+        );
+    }
+    designer_busy_at_load(context, config, error)
+}
+
 /// Отказ загрузки процессом раннера, который уже вышел: если файловую базу держит чужой
 /// Конфигуратор, это `infobase_designer_busy` — загрузка отказывает раньше применения. Иначе
 /// отказ остаётся как был.
@@ -763,6 +786,39 @@ mod tests {
     fn a_machine_is_the_same_without_its_domain_and_case() {
         assert!(same_machine("W11P-IGOR", "w11p-igor.corp.local"));
         assert!(!same_machine("w11p-igor", "w11p-ivan"));
+    }
+
+    #[test]
+    fn clustered_batch_load_requires_a_complete_designer_lock_report() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        let dir = tempfile::tempdir().expect("dir");
+        let config = AppConfig {
+            infobase: crate::config::model::InfobaseConfig::file("Srvr=host;Ref=ib"),
+            ..file_config(dir.path())
+        };
+        let context = ExecutionContext::cli(CommandName::Build);
+        let classify = |log| {
+            batch_designer_load_error(
+                &context,
+                &config,
+                AppError::Runtime("private details".to_owned()),
+                log,
+            )
+        };
+        let lock = "Ошибка блокировки информационной базы для конфигурирования.\nВозможно, информационная база уже открыта Конфигуратором.\nС этой информационной базой уже работает конфигуратор:\nкомпьютер: test, сеанс: 1, начат: test, приложение: Конфигуратор";
+        let refusal = crate::use_cases::result::UseCaseError::from(classify(Some(lock)));
+        assert_eq!(refusal.kind(), UseCaseErrorKind::InfobaseDesignerBusy);
+        assert!(!refusal.to_string().contains("private details"));
+        let sessions = refusal.sessions().expect("sessions");
+        assert_eq!(sessions.list, None);
+        assert!(!sessions.terminable);
+        for log in [
+            None,
+            Some("Пользователь ИБ не идентифицирован"),
+            Some("Сервер 1С не обнаружен"),
+        ] {
+            assert!(matches!(classify(log), AppError::Runtime(text) if text == "private details"));
+        }
     }
 
     fn file_config(dir: &std::path::Path) -> AppConfig {

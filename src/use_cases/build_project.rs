@@ -832,7 +832,12 @@ fn execute_source_set_step(
             .and_then(|result| {
                 deferrals.note_result("load", &result);
                 ensure_platform_success("load", source_set, &result).map_err(|error| {
-                    crate::use_cases::apply::sessions::designer_busy_at_load(context, config, error)
+                    crate::use_cases::apply::sessions::batch_designer_load_error(
+                        context,
+                        config,
+                        error,
+                        result.platform_log.as_deref(),
+                    )
                 })
             });
             if let Err(error) = loaded {
@@ -859,7 +864,12 @@ fn execute_source_set_step(
                 .map_err(AppError::from)?;
             deferrals.note_result("load", &result);
             ensure_platform_success("load", source_set, &result).map_err(|error| {
-                crate::use_cases::apply::sessions::designer_busy_at_load(context, config, error)
+                crate::use_cases::apply::sessions::batch_designer_load_error(
+                    context,
+                    config,
+                    error,
+                    result.platform_log.as_deref(),
+                )
             })?;
         }
 

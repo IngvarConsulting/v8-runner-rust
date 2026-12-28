@@ -189,7 +189,7 @@ fn probe_lines(log: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Только полные сигнатуры приватного /Out этой пробы (CTR.WIRE.INFOBASE-CHECK-DATA).
-fn classify_login_failure(log: Option<&str>) -> UseCaseErrorKind {
+pub(super) fn classify_login_failure(log: Option<&str>) -> UseCaseErrorKind {
     let lines: Vec<_> = probe_lines(log.unwrap_or_default()).collect();
     match lines.as_slice() {
         [CREDENTIALS] => UseCaseErrorKind::CredentialsRejected,
@@ -201,7 +201,7 @@ fn classify_login_failure(log: Option<&str>) -> UseCaseErrorKind {
     }
 }
 
-/// The observed clustered reply has exactly one row with these fields.
+/// В строке сеанса 8.3.27.2490 поле пользователя может отсутствовать.
 fn is_designer_session_row(line: &str) -> bool {
     const FIELDS: [&str; 5] = [
         "компьютер:",
@@ -211,8 +211,12 @@ fn is_designer_session_row(line: &str) -> bool {
         "приложение:",
     ];
     let row = line.to_lowercase();
-    let mut values = row.split(", ");
+    let mut values = row.split(", ").peekable();
     FIELDS.iter().all(|field| {
+        if *field == "пользователь:" && values.peek().is_some_and(|v| v.starts_with("сеанс:"))
+        {
+            return true;
+        }
         values
             .next()
             .and_then(|value| value.strip_prefix(field))
@@ -229,6 +233,9 @@ mod tests {
         let credentials = "Пользователь ИБ не идентифицирован";
         let busy = "Ошибка блокировки информационной базы для конфигурирования.\r\nВозможно, информационная база уже открыта Конфигуратором.";
         let heading = "С этой информационной базой уже работает конфигуратор:";
+        let anonymous = format!(
+            "{busy}\n{heading}\nкомпьютер: test, сеанс: 1, начат: test, приложение: Конфигуратор"
+        );
         for (log, expected) in [
             (format!("\u{feff}{credentials}\r\n"), "credentials_rejected"),
             (format!("{busy}\r\n"), "infobase_designer_busy"),
@@ -236,6 +243,10 @@ mod tests {
                 format!("{busy}\n{heading}\nКомпьютер: test, Пользователь: test, Сеанс: 1, Начат: test, Приложение: test"),
                 "infobase_designer_busy",
             ),
+            (anonymous.clone(), "infobase_designer_busy"),
+            (anonymous.replace("сеанс: 1, ", ""), "connection_failed"),
+            (anonymous.replace("сеанс:", "пользователь: , сеанс:"), "connection_failed"),
+            (format!("{anonymous}\nОшибка лицензии"), "connection_failed"),
             (format!("{busy}\n{heading}\n"), "connection_failed"),
             (format!("{busy}\n{heading}\nОшибка лицензии"), "connection_failed"),
             (
