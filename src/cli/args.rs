@@ -78,7 +78,7 @@ pub enum AnalysisCommand {
     },
     /// Apply project policy to saved reports without starting tools
     Filter {
-        #[arg(long = "input", required = true, value_name = "SET=SARIF")]
+        #[arg(long = "input", required = true, value_name = "[SET=]SARIF")]
         inputs: Vec<String>,
         #[arg(long)]
         out: std::path::PathBuf,

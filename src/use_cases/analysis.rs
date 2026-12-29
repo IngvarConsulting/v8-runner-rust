@@ -123,6 +123,10 @@ fn launch(
     Ok(report)
 }
 
+fn is_check(run: &Value) -> bool {
+    run["tool"]["driver"]["name"] == "v8-runner check"
+}
+
 pub fn execute(
     ctx: &ExecutionContext,
     config: &AppConfig,
@@ -140,7 +144,7 @@ pub fn execute(
                     ("bsl-language-server", policy.bsl_language_server.as_ref()),
                 ] {
                     if let Some(tool) = tool {
-                        jobs.push((name.as_str(), label, Some(tool), None));
+                        jobs.push((Some(name.as_str()), label, Some(tool), None));
                     }
                 }
             }
@@ -148,24 +152,33 @@ pub fn execute(
         }
         Input::Filter(inputs) => {
             for item in inputs {
-                let (name, path) = item.split_once('=').context("expected SET=SARIF")?;
+                let (name, path) = match item.split_once('=') {
+                    Some((name, path)) => (Some(name), path),
+                    None => (None, item.as_str()),
+                };
                 jobs.push((name, "sarif", None, Some(PathBuf::from(path))));
             }
         }
     }
     let mut sets = BTreeMap::new();
-    for &(name, ..) in &jobs {
-        if sets.contains_key(name) {
-            continue;
+    let prepare = |sets: &mut BTreeMap<String, support::Sources>, name: &str| -> Result<()> {
+        if !sets.contains_key(name) {
+            let mut candidates = config.source_sets.iter().filter(|s| s.name == name);
+            let set = candidates
+                .next()
+                .with_context(|| format!("unknown source set {name}"))?;
+            ensure!(candidates.next().is_none(), "ambiguous set {name}");
+            let root = std::path::absolute(set.root_in(&config.base_path))?;
+            sets.insert(name.to_owned(), support::Sources::new(root, &policy)?);
         }
-        let mut candidates = config.source_sets.iter().filter(|s| s.name == name);
-        let set = candidates
-            .next()
-            .with_context(|| format!("unknown source set {name}"))?;
-        ensure!(candidates.next().is_none(), "ambiguous set {name}");
-        let root = std::path::absolute(set.root_in(&config.base_path))?;
-        sets.insert(name, support::Sources::new(root, &policy)?);
+        Ok(())
+    };
+    for &(name, ..) in &jobs {
+        if let Some(name) = name {
+            prepare(&mut sets, name)?;
+        }
     }
+    let mut unassigned = 0;
     let out = std::path::absolute(out)?;
     fs::create_dir(&out)
         .with_context(|| format!("new output directory required: {}", out.display()))?;
@@ -173,9 +186,8 @@ pub fn execute(
     let mut failed = false;
     let mut runs = vec![];
     for (index, (name, label, tool, path)) in jobs.into_iter().enumerate() {
-        let set = sets.get_mut(name).context("missing source set")?;
         let mut entry = Report {
-            set: name.into(),
+            set: name.unwrap_or_default().into(),
             tool: label.into(),
             original: path.clone(),
             version: None,
@@ -183,7 +195,13 @@ pub fn execute(
         };
         let attempt = (|| -> Result<()> {
             let path = match tool {
-                Some(t) => launch(ctx, t, &set.root, &out.join(index.to_string()), &mut entry)?,
+                Some(t) => {
+                    let root = &sets
+                        .get(name.context("missing source set")?)
+                        .context("missing source set")?
+                        .root;
+                    launch(ctx, t, root, &out.join(index.to_string()), &mut entry)?
+                }
                 None => path.context("missing input")?,
             };
             let raw =
@@ -209,11 +227,20 @@ pub fn execute(
                     run["properties"].is_null() || run["properties"].is_object(),
                     "invalid run properties"
                 );
-                ensure!(
-                    run["properties"]["v8SourceSet"].is_null()
-                        || run["properties"]["v8SourceSet"] == name,
-                    "source set mismatch"
-                );
+                let declared = &run["properties"]["v8SourceSet"];
+                if let Some(expected) = name {
+                    ensure!(
+                        declared.is_null() || declared == expected,
+                        "source set mismatch"
+                    );
+                } else if let Some(actual) = declared.as_str() {
+                    prepare(&mut sets, actual)?;
+                } else {
+                    ensure!(
+                        declared.is_null() && is_check(run),
+                        "missing v8SourceSet: use SET=SARIF"
+                    );
+                }
             }
             for (run_index, run) in batch.iter_mut().enumerate() {
                 if run["invocations"]
@@ -223,6 +250,23 @@ pub fn execute(
                     failed = true;
                     entry.error = Some("unsuccessful SARIF invocation".into());
                 }
+                // A check run without a set can carry object diagnostics or a failed invocation.
+                // Keep it verbatim instead of assigning it to an unrelated configuration.
+                let declared = run["properties"]["v8SourceSet"].as_str();
+                let selected = if is_check(run) {
+                    declared
+                } else {
+                    name.or(declared)
+                };
+                let Some(name) = selected else {
+                    unassigned += run["results"].as_array().context("missing results")?.len();
+                    runs.push(run.take());
+                    continue;
+                };
+                let set = sets.get_mut(name).context("missing source set")?;
+                set.project_base = is_check(run)
+                    .then(|| std::path::absolute(&config.base_path))
+                    .transpose()?;
                 run["properties"]["v8SourceSet"] = json!(name);
                 set.filter(run, index, run_index, &policy.exclusions);
                 runs.push(run.take());
@@ -235,10 +279,13 @@ pub fn execute(
         }
         reports.push(entry);
     }
-    let totals: BTreeMap<_, _> = sets
+    let mut totals: BTreeMap<_, _> = sets
         .into_iter()
-        .map(|(name, set)| (name.to_owned(), set.stats))
+        .map(|(name, set)| (name, set.stats))
         .collect();
+    if unassigned > 0 {
+        totals.insert(String::new(), support::Stats::unassigned(unassigned));
+    }
     let summary = Summary {
         failed,
         reports,

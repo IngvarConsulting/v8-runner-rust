@@ -14,12 +14,7 @@ fn read(root: &Path, file: &str) -> Value {
     serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap()
 }
 
-#[test]
-fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let config="workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n  - {name: ext, type: EXTENSION, path: ext}\ntools:\n  analysis:\n    exclude-locked: true\n    keep-common: ['*API']\n";
-    fs::write(root.join("v8project.yaml"), config).unwrap();
+fn write_source_sets(root: &Path) {
     let id = "00000000-0000-4000-8000-000000000001";
     for dir in ["main", "ext"] {
         let set = root.join(dir);
@@ -60,6 +55,143 @@ fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
             .unwrap();
         }
     }
+}
+
+fn check_run(set: Option<&str>, path: &str) -> Value {
+    json!({
+        "tool":{"driver":{"name":"v8-runner check"}},
+        "properties":{"v8SourceSet":set,"status":"issues_found"},
+        "invocations":[{"executionSuccessful":true}],
+        "results":[{
+            "ruleId":"designer-config","message":{"text":"Ошибка"},
+            "properties":{"source_set":set,"occurrences":[{"context":null,"count":2}]},
+            "locations":[{"physicalLocation":{"artifactLocation":{"uri":path},"region":{"startLine":2}}}]
+        }]
+    })
+}
+
+#[test]
+fn check_report_routes_each_run_without_losing_unassigned_findings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    fs::write(root.join("v8project.yaml"),"workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n  - {name: ext, type: EXTENSION, path: ext}\ntools:\n  analysis:\n    exclude-locked: true\n").unwrap();
+    let mut unknown = check_run(None, "main/CommonModules/Locked/Ext/Module.bsl");
+    unknown["results"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("locations");
+    let runs = json!([
+        check_run(Some("ext"), "ext/CommonModules/Locked/Ext/Module.bsl"),
+        unknown,
+        check_run(Some("main"), "main/CommonModules/Locked/Ext/Module.bsl"),
+        check_run(Some("main"), "main/CommonModules/Editable/Ext/Module.bsl")
+    ]);
+    let original = json!({"version":"2.1.0","runs":runs});
+    fs::write(root.join("check.sarif"), original.to_string()).unwrap();
+    let filter = |input: &str, out: &str| {
+        v8_runner_command()
+            .current_dir(root)
+            .args(["analysis", "filter", "--input", input, "--out", out])
+            .assert()
+    };
+    filter("check.sarif", "out").success();
+    assert_eq!(read(root, "check.sarif"), original);
+    let output = read(root, "out/filtered.sarif");
+    let mut expected = runs.clone();
+    expected[2]["results"] = json!([]);
+    assert_eq!(output["runs"], expected);
+    let summary = read(root, "out/summary.json");
+    let sets = &summary["sets"];
+    assert_eq!(sets["main"]["original"], 2);
+    assert_eq!(sets["main"]["excluded"], 1);
+    assert_eq!(sets["main"]["remaining"], 1);
+    assert_eq!(sets["main"]["audit"][0]["report"], 0);
+    assert_eq!(sets["ext"]["remaining"], 1);
+    assert_eq!(sets[""]["unresolved"], 1);
+    filter("main=check.sarif", "strict").failure();
+    assert_eq!(read(root, "strict/filtered.sarif")["runs"], json!([]));
+    let mixed = json!({"version":"2.1.0","runs":[runs[1],runs[3]]});
+    fs::write(root.join("mixed.sarif"), mixed.to_string()).unwrap();
+    filter("main=mixed.sarif", "mixed").success();
+    assert_eq!(read(root, "mixed/filtered.sarif"), mixed);
+    assert_eq!(
+        read(root, "mixed/summary.json")["sets"][""]["unresolved"],
+        1
+    );
+    let mut empty = check_run(None, "");
+    empty["results"] = json!([]);
+    for (out, success) in [("clean", true), ("failed", false)] {
+        empty["invocations"][0]["executionSuccessful"] = json!(success);
+        let doc = json!({"version":"2.1.0","runs":[empty]});
+        fs::write(root.join("empty.sarif"), doc.to_string()).unwrap();
+        let result = filter("empty.sarif", out);
+        if success {
+            result.success();
+        } else {
+            result.failure();
+        }
+        assert_eq!(read(root, &format!("{out}/filtered.sarif")), doc);
+        assert_eq!(
+            read(root, &format!("{out}/summary.json"))["failed"],
+            !success
+        );
+    }
+}
+
+#[test]
+fn check_uris_start_at_the_project_and_stay_in_the_reported_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    fs::write(root.join("v8project.yaml"),"workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\ntools:\n  analysis:\n    exclude-locked: true\n").unwrap();
+    let mut runs = vec![
+        check_run(Some("main"), "main/CommonModules/%4Cocked/Ext/Module.bsl"),
+        check_run(Some("main"), "ext/CommonModules/Locked/Ext/Module.bsl"),
+        check_run(Some("main"), "CommonModules/Locked/Ext/Module.bsl"),
+        check_run(
+            Some("main"),
+            "main/%2e%2e/main/CommonModules/Locked/Ext/Module.bsl",
+        ),
+    ];
+    let mut analyzer = runs[2].clone();
+    analyzer["tool"]["driver"]["name"] = json!("BSL Analyzer");
+    runs.push(analyzer);
+    fs::write(
+        root.join("check.sarif"),
+        json!({"version":"2.1.0","runs":runs}).to_string(),
+    )
+    .unwrap();
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "main=check.sarif",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .success();
+    let output = read(root, "out/filtered.sarif");
+    let filtered = output["runs"].as_array().unwrap();
+    assert_eq!(filtered.len(), 5);
+    assert_eq!(filtered[0]["results"], json!([]));
+    assert_eq!(filtered[1..4], runs[1..4]);
+    assert_eq!(filtered[4]["results"], json!([]));
+    let summary = read(root, "out/summary.json");
+    assert_eq!(summary["sets"]["main"]["excluded"], 2);
+    assert_eq!(summary["sets"]["main"]["unresolved"], 3);
+}
+
+#[test]
+fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config="workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n  - {name: ext, type: EXTENSION, path: ext}\ntools:\n  analysis:\n    exclude-locked: true\n    keep-common: ['*API']\n";
+    fs::write(root.join("v8project.yaml"), config).unwrap();
+    write_source_sets(root);
     let place = |name: &str| json!({"physicalLocation":{"artifactLocation":{"uri":format!("CommonModules/{name}/Ext/Module.bsl")}}});
     let mut results: Vec<_> = ["Locked", "Editable", "HooksApi", "Own", "Removed", "Absent"]
         .iter()
@@ -221,6 +353,43 @@ fn edt_support_requires_the_configuration_uuid_and_preserves_failed_invocations(
 
 fn project(root: &Path, rules: &str) {
     fs::write(root.join("v8project.yaml"), format!("workPath: work\nformat: DESIGNER\nsource-set:\n  - {{name: main, type: CONFIGURATION, path: main}}\n  - {{name: ext, type: EXTENSION, path: ext}}\ntools:\n  analysis:\n    exclusions: {rules}\n")).unwrap();
+}
+
+#[test]
+fn explicit_input_does_not_assign_unscoped_check_findings_to_a_project_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    project(root, "[{id: main-only, analyzer: 'v8-runner check', code: designer-config, text: Ошибка, source-set: main, reason: accepted}]");
+    let path = "main/CommonModules/Locked/Ext/Module.bsl";
+    let unknown = check_run(None, path);
+    let known = check_run(Some("main"), path);
+    let doc = json!({"version":"2.1.0","runs":[unknown, known]});
+    fs::write(root.join("check.sarif"), doc.to_string()).unwrap();
+
+    for (input, out) in [
+        ("main=check.sarif", "first"),
+        ("first/filtered.sarif", "again"),
+    ] {
+        v8_runner_command()
+            .current_dir(root)
+            .args(["analysis", "filter", "--input", input, "--out", out])
+            .assert()
+            .success();
+        let runs = &read(root, &format!("{out}/filtered.sarif"))["runs"];
+        assert_eq!(runs[0], unknown);
+        assert_eq!(runs[1]["results"], json!([]));
+        let sets = &read(root, &format!("{out}/summary.json"))["sets"];
+        assert_eq!(sets[""]["remaining"], 1);
+        assert_eq!(sets[""]["unresolved"], 1);
+        assert_eq!(sets[""]["excluded"], 0);
+        assert_eq!(sets[""]["audit"], json!([]));
+        if out == "first" {
+            assert_eq!(sets["main"]["project_excluded"], 1);
+            assert_eq!(sets["main"]["audit"][0]["run"], 1);
+        }
+    }
+    assert_eq!(read(root, "check.sarif"), doc);
 }
 
 #[test]
