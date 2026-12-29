@@ -802,7 +802,6 @@
     }
   },
   "required": [
-    "files",
     "ok",
     "target",
     "mode",

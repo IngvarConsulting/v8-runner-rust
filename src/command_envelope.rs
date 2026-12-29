@@ -310,7 +310,7 @@ impl<T: Serialize> Envelope<T> {
 pub struct TestEnvelopeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_run: Option<crate::domain::test::FirstRunResult>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<crate::domain::test::VaFileResult>,
     pub ok: bool,
     pub target: TestTarget,
