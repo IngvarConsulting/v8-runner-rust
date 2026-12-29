@@ -1365,6 +1365,7 @@ impl VanessaTestConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default, rename_all = "snake_case")]
 pub struct VanessaProfileConfig {
+    pub manager_infobase: Option<String>,
     pub feature_path: Option<PathBuf>,
     pub features_to_run: Vec<String>,
     pub filter_tags: Vec<String>,

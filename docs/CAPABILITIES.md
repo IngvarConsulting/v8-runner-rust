@@ -1766,6 +1766,7 @@ v8-runner test va --feature login --filter-tag @smoke
   сохраняет диагностику в `problems`. `no_tests_selected` относится к корректному
   отчёту с пустой выборкой, `junit_not_produced`, `junit_empty` и
   `junit_malformed` обозначают разные проблемы с самим отчётом.
+- Для [отдельного менеджера Vanessa](CONFIGURATION.md#отдельный-менеджер-vanessa) задайте `manager_infobase` в профиле. Параметр `--infobase` выбирает клиента.
 - `test va` использует профиль из `tests.va.profile`; `--feature`, `--filter-tag`,
   `--ignore-tag` и `--scenario-filter` переопределяют соответствующие списки выбранного профиля
   только для текущего запуска.

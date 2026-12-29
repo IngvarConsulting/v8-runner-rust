@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.A-VANESSA-JUNIT-REPORT-LANDS-IN-ITS-RUN
 check:
+  - src/use_cases/run_tests.rs::va_manager_removes_sensitive_artifacts_and_preserves_safe_logs
   - tests/cli_test.rs::test_va_directs_nested_junit_directory_into_the_run
   - tests/cli_test.rs::test_va_creates_the_nested_junit_directory_when_the_template_lacks_it
   - src/use_cases/vanessa.rs::junit_dir_overlay_replaces_a_non_object_nested_report_section
@@ -27,3 +28,5 @@ check:
 из `junit` и его подкаталогов. При нескольких кандидатах результат содержит ошибку
 `junit_malformed`, а артефакты остаются доступны. Регрессия неоднозначного поиска защищает выбор
 в `resolve_vanessa_junit_path` от зависимости от порядка обхода каталога.
+
+При отдельном менеджере Vanessa раннер изымает отчёт с известным секретом, сохраняет сводку и сообщает об ошибке при запросе экспорта.

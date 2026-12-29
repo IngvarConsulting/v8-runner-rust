@@ -343,6 +343,8 @@ const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
 /// Shared execution policy passed from transport-neutral command context into the runner.
 #[derive(Debug, Clone)]
 pub struct ProcessExecutionPolicy {
+    pub(crate) child_path: Option<std::ffi::OsString>,
+    pub(crate) child_temp: Option<std::path::PathBuf>,
     pub timeout: Option<Duration>,
     pub cancellation: CancellationToken,
     pub safety: ProcessInterruptionSafety,
@@ -387,6 +389,8 @@ impl ProcessExecutionPolicy {
             safety,
             graceful_shutdown_timeout: GRACEFUL_SHUTDOWN_TIMEOUT,
             work: Some(work),
+            child_path: None,
+            child_temp: None,
             stops_a_repeated_question: false,
             gate_probes: GateProbes::for_command(),
         }
@@ -413,6 +417,8 @@ impl ProcessExecutionPolicy {
             safety,
             graceful_shutdown_timeout: GRACEFUL_SHUTDOWN_TIMEOUT,
             work: None,
+            child_path: None,
+            child_temp: None,
             stops_a_repeated_question: false,
             gate_probes: GateProbes::for_command(),
         }
@@ -764,7 +770,13 @@ impl ProcessExecutor {
         } else {
             ProcessIoMode::Captured
         };
-        let spawned = spawn_command(request, io_mode, &rendered_command)?;
+        let spawned = spawn_with_environment(
+            request,
+            io_mode,
+            &rendered_command,
+            policy.child_path.as_deref(),
+            policy.child_temp.as_deref(),
+        )?;
         if let Some(work) = &policy.work {
             work.mark_work_given();
         }
@@ -1129,6 +1141,15 @@ fn spawn_command(
     io_mode: ProcessIoMode,
     rendered_command: &str,
 ) -> Result<SpawnedChild, ProcessError> {
+    spawn_with_environment(request, io_mode, rendered_command, None, None)
+}
+fn spawn_with_environment(
+    request: &ProcessRequest,
+    io_mode: ProcessIoMode,
+    rendered_command: &str,
+    child_path: Option<&std::ffi::OsStr>,
+    child_temp: Option<&std::path::Path>,
+) -> Result<SpawnedChild, ProcessError> {
     let io_mode = io_mode
         .with_client_owner()
         .map_err(|source| ProcessError::SpawnFailed {
@@ -1142,7 +1163,13 @@ fn spawn_command(
                 source,
             })?;
         }
-        let cmd = build_command(request, io_mode, rendered_command)?;
+        let mut cmd = build_command(request, io_mode, rendered_command)?;
+        if let Some(temp) = child_temp {
+            cmd.env("TEMP", temp).env("TMP", temp);
+        }
+        if let Some(path) = child_path {
+            cmd.env("PATH", path);
+        }
         match spawn_child(cmd, io_mode) {
             Ok(child) => return Ok(SpawnedChild { child, io_mode }),
             Err(source) if is_executable_busy(&source) && attempt < EXECUTABLE_BUSY_MAX_RETRIES => {
