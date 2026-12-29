@@ -27,7 +27,7 @@ tools:
 
 ```sh
 v8-runner analysis run --set main --set ext --out reports
-v8-runner analysis filter --input main=reports/0/bsl-analyzer.sarif --input main=reports/1/bsl-ls.sarif --input ext=check.sarif --input main=bsp.sarif --out reviewed
+v8-runner analysis filter --input main=reports/0/bsl-analyzer.sarif --input main=reports/1/bsl-ls.sarif --input check.sarif --input main=bsp.sarif --out reviewed
 ```
 
 Укажите новый каталог в существующей папке. Раннер запрашивает версию,
@@ -38,7 +38,24 @@ v8-runner analysis filter --input main=reports/0/bsl-analyzer.sarif --input main
 замечания при пересчёте нельзя.
 
 `analysis filter` принимает исходные SARIF 2.1.0 с массивом результатов от любого
-из четырёх источников. Один вход относится к одному набору. Повторный запуск
+из четырёх источников. Если в отчёте указаны наборы, передайте его один раз.
+
+```sh
+v8-runner analysis filter --input check.sarif --out reviewed
+```
+
+Для каждого элемента `runs` фильтр выбирает набор по `properties.v8SourceSet`.
+Относительные URI из `v8-runner check` отсчитываются от корня проекта. Для других
+инструментов они отсчитываются от каталога набора. Путь за пределами выбранного
+набора не служит основанием для исключения. У отчёта без явно заданного набора
+поле `reports[].set` пустое. Замечания `check` без привязки к набору сохраняются
+и учитываются в `sets[""].unresolved`. Пустой результат проверки не создаёт набор.
+
+Для отчёта одного набора можно явно указать `--input main=report.sarif`. Если
+в отчёте указан другой набор, команда сообщает об ошибке. Для отчётов других
+инструментов без `v8SourceSet` укажите набор явно.
+
+Повторный запуск
 читает актуальные исходники и политику, не вызывает анализаторы и не меняет
 входные файлы. В `filtered.sarif` у каждого запуска есть `properties.v8SourceSet`.
 Используйте исходники той же ревизии, на которой получили отчёт.

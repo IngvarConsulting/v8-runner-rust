@@ -147,6 +147,7 @@ fn descriptor(path: &Path) -> Option<Uuid> {
 
 pub(super) struct Sources {
     pub root: PathBuf,
+    pub project_base: Option<PathBuf>,
     pub stats: Stats,
     modes: Option<Map>,
     locked: bool,
@@ -184,6 +185,7 @@ impl Sources {
         });
         Ok(Self {
             root,
+            project_base: None,
             stats: Stats::default(),
             modes,
             locked: p.exclude_locked,
@@ -205,7 +207,10 @@ impl Sources {
             let decoded = percent_encoding::percent_decode_str(uri)
                 .decode_utf8()
                 .ok()?;
-            self.root.join(decoded.replace('\\', "/"))
+            self.project_base
+                .as_ref()
+                .unwrap_or(&self.root)
+                .join(decoded.replace('\\', "/"))
         };
         let relative = path.strip_prefix(&self.root).ok()?;
         if relative
@@ -315,4 +320,15 @@ fn owner_descriptor(root: &Path, path: &Path) -> Option<PathBuf> {
         return Some(parent.join(name));
     }
     None
+}
+
+impl Stats {
+    pub fn unassigned(count: usize) -> Self {
+        Self {
+            original: count,
+            remaining: count,
+            unresolved: count,
+            ..Self::default()
+        }
+    }
 }
