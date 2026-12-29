@@ -1365,11 +1365,39 @@ impl VanessaTestConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default, rename_all = "snake_case")]
 pub struct VanessaProfileConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<VanessaSession>,
+    #[serde(skip)]
+    pub first_run_only: bool,
     pub feature_path: Option<PathBuf>,
     pub features_to_run: Vec<String>,
     pub filter_tags: Vec<String>,
     pub ignore_tags: Vec<String>,
     pub scenario_filter: Vec<String>,
+}
+
+/// Explicit, ordered TestClient session. The selected infobase is the client.
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VanessaSession {
+    pub manager_infobase: Option<String>,
+    pub port: std::num::NonZeroU16,
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+    pub client_args: Option<String>,
+    #[serde(default)]
+    pub prepare: Vec<String>,
+    #[serde(default)]
+    pub sequence: Vec<String>,
+    pub first_run: Option<FirstRunConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FirstRunConfig {
+    pub expected_version: String,
+    pub ready_window: Option<String>,
+    pub registry_dir: Option<PathBuf>,
 }
 
 fn default_test_execution_timeout_seconds() -> u64 {

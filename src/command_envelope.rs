@@ -308,6 +308,10 @@ impl<T: Serialize> Envelope<T> {
 /// Shared JSON data projection for test command envelopes.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct TestEnvelopeData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_run: Option<crate::domain::test::FirstRunResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<crate::domain::test::VaFileResult>,
     pub ok: bool,
     pub target: TestTarget,
     pub mode: TestOutputMode,
@@ -322,6 +326,8 @@ impl TestEnvelopeData {
     pub fn from_result(result: &TestRunResult) -> Self {
         let execution = &result.execution;
         Self {
+            first_run: result.first_run.as_deref().cloned(),
+            files: result.files.clone(),
             ok: execution.is_ok(),
             target: result.target.clone(),
             mode: result.mode.clone(),

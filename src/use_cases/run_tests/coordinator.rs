@@ -29,6 +29,7 @@ pub(super) fn run_tests(
     context: &ExecutionContext,
     config: &AppConfig,
     args: &TestArgs,
+    state: &mut session::Session,
 ) -> UseCaseResult<TestRunResult> {
     let started = Instant::now();
     let runner_kind = args.execution.profile.kind.clone();
@@ -214,7 +215,12 @@ pub(super) fn run_tests(
     }
     let prepared_run =
         match prepare_runner_artifacts(config, args, &target, &mut artifacts, extension.as_deref())
-        {
+            .and_then(|prepared| {
+                if let PreparedRun::Vanessa { params_path, .. } = &prepared {
+                    state.prepare(context, config, args, params_path, started)?;
+                }
+                Ok(prepared)
+            }) {
             Ok(prepared_run) => {
                 steps.push(
                     succeeded_step(
@@ -290,16 +296,23 @@ pub(super) fn run_tests(
             result,
         ));
     }
+    let (launch_config, client_address) = match state.manager.as_ref() {
+        Some(manager) => (
+            manager,
+            crate::platform::enterprise::ClientAddress::Connection,
+        ),
+        None => (config, client_address),
+    };
     let (enterprise, platform_version) = match build_enterprise_dsl(
-        context,
-        config,
+        &state.launch_context(context),
+        launch_config,
         &artifacts,
         &prepared_run,
         &platform_launch,
         &enterprise_runner,
         client_mode,
         client_address,
-        args.execution.timeouts.total_ms,
+        state.remaining_ms(args.execution.timeouts.total_ms),
     ) {
         Ok(dsl) => dsl,
         Err(error) => {
@@ -343,7 +356,7 @@ pub(super) fn run_tests(
     {
         return Err(failure);
     }
-    let platform_result = match enterprise.run_launch(&platform_launch) {
+    let platform_result = match state.run(|| enterprise.run_launch(&platform_launch)) {
         Ok(result) => {
             steps.push(
                 if result.process.outcome().is_ok() {
@@ -366,7 +379,56 @@ pub(super) fn run_tests(
             result
         }
         Err(error) => {
+            state.interrupted(&artifacts.runner_log);
             let failure = enterprise_failure(error);
+            // A local observer may end the launch before Vanessa emits JUnit.
+            if !context.cancellation().is_cancelled() {
+                let cause = state
+                    .technical
+                    .as_ref()
+                    .map(|s| (TestErrorKind::TestSetupFailed, s))
+                    .or_else(|| {
+                        state
+                            .error
+                            .as_ref()
+                            .filter(|_| {
+                                matches!(
+                                    state.first_run.as_ref().map(|r| &r.status),
+                                    Some(
+                                        crate::domain::test::FirstRunStatus::InitializationFailed
+                                            | crate::domain::test::FirstRunStatus::Unknown
+                                    )
+                                )
+                            })
+                            .map(|s| (TestErrorKind::TestFailures, s))
+                    });
+                if let Some((kind, message)) = cause {
+                    steps.push(
+                        failed_step(
+                            "run",
+                            ExecutionStepKind::PlatformCommand,
+                            run_started.elapsed().as_millis() as u64,
+                            message.clone(),
+                        )
+                        .with_errors(failure.step_errors()),
+                    );
+                    let outcome = ExecutionOutcome::new(ExecutionStatus::Failed)
+                        .with_diagnostics(vec![message.clone()])
+                        .with_errors(vec![test_execution_error(kind, message.clone())]);
+                    let result = make_test_result(
+                        target,
+                        mode,
+                        with_retained_artifacts(outcome, Some(retain_run_artifacts(&artifacts))),
+                        warnings,
+                        steps,
+                        started.elapsed().as_millis() as u64,
+                    );
+                    return Err(TestExecutionFailure::with_payload(
+                        AppError::Runtime(message.clone()),
+                        result,
+                    ));
+                }
+            }
             let step_errors = failure.step_errors();
             let EnterpriseFailure {
                 error: app_error,
@@ -505,6 +567,7 @@ pub(super) fn run_tests(
             &mut steps,
         );
     }
+    state.collect(&report, &artifacts.runner_log);
     mask_report(&mut report, config);
 
     let mut exported = ArtifactSet::default();
@@ -542,7 +605,13 @@ pub(super) fn run_tests(
     }
     diagnostics.extend(export_error.iter().cloned());
 
-    let failed = if has_test_failures {
+    let failed = if let Some(error) = &state.technical {
+        diagnostics.push(error.clone());
+        Some((TestErrorKind::TestSetupFailed, error.clone()))
+    } else if let Some(error) = &state.error {
+        diagnostics.push(error.clone());
+        Some((TestErrorKind::TestFailures, error.clone()))
+    } else if has_test_failures {
         Some((
             TestErrorKind::TestFailures,
             "test run reported failures".to_owned(),

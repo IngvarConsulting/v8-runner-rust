@@ -4839,14 +4839,20 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
                 scope,
             })
         }
-        TestRunner::Va(_) => Ok(TestRequest {
-            junit_dir: args.junit_dir.clone(),
-            allure_dir: args.allure_dir.clone(),
-            execution: build_vanessa_execution(config, &args.launch, client_mode)?,
-            full: args.full,
-            source_set: None,
-            scope: TestScopeRequest::All,
-        }),
+        TestRunner::Va(va) => {
+            let mut execution = build_vanessa_execution(config, &args.launch, client_mode)?;
+            if let Some(crate::cli::args::VaCommand::FirstRun { timeout }) = va.command {
+                execution.timeouts.total_ms = Some(timeout * 1000);
+            }
+            Ok(TestRequest {
+                junit_dir: args.junit_dir.clone(),
+                allure_dir: args.allure_dir.clone(),
+                execution,
+                full: args.full,
+                source_set: None,
+                scope: TestScopeRequest::All,
+            })
+        }
     }
 }
 
@@ -4902,7 +4908,7 @@ fn apply_vanessa_cli_profile_overrides(
     config: &mut AppConfig,
     args: &TestVaArgs,
 ) -> Result<(), UseCaseError> {
-    if !args.has_profile_overrides() {
+    if args.command.is_none() && !args.has_profile_overrides() {
         return Ok(());
     }
     let profile_id = config.tests.va.profile.clone().ok_or_else(|| {
@@ -4922,6 +4928,26 @@ fn apply_vanessa_cli_profile_overrides(
                 format!("unknown Vanessa Automation profile '{profile_id}'"),
             )
         })?;
+    if profile.session.is_some() && args.has_profile_overrides() {
+        return Err(UseCaseError::new(
+            UseCaseErrorKind::Validation,
+            "ordered VA sessions cannot use scenario filters or --feature",
+        ));
+    }
+    if args.command.is_some() {
+        if profile
+            .session
+            .as_ref()
+            .and_then(|s| s.first_run.as_ref())
+            .is_none()
+        {
+            return Err(UseCaseError::new(
+                UseCaseErrorKind::Validation,
+                "test va first-run requires session.first_run",
+            ));
+        }
+        profile.first_run_only = true;
+    }
     if !args.features_to_run.is_empty() {
         profile.features_to_run.clone_from(&args.features_to_run);
     }
@@ -6909,6 +6935,12 @@ fn render_test_text(result: &TestRunResult, presenter: &Presenter) {
             .iter()
             .any(|step| !matches!(step.status, ExecutionStepStatus::Succeeded));
     let mut details = vec![format!("target: {}", render_test_target(&result.target))];
+    if let Some(first) = &result.first_run {
+        details.push(format!(
+            "First run: {:?}, UI ready: {}",
+            first.status, first.ui_ready
+        ));
+    }
     if let Some(report) = test_report(result) {
         details.push(format!(
             "summary: total={}, passed={}, failed={}, skipped={}, errors={}",

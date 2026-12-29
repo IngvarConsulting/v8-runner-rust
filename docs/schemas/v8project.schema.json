@@ -185,6 +185,30 @@
       },
       "type": "object"
     },
+    "FirstRunConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_version": {
+          "type": "string"
+        },
+        "ready_window": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "expected_version"
+      ],
+      "type": "object"
+    },
     "InfobaseClusterAgentSchema": {
       "additionalProperties": false,
       "description": "The central server agent of the cluster and its administrator.",
@@ -1075,8 +1099,77 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VanessaSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
+      "type": "object"
+    },
+    "VanessaSession": {
+      "additionalProperties": false,
+      "description": "Explicit, ordered TestClient session. The selected infobase is the client.",
+      "properties": {
+        "client_args": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstRunConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manager_infobase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "prepare": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sequence": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "variables": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "port"
+      ],
       "type": "object"
     },
     "VanessaTestSchema": {

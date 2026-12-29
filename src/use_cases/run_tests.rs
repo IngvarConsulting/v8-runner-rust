@@ -32,6 +32,7 @@ const STACK_TRACE_LIMIT: usize = 500;
 mod coordinator;
 mod export;
 mod helpers;
+mod session;
 
 use self::helpers::{
     build_enterprise_dsl, build_platform_launch, collect_diagnostics, degraded_step,
@@ -115,7 +116,21 @@ fn run_tests(
     config: &AppConfig,
     args: &TestArgs,
 ) -> UseCaseResult<TestRunResult> {
-    coordinator::run_tests(context, config, args)
+    let mut state = session::Session::default();
+    let mut result = coordinator::run_tests(context, config, args, &mut state);
+    if let Some(payload) = match &mut result {
+        Ok(value) => Some(value),
+        Err(error) => error.payload.as_mut(),
+    } {
+        if !state.cleanup(context) {
+            payload
+                .warnings
+                .push("Could not confirm TestClient termination".into());
+        }
+        payload.first_run = state.first_run.map(Box::new);
+        payload.files = state.files;
+    }
+    result
 }
 
 fn build_yaxunit_config(

@@ -41,6 +41,11 @@ pub(crate) fn prepare_test_launch(
     let object = payload
         .as_object_mut()
         .ok_or_else(|| AppError::Runtime("Vanessa params JSON must be an object".to_owned()))?;
+    if profile.session.is_some() && !object.is_empty() {
+        return Err(AppError::Validation(
+            "VA session requires an empty JSON object as params template".into(),
+        ));
+    }
     apply_workspace_root_overlay(object, &config.base_path);
     apply_profile_overlay(object, profile, va.fail_fast);
     apply_test_overlay(object, artifacts);
@@ -312,7 +317,7 @@ fn insert_normalized_tag_array_if_non_empty(
     );
 }
 
-fn write_params_file(path: &Path, payload: &Value) -> std::io::Result<()> {
+pub(super) fn write_params_file(path: &Path, payload: &Value) -> std::io::Result<()> {
     let payload = serde_json::to_vec_pretty(payload)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

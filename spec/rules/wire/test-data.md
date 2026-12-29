@@ -1,8 +1,9 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 11
+version: 12
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - src/use_cases/run_tests/session/journal.rs::first_run_requires_both_observations
   - src/use_cases/run_tests.rs::export_requires_the_original_report_even_for_allure_only
   - src/use_cases/run_tests.rs::allure_suite_problems_are_fixtures_not_extra_cases
   - tests/cli_infobase_cross_platform.rs::test_exports_full_reports_in_one_run_for_both_engines
@@ -133,3 +134,6 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
   }
 }
 ```
+
+В упорядоченном сеансе Vanessa поле `files` содержит имена и результаты файлов в заданном порядке.
+Для встроенной проверки `first_run` передаёт исход, признаки закрытия окна заполнения и готовности интерфейса, источник подтверждения и безопасную диагностику обработчика. Без готового интерфейса предыдущий успех не подтверждает повторный запуск. В обычном режиме оба поля отсутствуют.
