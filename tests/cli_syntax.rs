@@ -780,3 +780,132 @@ fn the_shared_edt_session_verdict_is_read_from_its_output() {
         );
     }
 }
+
+#[test]
+fn check_sarif_matches_json_in_one_run() {
+    let (dir, config) = setup_project(
+        r#"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "/Out" ]; then out="$arg"; fi
+  prev="$arg"
+done
+cat > "$out" <<'LOG'
+{ОбщийМодуль.Test.Модуль(11,9)}: Ошибка
+    А = <<?>>ОшибкаТеста; (Проверка: Сервер)
+{ОбщийМодуль.Test.Модуль(12,9)}: Ошибка
+{ОбщийМодуль.Test.Модуль(11,9)}: Ошибка
+    А = <<?>>ОшибкаТеста; (Проверка: Тонкий клиент)
+{ОбщийМодуль.Test.Модуль(11,9)}: Ошибка
+    А = <<?>>ОшибкаТеста; (Проверка: Сервер)
+LOG
+exit 101"#,
+    );
+    let module = config
+        .parent()
+        .unwrap()
+        .join("CommonModules/Test/Ext/Module.bsl");
+    fs::create_dir_all(module.parent().unwrap()).unwrap();
+    fs::write(&module, "").unwrap();
+    let file = dir.path().join("check.sarif");
+    let output = v8_runner_command()
+        .arg("--config")
+        .arg(config)
+        .args([
+            "--json-message",
+            "check",
+            "--server",
+            "--thin-client",
+            "--sarif",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let data = &payload["data"];
+    let report: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(report["version"], "2.1.0");
+    let run = &report["runs"][0];
+    assert_eq!(run["invocations"][0]["executionSuccessful"], true);
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(data["summary"]["unique_issues"], results.len());
+    assert_eq!(results.len(), 2);
+    let mut raw = 0;
+    for (result, issue) in results.iter().zip(data["issues"].as_array().unwrap()) {
+        assert_eq!(result["message"]["text"], issue["message"]);
+        assert_eq!(result["ruleId"], "designer-config");
+        assert_eq!(result["level"], "error");
+        let physical = &result["locations"][0]["physicalLocation"];
+        assert_eq!(
+            physical["artifactLocation"]["uri"],
+            "CommonModules/Test/Ext/Module.bsl"
+        );
+        assert_eq!(physical["region"]["startLine"], issue["line"]);
+        assert_eq!(physical["region"]["startColumn"], 9);
+        let occurrences = &result["properties"]["occurrences"];
+        assert_eq!(*occurrences, issue["occurrences"]);
+        for occurrence in occurrences.as_array().unwrap() {
+            raw += occurrence["count"].as_u64().unwrap();
+        }
+    }
+    assert_eq!(raw, 4);
+    assert_eq!(data["summary"]["raw_messages"], raw);
+    assert_eq!(results[0]["properties"]["occurrences"][0]["count"], 2);
+    assert_eq!(
+        results[1]["properties"]["occurrences"],
+        serde_json::json!([{"context":null,"count":1}])
+    );
+}
+
+#[test]
+fn check_sarif_separates_clean_failure_and_preview() {
+    for (script, status, success) in [
+        (
+            r#"prev=""
+for arg in "$@"; do
+  if [ "$prev" = "/Out" ]; then : > "$arg"; fi
+  prev="$arg"
+done
+exit 0"#,
+            "clean",
+            true,
+        ),
+        ("exit 0", "tool_failed", false),
+    ] {
+        let (dir, config) = setup_project(script);
+        let file = dir.path().join("check.sarif");
+        fs::write(&file, "previous").unwrap();
+        let command = || {
+            let mut cmd = v8_runner_command();
+            cmd.arg("--config")
+                .arg(&config)
+                .args(["--json-message", "check", "--sarif"])
+                .arg(&file);
+            cmd
+        };
+        assert!(command()
+            .arg("--dry-run")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "previous");
+        let output = command().output().unwrap();
+        assert_eq!(output.status.success(), success);
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["data"]["status"], status);
+        let report: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let run = &report["runs"][0];
+        assert_eq!(run["results"], serde_json::json!([]));
+        let invocation = &run["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], success);
+        assert_eq!(
+            invocation["toolExecutionNotifications"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            success
+        );
+    }
+}

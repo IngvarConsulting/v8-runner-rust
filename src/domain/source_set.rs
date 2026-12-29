@@ -2,6 +2,13 @@ use std::path::{Path, PathBuf};
 
 use crate::support::path::is_safe_path_segment;
 
+/// Ключ, по которому имя расширения сравнивается с другим: 1С регистр в именах не
+/// различает, поэтому `old` в проекте — то же расширение, что `Old` в базе. Одно правило на
+/// все сопоставления набора с составом базы (`pull --all`, `download` без набора).
+pub fn extension_name_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
 /// Назначение набора исходников — значение ключа `type` в `v8project.yaml`.
 #[derive(
     Debug, Clone, Copy, serde::Deserialize, serde::Serialize, PartialEq, Eq, schemars::JsonSchema,
