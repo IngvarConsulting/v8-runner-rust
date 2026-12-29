@@ -811,11 +811,9 @@ fn a_push_with_nothing_to_load_applies_an_unapplied_designer_extension() {
     assert!(ledger["ext"].get("applied").is_none(), "{ledger}");
 }
 
-/// Запись «не применено» сделал Конфигуратор, а отправляет `ibcmd`. У основной конфигурации
-/// файловой базы их токены сравнимы (#559): отправка без изменений применяет непринятое своим
-/// исполнителем, Конфигуратора не зовёт.
+/// Одинаковые строки разных читателей не разрешают применять непринятое.
 #[test]
-fn a_push_with_nothing_to_load_applies_an_unapplied_load_of_another_measured_tool() {
+fn a_push_does_not_apply_an_unconfirmed_load_of_another_tool() {
     let project = Project::new();
     let log = project.root().join("ibcmd.log");
     write_shell_script(
@@ -841,9 +839,13 @@ fn a_push_with_nothing_to_load_applies_an_unapplied_load_of_another_measured_too
 
     let step = &pushed["data"]["steps"][0];
     assert_eq!(step["mode"], "skipped", "{pushed}");
-    assert_eq!(step["applied"], true, "{pushed}");
-    let calls = fs::read_to_string(&log).expect("ibcmd calls");
-    assert!(calls.contains("config apply"), "{calls}");
+    assert_ne!(step["applied"], true, "{pushed}");
+    assert!(
+        step["message"].as_str().unwrap().contains("apply"),
+        "{pushed}"
+    );
+    let calls = fs::read_to_string(&log).unwrap_or_default();
+    assert!(!calls.contains("config apply"), "{calls}");
     assert!(
         !project.calls().contains("/UpdateDBCfg"),
         "{}",

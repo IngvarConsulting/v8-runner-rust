@@ -732,9 +732,7 @@ fn push_through_ibcmd(project: &Project) {
     .expect("config");
 }
 
-/// Основная конфигурация файловой базы (#559): поколение, записанное Конфигуратором, `ibcmd`
-/// сверяет — токены агента, Конфигуратора и `ibcmd` у неё общие. База ушла вперёд — отказ
-/// `non_fast_forward` до загрузки; то же поколение — отправка проходит.
+/// При переходе на ibcmd состояние проверяет записавший его Конфигуратор.
 #[test]
 fn a_generation_of_another_tool_refuses_a_push_into_a_base_that_moved_ahead() {
     let project = Project::new("File=ib");
@@ -751,6 +749,7 @@ fn a_generation_of_another_tool_refuses_a_push_into_a_base_that_moved_ahead() {
     assert_eq!(payload["error"]["code"], "non_fast_forward", "{payload}");
     assert_eq!(payload["error"]["base_generation"], SECOND, "{payload}");
     assert_eq!(payload["error"]["local_generation"], FIRST, "{payload}");
+    assert!(project.calls().contains("/GetConfigGenerationID"));
     assert!(
         !project.calls().contains("config import"),
         "{}",
@@ -832,9 +831,7 @@ fn an_ibcmd_extension_push_requires_an_answer_that_matches_its_baseline() {
     );
 }
 
-/// Отправка `ibcmd`, загрузившая без применения, оставляет запись «не применено»; выгрузка
-/// Конфигуратором того же поколения её не снимает: инструменты сравнимы, и признак
-/// непринятого переживает смену инструмента.
+/// Выгрузка другим инструментом не переносит неприменённое на чужое поколение.
 #[test]
 fn an_unapplied_mark_survives_a_dump_by_another_tool() {
     let project = Project::new("File=ib");
@@ -856,8 +853,8 @@ fn an_unapplied_mark_survives_a_dump_by_another_tool() {
     succeeded(&project.run(&["pull", "main", "--force"]));
 
     let record = &project.ledger()["main"];
-    assert_eq!(record["tool"], "designer", "{record}");
-    assert_eq!(record["after"], "dump", "{record}");
+    assert_eq!(record["tool"], "ibcmd", "{record}");
+    assert_eq!(record["after"], "build", "{record}");
     assert_eq!(record["applied"], false, "{record}");
 }
 

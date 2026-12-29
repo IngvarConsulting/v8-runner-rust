@@ -4,7 +4,7 @@ check:
   - tests/cli_apply.rs::a_push_with_nothing_to_load_applies_its_own_unapplied
   - tests/cli_apply.rs::a_push_with_nothing_to_load_names_an_unapplied_load_the_base_moved_away_from
   - tests/cli_apply.rs::a_push_with_nothing_to_load_applies_an_unapplied_designer_extension
-  - tests/cli_apply.rs::a_push_with_nothing_to_load_applies_an_unapplied_load_of_another_measured_tool
+  - tests/cli_apply.rs::a_push_does_not_apply_an_unconfirmed_load_of_another_tool
   - tests/cli_apply.rs::a_push_preview_names_the_pending_apply_of_its_own_unapplied
 ---
 

@@ -222,6 +222,7 @@ fn query(
         "status prepare generation executor"
     );
     let mut outcome = Ok(());
+    let mut deferred = Vec::new();
     for set in &mut status.source_sets {
         if let Err(error) = interrupted(context, "the configuration generation") {
             outcome = Err(error);
@@ -254,6 +255,18 @@ fn query(
         };
         if let Some(name) = extension {
             project.push((extension_name_key(name), declared.name.as_str()));
+        }
+        // Два читателя файловой базы не должны удерживать её одновременно.
+        // Сохраняем именно запись, по которой выбран инструмент проверки.
+        if let (Some(tool), Some(saved)) = (tool, record.as_ref()) {
+            if asker.is_ok()
+                && scope == TokenScope::FileMain
+                && TokenScope::measured(saved.tool)
+                && !scope.compares(saved.tool, tool)
+            {
+                deferred.push((set, saved.clone()));
+                continue;
+            }
         }
         let extension_refusal = extension
             .and(tool)
@@ -307,6 +320,36 @@ fn query(
         "status finish generation executor"
     );
     outcome?;
+    if !deferred.is_empty() {
+        use super::generation_reader::RecordToolAnswer;
+        let mut utilities = PlatformUtilities::from_config(config);
+        for (set, record) in deferred {
+            let reader = Some(record.tool);
+            let result = super::exchange_guard::read_for_comparison(
+                context,
+                config,
+                &mut utilities,
+                &record,
+                TokenScope::FileMain,
+                &format!("status-{}-record-generation", set.name),
+                None,
+            );
+            set.base = Some(match result {
+                Ok(RecordToolAnswer::Token(token)) => base_generation(
+                    reader,
+                    Ok(Some(&token)),
+                    Some(&record),
+                    TokenScope::FileMain,
+                ),
+                Ok(RecordToolAnswer::NoAnswer(reason)) => {
+                    BaseGeneration::unanswered(reader, &reason)
+                }
+                Err(error) if error.cancellation().is_some() => return Err(error),
+                Err(error) => BaseGeneration::unanswered(reader, &error.to_string()),
+            });
+            set.recorded = Some(record.into());
+        }
+    }
     let (mut receipt, read) = match in_session {
         Some(InventoryInSession { receipt, read }) => (Some(receipt), read),
         None => {
@@ -635,21 +678,30 @@ mod tests {
                 expected
             );
         }
-        // Основная конфигурация файловой базы (#559): ответ другого инструмента сверяется с
-        // записью, как ответ того же.
+        // Конфигуратор и агент сравнимы. Ответ ibcmd за них не решает.
         for (token, expected) in [
             (a.as_str(), GenerationVerdict::Unchanged),
             (b.as_str(), GenerationVerdict::MovedAhead),
         ] {
             assert_eq!(
                 base_generation(
-                    Some(Provider::Ibcmd),
+                    Some(Provider::Agent),
                     Ok(Some(token)),
                     Some(&designer),
-                    TokenScope::AnyTool
+                    TokenScope::FileMain
                 )
                 .comparison,
                 expected
+            );
+            assert_eq!(
+                base_generation(
+                    Some(Provider::Ibcmd),
+                    Ok(Some(token)),
+                    Some(&designer),
+                    TokenScope::FileMain
+                )
+                .comparison,
+                GenerationVerdict::OtherTool
             );
         }
         assert_eq!(

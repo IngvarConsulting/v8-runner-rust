@@ -3,6 +3,7 @@ id: CTR.WIRE.PULL-MERGE-BASELINE-DATA
 version: 1
 artifact: docs/schemas/command-data/pull-merge-baseline.schema.json
 check:
+  - tests/cli_external_full_pull.rs::an_unconfirmed_unapplied_load_blocks_both_merge_check_and_acceptance
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_external_full_pull.rs::accepting_a_merge_baseline_preserves_outgoing_changes_and_refuses_a_moved_base
   - tests/cli_external_full_pull.rs::a_pruned_accepted_merge_is_confirmed_without_rewriting_its_memory
