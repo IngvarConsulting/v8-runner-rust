@@ -2086,6 +2086,30 @@ Docker) не остановил. Администратор центрально
 повтор — зарегистрировать ИБ на неё; превью должно об этом предупреждать. `/Out` нельзя показывать и хранить как
 есть — в нём пароли.
 
+## Создание ИБ через RAC на Postgres Pro для 1С в Docker
+
+29.12.2026, Windows x64, сервер 1С и RAC `8.3.27.2074`.
+В [проверке #748](https://github.com/IngvarConsulting/v8-runner-rust/issues/748)
+использовали новый контейнер Debian 12 (amd64) с пакетом
+`postgrespro-1c-17-server 17.11-1.bookworm` и локалью `ru_RU.UTF-8`.
+
+При подключении к `127.0.0.1` через опубликованный порт идентификатор из `pg_control_system()`
+совпал с идентификатором внутри контейнера. Во временной БД из `template0`
+команда `CREATE EXTENSION mchar` выполнилась успешно. Эту БД удалили.
+Затем на том же адресе создали отдельную ИБ в кластере 1С.
+
+```text
+rac infobase create --create-database --cluster=<UUID> --name=<ИБ> --dbms=PostgreSQL --db-server="127.0.0.1 port=<порт>" --db-name=<БД> --db-user=postgres --db-pwd=<пароль> --locale=ru --scheduled-jobs-deny=on <адрес RAS>
+```
+
+RAC вернул UUID информационной базы и код выхода `0`. Подключение к созданной
+БД по протоколу PostgreSQL прошло успешно.
+
+В отдельной проверке без 1С сценарий отклонил обычный `postgres:17.11`
+по имени пакета и обнаружил подмену порта по идентификатору сервера.
+На экземпляре Postgres Pro без файла `mchar.control` команда
+`CREATE EXTENSION mchar` завершилась ошибкой. В этих случаях RAC не вызывали.
+
 ## CREATEINFOBASE с DT-шаблоном в кластере
 
 Замер 06.11.2026 для [#434](https://github.com/IngvarConsulting/v8-runner-rust/issues/434). Отдельный
