@@ -9,7 +9,7 @@ use std::{
 pub(super) fn sensitive(value: &str) -> bool {
     static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r#"(?i)(password|пароль|секрет|passphrase|pwd|token|secret|bearer|authorization|api[_-]?key|private key|(?:set-)?cookie\b|session(?:id)?\s*[:=]|(?:^|\s)/p\s+|://[^/\s]+@|(?:^|\s)--(?:pass|auth|key)\b)"#
+        r#"(?i)(password|пароль|секрет|passphrase|pwd|token|secret|bearer|authorization|api[_-]?key|private\s+key|(?:set-)?cookie\b|session(?:id)?\s*[:=]|(?:^|\s)/p\s+|://[^/\s]+@|(?:^|\s)--(?:pass|auth|key)\b)"#
     ).unwrap()
     });
     static PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -27,23 +27,34 @@ pub(super) fn scrub(value: &mut String) {
 }
 
 fn source(text: &mut String) {
-    if text.contains("PRIVATE KEY-----") {
-        *text = "[скрыто]".into();
+    if !sensitive(text) {
         return;
     }
-    if sensitive(text) {
-        *text = text
-            .split('\n')
-            .map(|line| {
-                if sensitive(line) {
-                    "[скрыто]"
-                } else {
-                    line
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
+    // A PEM payload may span many BSL lines. Keep line numbers and redact
+    // through the closing boundary, or through EOF for a truncated block.
+    static BEGIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE\s+KEY-----").unwrap()
+    });
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE\s+KEY-----").unwrap()
+    });
+    let mut in_key = false;
+    *text = text
+        .split('\n')
+        .map(|line| {
+            in_key |= BEGIN.is_match(line);
+            let hide = in_key || sensitive(line);
+            if in_key && END.is_match(line) {
+                in_key = false;
+            }
+            if hide {
+                "[скрыто]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 }
 
 // Reserve existing names before assigning aliases, including names that look like aliases.
