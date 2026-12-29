@@ -72,6 +72,14 @@ impl<'a> EnterpriseDsl<'a> {
         }
     }
 
+    pub(crate) fn set_child_environment(
+        &mut self,
+        path: Option<std::ffi::OsString>,
+        temp: Option<&std::path::Path>,
+    ) {
+        self.execution_policy.child_temp = temp.map(ToOwned::to_owned);
+        self.execution_policy.child_path = path;
+    }
     pub fn run_launch(
         &self,
         launch: &LaunchOptions,

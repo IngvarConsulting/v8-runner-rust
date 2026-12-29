@@ -1767,6 +1767,7 @@ v8-runner test va --feature login --filter-tag @smoke
   отчёту с пустой выборкой, `junit_not_produced`, `junit_empty` и
   `junit_malformed` обозначают разные проблемы с самим отчётом.
 - [`test va first-run`](CONFIGURATION.md#упорядоченный-сеанс-vanessa) проверяет начальное заполнение по окну клиента и журналу регистрации. В `data.first_run.status` возвращает `initialized`, `already_initialized`, `initialization_failed`, `timeout` или `unknown`. Отказ чтения ЖР до запуска является технической ошибкой. Без `ready_window` можно подтвердить только новое заполнение. Пакет продолжается при подтверждённой версии и `ui_ready=true`. Проверка охватывает основное обновление и интерактивное заполнение. Отложенные задания могут продолжаться. Распознаются русские сообщения БП 3.0.206.19 и УТ 11.5.22.72.
+- Для [отдельного менеджера Vanessa](CONFIGURATION.md#отдельный-менеджер-vanessa) задайте `manager_infobase` в профиле. Параметр `--infobase` выбирает клиента.
 - `test va` использует профиль из `tests.va.profile`; `--feature`, `--filter-tag`,
   `--ignore-tag` и `--scenario-filter` переопределяют соответствующие списки выбранного профиля
   только для текущего запуска.

@@ -6818,6 +6818,13 @@ fn the_runner_creates_nothing_outside_the_working_copy() {
             .chars()
             .filter(|ch| !ch.is_whitespace())
             .collect();
+        // This single write redirects a child's temporary files INTO the private run.
+        // Reads of either variable (and any additional occurrences) remain forbidden.
+        let production = if relative == "src/platform/process.rs" {
+            production.replacen(r#"cmd.env("TEMP",temp).env("TMP",temp);"#, "", 1)
+        } else {
+            production
+        };
         for pattern in FORBIDDEN {
             // Образец считается с начала имени: `runner_dirs::` — не крейт `dirs`.
             let count = production

@@ -6,11 +6,11 @@
 //! Разбор отдан парсеру URL, который знает про userinfo, скобки IPv6, порт и IDN.
 
 use std::net::IpAddr;
-
-pub(crate) const LOCALHOST: &str = "localhost";
 use std::str::FromStr;
 
 use url::Url;
+
+pub(crate) const LOCALHOST: &str = "localhost";
 
 /// Хост, каким его назвали в адресе.
 ///

@@ -1369,6 +1369,7 @@ pub struct VanessaProfileConfig {
     pub session: Option<VanessaSession>,
     #[serde(skip)]
     pub first_run_only: bool,
+    pub manager_infobase: Option<String>,
     pub feature_path: Option<PathBuf>,
     pub features_to_run: Vec<String>,
     pub filter_tags: Vec<String>,
@@ -1380,7 +1381,6 @@ pub struct VanessaProfileConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VanessaSession {
-    pub manager_infobase: Option<String>,
     pub port: std::num::NonZeroU16,
     #[serde(default)]
     pub variables: BTreeMap<String, String>,

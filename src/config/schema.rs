@@ -1322,6 +1322,9 @@ struct VanessaTestSchema {
 struct VanessaProfileSchema {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<crate::config::model::VanessaSession>,
+    /// Name of a separate prepared file infobase for the Vanessa manager.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manager_infobase: Option<String>,
     /// Feature file or directory used by this Vanessa profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     feature_path: Option<PathBuf>,

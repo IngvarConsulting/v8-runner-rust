@@ -1,3 +1,4 @@
+pub(super) mod manager;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ pub(crate) struct VanessaTestArtifacts<'a> {
 pub(crate) fn prepare_test_launch(
     config: &AppConfig,
     profile_name: &str,
+    privacy: &mut super::run_tests::Privacy,
     artifacts: VanessaTestArtifacts<'_>,
 ) -> Result<VanessaLaunch, AppError> {
     let va = &config.tests.va;
@@ -48,7 +50,21 @@ pub(crate) fn prepare_test_launch(
     }
     apply_workspace_root_overlay(object, &config.base_path);
     apply_profile_overlay(object, profile, va.fail_fast);
+    if profile.manager_infobase.is_some() || profile.session.is_some() {
+        manager::add_client(config, object)?;
+    }
+    if profile.manager_infobase.is_some() {
+        privacy.isolate(artifacts.run_dir, object).map_err(|e| {
+            AppError::Runtime(format!("cannot isolate Vanessa temporary files: {e}"))
+        })?;
+    }
+    let dir = artifacts.run_dir;
     apply_test_overlay(object, artifacts);
+    if profile.manager_infobase.is_some() {
+        privacy
+            .protect(dir, &payload, config)
+            .map_err(|e| AppError::Runtime(format!("cannot protect VA parameters: {e}")))?;
+    }
     write_params_file(&runtime_params_path, &payload)
         .map_err(|error| AppError::Runtime(format!("failed to write Vanessa params: {error}")))?;
 

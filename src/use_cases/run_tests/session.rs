@@ -9,12 +9,12 @@ use journal::Watch;
 
 #[derive(Default)]
 pub(super) struct Session {
-    pub manager: Option<AppConfig>,
     pub first_run: Option<FirstRunResult>,
     pub files: Vec<VaFileResult>,
     pub error: Option<String>,
     pub technical: Option<String>,
     titles: Vec<String>,
+    stage: Option<tempfile::TempDir>,
     port: Option<u16>,
     owner: Option<ClientOwner>,
     lock: Option<std::net::UdpSocket>,
@@ -32,7 +32,7 @@ fn safe_value(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(|c| c.is_control() || "\"%&|<>^!".contains(c))
 }
 
-fn address(config: &AppConfig) -> Result<String, AppError> {
+pub(super) fn validate_session_client(config: &AppConfig) -> Result<(), AppError> {
     let c = config.v8_connection();
     if c.user.is_some()
         || c.password.is_some()
@@ -47,17 +47,15 @@ fn address(config: &AppConfig) -> Result<String, AppError> {
     }
     if let Some(path) = c.file_infobase_dir(&config.base_path) {
         let path = crate::support::path::normalize_windows_verbatim_path(&path);
-        let s = path
-            .to_str()
+        path.to_str()
             .filter(|s| safe_value(s))
             .ok_or_else(|| invalid("unsupported client path"))?;
-        return Ok(format!("File=\"{s}\";"));
+        return Ok(());
     }
-    let (host, name) = c
-        .cluster_address()
+    c.cluster_address()
         .filter(|(h, n)| safe_value(h) && safe_value(n))
         .ok_or_else(|| invalid("expected File or Srvr/Ref"))?;
-    Ok(format!("Srvr=\"{host}\";Ref=\"{name}\";"))
+    Ok(())
 }
 
 fn valid_client_args(args: &str) -> bool {
@@ -96,7 +94,6 @@ fn scheduled_jobs_switch_is_explicit_and_cannot_redirect_the_client() {
 
 fn connection_overlay(
     params: &mut Value,
-    config: &AppConfig,
     spec: &VanessaSession,
     timeout: u64,
     owner: &ClientOwner,
@@ -107,8 +104,10 @@ fn connection_overlay(
     }
     let args = format!("{args} /Out \"{}\"", owner.output);
     let port = spec.port;
-    params["КлиентыТестирования"] = json!([{"Имя":"v8-runner","АктивизироватьСтроку":true,
-        "ИмяКомпьютера":crate::support::authority::LOCALHOST,"ТипКлиента":"Тонкий","ПутьКИнфобазе":address(config)?,"ДопПараметры":args}]);
+    let client = params["КлиентыТестирования"]
+        .get_mut(0)
+        .ok_or_else(|| invalid("missing TestClient row"))?;
+    client["ДопПараметры"] = json!(args);
     let options = params.get_mut("КлиентТестирования");
     if options.is_some_and(|v| !v.is_object()) {
         return Err(invalid("invalid client settings"));
@@ -209,15 +208,14 @@ impl ClientOwner {
     }
 }
 
-fn record_interruption(files: &mut [VaFileResult], root: &Path, log: &str) {
-    let stage = root.join("ordered");
+fn record_interruption(files: &mut [VaFileResult], stage: &Path, log: &str) {
     let mut active: Option<usize> = None;
     for path in log
         .lines()
         .filter_map(|line| line.trim_start_matches('\u{feff}').strip_prefix("Фича: "))
     {
         let path = Path::new(path);
-        if path.parent() != Some(stage.as_path()) {
+        if path.parent() != Some(stage) {
             continue;
         }
         let Some(index) = path
@@ -254,7 +252,7 @@ fn interrupted_file_comes_from_the_last_started_feature() {
         };
         3
     ];
-    record_interruption(&mut files,Path::new("run"),"Фича: run/ordered/step000000.feature\nФича: run/ordered/step000001.feature\nФича: other/ordered/step000002.feature\n");
+    record_interruption(&mut files,Path::new("run/ordered"),"Фича: run/ordered/step000000.feature\nФича: run/ordered/step000001.feature\nФича: other/ordered/step000002.feature\n");
     assert_eq!(
         files.iter().map(|f| f.status.as_str()).collect::<Vec<_>>(),
         ["passed", "failed", "skipped"]
@@ -315,30 +313,8 @@ impl Session {
             ));
         }
         let first = profile.first_run_only || spec.sequence.iter().any(|f| f == "first-run");
-        if first && spec.manager_infobase.is_none() {
+        if first && profile.manager_infobase.is_none() {
             return Err(invalid("first-run needs a separate manager_infobase"));
-        }
-        if let Some(name) = &spec.manager_infobase {
-            let mut manager = config.clone();
-            manager.infobase = config
-                .infobases
-                .get(name)
-                .ok_or_else(|| invalid("unknown manager_infobase"))?
-                .clone();
-            manager.infobase_name = Some(name.clone());
-            address(&manager)?;
-            let m = manager
-                .v8_connection()
-                .file_infobase_dir(&config.base_path)
-                .ok_or_else(|| invalid("expected a prepared file manager"))?;
-            let mid = filesystem_object_identity(&m.join("1Cv8.1CD"))
-                .map_err(|_| invalid("manager is unavailable"))?;
-            if let Some(client) = config.v8_connection().file_infobase_dir(&config.base_path) {
-                if mid == filesystem_object_identity(&client.join("1Cv8.1CD")).map_err(io_error)? {
-                    return Err(invalid("manager and client point to the same file"));
-                }
-            }
-            self.manager = Some(manager);
         }
         let port = spec.port.get();
         self.lock = Some(reserve_port(port)?);
@@ -365,7 +341,7 @@ impl Session {
             return Err(invalid("unsupported run path"));
         }
         let owner = ClientOwner { port, output };
-        connection_overlay(&mut params, config, spec, seconds, &owner)?;
+        connection_overlay(&mut params, spec, seconds, &owner)?;
         self.owner = Some(owner);
         let source = profile.feature_path.as_deref().unwrap_or(&config.base_path);
         let order = if profile.first_run_only {
@@ -376,8 +352,11 @@ impl Session {
         if order.is_empty() {
             return Err(invalid("empty sequence"));
         }
-        let stage = root.join("ordered");
-        fs::create_dir(&stage).map_err(io_error)?;
+        let staging = tempfile::Builder::new()
+            .prefix("ordered-")
+            .tempdir_in(root)
+            .map_err(io_error)?;
+        let stage = staging.path();
         let mut names = Vec::new();
         for (index, file) in order.iter().enumerate() {
             let (data, title) = if file == "first-run" {
@@ -440,7 +419,9 @@ impl Session {
         }
         params["КаталогФич"] = json!(stage);
         params["СписокФичДляВыполнения"] = json!(names);
-        vanessa::write_params_file(path, &params).map_err(io_error)
+        vanessa::write_params_file(path, &params).map_err(io_error)?;
+        self.stage = Some(staging);
+        Ok(())
     }
 
     pub(super) fn launch_context(&self, context: &ExecutionContext) -> ExecutionContext {
@@ -498,8 +479,8 @@ impl Session {
         let Ok(text) = fs::read_to_string(log) else {
             return;
         };
-        if let Some(root) = log.parent() {
-            record_interruption(&mut self.files, root, &text);
+        if let Some(stage) = &self.stage {
+            record_interruption(&mut self.files, stage.path(), &text);
             if self
                 .files
                 .iter()
@@ -510,6 +491,9 @@ impl Session {
         }
     }
 
+    pub(super) fn remove_stage(&mut self) -> std::io::Result<()> {
+        self.stage.take().map_or(Ok(()), tempfile::TempDir::close)
+    }
     pub(super) fn cleanup(&self, context: &ExecutionContext) -> bool {
         self.owner.as_ref().is_none_or(|owner| {
             // A busy host can time out the Windows process inventory.
@@ -517,7 +501,7 @@ impl Session {
             (0..2).any(|_| owner.cleanup(context))
         })
     }
-    pub(super) fn collect(&mut self, report: &TestReport, log: &Path) {
+    pub(super) fn check_port(&mut self, log: &Path) {
         let Some(port) = self.port else { return };
         let text = fs::read_to_string(log).unwrap_or_default();
         let ports: Vec<_> = text
@@ -531,6 +515,11 @@ impl Session {
         {
             self.error
                 .get_or_insert_with(|| "unexpected TestClient port".into());
+        }
+    }
+    pub(super) fn collect(&mut self, report: &TestReport) {
+        if self.port.is_none() {
+            return;
         }
         let mut next = 0;
         for suite in &report.suites {

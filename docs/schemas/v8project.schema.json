@@ -1093,6 +1093,13 @@
           },
           "type": "array"
         },
+        "manager_infobase": {
+          "description": "Name of a separate prepared file infobase for the Vanessa manager.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "scenario_filter": {
           "description": "Scenario name filters used by this Vanessa profile.",
           "items": {
@@ -1131,12 +1138,6 @@
             {
               "type": "null"
             }
-          ]
-        },
-        "manager_infobase": {
-          "type": [
-            "string",
-            "null"
           ]
         },
         "port": {
