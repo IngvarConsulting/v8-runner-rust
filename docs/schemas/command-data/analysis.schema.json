@@ -1,0 +1,180 @@
+{
+  "$defs": {
+    "Exclusion": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modules": {
+          "items": {
+            "$ref": "#/$defs/Module"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "report": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rule": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "report",
+        "index",
+        "reason",
+        "modules"
+      ],
+      "type": "object"
+    },
+    "Mode": {
+      "enum": [
+        "locked",
+        "editable",
+        "own",
+        "removed",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "Module": {
+      "additionalProperties": false,
+      "properties": {
+        "module": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/Mode"
+        }
+      },
+      "required": [
+        "module",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Report": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "original": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "set": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "set",
+        "tool"
+      ],
+      "type": "object"
+    },
+    "Stats": {
+      "additionalProperties": false,
+      "properties": {
+        "audit": {
+          "items": {
+            "$ref": "#/$defs/Exclusion"
+          },
+          "type": "array"
+        },
+        "excluded": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "original": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reasons": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "remaining": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unresolved": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "original",
+        "excluded",
+        "remaining",
+        "unresolved",
+        "reasons",
+        "audit"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/analysis.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "failed": {
+      "type": "boolean"
+    },
+    "output": {
+      "type": "string"
+    },
+    "reports": {
+      "items": {
+        "$ref": "#/$defs/Report"
+      },
+      "type": "array"
+    },
+    "sets": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Stats"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "failed",
+    "reports",
+    "sets",
+    "output"
+  ],
+  "title": "Summary",
+  "type": "object"
+}

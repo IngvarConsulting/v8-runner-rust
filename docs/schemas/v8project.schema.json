@@ -1,5 +1,84 @@
 {
   "$defs": {
+    "AnalysisConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "bsl-analyzer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Analyzer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "bsl-language-server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Analyzer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "exclude-editable": {
+          "default": false,
+          "type": "boolean"
+        },
+        "exclude-locked": {
+          "default": false,
+          "type": "boolean"
+        },
+        "keep-common": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Analyzer": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "report": {
+          "type": "string"
+        },
+        "timeout-ms": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "version-args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "executable",
+        "args",
+        "version-args",
+        "timeout-ms",
+        "report"
+      ],
+      "type": "object"
+    },
     "ApacheToolSchema": {
       "additionalProperties": false,
       "properties": {
@@ -997,6 +1076,16 @@
     "ToolsSchema": {
       "additionalProperties": false,
       "properties": {
+        "analysis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "apache": {
           "anyOf": [
             {

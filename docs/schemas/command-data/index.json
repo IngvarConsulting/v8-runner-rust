@@ -13,6 +13,9 @@
     "agent stop": [
       "agent-stop"
     ],
+    "analysis": [
+      "analysis"
+    ],
     "apply": [
       "apply"
     ],

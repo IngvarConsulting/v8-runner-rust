@@ -14,6 +14,8 @@
 /// Листья, объявившие `Preview::Absent`: ключ превью они обязаны отвергнуть.
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
+    "analysis run",
+    "analysis filter",
     "version",
     "init",
     "config init",
@@ -107,6 +109,8 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
 /// Листья, объявившие `Base::Ignores`: базы они не выбирают и ключ обязаны отвергнуть.
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_IGNORING_THE_BASE: &[&str] = &[
+    "analysis run",
+    "analysis filter",
     "version",
     "clone",
     "cache clean",

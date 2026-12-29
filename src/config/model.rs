@@ -1,3 +1,22 @@
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct AnalysisConfig {
+    pub bsl_analyzer: Option<Analyzer>,
+    pub bsl_language_server: Option<Analyzer>,
+    pub exclude_locked: bool,
+    pub exclude_editable: bool,
+    pub keep_common: Vec<String>,
+}
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Analyzer {
+    pub executable: std::path::PathBuf,
+    pub args: Vec<String>,
+    pub version_args: Vec<String>,
+    pub timeout_ms: std::num::NonZeroU32,
+    pub report: String,
+}
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1134,6 +1153,8 @@ pub use crate::domain::source_set::SourceSetPurpose;
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ToolsConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<AnalysisConfig>,
     #[serde(default)]
     pub platform: PlatformToolConfig,
 

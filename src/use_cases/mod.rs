@@ -16,6 +16,7 @@ pub mod check_syntax;
 
 pub(crate) mod cluster_admin;
 
+pub mod analysis;
 pub(crate) mod cache;
 /// Which address a client opens the base by: one rule for `launch` and the test client.
 pub(crate) mod client_address;

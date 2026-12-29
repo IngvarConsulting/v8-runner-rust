@@ -157,6 +157,7 @@ pub fn execute_command(
         Command::Artifacts(args) => {
             execute_artifacts(config, args, presenter, dry_run, cancellation)
         }
+        Command::Analysis(args) => analysis::dispatch(config, args, presenter, cancellation),
         Command::Syntax(args) => execute_syntax(config, args, presenter, dry_run, cancellation),
         Command::Launch(args) => execute_launch(config, args, presenter, dry_run, cancellation),
         Command::Publish(args) => execute_publish(config, args, presenter, dry_run, cancellation),
@@ -689,6 +690,7 @@ pub fn command_name(command: &Command) -> CommandName {
         Command::Init(_) => CommandName::Init,
         Command::Convert(_) => CommandName::Convert,
         Command::Artifacts(_) => CommandName::Artifacts,
+        Command::Analysis(_) => CommandName::Analysis,
         Command::Syntax(_) => CommandName::Syntax,
         Command::Launch(_) => CommandName::Launch,
         Command::Publish(_) => CommandName::Publish,
@@ -8329,3 +8331,5 @@ mod tests {
         assert_eq!(lines, ["standalone stop: ibsrv pid 8576 stopped"]);
     }
 }
+
+mod analysis;

@@ -31,6 +31,7 @@ pub enum CommandName {
     InfobaseRestore,
     Convert,
     Artifacts,
+    Analysis,
     Syntax,
     Launch,
     Publish,
@@ -117,6 +118,7 @@ impl CommandName {
             | Self::InfobaseRestore
             | Self::Convert
             | Self::Artifacts
+            | Self::Analysis
             | Self::Syntax
             | Self::Launch
             | Self::Platforms
@@ -176,6 +178,7 @@ impl CommandName {
             Self::InfobaseRestore => "infobase.restore",
             Self::Convert => "convert",
             Self::Artifacts => "make",
+            Self::Analysis => "analysis",
             Self::Syntax => "check",
             Self::Launch => "launch",
             Self::Publish => "publish",

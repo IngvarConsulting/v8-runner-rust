@@ -1,0 +1,199 @@
+//! End-to-end checks with no infobase or installed analyzers.
+mod support;
+use assert_cmd::assert::OutputAssertExt;
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+use support::v8_runner_command;
+
+fn report(root: &Path, findings: Value) {
+    let doc =
+        json!({"version":"2.1.0","runs":[{"tool":{"driver":{"name":"check"}},"results":findings}]});
+    fs::write(root.join("raw.sarif"), doc.to_string()).unwrap();
+}
+fn read(root: &Path, file: &str) -> Value {
+    serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap()
+}
+
+#[test]
+fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config="workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n  - {name: ext, type: EXTENSION, path: ext}\ntools:\n  analysis:\n    exclude-locked: true\n    keep-common: ['*API']\n";
+    fs::write(root.join("v8project.yaml"), config).unwrap();
+    let id = "00000000-0000-4000-8000-000000000001";
+    for dir in ["main", "ext"] {
+        let set = root.join(dir);
+        fs::create_dir_all(set.join("Ext")).unwrap();
+        fs::write(
+            set.join("Configuration.xml"),
+            format!("<MetaDataObject><Configuration uuid='{id}'/></MetaDataObject>"),
+        )
+        .unwrap();
+        let mut records = format!("1,0,{id},{id}");
+        for (i, name) in ["Locked", "Editable", "HooksApi", "Own", "Removed"]
+            .iter()
+            .enumerate()
+        {
+            let uid = format!("00000000-0000-4000-8000-00000000000{}", i + 2);
+            let path = set.join("CommonModules").join(name);
+            fs::create_dir_all(path.join("Ext")).unwrap();
+            fs::write(path.join("Ext/Module.bsl"), "").unwrap();
+            fs::write(
+                path.with_extension("xml"),
+                format!("<MetaDataObject><CommonModule uuid='{uid}'/></MetaDataObject>"),
+            )
+            .unwrap();
+            if *name != "Own" {
+                let mode = match *name {
+                    "Removed" => 0,
+                    "Editable" => 1,
+                    _ => 2,
+                };
+                records.push_str(&format!(",{mode},0,{uid},{uid}"));
+            }
+        }
+        if dir == "main" {
+            fs::write(
+                set.join("Ext/ParentConfigurations.bin"),
+                format!("{{6,0,1,{id},0,{id},\"1\",\"A,B\",\"C\",5,{records},0,1,0}}"),
+            )
+            .unwrap();
+        }
+    }
+    let place = |name: &str| json!({"physicalLocation":{"artifactLocation":{"uri":format!("CommonModules/{name}/Ext/Module.bsl")}}});
+    let mut results: Vec<_> = ["Locked", "Editable", "HooksApi", "Own", "Removed", "Absent"]
+        .iter()
+        .map(|n| json!({"message":{"text":n},"locations":[place(n)]}))
+        .collect();
+    results
+        .push(json!({"message":{"text":"mixed"},"locations":[place("Locked"),place("Editable")]}));
+    results.push(json!({"message":{"text":"BSP"},"relatedLocations":[place("Locked")]}));
+    results.push(json!({"message":{"text":"unknown"},"locations":[place("Locked")],"relatedLocations":[place("Absent")]}));
+    report(root, json!(results));
+    let original = fs::read(root.join("raw.sarif")).unwrap();
+    for out in ["first", "again", "both"] {
+        if out == "both" {
+            fs::write(
+                root.join("v8project.yaml"),
+                format!("{config}    exclude-editable: true\n"),
+            )
+            .unwrap();
+        }
+        v8_runner_command()
+            .current_dir(root)
+            .args([
+                "analysis",
+                "filter",
+                "--input",
+                "main=raw.sarif",
+                "--input",
+                "ext=raw.sarif",
+                "--out",
+                out,
+            ])
+            .assert()
+            .success();
+        let summary = read(root, &format!("{out}/summary.json"));
+        let main = &summary["sets"]["main"];
+        assert_eq!(main["original"], 9);
+        assert_eq!(main["excluded"], if out == "both" { 3 } else { 1 });
+        assert_eq!(main["remaining"], if out == "both" { 6 } else { 8 });
+        assert_eq!(main["unresolved"], 3);
+        assert_eq!(summary["sets"]["ext"]["remaining"], 9);
+        assert_eq!(main["audit"][0]["reason"], "locked");
+        assert_eq!(
+            read(root, &format!("{out}/filtered.sarif"))["runs"][1]["properties"]["v8SourceSet"],
+            "ext"
+        );
+    }
+    assert_eq!(
+        read(root, "first/filtered.sarif"),
+        read(root, "again/filtered.sarif")
+    );
+    assert_eq!(original, fs::read(root.join("raw.sarif")).unwrap());
+}
+
+#[test]
+fn analysis_retains_success_when_another_input_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("main")).unwrap();
+    fs::write(root.join("v8project.yaml"),"workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n").unwrap();
+    report(root, json!([{"message":{"text":"unresolved"}}]));
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "main=missing",
+            "--input",
+            "main=raw.sarif",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .failure();
+    assert_eq!(read(root, "out/summary.json")["failed"], true);
+    assert_eq!(
+        read(root, "out/filtered.sarif")["runs"][0]["results"][0]["message"]["text"],
+        "unresolved"
+    );
+}
+
+#[test]
+fn edt_support_requires_the_configuration_uuid_and_preserves_failed_invocations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("main/DT-INF")).unwrap();
+    fs::write(
+        root.join("main/DT-INF/PROJECT.PMF"),
+        "Manifest-Version: 1.0\nRuntime-Version: 8.3.27\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("main/src/Configuration")).unwrap();
+    fs::create_dir_all(root.join("main/src/CommonModules/Api")).unwrap();
+    fs::write(root.join("main/.project"),"<projectDescription><name>main</name><natures><nature>com._1c.g5.v8.dt.core.V8ConfigurationNature</nature></natures></projectDescription>").unwrap();
+    fs::write(root.join("v8project.yaml"),"workPath: work\nformat: EDT\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\ntools:\n  analysis: {exclude-locked: true}\n").unwrap();
+    let id = "00000000-0000-4000-8000-000000000001";
+    let module = "00000000-0000-4000-8000-000000000002";
+    fs::write(
+        root.join("main/src/CommonModules/Api/Api.mdo"),
+        format!("<CommonModule uuid='{module}'/>"),
+    )
+    .unwrap();
+    fs::write(root.join("main/src/CommonModules/Api/Module.bsl"), "").unwrap();
+    fs::write(root.join("main/src/Configuration/Configuration.distr"),format!("<DistributionSupport><parentConfigurationInfos><items userId='{id}'/><items userId='{module}'/></parentConfigurationInfos></DistributionSupport>")).unwrap();
+    report(
+        root,
+        json!([{"message":{"text":"test"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/CommonModules/Api/Module.bsl"}}}]}]),
+    );
+    let mut doc = read(root, "raw.sarif");
+    doc["runs"][0]["invocations"] = json!([{"executionSuccessful":false}]);
+    fs::write(root.join("raw.sarif"), doc.to_string()).unwrap();
+    for (out, owner, remaining) in [
+        ("same", id, 0),
+        ("foreign", "00000000-0000-4000-8000-000000000003", 1),
+    ] {
+        fs::write(
+            root.join("main/src/Configuration/Configuration.mdo"),
+            format!("<Configuration uuid='{owner}'/>"),
+        )
+        .unwrap();
+        v8_runner_command()
+            .current_dir(root)
+            .args([
+                "analysis",
+                "filter",
+                "--input",
+                "main=raw.sarif",
+                "--out",
+                out,
+            ])
+            .assert()
+            .failure();
+        let summary = read(root, &format!("{out}/summary.json"));
+        assert_eq!(summary["failed"], true);
+        assert_eq!(summary["sets"]["main"]["remaining"], remaining);
+    }
+}

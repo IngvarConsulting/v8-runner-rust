@@ -754,6 +754,11 @@ pub fn validate_with_declared_source_sets(
     validate_project_checks_with(&planned, Pending(declared))
 }
 
+pub(super) fn validate_analysis(config: &AppConfig) -> Result<(), ConfigValidationError> {
+    validate_base_path(&config.base_path)?;
+    validate_source_sets(config, Pending::NONE)
+}
+
 /// Наборы, которые команда объявляет и ещё не выгрузила.
 #[derive(Clone, Copy)]
 struct Pending<'a>(&'a [SourceSetConfig]);

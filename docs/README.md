@@ -3,6 +3,8 @@
 This repository keeps one explicit documentation stack so maintainers and agents do not have
 to guess which Markdown file is authoritative.
 
+See [BSL analysis and SARIF filtering](ANALYSIS.md) for `analysis run` and `analysis filter`.
+
 ## Which Source Answers What
 
 - **What the program does**: current code and live CLI help.

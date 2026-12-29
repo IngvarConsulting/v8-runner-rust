@@ -354,6 +354,9 @@ fn a_response_reaches_stdout_only_through_its_owners() {
 fn every_scenario_is_dispatched_under_the_workspace_lock() {
     let mut report = LockBoundaryReport::of(&SourceIndex::of_src(), UNLOCKED_SCENARIOS);
     assert!(report.accepted_in.contains("crate::cli::sessions"));
+    // Both analysis leaves share one locked adapter.
+    assert!(report.accepted_in.contains("crate::cli::execute::analysis"));
+    report.accepted -= 1;
     // The dedicated sessions adapter dispatches the four leaves through one locked call.
     report.accepted -= 1;
 
