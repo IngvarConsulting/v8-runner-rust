@@ -25,6 +25,7 @@ include!(concat!(
 /// Листья, которые замка `workPath` не берут, и почему.
 const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
     ("cache clean", "кеши профиля не требуют проекта"),
+    ("report allure", "читает сохранённые результаты без проекта"),
     ("repo locks", "читает хранилище без проекта"),
     ("extensions list", "чтение со своими файлами"),
     ("extensions info", "чтение со своими файлами"),

@@ -145,6 +145,7 @@ pub fn execute_command(
             execute_reset(config, args, command_line, presenter, dry_run, cancellation)
         }
         Command::Diff(args) => execute_diff(config, args, presenter, cancellation),
+        Command::Report(_) => unreachable!("report runs without a project"),
         Command::Dist(args) => execute_dist(config, args, presenter, dry_run, cancellation),
         Command::Load(args) => execute_load(config, args, presenter, dry_run, cancellation),
         Command::Test(args) => execute_test(config, args, presenter, cancellation),
@@ -682,6 +683,7 @@ pub fn command_name(command: &Command) -> CommandName {
         Command::Reset(_) => CommandName::Reset,
         Command::Diff(_) => CommandName::Diff,
         Command::Load(_) => CommandName::Load,
+        Command::Report(_) => CommandName::ReportAllure,
         Command::Dist(_) => CommandName::Dist,
         Command::Test(_) => CommandName::Test,
         Command::Dump(_) => CommandName::Dump,

@@ -86,6 +86,10 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
     (&["agent", "release", "--ttl"], "agent release"),
     (&["agent", "stop"], "agent stop"),
     (&["agent", "status"], "agent status"),
+    (
+        &["report", "allure", "--results", "in", "--out", "out"],
+        "report allure",
+    ),
     (&["agent", "keeper", "--key", "00"], "agent keeper"),
     (&["remove-backup", "--path", "missing"], "remove-backup"),
 ];
@@ -121,6 +125,10 @@ const IGNORING_THE_BASE: &[(&[&str], &str)] = &[
     // `convert` переводит исходники и пакеты без базы проекта (#236).
     (&["convert", "main.cf", "--to", "xml"], "convert"),
     // Сторож живого агента держит агента, которого ему назвали (#577).
+    (
+        &["report", "allure", "--results", "in", "--out", "out"],
+        "report allure",
+    ),
     (&["agent", "keeper", "--key", "00"], "agent keeper"),
     // Фоновое удаление прежнего дерева удаляет каталог, который ему назвали (#616).
     (&["remove-backup", "--path", "missing"], "remove-backup"),

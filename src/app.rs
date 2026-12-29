@@ -237,6 +237,12 @@ pub fn run() -> i32 {
         }
     }
 
+    if let Command::Report(args) = &cli.command {
+        return crate::cli::report::run(args, &presenter, cli.workdir.as_deref()).unwrap_or_else(
+            |error| render_startup_refusal(&cli.command, cli.no_color, output_format, error),
+        );
+    }
+
     if let Command::Cache(command) = &cli.command {
         return match execute::execute_cache(command, &presenter) {
             Ok(()) => 0,
@@ -429,6 +435,7 @@ pub fn run() -> i32 {
         | Command::Apply(_)
         | Command::Reset(_)
         | Command::Dbms(_)
+        | Command::Report(_)
         | Command::Standalone(_)
         | Command::Cluster(_)
         | Command::Web(_)

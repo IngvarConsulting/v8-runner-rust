@@ -125,6 +125,9 @@ pub enum Command {
     Download(InfobaseConfigurationExportArgs),
     /// Export configuration packages or a full DT snapshot from the configured infobase
     Infobase(InfobaseArgs),
+    /// Build a report from saved results
+    #[command(subcommand)]
+    Report(ReportCommand),
     /// Convert source-sets between EDT, Designer files and .cf/.cfe packages, or a package to Designer files
     Convert(ConvertArgs),
     /// Export release artifacts via Designer batch commands
@@ -1332,6 +1335,25 @@ fn convert_to_parser(
             .find(|to| to.as_str() == value)
             .expect("the parser accepts only listed values")
     })
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ReportCommand {
+    /// Generate HTML and history with Allure 2 from saved test results
+    Allure {
+        /// Allure Results directory
+        #[arg(long)]
+        results: std::path::PathBuf,
+        /// New directory for allure/ and the optional updated plan.json
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Previous report's history directory
+        #[arg(long)]
+        history: Option<std::path::PathBuf>,
+        /// Saved Quality Gate plan with results
+        #[arg(long)]
+        plan: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Args, Debug)]

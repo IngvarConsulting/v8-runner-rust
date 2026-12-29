@@ -120,6 +120,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Ignores,
     },
     Leaf {
+        path: "report allure",
+        preview: Preview::Absent("it builds a report from saved results"),
+        base: Base::Ignores,
+    },
+    Leaf {
         path: "repo locks",
         preview: Preview::Runs,
         base: Base::Ignores,
