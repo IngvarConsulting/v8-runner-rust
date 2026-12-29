@@ -394,8 +394,7 @@ const LEAVES: &[Leaf] = &[
         preview: Preview::Runs,
         base: Base::Ignores,
     },
-    // `make` собирает пакет из исходников во временной базе раннера: базу проекта он не
-    // выбирает и не открывает (#364).
+    // Исключение для `make --use-infobase` проверяется в refusal.
     Leaf {
         path: "make",
         preview: Preview::Runs,
@@ -485,7 +484,9 @@ fn leaf(path: &str) -> Option<&'static Leaf> {
 ///
 /// Лист, которого в таблице нет, ключами не пользуется: молчаливое согласие — та самая
 /// ложь, против которой написано правило, поэтому отказ здесь закрыт по умолчанию.
-pub fn refusal(path: &str, dry_run: bool, infobase: Option<&str>) -> Option<UseCaseError> {
+pub fn refusal(path: &str, cli: &super::args::Cli) -> Option<UseCaseError> {
+    let dry_run = cli.dry_run;
+    let infobase = cli.infobase.as_deref();
     let refuse = |message: String| Some(UseCaseError::new(UseCaseErrorKind::Validation, message));
     // Строку таблицы ищет путь разбора, а отказ называет лист словаря.
     let name = dictionary_path(path);
@@ -509,7 +510,11 @@ pub fn refusal(path: &str, dry_run: bool, infobase: Option<&str>) -> Option<UseC
             ));
         }
     }
-    match (leaf.base, InfobaseSelector::from_flag(infobase)) {
+    let base = match &cli.command {
+        super::args::Command::Artifacts(args) if args.use_infobase => Base::Resolves,
+        _ => leaf.base,
+    };
+    match (base, InfobaseSelector::from_flag(infobase)) {
         (Base::Ignores, InfobaseSelector::Name(_) | InfobaseSelector::Connection(_)) => {
             refuse(format!("`{name}` selects no infobase. Remove --infobase"))
         }

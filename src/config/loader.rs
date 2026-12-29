@@ -171,6 +171,20 @@ pub fn load_config_for_infobase_export(
     )
 }
 
+pub fn load_config_for_external_make(
+    config_path: Option<&str>,
+    workdir_override: Option<&str>,
+    selector: &InfobaseSelector,
+    preview: bool,
+) -> Result<LoadedConfig, ConfigLoadError> {
+    load_config_with_mode(
+        config_path,
+        workdir_override,
+        selector,
+        ConfigValidationMode::ExternalMake { preview },
+    )
+}
+
 /// Команда над исходниками, которой база проекта не нужна (`make`, `convert`): база не
 /// выбирается и не проверяется — пакет собирается и разбирается во временной базе раннера.
 /// Из `providers.*` читается только ключ `operation`. Превью рабочего каталога не создаёт.
@@ -408,6 +422,9 @@ enum ConfigValidationMode {
     },
     Planned,
     InfobaseExport(crate::domain::capability::Operation),
+    ExternalMake {
+        preview: bool,
+    },
     PreparedTest,
     ToolsDownload,
     VanessaDownload,
@@ -635,6 +652,14 @@ fn build_config(
         | ConfigValidationMode::Inspecting { preview: false } => validate(&config)?,
         ConfigValidationMode::InfobaseCreate { preview: true }
         | ConfigValidationMode::Inspecting { preview: true } => validate_read_only(&config)?,
+        ConfigValidationMode::ExternalMake { preview } => {
+            validate_without_infobase(
+                &config,
+                crate::domain::capability::Operation::Make,
+                preview,
+            )?;
+            super::validate::validate_connection_contract(&config)?;
+        }
         ConfigValidationMode::WithoutInfobase { operation, preview } => {
             validate_without_infobase(&config, operation, preview)?
         }

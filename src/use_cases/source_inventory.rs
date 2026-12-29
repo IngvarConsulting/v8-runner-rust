@@ -249,19 +249,8 @@ impl<'a> SourceSetInventory<'a> {
         Ok(packages)
     }
 
-    /// Цели пакетов обхода без набора проверяются до работы. Пакет не ложится на каталог
-    /// набора или `workPath`, внутрь них и вокруг них ([`paths_overlap`]): публикация
-    /// каталога внешнего набора заменила бы исходники. Два пакета не получают одно имя на
-    /// файловой системе без регистра, и имя пакета не бывает именем устройства Windows.
-    pub(crate) fn check_package_targets(
-        &self,
-        command: CommandName,
-        directory: &Path,
-        sets: &[&SourceSetConfig],
-    ) -> Result<(), AppError> {
-        let command = command.as_str();
-        let guarded = self
-            .config
+    pub(crate) fn protected_package_paths(&self) -> Vec<(String, PathBuf)> {
+        self.config
             .source_sets
             .iter()
             .map(|source_set| {
@@ -274,7 +263,21 @@ impl<'a> SourceSetInventory<'a> {
                 "workPath".to_owned(),
                 comparable_path(&self.config.work_path),
             )))
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    /// Цели пакетов обхода без набора проверяются до работы. Пакет не ложится на каталог
+    /// набора или `workPath`, внутрь них и вокруг них ([`paths_overlap`]): публикация
+    /// каталога внешнего набора заменила бы исходники. Два пакета не получают одно имя на
+    /// файловой системе без регистра, и имя пакета не бывает именем устройства Windows.
+    pub(crate) fn check_package_targets(
+        &self,
+        command: CommandName,
+        directory: &Path,
+        sets: &[&SourceSetConfig],
+    ) -> Result<(), AppError> {
+        let command = command.as_str();
+        let guarded = self.protected_package_paths();
         let mut names = HashMap::new();
         for source_set in sets {
             if is_windows_device_name(&source_set.name) {

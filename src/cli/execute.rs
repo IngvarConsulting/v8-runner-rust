@@ -4364,7 +4364,7 @@ fn execute_artifacts(
     dry_run: bool,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
-    if args.source_set.name().is_none() && args.extension.is_none() {
+    if !args.use_infobase && args.source_set.name().is_none() && args.extension.is_none() {
         return execute_make_all(config, args, presenter, dry_run, cancellation);
     }
     let request = map_artifacts_request_with_config(config, args, dry_run)
@@ -4374,8 +4374,11 @@ fn execute_artifacts(
         config,
         presenter,
         CommandName::Artifacts,
-        // `make` собирает во временной базе раннера: базу проекта он не открывает (#364).
-        BaseAccess::Untouched,
+        if args.use_infobase {
+            BaseAccess::Reads
+        } else {
+            BaseAccess::Untouched
+        },
         dry_run,
         || match artifacts::execute(&context, config, &request) {
             Ok(result) => {
@@ -5244,7 +5247,19 @@ fn map_artifacts_request_with_config(
         (None, false) => ArtifactsModeRequest::ConfigurationCf,
     };
 
+    if args.use_infobase
+        && !matches!(
+            mode,
+            ArtifactsModeRequest::ExternalDataProcessorEpf
+                | ArtifactsModeRequest::ExternalReportErf
+        )
+    {
+        return Err(UseCaseError::from(AppError::Validation(
+            "--use-infobase requires an EPF or ERF source-set".to_owned(),
+        )));
+    }
     Ok(ArtifactsRequest {
+        use_infobase: args.use_infobase,
         full: args.full,
         dry_run,
         execution: ArtifactsRequest::default_execution(mode),
@@ -7543,6 +7558,7 @@ mod tests {
         let artifacts = map_artifacts_request_with_config(
             &sample_config(Path::new("/tmp/work")),
             &ArtifactsArgs {
+                use_infobase: false,
                 full: false,
                 output: "dist/ext.cfe".to_owned(),
                 source_set: SourceSetArg::named("ext-sales"),
@@ -7561,6 +7577,7 @@ mod tests {
         let artifacts = map_artifacts_request_with_config(
             &sample_config(Path::new("/tmp/work")),
             &ArtifactsArgs {
+                use_infobase: false,
                 full: false,
                 output: "dist/main.cf".to_owned(),
                 source_set: SourceSetArg::named("main"),
@@ -7839,6 +7856,7 @@ mod tests {
         );
         assert_eq!(
             command_name(&Command::Artifacts(ArtifactsArgs {
+                use_infobase: false,
                 full: false,
                 output: "dist/main.cf".to_owned(),
                 source_set: SourceSetArg::default(),
