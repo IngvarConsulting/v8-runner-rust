@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.MAKE-BUILDS-PACKAGES-FROM-SOURCES-IN-THE-BUILD-INFOBASE
 check:
+  - src/use_cases/artifacts.rs::external_make_uses_the_selected_infobase_without_configuration_sources
   - src/use_cases/artifacts.rs::designer_builds_a_cf_from_the_sources_in_the_build_infobase
   - src/use_cases/artifacts.rs::a_dump_that_resized_the_database_publishes_the_package_and_drops_the_memory
   - src/use_cases/artifacts.rs::another_platform_rebuilds_the_build_infobase
@@ -24,9 +25,17 @@ check:
 # `make` и `convert --to package` используют одну базу сборки
 
 Раннер хранит файловую базу и её память под `workPath/build/`.
-Каталог исключён из Git. Источники пакета — наборы проекта. Базу проекта команда
-не выбирает. Конфигуратор собирает расширение поверх основной конфигурации и
+Каталог исключён из Git. Источники пакета — наборы проекта. По умолчанию команда
+не выбирает базу проекта. Конфигуратор собирает расширение поверх основной конфигурации и
 публикует внешние обработки и отчёты из этой же базы.
+
+Исключение — `make <SET> --use-infobase`. Конфигуратор собирает EPF или ERF
+и выгружает его обратно в контексте выбранной базы, сохраняя типы конфигурации.
+Раннер не требует исходников конфигурации, не загружает и не обновляет её.
+При ошибке зависимости он передаёт сообщение платформы с именем объекта
+и сохраняет предыдущий результат. При успехе возвращает путь каждого файла
+в артефакте `package_file`. Каталог публикации не должен пересекаться с файловой базой,
+каталогами наборов или `workPath`.
 
 Раннер пропускает перевод EDT при совпадении исходников и сохранённого XML. По
 изменённому XML он решает, возможна ли частичная загрузка, тем же планировщиком,

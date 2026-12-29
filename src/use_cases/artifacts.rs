@@ -1,4 +1,4 @@
-//! Build packages from source sets in the runner-owned build infobase.
+//! Build packages from sources. External sets can also use a prepared project infobase.
 
 use crate::use_cases::staged_publication::{join_publication_warnings, publication_warnings};
 use std::path::PathBuf;
@@ -110,6 +110,7 @@ type ArtifactsExecutionFailure = UseCaseFailure<ArtifactsResult>;
 
 #[derive(Debug, Clone)]
 struct ResolvedArtifactsTarget {
+    use_infobase: bool,
     mode: ArtifactBuildMode,
     source_set_name: String,
     extension: Option<String>,
@@ -309,10 +310,15 @@ fn run_artifacts_selected(
             execution: ExecutionOutcome::new(ExecutionStatus::Succeeded)
                 .with_payload(metadata)
                 .with_diagnostics(vec![format!(
-                    "would build {:?} into '{}' via {} in the build infobase{}; nothing published",
+                    "would build {:?} into '{}' via {} in the {} infobase{}; nothing published",
                     resolved.mode,
                     resolved.output_path.display(),
                     builder.binary.display(),
+                    if args.use_infobase {
+                        "selected project"
+                    } else {
+                        "build"
+                    },
                     if args.full {
                         " (recreated by --full)"
                     } else {
@@ -382,7 +388,7 @@ fn run_artifacts_selected(
                 output_path: resolved.output_path.clone(),
                 file_names: published_file_names(&artifacts),
                 published: true,
-                build: Some(build),
+                build,
             };
             let mut execution = published_execution(context, artifacts, metadata, message);
             execution.diagnostics.extend(warnings);
@@ -477,7 +483,7 @@ type PublicationAttempt = Result<
         PlatformCommandResult,
         ArtifactSet,
         PublicationOutcome,
-        BuildReport,
+        Option<BuildReport>,
         Vec<String>,
     ),
     (AppError, ArtifactSet, Option<PathBuf>),
@@ -660,12 +666,12 @@ fn build_package_in(
         build_result,
         published_artifacts,
         publication_message(context, publish_phase),
-        prepared.report,
+        Some(prepared.report),
         prepared.warnings,
     ))
 }
 
-/// Внешние обработки и отчёты: Конфигуратор собирает их в базе сборки.
+/// Внешние обработки и отчёты собирает Конфигуратор.
 fn run_external_build(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -700,6 +706,39 @@ fn run_external_build(
 
 /// Внешние файлы собираются поверх корня их зависимостей. Без dependsOn
 /// сохраняется выбор основной конфигурации проекта.
+fn prepare_external_base(
+    env: &BuildEnvironment<'_>,
+    resolved: &ResolvedArtifactsTarget,
+    bases: &mut BuildSession,
+) -> Result<build_infobase::PreparedBuild, AppError> {
+    let config = env.config;
+    let inventory = SourceSetInventory::new(config);
+    let external = inventory.named(&resolved.source_set_name)?;
+    let main = if external.depends_on.is_empty() {
+        configuration_source_set(&inventory)?
+    } else {
+        crate::config::source_dependencies::dependency_order(
+            inventory.ordered_source_sets(),
+            Some(&external.name),
+        )
+        .map_err(AppError::Validation)?
+        .into_iter()
+        .find(|set| set.purpose == SourceSetPurpose::Configuration)
+        .ok_or_else(|| {
+            AppError::Validation(format!(
+                "source-set '{}' dependency graph has no CONFIGURATION",
+                external.name
+            ))
+        })?
+    };
+    let main_log = platform_logs_dir(&config.work_path)
+        .map(|dir| dir.join(format!("artifacts-{}-configuration.log", main.name)))
+        .map_err(|error| {
+            AppError::Runtime(format!("failed to create platform logs dir: {error}"))
+        })?;
+    bases.prepare(env, main, None, None, Some(main_log))
+}
+
 fn build_external_in(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -708,44 +747,20 @@ fn build_external_in(
     bases: &mut BuildSession,
     runner: &dyn ProcessRunner,
 ) -> PublicationAttempt {
-    let inventory = SourceSetInventory::new(config);
-    let fail = |error| (error, ArtifactSet::default(), None);
-    let external = inventory.named(&resolved.source_set_name).map_err(fail)?;
-    let main = if external.depends_on.is_empty() {
-        configuration_source_set(&inventory).map_err(fail)?
+    let prepared = if resolved.use_infobase {
+        None
     } else {
-        crate::config::source_dependencies::dependency_order(
-            inventory.ordered_source_sets(),
-            Some(&external.name),
+        let env = BuildEnvironment {
+            context,
+            config,
+            builder: &builder,
+            runner,
+        };
+        Some(
+            prepare_external_base(&env, resolved, bases)
+                .map_err(|error| (error, ArtifactSet::default(), None))?,
         )
-        .map_err(|message| fail(AppError::Validation(message)))?
-        .into_iter()
-        .find(|set| set.purpose == SourceSetPurpose::Configuration)
-        .ok_or_else(|| {
-            fail(AppError::Validation(format!(
-                "source-set '{}' dependency graph has no CONFIGURATION",
-                external.name
-            )))
-        })?
     };
-    let env = BuildEnvironment {
-        context,
-        config,
-        builder: &builder,
-        runner,
-    };
-    let main_log = platform_logs_dir(&config.work_path)
-        .map(|dir| dir.join(format!("artifacts-{}-configuration.log", main.name)))
-        .map_err(|error| {
-            (
-                AppError::Runtime(format!("failed to create platform logs dir: {error}")),
-                ArtifactSet::default(),
-                None,
-            )
-        })?;
-    let mut prepared = bases
-        .prepare(&env, main, None, None, Some(main_log))
-        .map_err(|error| (error, ArtifactSet::default(), None))?;
 
     let publication = StagedPublication::prepare_dir(
         &resolved.output_path,
@@ -762,11 +777,16 @@ fn build_external_in(
         resolved.mode,
     )
     .map_err(|error| (error, ArtifactSet::default(), None))?;
-    let dsl = prepared.base.designer(
-        context,
+    let connection = match &prepared {
+        Some(build) => build.base.connection(),
+        None => config.v8_connection(),
+    };
+    let dsl = crate::platform::designer::DesignerDsl::new(
+        builder.binary,
+        connection,
         runner,
         log_file,
-        InterruptionSafetyClass::GracefulThenKill,
+        context.process_policy(InterruptionSafetyClass::GracefulThenKill, None),
     );
     let descriptors = external_descriptors(context, config, resolved)
         .map_err(|error| (error, ArtifactSet::default(), None))?;
@@ -874,13 +894,18 @@ fn build_external_in(
         })?;
     }
 
-    prepared.record_successful_access().map_err(|error| {
-        (
-            error,
-            artifacts.clone(),
-            last_result.platform_log_path.clone(),
-        )
-    })?;
+    let (report, warnings) = if let Some(mut build) = prepared {
+        build.record_successful_access().map_err(|error| {
+            (
+                error,
+                artifacts.clone(),
+                last_result.platform_log_path.clone(),
+            )
+        })?;
+        (Some(build.report), build.warnings)
+    } else {
+        (None, Vec::new())
+    };
 
     if let Some(error) = refusal_before_publication(
         context,
@@ -939,8 +964,8 @@ fn build_external_in(
         last_result,
         artifacts,
         publication_message(context, publish_phase),
-        prepared.report,
-        prepared.warnings,
+        report,
+        warnings,
     ))
 }
 
@@ -1084,7 +1109,25 @@ fn resolve_target(
         AppError::Runtime(format!("failed to resolve artifacts lock path: {error}"))
     })?;
 
+    if args.use_infobase {
+        let mut guarded = inventory.protected_package_paths();
+        if let Some(path) = config.v8_connection().file_path() {
+            let database =
+                nearest_existing_canonical_path(std::path::Path::new(path)).map_err(|error| {
+                    AppError::Runtime(format!("failed to resolve infobase path: {error}"))
+                })?;
+            guarded.push(("the selected infobase".to_owned(), database));
+        }
+        if let Some((what, _)) = guarded.iter().find(|(_, path)| {
+            crate::use_cases::source_inventory::paths_overlap(&canonical_output_path, path)
+        }) {
+            return Err(AppError::Validation(format!(
+                "make output must not overlap {what}"
+            )));
+        }
+    }
     Ok(ResolvedArtifactsTarget {
+        use_infobase: args.use_infobase,
         mode: map_mode(args.mode),
         source_set_name: source_set.name.clone(),
         extension,
@@ -1661,6 +1704,7 @@ fi"#;
 
     fn cf_request(output: &str) -> ArtifactsRequest {
         ArtifactsRequest {
+            use_infobase: false,
             full: false,
             dry_run: false,
             output_is_directory: false,
@@ -1678,6 +1722,7 @@ fi"#;
         source_set: &str,
     ) -> ArtifactsRequest {
         ArtifactsRequest {
+            use_infobase: false,
             full: false,
             dry_run: false,
             output_is_directory: false,
@@ -1733,6 +1778,7 @@ fi"#;
         );
         config.source_sets[1].name = "SalesAddon".to_owned();
         let request = ArtifactsRequest {
+            use_infobase: false,
             full: false,
             dry_run: false,
             output_is_directory: false,
@@ -1760,6 +1806,7 @@ fi"#;
             SourceFormat::Designer,
         );
         let request = ArtifactsRequest {
+            use_infobase: false,
             full: false,
             dry_run: false,
             output_is_directory: false,
@@ -2545,7 +2592,10 @@ fi"#;
         let recovered = Recorder::new();
         let (_, _, _, report, _) = build(&recovered).expect("recovered");
         assert_eq!(position(&recovered.calls(), "CREATEINFOBASE"), [0]);
-        assert_eq!(report.mode, crate::domain::artifacts::BuildMode::Full);
+        assert_eq!(
+            report.unwrap().mode,
+            crate::domain::artifacts::BuildMode::Full
+        );
     }
 
     #[test]
@@ -2616,6 +2666,7 @@ fi"#;
         )
         .unwrap_or_else(|(error, _, _)| panic!("second build: {error}"));
 
+        let build = build.expect("build report");
         assert_eq!(build.mode, crate::domain::artifacts::BuildMode::Full);
         assert_eq!(build.reason, "platform version changed");
     }
@@ -2845,7 +2896,10 @@ fi"#;
         assert_eq!(rejected.calls().len(), 1);
         assert!(!build_root(&work).join("ready.json").exists());
         let (_, _, _, report, _) = build(&Recorder::new()).expect("rebuild");
-        assert_eq!(report.mode, crate::domain::artifacts::BuildMode::Full);
+        assert_eq!(
+            report.unwrap().mode,
+            crate::domain::artifacts::BuildMode::Full
+        );
     }
 
     #[test]
@@ -3050,6 +3104,62 @@ fi"#;
             .collect()
     }
 
+    #[test]
+    fn external_make_uses_the_selected_infobase_without_configuration_sources() {
+        let dir = tempdir().unwrap();
+        let (mut config, work, target) = external_project(dir.path());
+        config.source_sets.retain(|set| set.name == "tools");
+        let db = dir.path().join("selected");
+        fs::create_dir(&db).unwrap();
+        config.infobase =
+            crate::config::model::InfobaseConfig::file(format!("File={}", db.display()));
+        let mut request = external_request(
+            ArtifactsModeRequest::ExternalDataProcessorEpf,
+            target.output_path.to_str().unwrap(),
+            "tools",
+        );
+        request.use_infobase = true;
+        let resolved = resolve_target(&config, &request).unwrap();
+        let runner = Recorder::new();
+        let (_, artifacts, _, report, _) = build_external_in(
+            &ExecutionContext::cli(CommandName::Artifacts),
+            &config,
+            &resolved,
+            fake_designer(),
+            &mut BuildSession::default(),
+            &runner,
+        )
+        .unwrap();
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            position(&calls, "/LoadExternalDataProcessorOrReportFromFiles"),
+            [0]
+        );
+        assert_eq!(
+            position(&calls, "/DumpExternalDataProcessorOrReportToFiles"),
+            [1]
+        );
+        for call in &calls {
+            assert_eq!(designer_database_path(call), db.to_str());
+        }
+        assert!(report.is_none());
+        assert!(!build_root(&work).exists());
+        let file = resolved.output_path.join("Tool.epf");
+        assert!(file.is_file());
+        assert!(artifacts
+            .items
+            .iter()
+            .any(|item| item.role.as_deref() == Some("package_file") && item.path == file));
+        for protected in [db, config.base_path.join("tools"), work] {
+            request.output_path = protected.display().to_string();
+            assert!(resolve_target(&config, &request)
+                .unwrap_err()
+                .to_string()
+                .contains("overlap"));
+        }
+    }
+
     /// `make <EPF_SET>` собирает обработку в базе Конфигуратора, куда сперва загружена
     /// основная конфигурация проекта — без файла версий и без `/UpdateDBCfg`.
     #[test]
@@ -3229,6 +3339,7 @@ fi"#;
         second.source_set = Some("second".to_owned());
         let second = resolve_target(&config, &second).expect("second");
         let extension = ArtifactsRequest {
+            use_infobase: false,
             full: false,
             dry_run: false,
             output_is_directory: false,
@@ -3736,6 +3847,7 @@ fi"#;
     /// Каталог внешних обработок `output` в `dir` — цель, которую уборка сверяет со следами.
     fn external_output_target(dir: &Path, output: &Path) -> ResolvedArtifactsTarget {
         ResolvedArtifactsTarget {
+            use_infobase: false,
             mode: ArtifactBuildMode::ExternalDataProcessorEpf,
             source_set_name: "external".to_owned(),
             extension: None,

@@ -75,6 +75,7 @@ fn walk(
             extension: None,
             dry_run: request.dry_run,
             full: request.full,
+            use_infobase: false,
             // Каталог внешнего набора назван именем набора: точка в имени суффиксом не
             // становится.
             output_is_directory: matches!(

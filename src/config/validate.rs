@@ -1325,7 +1325,9 @@ fn validate_source_set_name(name: &str) -> Result<(), ConfigValidationError> {
 /// каталоги этой машины — проверяется только у выбранной базы: чужой каталог обмена не
 /// мешает работать с `origin`. Ошибка невыбранной секции называет её имя; выбранная
 /// отвечает так же, как отвечала единственная.
-fn validate_connection_contract(config: &AppConfig) -> Result<(), ConfigValidationError> {
+pub(super) fn validate_connection_contract(
+    config: &AppConfig,
+) -> Result<(), ConfigValidationError> {
     validate_connection_forms(config, Some(&config.infobase))?;
     match ManagedServer::of(&config.infobase) {
         // Адрес работающего сервера подставил загрузчик; строки нет — сервера нет.

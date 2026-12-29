@@ -382,6 +382,7 @@ pub struct DownloadAllRequest {
 /// Transport-neutral request for the `artifacts` use case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactsRequest {
+    pub use_infobase: bool,
     /// Recreate the build infobase before building.
     pub full: bool,
     /// Shared runner execution block for packaging-like scenarios.

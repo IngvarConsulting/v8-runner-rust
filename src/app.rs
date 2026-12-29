@@ -132,7 +132,7 @@ pub fn run() -> i32 {
         .then(|| crate::support::timing::start(command_name(&cli.command)));
     let source_history = source_history_requested(&cli.command);
     let output_format = cli_output_format(cli.json_message || source_history);
-    let startup_refusal = global_flags::refusal(&leaf, cli.dry_run, cli.infobase.as_deref());
+    let startup_refusal = global_flags::refusal(&leaf, &cli);
     if cli.events.is_some() {
         let publication_stdio =
             matches!(&cli.command, Command::Dump(args) if args.publication_stdio.is_some());
@@ -538,6 +538,13 @@ pub(crate) fn load_cli_config(
         )
     } else if matches!(&cli.command, Command::Test(_)) {
         load_config_for_prepared_test(config_path, workdir, &selector)
+    } else if matches!(&cli.command, Command::Artifacts(args) if args.use_infobase) {
+        crate::config::loader::load_config_for_external_make(
+            config_path,
+            workdir,
+            &selector,
+            cli.dry_run,
+        )
     } else if let Some(operation) = match &cli.command {
         Command::Artifacts(_) => Some(crate::domain::capability::Operation::Make),
         Command::Convert(_) => Some(crate::domain::capability::Operation::Convert),

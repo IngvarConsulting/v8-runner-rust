@@ -50,6 +50,45 @@ fn run_json(config: &Path, arguments: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).expect("JSON envelope")
 }
 
+#[test]
+fn make_previews_an_external_set_in_the_selected_infobase() {
+    let sandbox = tempdir().unwrap();
+    let root = sandbox.path();
+    let platform = compile_fake_designer(&root.join("platform"));
+    let config = write_config(root, &platform);
+    let yaml = fs::read_to_string(&config).unwrap().replace(
+        "source-set: []",
+        "source-set:\n  - name: reports\n    type: EXTERNAL_REPORTS\n    path: project",
+    );
+    fs::write(&config, yaml).unwrap();
+    fs::write(
+        root.join("project/Report.xml"),
+        "<ExternalReport><Properties><Name>Report</Name></Properties></ExternalReport>",
+    )
+    .unwrap();
+    let out = root.join("out");
+    let result = run_json(
+        &config,
+        &[
+            "make",
+            "reports",
+            "--use-infobase",
+            "--infobase",
+            "origin",
+            "--dry-run",
+            "--output",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(result["data"]["provider_dispatched"], false);
+    assert!(result["data"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("selected project infobase"));
+    assert!(!out.exists());
+    assert!(!root.join("work/build").exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn cold_yaxunit_creation_will_not_publish_over_a_late_target() {

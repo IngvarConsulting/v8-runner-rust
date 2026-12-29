@@ -1385,6 +1385,10 @@ pub struct ArtifactsArgs {
     #[arg(long)]
     pub extension: Option<String>,
 
+    /// Build an EPF or ERF set against the selected project infobase without loading the configuration
+    #[arg(long, conflicts_with_all = ["full", "extension"])]
+    pub use_infobase: bool,
+
     /// Recreate the build infobase and load the full sources
     #[arg(long)]
     pub full: bool,
@@ -2198,6 +2202,22 @@ mod tests {
     }
 
     #[test]
+    fn make_use_infobase_conflicts_with_build_base_options() {
+        for extra in [vec!["--full"], vec!["--extension", "Sales"]] {
+            let args = [
+                "v8-runner",
+                "make",
+                "tools",
+                "--use-infobase",
+                "--output",
+                "out",
+            ];
+            let error = Cli::try_parse_from(args.into_iter().chain(extra)).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
     fn parses_make_cf_command() {
         let cli = Cli::try_parse_from(["v8-runner", "make", "--output", "dist/main.cf"])
             .expect("parse make");
@@ -2208,6 +2228,7 @@ mod tests {
                 source_set,
                 extension,
                 full: _,
+                use_infobase: false,
             }) => {
                 assert_eq!(output, "dist/main.cf");
                 assert!(source_set.name().is_none());
@@ -2302,6 +2323,7 @@ mod tests {
                 source_set,
                 extension,
                 full: _,
+                use_infobase: false,
             }) => {
                 assert_eq!(output, "dist/ext.cfe");
                 assert_eq!(source_set.name(), Some("ext-sales"));
