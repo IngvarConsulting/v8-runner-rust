@@ -267,6 +267,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn vanessa_matches_identical_scenario_titles_by_feature_not_file_name() {
+        let xml = r#"<testsuites>
+          <testsuite name="Набор А"><testcase classname="Набор А" name="Проверка"/></testsuite>
+          <testsuite name="Набор Б"><testcase classname="Набор Б" name="Проверка"><failure/></testcase></testsuite>
+        </testsuites>"#;
+        let report = junit::parse(xml.as_bytes()).unwrap();
+        let mut results = [
+            json!({"name":"Проверка","fullName":"features/second.feature_проверка","status":"failed","labels":[{"name":"suite","value":"Набор Б"}]}),
+            json!({"name":"Проверка","fullName":"features/check.feature_проверка","status":"passed","labels":[{"name":"suite","value":"Набор А"}]}),
+        ];
+        reconcile(&mut results, &report).unwrap();
+        results[0]["labels"] = json!([]);
+        assert!(reconcile(&mut results, &report).is_err());
+    }
+
+    #[test]
     fn yaxunit_context_distinguishes_tests_with_the_same_name() {
         let xml = br#"<testsuite name="S"><testcase classname="A" context="Client" name="t"/><testcase classname="A" context="Server" name="t"><error/></testcase></testsuite>"#;
         let report = junit::parse(xml.as_slice()).unwrap();

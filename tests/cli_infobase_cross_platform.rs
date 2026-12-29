@@ -1695,6 +1695,12 @@ fn test_export_native_allure_for_both_engines() {
                 serde_json::from_slice(&fs::read(root.join("native.config")).unwrap()).unwrap();
             let path = if engine == "va" {
                 assert_eq!(params["ДелатьОтчетВФорматеАллюр"], true);
+                for section in [&params, &params["ОтчетAllure"]] {
+                    assert_eq!(section["ГруппировкаTestSuites"], "ИмяФичи");
+                    assert!(section
+                        .get("СоздаватьПодкаталогВКаталогеAllureДляЭтойСборки")
+                        .is_none());
+                }
                 assert_eq!(params["КаталогВыгрузкиAllureБазовый"], "");
                 assert_eq!(params["ОтчетAllure"]["КаталогВыгрузкиAllureБазовый"], "");
                 assert_eq!(params["ОтчетAllure"]["custom"], true);
