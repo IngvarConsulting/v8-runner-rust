@@ -73,6 +73,90 @@ fn preview_validates_the_whole_graph_without_writes() {
     assert!(!root.join("out").exists());
 }
 
+fn epf_plan() -> Value {
+    plan(json!({
+        "prepare":{"tool":"runner","timeout_ms":30000,
+            "args":["launch","thin","--execute","prepare.epf","--c={run}/prepare.txt",
+                "--output","{run}/client.out","--stderr-output","{run}/client.err",
+                "--wait-for-exit","--wait-timeout-ms","15000"],
+            "epf_result":{"file":"prepare.txt","success":"OK"}},
+        "copy":{"tool":"runner","args":["version"],"timeout_ms":15000,"needs":["prepare"]},
+        "finish":{"tool":"runner","args":["version"],"timeout_ms":15000,"needs":["copy"],"when":"always"}
+    }))
+}
+
+#[test]
+fn epf_requires_a_result_contract_before_execution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut input = epf_plan();
+    write(root, &input);
+    invoke(command(root, "out").arg("--dry-run"), 0);
+    for invalid in [
+        Value::Null,
+        json!({"file":"../x","success":"OK"}),
+        json!({"file":"x","success":" "}),
+        json!({"file":"report","success":"OK"}),
+        json!({"file":"Sources-1","success":"OK"}),
+        json!({"file":"snapshot","success":"OK"}),
+    ] {
+        input["actions"]["prepare"]["epf_result"] = invalid;
+        write(root, &input);
+        assert!(invoke(&mut command(root, "out"), 2)
+            .to_string()
+            .contains("epf_result"));
+    }
+    let mut other = epf_plan();
+    other["actions"]["prepare"]["args"] = json!(["version"]);
+    write(root, &other);
+    invoke(&mut command(root, "out"), 2);
+    assert!(!root.join("out").exists());
+}
+
+#[test]
+fn a_zero_client_exit_needs_explicit_epf_success_before_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let probe = fixture(root);
+    let bin = root.join("platform/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["1cv8", "1cv8c"] {
+        fs::copy(
+            &probe,
+            bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+    }
+    fs::create_dir(root.join("ib")).unwrap();
+    fs::write(root.join("ib/1Cv8.1CD"), "test").unwrap();
+    fs::write(root.join("prepare.epf"), "test").unwrap();
+    fs::write(root.join("v8project.yaml"),format!(
+        "workPath: work\nformat: DESIGNER\ninfobase:\n  connection: 'File=ib'\nsource-set: []\ntools:\n  platform:\n    path: '{}'\n",
+        root.join("platform").display())).unwrap();
+    write(root, &epf_plan());
+    for (marker, code) in [(Some("OK"), 0), (Some("caught failure"), 4), (None, 4)] {
+        let mut cmd = command(root, "out");
+        cmd.env_remove("QUALITY_TEST_EPF");
+        if let Some(text) = marker {
+            cmd.env("QUALITY_TEST_EPF", text);
+        }
+        let r = report(&invoke(&mut cmd, code));
+        assert_eq!(row(&r, "finish")["status"], "completed");
+        if code == 0 {
+            assert_eq!(row(&r, "copy")["status"], "completed");
+        } else {
+            assert_eq!(row(&r, "prepare")["status"], "failed");
+            assert!(row(&r, "prepare")["reason"]
+                .as_str()
+                .unwrap()
+                .contains("EPF result"));
+            assert_eq!(row(&r, "copy")["status"], "blocked");
+            assert_eq!(row(&r, "copy")["dependency"], "prepare");
+            assert!(!r.to_string().contains("caught failure"));
+        }
+    }
+}
+
 #[test]
 fn dependent_steps_require_a_complete_analyzer_result() {
     let tmp = tempfile::tempdir().unwrap();
@@ -129,6 +213,13 @@ fn fixture(root: &Path) -> PathBuf {
     fn main(){
         let args:Vec<_>=std::env::args().collect();
         match args[1].as_str(){
+            "ENTERPRISE" => {
+                let output = &args[args.iter().position(|a|a=="/Out").unwrap()+1];
+                let marker=std::path::Path::new(output).with_file_name("prepare.txt");
+                if let Ok(value)=std::env::var("QUALITY_TEST_EPF") {
+                    std::fs::write(marker,value).unwrap();
+                }
+            }
             "--version"=>println!("probe 1.2"),
             "sarif"=>std::fs::write(&args[2],r#"{"version":"2.1.0","runs":[{"results":[{"message":{"text":"issue"}}]}]}"#).unwrap(),
             "hold" => {

@@ -1,4 +1,5 @@
 //! A plan uses the same step declarations and report builder as saved results.
+mod epf;
 mod tools;
 mod workspace;
 
@@ -61,6 +62,7 @@ struct Action {
     args: Vec<String>,
     timeout_ms: u64,
     sarif: Option<PathBuf>,
+    epf_result: Option<epf::EpfResult>,
     #[serde(default)]
     needs: Vec<String>,
     #[serde(default)]
@@ -119,7 +121,7 @@ impl Input {
                     "duplicate or reserved step ID, invalid timeout or exit codes",
                 ));
             }
-            if a.tool == "runner" {
+            let launches_epf = if a.tool == "runner" {
                 use crate::cli::args::{Cli, Command, QualityCommand};
                 use clap::Parser;
                 let child = Cli::try_parse_from(
@@ -135,9 +137,25 @@ impl Input {
                         "expected a single runner command without output flags or preview",
                     ));
                 }
-                if matches!(child.command,Command::Launch(ref args) if !args.launch.wait_for_exit) {
-                    return Err(invalid("launch requires --wait-for-exit in a plan"));
+                match child.command {
+                    Command::Launch(args) => {
+                        if !args.launch.wait_for_exit {
+                            return Err(invalid("launch requires --wait-for-exit in a plan"));
+                        }
+                        args.launch.common.execute.is_some()
+                    }
+                    _ => false,
                 }
+            } else {
+                false
+            };
+            if launches_epf != a.epf_result.is_some() {
+                return Err(invalid(&format!(
+                    "{id}: epf_result is required only for runner launch --execute"
+                )));
+            }
+            if let Some(result) = &a.epf_result {
+                result.validate().map_err(invalid)?;
             }
             if let Some(path) = &a.sarif {
                 if path.as_os_str().is_empty()
@@ -489,6 +507,9 @@ impl<'a> Context<'a> {
                 return Err("SARIF must be produced by this step".into());
             }
         }
+        if let Some(result) = &a.epf_result {
+            result.before_launch(self.dir)?;
+        }
         let result = execute(
             &program,
             args,
@@ -520,6 +541,9 @@ impl<'a> Context<'a> {
             }
         }
         if row.status == Status::Completed {
+            if let Some(result) = &a.epf_result {
+                result.verify(self.dir)?;
+            }
             if let Some(path) = &a.sarif {
                 let file = self.dir.join(path);
                 let canonical = file.canonicalize().map_err(|_| "missing SARIF")?;
