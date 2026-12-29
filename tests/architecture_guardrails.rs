@@ -81,8 +81,8 @@ fn a_platform_spawn_leaves_the_runner_process_group() {
     const OWNER_CALL: &str = "outside_the_runner_process_group(";
     // Файл, число запусков в нём и причина, если группу файл не ставит.
     const SPAWNS: &[(&str, usize, Option<&str>)] = &[
-        // `build_command` и `taskkill`.
-        ("src/platform/process.rs", 2, None),
+        // `build_command`, помощник очистки и `taskkill`.
+        ("src/platform/process.rs", 3, None),
         // Интерактивные сеансы EDT.
         ("src/platform/interactive.rs", 1, None),
         // Опрос процессов через `powershell` и мягкий `taskkill`; служба на Unix — в своём

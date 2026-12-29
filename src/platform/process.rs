@@ -1566,6 +1566,17 @@ pub(in crate::platform) fn outside_the_runner_process_group(cmd: &mut Command) {
     cmd.creation_flags(OWN_PROCESS_GROUP);
 }
 
+/// Помощник очистки переживает выход раннера и не открывает окно консоли.
+#[cfg(windows)]
+fn command_file_helper() -> std::io::Result<Command> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let mut command = Command::new(std::env::current_exe()?);
+    command.creation_flags(OWN_PROCESS_GROUP | CREATE_NO_WINDOW);
+    Ok(command)
+}
+
 /// Своя группа процессов для потомка в job-объекте `process_wrap`. `JobObject::pre_spawn`
 /// заменяет флаги запуска на `CREATE_SUSPENDED`, а флаги `CreationFlags` в `process-wrap` 9.1
 /// до него не доходят: перед запуском обёртки вынуты из `CommandWrap`, и `get_wrap` их не

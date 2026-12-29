@@ -8,7 +8,6 @@ use std::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::Stdio,
@@ -125,8 +124,12 @@ pub(super) fn prepare(
         Ok(unsafe { File::from_raw_handle(raw) })
     })??;
     file.write_all(data)?;
-    cmd.arg("/@")
-        .arg(crate::support::path::normalize_windows_verbatim_path(&path));
+    let argument = [path
+        .to_str()
+        .ok_or_else(|| io::Error::other("invalid command file path"))?
+        .to_owned()];
+    let line = crate::support::path::child_line(&argument, None).map_err(io::Error::other)?;
+    cmd.arg("/@").arg(line.args[0].as_ref());
     // LaunchCommand appends its explicit /Out as the final pair.
     let out = match args {
         [.., key, value] if key.eq_ignore_ascii_case("/Out") => Some(PathBuf::from(value.as_ref())),
@@ -159,13 +162,12 @@ impl CommandFile {
         }
         // SAFETY: successful OpenProcess transferred this handle to us.
         let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let mut cmd = Command::new(std::env::current_exe()?);
+        let mut cmd = super::super::command_file_helper()?;
         cmd.arg(CLEAN)
             .arg(dir)
             .stdin(Stdio::from(process))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
             .env_remove(OUTPUT)
             .env_remove(crate::platform::secrets::MAINTENANCE_CODE_ENV)
             .env_remove(crate::platform::secrets::REPOSITORY_PASSWORD_ENV);
