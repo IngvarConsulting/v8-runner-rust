@@ -580,6 +580,35 @@ mod tests {
     }
 
     #[test]
+    fn first_run_resolves_the_selected_infobase_on_either_side_of_the_command() {
+        for args in [
+            [
+                "v8-runner",
+                "--infobase",
+                "client",
+                "test",
+                "va",
+                "first-run",
+            ],
+            [
+                "v8-runner",
+                "test",
+                "va",
+                "first-run",
+                "--infobase",
+                "client",
+            ],
+        ] {
+            let matches = Cli::command().try_get_matches_from(args).unwrap();
+            let path = leaf_command_path(&matches);
+            assert_eq!(path, "test va first-run");
+            let base = matches.get_one::<String>("infobase").map(String::as_str);
+            assert_eq!(base, Some("client"));
+            assert!(refusal(&path, false, base).is_none());
+        }
+    }
+
+    #[test]
     fn every_leaf_of_the_command_tree_declares_what_it_does_with_the_global_keys() {
         let declared = declared_leaves();
         let missing: Vec<&String> = declared
