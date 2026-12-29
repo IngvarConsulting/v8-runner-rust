@@ -78,6 +78,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "quality report",
+        preview: Preview::Absent("it only reads saved results"),
+        base: Base::Ignores,
+    },
+    Leaf {
         path: "version",
         preview: Preview::Absent("it prints the version and starts nothing"),
         base: Base::Ignores,

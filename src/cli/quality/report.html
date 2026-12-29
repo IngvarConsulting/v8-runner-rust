@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Quality Gate</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:3vw;max-width:1280px;background:#f4f6fa;color:#17273c;font:15px/1.55 system-ui}header,article{background:white;border:1px solid #dce3ed;border-radius:14px;padding:1.5em;margin-bottom:1em}h1,h2,h3,p{margin:.4em 0}h1{font-size:clamp(22px,4vw,38px)}h2{font-weight:620;font-size:21px}h3{margin-top:1.4em}small{color:#506481;font-weight:600}header{background:#142940;color:#fff}header small{color:#abc6e6}header a{color:#abdeff}summary,button{cursor:pointer}summary{padding:.6em 0;overflow-wrap:anywhere}details{border-top:1px solid #e3e9f0}details details{margin-left:1em}p{overflow-wrap:anywhere;white-space:pre-wrap}b{padding:.1em .6em;border-radius:4px;background:#eef2fb}.pass{background:#cefae6;color:#096449}.fail,.failed,.incomplete,.error{background:#ffdfd6;color:#992e20}.unavailable,.blocked,.cancelled,.unfinished{background:#fff0ce;color:#805000}button,input,select{padding:.6em;margin:.4em .3em .6em 0;max-width:100%;background:white;color:inherit;border:1px solid #adbed3;border-radius:6px;font:inherit}input{width:28em}.note{padding:.5em .8em;background:#fff6e6;border-left:3px solid #fcaa38}pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f4f9;padding:0 .6em;color:#165568}strong{color:#74379c}a{color:#1759ac}summary:hover,button:hover{background:#eff6ff}.data{margin:0 0 1em 1em}#totals{font-variant-numeric:tabular-nums}
+</style>
+<header><small id="meta"></small><h1>Quality Gate </h1><p id="totals"></p><p id="statuses"></p><a href="report.json">JSON</a> · <a href="summary.md">Markdown</a></header>
+<article id="checks"><h2>Проверки</h2></article>
+<article><h2>Замечания по объектам</h2>
+<input type="search" placeholder="Объект, правило или текст" aria-label="Поиск">
+<select aria-label="Анализатор"><option value="">Все анализаторы</option></select>
+<button id="expand">Раскрыть весь код</button>
+<div id="tree"></div></article>
+<script type="application/json" id="report">@@REPORT@@</script>
+<script>
+'use strict';
+const $=s=>document.querySelector(s),r=JSON.parse($('#report').textContent);
+function put(p,tag,text='',cls=''){
+ const e=document.createElement(tag);e.textContent=text;e.className=cls;p.append(e);return e
+}
+const badge=(p,t)=>put(p,'b',t,t);
+const metrics=m=>Object.entries(m).map(([k,v])=>k+' '+v).join(' · ');
+const fold=(p,t)=>{const d=put(p,'details');put(d,'summary',t);return d};
+$('#meta').textContent=[r.run_id,r.revision,r.profile,r.started_at].filter(Boolean).join('  /  ');
+badge($('h1'),r.decision);
+$('#totals').textContent=r.duration_ms+' ms · Тесты '+r.tests+' · Замечания '+r.findings+' · Без результата '+r.unavailable;
+$('#statuses').textContent=metrics(r.statuses);
+if(r.allure)put($('header'),'a',' · Allure').href=r.allure;
+const groups=new Map(),items=[],filter=$('select'),query=$('input');
+function row(p,s){
+ const d=fold(p,s.name+' · '+s.duration_ms+' ms '),h=d.firstChild;
+ d.id='step-'+s.id;badge(h,s.status);h.append(' ');badge(h,s.quality);
+ put(h,'small','  '+(s.required?'обязательная':'необязательная')+'  '+metrics(s.metrics));
+ const body=put(d,'div','','data');put(body,'small',s.id);
+ if(s.reason)put(body,'p',s.reason+(s.dependency?' · Зависимость '+s.dependency:''));
+ for(const v of s.violations)put(h,'p',v,'note');
+ for(const c of s.cases)put(body,'p',c.status+' · '+c.name);
+ for(const link of s.attachments)put(body,'a',link+' ').href=link;
+ for(const f of s.findings||[]){
+   if(f.excluded)put(body,'p','Исключено · '+f.rule+' · '+f.object+' · '+f.excluded);
+   else put(body,'p',f.severity+' · '+f.rule+' · '+f.message);
+ }
+}
+for(const [i,s] of r.steps.entries()){
+ if(!groups.has(s.group)){const g=put($('#checks'),'section');put(g,'h3',s.group);groups.set(s.group,g)}
+ const g=groups.get(s.group);
+ if(!s.analyzer)row(g,s);
+ else{
+   const a=r.analyzers.find(a=>a.steps.includes(i));
+   if(a.steps[0]!==i)continue;
+   const d=fold(g,a.name+' / '+a.source_set+' · '+a.duration_ms+' ms · '+(a.findings===null?'нет результата':'замечаний '+a.findings));
+   for(const j of a.steps)row(d,r.steps[j]);
+   d.open=a.steps.some(j=>r.steps[j].quality!=='pass');
+   if(!Array.from(filter.options).some(o=>o.value===a.name))put(filter,'option',a.name);
+   if(a.findings===null)continue;
+ }
+ const last=s.analyzer?r.steps[r.analyzers.find(a=>a.steps[0]===i).steps.at(-1)]:s;
+ for(const f of last.findings||[])if(!f.excluded)items.push({...f,set:s.source_set,analyzer:s.analyzer||''});
+}
+function note(p,f){put(p,'p',[f.severity,f.rule,f.analyzer,[f.line,f.column].filter(x=>x!=null).join(':'),f.message].filter(Boolean).join(' · '),'note')}
+function code(p,line,n){
+ const pre=put(p,'pre',String(n).padStart(5)+'  ');
+ for(const part of line.split(/(?<![\p{L}\d_])(Процедура|КонецПроцедуры|Функция|КонецФункции|Если|Тогда|Иначе|КонецЕсли|Возврат|Для|Каждого|Из|Цикл|КонецЦикла|Экспорт|Перем|Попытка|Исключение|КонецПопытки|Истина|Ложь|Procedure|EndProcedure|Function|EndFunction|If|Then|EndIf|Return)(?![\p{L}\d_])/iu).entries()){
+   if(part[0]%2)put(pre,'strong',part[1]);else pre.append(part[1])
+ }
+}
+function show(p,arr){
+ const m=r.modules.find(m=>m.object===arr[0].object&&m.source_set===arr[0].set);
+ if(!m){arr.forEach(f=>note(p,f));return}
+ const lines=m.text.split('\n'),byLine=new Map();
+ for(const f of arr){if(!byLine.has(f.line))byLine.set(f.line,[]);byLine.get(f.line).push(f)}
+ let block;
+ lines.forEach((line,i)=>{
+   const hits=byLine.get(i+1);
+   if(hits){code(p,line,i+1);hits.forEach(f=>note(p,f));block=null}
+   else{if(!block){block=fold(p,'Код со строки '+(i+1));block.className='code'}code(block,line,i+1)}
+ });
+ arr.filter(f=>!f.line||f.line>lines.length).forEach(f=>note(p,f))
+}
+function refresh(){
+ const tree=$('#tree');tree.replaceChildren();
+ const q=query.value.toLowerCase();
+ const selected=items.filter(f=>(!filter.value||filter.value===f.analyzer)&&[f.object,f.rule,f.message].join(' ').toLowerCase().includes(q));
+ put(tree,'small','Найдено '+selected.length);
+ const root={children:new Map()};
+ for(const f of selected){
+   let node=root;
+   for(const key of [f.set||'Проект',...(f.object||'Без объекта').split('/').filter(Boolean).slice(0,64)]){
+     if(!node.children.has(key))node.children.set(key,{children:new Map(),hits:[],count:0});
+     node=node.children.get(key);node.count++
+   }
+   node.hits.push(f)
+ }
+ function draw(p,node){
+  for(const [key,child] of node.children){
+   const d=fold(p,key+' · '+child.count);d.open=!!q||!!filter.value;
+   if(child.hits.length)show(d,child.hits);draw(d,child)
+  }
+ }
+ draw(tree,root)
+}
+query.oninput=filter.onchange=refresh;
+$('#expand').onclick=()=>document.querySelectorAll('#tree details').forEach(d=>d.open=true);
+refresh();
+</script></html>

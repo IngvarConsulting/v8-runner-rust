@@ -74,6 +74,7 @@ macro_rules! command_data_forms {
 }
 
 command_data_forms! {
+    "quality report", "quality-report" => crate::cli::quality::Summary;
     "version", "version" => crate::app::VersionInfo;
     "clone", "clone" => crate::domain::bootstrap::BootstrapResult;
     "init", "init" => crate::domain::config_init::ConfigInitResult;

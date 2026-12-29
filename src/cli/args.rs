@@ -1,5 +1,30 @@
 use clap::{Args, Parser, Subcommand};
 
+#[derive(Subcommand, Debug)]
+pub enum QualityCommand {
+    /// Build a portable HTML, JSON and Markdown report without executing checks
+    Report {
+        /// Run manifest in JSON
+        #[arg(long)]
+        plan: std::path::PathBuf,
+        /// New directory for the report
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Bind a native --json-message envelope to RUN/STEP=FILE (repeatable)
+        #[arg(long)]
+        cli: Vec<String>,
+        /// Bind filtered SARIF to RUN/STEP=FILE (repeatable)
+        #[arg(long)]
+        sarif: Vec<String>,
+        /// Also print the summary to stdout
+        #[arg(long, conflicts_with = "json_message")]
+        markdown: bool,
+        /// Maximum UTF-8 size of summary.md
+        #[arg(long, default_value_t = 65536)]
+        markdown_bytes: usize,
+    },
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "v8-runner",
@@ -69,6 +94,9 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Collect quality checks for CI
+    #[command(subcommand)]
+    Quality(QualityCommand),
     /// Print application version
     Version,
     /// Create a v8-runner project from an existing infobase

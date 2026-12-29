@@ -9,6 +9,7 @@
 | Модуль | Чем владеет | С чего читать |
 | --- | --- | --- |
 | [`app`](../../../src/app.rs) | Старт процесса: разбор командной строки, прежние имена команд, отказ несовместимых глобальных ключей, загрузка конфигурации по виду команды. Сам исполняет и выводит `version`, `clone`, `init` | `run` |
+| [`cli::quality`](../../../src/cli/quality.rs) | Сборка отчёта без загрузки проекта. Адаптеры CLI и SARIF передают результаты в общую модель. Из неё формируются файлы и ответ команды | [Расчёт](../../../src/cli/quality/model.rs), [вывод](../../../src/cli/quality/render.rs) |
 | [`cli`](../../../src/cli/) | Дерево команд, перевод аргументов в запросы, замок `workPath` командной строки, текст и конверт ответа, Ctrl+C и SIGTERM как отмена | [`execute.rs`](../../../src/cli/execute.rs), [`global_flags.rs`](../../../src/cli/global_flags.rs) — у каких команд есть превью, [`synonyms.rs`](../../../src/cli/synonyms.rs) — прежние имена и их записи словаря |
 | [`use_cases`](../../../src/use_cases/) | Сценарии команд и их общие механизмы — 5.4 | [`context.rs`](../../../src/use_cases/context.rs), [`request.rs`](../../../src/use_cases/request.rs), [`result.rs`](../../../src/use_cases/result.rs) |
 | [`domain`](../../../src/domain/) | Результаты команд и часть запросов; грамматика исполнения `ExecutionOutcome<T>`, `StepResult`; матрица исполнителей | [`execution.rs`](../../../src/domain/execution.rs), [`capability.rs`](../../../src/domain/capability.rs) |

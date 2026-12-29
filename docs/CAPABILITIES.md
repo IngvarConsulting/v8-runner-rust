@@ -1882,6 +1882,10 @@ v8-runner check --project <PROJECT>... [--dry-run]
 цикл скрытыми синонимами. Отдельного пути `/CheckModules` не осталось: его режимы целиком
 покрыты `/CheckConfig`, и ответ такого вызова называет `check_name: designer-config`.
 
+### Сводный отчёт Quality Gate
+
+[`quality report`](QUALITY.md) собирает HTML, JSON и Markdown из плана и сохранённых результатов без подключения к базе.
+
 ## Файлы и артефакты
 
 ### `pull`

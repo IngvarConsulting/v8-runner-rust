@@ -222,6 +222,12 @@ pub fn run() -> i32 {
         }
     }
 
+    if let Command::Quality(args) = &cli.command {
+        return crate::cli::quality::run(args, &presenter, cli.workdir.as_deref()).unwrap_or_else(
+            |error| render_startup_refusal(&cli.command, cli.no_color, output_format, error),
+        );
+    }
+
     if let Command::Config(args) = &cli.command {
         return run_config_command(args, &cli, &presenter);
     }
@@ -416,7 +422,9 @@ pub fn run() -> i32 {
     }
 
     let result = match &cli.command {
-        Command::Version => unreachable!("version command is handled before config loading"),
+        Command::Quality(_) | Command::Version => {
+            unreachable!("command is handled before config loading")
+        }
         Command::Bootstrap(_) => unreachable!("bootstrap command is handled before config loading"),
         Command::ConfigInit(_) | Command::Download(_) => {
             unreachable!("new command names are normalised in canonical_command")
@@ -620,6 +628,7 @@ pub(crate) fn load_cli_config(
 
 fn command_name(command: &Command) -> &'static str {
     match command {
+        Command::Quality(_) => "quality report",
         Command::Version => VERSION_COMMAND,
         Command::Bootstrap(_) => BOOTSTRAP_COMMAND,
         Command::Config(_) | Command::ConfigInit(_) => CONFIG_INIT_COMMAND,

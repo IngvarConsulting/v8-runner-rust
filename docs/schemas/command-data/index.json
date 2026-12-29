@@ -111,6 +111,9 @@
     "push": [
       "push"
     ],
+    "quality report": [
+      "quality-report"
+    ],
     "repo bind": [
       "repo-bind"
     ],

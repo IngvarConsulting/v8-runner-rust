@@ -110,7 +110,9 @@ pub fn execute_command(
     let cancellation = CancellationToken::new();
     let _signal_guard = CliSignalGuard::install(cancellation.clone());
     match command {
-        Command::Version => unreachable!("version command is handled outside cli::execute"),
+        Command::Quality(_) | Command::Version => {
+            unreachable!("command is handled outside cli::execute")
+        }
         Command::Cache(_) => unreachable!("cache clean runs without a project"),
         Command::Repo(args) => execute_repo_operation(
             config,
@@ -655,7 +657,9 @@ fn render_publish_text(
 /// Returns the canonical command identifier for a parsed CLI command.
 pub fn command_name(command: &Command) -> CommandName {
     match command {
-        Command::Version => unreachable!("version command does not map to execution use cases"),
+        Command::Quality(_) | Command::Version => {
+            unreachable!("command does not map to execution use cases")
+        }
         Command::Bootstrap(_) => CommandName::Bootstrap,
         Command::Cache(_) => CommandName::CacheClean,
         Command::Repo(repo) => {

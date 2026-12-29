@@ -43,6 +43,10 @@ fn assert_names_the_leaf(arguments: &[&str], leaf: &str, reported: &str) {
 /// отказ обязан назвать.
 const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
     (&["version"], "version"),
+    (
+        &["quality", "report", "--plan", "plan.json", "--out", "out"],
+        "quality report",
+    ),
     (&["init"], "init"),
     (&["config", "init"], "config init"),
     (&["tools", "download", "yaxunit"], "tools download yaxunit"),
@@ -94,6 +98,10 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
 const IGNORING_THE_BASE: &[(&[&str], &str)] = &[
     (&["cache", "clean"], "cache clean"),
     (&["version"], "version"),
+    (
+        &["quality", "report", "--plan", "plan.json", "--out", "out"],
+        "quality report",
+    ),
     (
         &[
             "repo",
