@@ -6,12 +6,16 @@ fn read(path: impl AsRef<Path>) -> Value {
 }
 
 fn run(dir: &Path, out: &str, history: Option<&str>, success: bool) -> Value {
+    run_from(dir, "results", out, history, success)
+}
+
+fn run_from(dir: &Path, results: &str, out: &str, history: Option<&str>, success: bool) -> Value {
     let mut command = Command::new(env!("CARGO_BIN_EXE_v8-runner"));
     command.current_dir(dir).args([
         "report",
         "allure",
         "--results",
-        "results",
+        results,
         "--out",
         out,
         "--json-message",
@@ -277,5 +281,154 @@ fn native_results_without_history_id_warn_once() {
     assert!(
         String::from_utf8_lossy(&text.stdout).contains("historyId")
             || String::from_utf8_lossy(&text.stderr).contains("historyId")
+    );
+}
+
+fn rejected(dir: &Path, out: &str, error: Value, reason: &str) {
+    assert!(
+        error["error"]["message"].as_str().unwrap().contains(reason),
+        "{error}"
+    );
+    let output = dir.join(out);
+    assert!(!output.join("allure").exists());
+    let saved = read(output.join("plan.json"));
+    assert_eq!(saved["allure"], false);
+    assert_eq!(saved["results"][1]["status"], "unfinished");
+}
+
+fn attempts(dir: &Path) {
+    plan(dir, 2);
+    let mut saved = read(dir.join("plan.json"));
+    saved["results"][0]["cases"] =
+        json!([{"name":"A","status":"PASSED"},{"name":"B","status":"FAILED"}]);
+    fs::write(dir.join("plan.json"), saved.to_string()).unwrap();
+    fs::create_dir(dir.join("results")).unwrap();
+    for i in 0..2 {
+        let row = json!({"uuid":format!("a{i}"),"name":"A","status":"passed","historyId":"a","start":1000+i,"stop":1500+i});
+        fs::write(
+            dir.join(format!("results/{i}-result.json")),
+            row.to_string(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn retries_cannot_replace_a_planned_case() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    attempts(dir);
+    rejected(dir, "absent", run(dir, "absent", None, false), "results");
+    fs::write(
+        dir.join("results/b-result.json"),
+        json!({"uuid":"b","name":"B","status":"passed","historyId":"b"}).to_string(),
+    )
+    .unwrap();
+    rejected(dir, "wrong", run(dir, "wrong", None, false), "results");
+}
+
+#[test]
+fn site_requires_its_own_result_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    platform_results(dir);
+    plan(dir, 0);
+    fs::write(dir.join("manifest.json"),json!({"kind":"site","run_id":"r","files":[{"path":"allure-results/0-result.json"},{"path":"allure-results/1-result.json"}]}).to_string()).unwrap();
+    fs::create_dir(dir.join("allure-results")).unwrap();
+    for i in 0..2 {
+        let file = format!("{i}-result.json");
+        fs::copy(
+            dir.join("results").join(&file),
+            dir.join("allure-results").join(file),
+        )
+        .unwrap();
+    }
+    rejected(dir, "foreign", run(dir, "foreign", None, false), "results");
+    fs::rename(
+        dir.join("allure-results/1-result.json"),
+        dir.join("allure-results/x-result.json"),
+    )
+    .unwrap();
+    rejected(
+        dir,
+        "renamed",
+        run_from(dir, "allure-results", "renamed", None, false),
+        "results",
+    );
+}
+
+#[test]
+fn damaged_trends_prevent_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    platform_results(dir);
+    fs::write(dir.join("history.json"), "{}").unwrap();
+    for name in ["history", "retry", "duration", "categories"] {
+        let path = dir.join(format!("{name}-trend.json"));
+        fs::write(&path, r#"[{"data":"bad"}]"#).unwrap();
+        rejected(dir, name, run(dir, name, Some("."), false), "history");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Allure 2 and Java on PATH"]
+fn real_allure_keeps_planned_cases_and_rolling_trends() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    attempts(dir);
+    fs::write(
+        dir.join("results/b-result.json"),
+        json!({"uuid":"b","name":"B","status":"failed","historyId":"b","start":1000,"stop":1200})
+            .to_string(),
+    )
+    .unwrap();
+    fs::rename(dir.join("results"), dir.join("allure-results")).unwrap();
+    let files =
+        ["0", "1", "b"].map(|id| json!({"path":format!("allure-results/{id}-result.json")}));
+    fs::write(
+        dir.join("manifest.json"),
+        json!({"kind":"site","run_id":"r","files":files}).to_string(),
+    )
+    .unwrap();
+    fs::write(dir.join("history.json"), "{}").unwrap();
+    let series = ["history", "duration", "categories", "retry"];
+    for (name, data) in series.into_iter().zip([
+        json!({"passed":1,"failed":0,"broken":0,"unknown":0,"skipped":0,"total":1}),
+        json!({"duration":10}),
+        json!({}),
+        json!({"run":1,"retry":0}),
+    ]) {
+        let points: Vec<_> = (1..=20)
+            .rev()
+            .map(|i| json!({"buildOrder":i,"data":data}))
+            .collect();
+        fs::write(
+            dir.join(format!("{name}-trend.json")),
+            json!(points).to_string(),
+        )
+        .unwrap();
+    }
+    run_from(dir, "allure-results", "out", Some("."), true);
+    let stats = read(dir.join("out/allure/widgets/summary.json"));
+    assert_eq!(stats["statistic"]["total"], 2);
+    assert_eq!(stats["statistic"]["failed"], 1);
+    for name in series {
+        let output = read(dir.join(format!("out/allure/history/{name}-trend.json")));
+        assert_eq!(output.as_array().unwrap().len(), 20);
+        assert_eq!(output[1]["buildOrder"], 20);
+        assert_eq!(output[19]["buildOrder"], 2);
+    }
+    // Valid counters, but Jackson discards the series because of invalid metadata.
+    fs::write(
+        dir.join("retry-trend.json"),
+        r#"[{"buildOrder":{},"data":{"run":1,"retry":0}}]"#,
+    )
+    .unwrap();
+    rejected(
+        dir,
+        "reset",
+        run_from(dir, "allure-results", "reset", Some("."), false),
+        "trend history",
     );
 }

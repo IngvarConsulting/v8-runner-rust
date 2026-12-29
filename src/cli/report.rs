@@ -11,7 +11,12 @@ use crate::{
     },
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::Path, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -54,10 +59,16 @@ pub(crate) fn run(
     let (mut plan, expected) = if let Some(path) = plan {
         let path = resolve_from(root, path);
         let plan = read_json(&path).ok_or_else(|| invalid("cannot read plan"))?;
-        let tests = expected_tests(&plan)?.max(package_records(&path, &plan));
+        let tests = expected_tests(&plan, &path)?;
         (Some(plan), tests)
     } else {
-        (None, 1)
+        (
+            None,
+            Expected {
+                minimum: 1,
+                ..Default::default()
+            },
+        )
     };
     let parent = out
         .parent()
@@ -65,7 +76,7 @@ pub(crate) fn run(
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(io_error)?;
     let stage = tempfile::tempdir_in(parent).map_err(io_error)?;
-    let generated = if expected == 0 {
+    let generated = if expected.minimum == 0 {
         Ok(Summary::Skipped)
     } else {
         generate(
@@ -127,30 +138,48 @@ fn read_json(path: &Path) -> Option<Value> {
 
 // An external producer can register results without reporting a test count.
 // CI verifies the package first. Never open paths taken from the manifest.
-fn package_records(path: &Path, plan: &Value) -> u64 {
-    let Some(manifest) = path
-        .parent()
-        .and_then(|dir| read_json(&dir.join("manifest.json")))
-    else {
-        return 0;
-    };
+fn package_records(path: &Path, plan: &Value) -> Option<(PathBuf, BTreeSet<String>)> {
+    let dir = path.parent()?;
+    let manifest = read_json(&dir.join("manifest.json"))?;
     if manifest["kind"] != "site"
         || manifest["run_id"] != plan["run_id"]
         || manifest["revision"] != plan["revision"]
     {
-        return 0;
+        return None;
     }
-    manifest["files"]
+    let records = manifest["files"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|f| f["path"].as_str())
-        .filter(|p| p.starts_with("allure-results/") && p.ends_with("-result.json"))
-        .count() as u64
+        .filter_map(|p| p.strip_prefix("allure-results/"))
+        .filter(|p| p.ends_with("-result.json"))
+        .map(str::to_owned)
+        .collect();
+    Some((dir.join("allure-results"), records))
+}
+
+#[derive(Default)]
+struct Expected {
+    minimum: u64,
+    cases: BTreeMap<(String, String), u64>,
+    package: Option<(PathBuf, BTreeSet<String>)>,
+}
+
+fn planned_case(row: &Value) -> Option<(String, String)> {
+    let status = row["status"].as_str()?.to_ascii_lowercase();
+    Some((
+        row["name"].as_str()?.to_owned(),
+        if status == "error" {
+            "broken".into()
+        } else {
+            status
+        },
+    ))
 }
 
 // The site package records both native cases and aggregate-only external results.
-fn expected_tests(plan: &Value) -> Result<u64, UseCaseError> {
+fn expected_tests(plan: &Value, path: &Path) -> Result<Expected, UseCaseError> {
     let bad = || invalid("expected a saved Quality Gate plan with results");
     let steps = plan["steps"].as_array().ok_or_else(bad)?;
     let rows = plan["results"].as_array().ok_or_else(bad)?;
@@ -166,15 +195,35 @@ fn expected_tests(plan: &Value) -> Result<u64, UseCaseError> {
     {
         return Err(bad());
     }
-    rows.iter().try_fold(0u64, |sum, r| {
-        let count = r["cases"].as_array().map_or(0, |c| c.len() as u64);
+    let mut expected = Expected {
+        package: package_records(path, plan),
+        ..Default::default()
+    };
+    for r in rows {
+        let cases = match r.get("cases") {
+            Some(v) => v.as_array().ok_or_else(bad)?.as_slice(),
+            None => &[],
+        };
+        for case in cases {
+            *expected
+                .cases
+                .entry(planned_case(case).ok_or_else(bad)?)
+                .or_default() += 1;
+        }
         let tests = r["metrics"]
             .get("tests")
             .map(|n| n.as_u64().ok_or_else(bad))
             .transpose()?
             .unwrap_or(0);
-        sum.checked_add(count.max(tests)).ok_or_else(bad)
-    })
+        expected.minimum = expected
+            .minimum
+            .checked_add((cases.len() as u64).max(tests))
+            .ok_or_else(bad)?;
+    }
+    if let Some((_, files)) = &expected.package {
+        expected.minimum = expected.minimum.max(files.len() as u64);
+    }
+    Ok(expected)
 }
 
 type Check<T> = Result<T, &'static str>;
@@ -218,7 +267,40 @@ fn history_totals(data: &Value) -> Check<BTreeMap<String, u64>> {
     Ok(totals)
 }
 
-fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64) -> Check<u64> {
+// Allure 2 writes the current launch first and retains at most 19 earlier points.
+fn trend<'a>(name: &str, data: &'a Value) -> Check<&'a [Value]> {
+    let required: &[&str] = match name {
+        "history-trend.json" => &["total", "passed", "failed", "broken", "skipped", "unknown"],
+        "duration-trend.json" => &["duration"],
+        "retry-trend.json" => &["run", "retry"],
+        "categories-trend.json" => &[],
+        _ => return Err(HISTORY),
+    };
+    let points = data.as_array().ok_or(HISTORY)?;
+    for point in points {
+        let values = point["data"].as_object().ok_or(HISTORY)?;
+        if required.iter().any(|key| !values.contains_key(*key))
+            || values.values().any(|n| !n.is_u64())
+        {
+            return Err(HISTORY);
+        }
+    }
+    Ok(points)
+}
+
+fn generate(
+    results: &Path,
+    history: Option<&Path>,
+    stage: &Path,
+    mut expected: Expected,
+) -> Check<u64> {
+    if let Some((dir, _)) = &expected.package {
+        if dir.canonicalize().map_err(|_| RESULTS)?
+            != results.canonicalize().map_err(|_| RESULTS)?
+        {
+            return Err(RESULTS);
+        }
+    }
     // Keep the generator's input and any partial output outside the published tree.
     let temp = tempfile::tempdir_in(stage.parent().ok_or(GENERATOR)?).map_err(|_| GENERATOR)?;
     let input = temp.path().join("results");
@@ -227,10 +309,14 @@ fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64)
         count,
         mut expected_totals,
         missing,
-    } = copy_results(results, &input)?;
-    if count < expected {
+    } = copy_results(results, &input, &mut expected)?;
+    if count < expected.minimum
+        || expected.cases.values().any(|n| *n > 0)
+        || expected.package.is_some_and(|(_, files)| !files.is_empty())
+    {
         return Err(RESULTS);
     }
+    let mut trends = Vec::new();
     if let Some(previous) = history {
         let dest = input.join("history");
         fs::create_dir(&dest).map_err(|_| HISTORY)?;
@@ -253,8 +339,9 @@ fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64)
                     let minimum = expected_totals.entry(id).or_default();
                     *minimum = minimum.checked_add(total).ok_or(HISTORY)?;
                 }
-            } else if !data.is_array() {
-                return Err(HISTORY);
+            } else {
+                let points = trend(name, &data)?;
+                trends.push((name, points[..points.len().min(19)].to_vec()));
             }
         }
     }
@@ -297,6 +384,17 @@ fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64)
     {
         return Err("Allure 2 did not continue test history");
     }
+    for (name, previous) in trends {
+        let data = read_json(&site.join("history").join(name)).ok_or(HISTORY)?;
+        let points = trend(name, &data)?;
+        if points.len() != previous.len() + 1
+            || points[1..].iter().zip(previous).any(|(new, old)| {
+                new["data"] != old["data"] || new["buildOrder"] != old["buildOrder"]
+            })
+        {
+            return Err("Allure 2 did not continue trend history");
+        }
+    }
     fs::rename(site, stage.join("allure")).map_err(|_| GENERATOR)?;
     Ok(missing)
 }
@@ -316,7 +414,7 @@ struct Batch {
     missing: u64,
 }
 
-fn copy_results(src: &Path, dest: &Path) -> Check<Batch> {
+fn copy_results(src: &Path, dest: &Path, expected: &mut Expected) -> Check<Batch> {
     let mut batch = Batch::default();
     for entry in fs::read_dir(src).map_err(|_| RESULTS)? {
         let entry = entry.map_err(|_| RESULTS)?;
@@ -336,6 +434,21 @@ fn copy_results(src: &Path, dest: &Path) -> Check<Batch> {
                 batch.expected_totals.insert(id.to_owned(), 1);
             } else {
                 batch.missing += 1;
+            }
+            if let Some((_, files)) = &mut expected.package {
+                if !files.remove(&name) {
+                    return Err(RESULTS);
+                }
+            }
+            // Each attempt can satisfy at most one declared case. Extra retries are allowed.
+            if !expected.cases.is_empty() {
+                let key = (
+                    value["name"].as_str().ok_or(RESULTS)?.to_owned(),
+                    value["status"].as_str().ok_or(RESULTS)?.to_owned(),
+                );
+                if let Some(n) = expected.cases.get_mut(&key) {
+                    *n = n.saturating_sub(1);
+                }
             }
             batch.count += 1;
         }

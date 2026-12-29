@@ -6,6 +6,10 @@ check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_report_allure.rs::empty_plan_and_missing_required_results_are_distinct
   - tests/cli_report_allure.rs::rejects_broken_inputs_without_publishing
+  - tests/cli_report_allure.rs::retries_cannot_replace_a_planned_case
+  - tests/cli_report_allure.rs::site_requires_its_own_result_files
+  - tests/cli_report_allure.rs::damaged_trends_prevent_publication
+  - tests/cli_report_allure.rs::real_allure_keeps_planned_cases_and_rolling_trends
   - tests/cli_report_allure.rs::damaged_history_cannot_replace_a_successful_run
   - tests/cli_report_allure.rs::platform_versions_remain_distinct_without_parameters
   - tests/cli_report_allure.rs::native_results_without_history_id_warn_once
@@ -20,6 +24,14 @@ check:
 При потере обязательных результатов команда возвращает ошибку и добавляет
 в копию плана обязательный шаг со статусом `unfinished`. Предыдущая история
 остаётся входом только для чтения.
+
+Каждая запись `cases` требует отдельного совпадения по имени и статусу
+(`ERROR` соответствует `broken`). Повторы одного теста не заменяют другой.
+Для пакета `site` того же прогона и ревизии нужны соседний с планом каталог
+`allure-results` и точный набор имён файлов результатов из манифеста.
+Переданные серии результатов, повторов, длительности и категорий должны
+сохранить данные до 19 последних точек после добавления нового запуска.
+При повреждении серии или потере этих данных раннер не публикует сайт.
 
 Разные `historyId` сохраняют результаты разных версий платформы раздельно,
 даже если в пакете нет параметров. До публикации раннер проверяет структуру
