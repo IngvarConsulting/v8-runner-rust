@@ -61,22 +61,6 @@ const TEXT_PREDICATES: &[&str] = &[
 /// separated what was left — the labels below — from verdicts.
 const PROSE_DEBT: &[(&str, &str)] = &[];
 
-/// #22: exact Event and Comment markers in exported registration log records
-/// for БП 3.0 and УТ 11.5. These are not ibcmd console diagnostics.
-/// A version prefix alone never confirms a successful update.
-const VA_JOURNAL: &str = "src/use_cases/run_tests/session/journal.rs";
-const VA_JOURNAL_MARKERS: &[(&str, &str)] = &[
-    (VA_JOURNAL, "Обновление информационной базы"),
-    (VA_JOURNAL, "Обновление информационной базы на версию"),
-    (VA_JOURNAL, "При вызове обработчика обновления:"),
-    (VA_JOURNAL, "\nотложенного обработчика обновления\n"),
-    (
-        VA_JOURNAL,
-        "Невозможно выполнить обновление информационной базы:",
-    ),
-    (VA_JOURNAL, "Невозможно установить монопольный режим"),
-];
-
 /// Exact authentication dialogue markers for ibcmd session list/terminate. They gate
 /// credential input and frame the structured output after exit, leaving the verdict
 /// to the exit code and output structure. See INV.PLATFORM.PROSE-DEBT-ONLY-SHRINKS.
@@ -108,6 +92,22 @@ const IBCMD_DELETE_INPUT_MARKERS: &[(&str, &str)] = &[
         "src/platform/process/terminal.rs",
         "Өзгерістерді қабылдап, жаңартуды жалғастыру [y/n]",
     ),
+];
+
+/// #22: exact Event and Comment markers in exported registration log records
+/// for БП 3.0 and УТ 11.5. These are not ibcmd console diagnostics.
+/// A version prefix alone never confirms a successful update.
+const VA_JOURNAL: &str = "src/use_cases/run_tests/session/journal.rs";
+const VA_JOURNAL_MARKERS: &[(&str, &str)] = &[
+    (VA_JOURNAL, "Обновление информационной базы"),
+    (VA_JOURNAL, "Обновление информационной базы на версию"),
+    (VA_JOURNAL, "При вызове обработчика обновления:"),
+    (VA_JOURNAL, "\nотложенного обработчика обновления\n"),
+    (
+        VA_JOURNAL,
+        "Невозможно выполнить обновление информационной базы:",
+    ),
+    (VA_JOURNAL, "Невозможно установить монопольный режим"),
 ];
 
 /// Measured refusal signatures in the private /Out of an unsuccessful CLI infobase check.
