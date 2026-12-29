@@ -233,3 +233,18 @@ fn native_test_failures_are_quality_failures_and_links_require_a_site() {
     assert_eq!(partial["tests"], 0);
     assert!(read(root, "broken/summary.md").contains("[Allure](../allure/index.html)"));
 }
+
+#[test]
+fn saved_report_does_not_wait_for_the_project_workspace_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("v8project.yaml"),
+        "workPath: work\nformat: DESIGNER\nsource-set: []\n",
+    )
+    .unwrap();
+    let _lock = support::hold_workspace_lock(&root.join("work"));
+    let input = plan(vec![step("external")], vec![result("external")]);
+    run(root, &input, "gate", &[], 0);
+    verify(root, "gate", "pass");
+}
