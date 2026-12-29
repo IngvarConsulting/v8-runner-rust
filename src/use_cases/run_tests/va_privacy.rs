@@ -97,8 +97,7 @@ impl Privacy {
                                 | "additionalparams"
                                 | "addparams"
                         ) {
-                            for caps in password_arg().captures_iter(s) {
-                                let p = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
+                            for p in crate::platform::secrets::va_password_arguments(s) {
                                 self.remember(p);
                                 self.remember(&p.replace("\"\"", "\"").replace("%%", "%"));
                             }
@@ -216,13 +215,6 @@ fn junit_metric(tag: &[u8], key: &[u8], value: &str) -> bool {
         }
         _ => false,
     }
-}
-
-fn password_arg() -> &'static Regex {
-    static PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r#"(?i)(?:^|\s)[/-](?:pwd[=:]?\s*|p\s*)(?:"((?:""|[^"])*)"|([^\s"]+))"#).unwrap()
-    });
-    &PATTERN
 }
 
 pub(super) fn discard_sensitive(artifacts: &mut RunArtifacts) -> io::Result<()> {

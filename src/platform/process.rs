@@ -1143,6 +1143,12 @@ fn spawn_command(
 ) -> Result<SpawnedChild, ProcessError> {
     spawn_with_environment(request, io_mode, rendered_command, None, None)
 }
+fn set_child_temp(cmd: &mut Command, child_temp: Option<&std::path::Path>) {
+    if let Some(temp) = child_temp {
+        cmd.env("TEMP", temp).env("TMP", temp);
+    }
+}
+
 fn spawn_with_environment(
     request: &ProcessRequest,
     io_mode: ProcessIoMode,
@@ -1164,9 +1170,7 @@ fn spawn_with_environment(
             })?;
         }
         let mut cmd = build_command(request, io_mode, rendered_command)?;
-        if let Some(temp) = child_temp {
-            cmd.env("TEMP", temp).env("TMP", temp);
-        }
+        set_child_temp(&mut cmd, child_temp);
         if let Some(path) = child_path {
             cmd.env("PATH", path);
         }
@@ -2265,6 +2269,22 @@ fn wait_until(deadline: std::time::Instant, condition: impl Fn() -> bool) -> boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn va_manager_temp_is_only_in_the_selected_child_environment() {
+        let mut manager = std::process::Command::new("manager");
+        let mut other = std::process::Command::new("other");
+        let private = std::path::Path::new("work/run/va-tmp");
+        super::set_child_temp(&mut manager, Some(private));
+        super::set_child_temp(&mut other, None);
+        assert_eq!(manager.get_envs().count(), 2);
+        for key in ["TEMP", "TMP"] {
+            assert!(manager
+                .get_envs()
+                .any(|(k, v)| k.eq_ignore_ascii_case(key) && v == Some(private.as_os_str())));
+        }
+        assert_eq!(other.get_envs().count(), 0);
+    }
+
     #[test]
     fn utf8_output_is_kept_as_written() {
         assert_eq!(

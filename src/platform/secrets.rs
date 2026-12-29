@@ -754,6 +754,17 @@ fn render_masked(value: &str, mut ranges: Vec<Range<usize>>, secrets: &[&str]) -
     masked
 }
 
+/// Password values in the additional command line of a Vanessa client profile.
+pub(crate) fn va_password_arguments(args: &str) -> impl Iterator<Item = &str> {
+    use regex::Regex;
+    static PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:^|\s)[/-](?:pwd[=:]?\s*|p\s*)(?:"((?:""|[^"])*)"|([^\s"]+))"#).unwrap()
+    });
+    PATTERN
+        .captures_iter(args)
+        .filter_map(|caps| caps.get(1).or_else(|| caps.get(2)).map(|v| v.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

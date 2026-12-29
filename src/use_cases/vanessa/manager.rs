@@ -195,7 +195,7 @@ pub(crate) fn add_client(config: &AppConfig, obj: &mut Map<String, Value>) -> Re
     let row = serde_json::json!({
         "Имя": "v8-runner",
         "ТипКлиента": "Тонкий",
-        "ИмяКомпьютера": "localhost",
+        "ИмяКомпьютера": crate::support::authority::LOCALHOST,
         "ПутьКИнфобазе": address,
         "ДопПараметры": args.join(" "),
         "АктивизироватьСтроку": true
