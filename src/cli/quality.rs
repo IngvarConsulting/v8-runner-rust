@@ -11,6 +11,19 @@ use crate::command_envelope::Envelope;
 use crate::use_cases::result::UseCaseErrorKind;
 use std::{fs, path::Path};
 
+impl clap::ValueEnum for package::Kind {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Diagnostics, Self::Site]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(clap::builder::PossibleValue::new(match self {
+            Self::Diagnostics => "diagnostics",
+            Self::Site => "site",
+        }))
+    }
+}
+
 pub fn run(
     args: &QualityCommand,
     presenter: &Presenter,

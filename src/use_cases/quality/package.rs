@@ -14,9 +14,7 @@ use std::{
     path::Path,
 };
 
-#[derive(
-    Clone, Copy, Debug, clap::ValueEnum, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Diagnostics,
