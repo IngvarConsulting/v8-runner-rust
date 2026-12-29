@@ -14,3 +14,4 @@ pub mod signal;
 mod source_history;
 /// Previous command-line names accepted for one release cycle; checked against the parser.
 pub mod synonyms;
+mod syntax_sarif;

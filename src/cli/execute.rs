@@ -3208,6 +3208,7 @@ macro_rules! wire_form_is_itself {
 
 wire_form_is_itself!(
     DumpResult,
+    SyntaxCheckResult,
     PullAllResult,
     DownloadAllResult,
     DistResult,
@@ -4531,38 +4532,19 @@ fn execute_syntax(
         CommandName::Syntax,
         request.base_access(),
         dry_run,
-        || match check_syntax::execute(&context, config, &request) {
-            Ok(result) => {
-                if presenter.is_json() {
-                    presenter.print_envelope(&Envelope::ok(
-                        CommandName::Syntax.as_str(),
-                        result.duration_ms,
-                        result,
-                    ));
-                } else {
-                    render_syntax_text(&result, presenter, Requested::from_dry_run(dry_run));
-                }
-                Ok(())
+        || {
+            let mut outcome = check_syntax::execute(&context, config, &request);
+            if let Some(path) = args.sarif.as_deref().filter(|_| !dry_run) {
+                outcome = super::syntax_sarif::export(config, path, outcome);
             }
-            Err(failure) => {
-                let error = failure.error;
-                if presenter.is_json() {
-                    if let Some(result) = failure.payload {
-                        presenter.print_envelope(&failure_envelope(
-                            CommandName::Syntax.as_str(),
-                            result.duration_ms,
-                            result,
-                            &error,
-                        ));
-                    }
-                } else {
-                    if let Some(result) = failure.payload.as_ref() {
-                        render_syntax_text(result, presenter, Requested::from_dry_run(dry_run));
-                    }
-                    presenter.print_error(&error.to_string());
-                }
-                Err(error)
-            }
+            present_outcome(
+                presenter,
+                CommandName::Syntax,
+                outcome,
+                |result, presenter, _| {
+                    render_syntax_text(result, presenter, Requested::from_dry_run(dry_run));
+                },
+            )
         },
     )
 }
@@ -7270,6 +7252,7 @@ mod tests {
         let request = map_syntax_request(
             &config,
             &SyntaxArgs {
+                sarif: None,
                 modes: DesignerConfigSyntaxArgs::default(),
                 projects: vec!["main".to_owned()],
                 target: None,
@@ -7293,6 +7276,7 @@ mod tests {
         let request = map_syntax_request(
             &config,
             &SyntaxArgs {
+                sarif: None,
                 modes: DesignerConfigSyntaxArgs::default(),
                 projects: Vec::new(),
                 target: Some(SyntaxTarget::DesignerModules(DesignerModulesSyntaxArgs {

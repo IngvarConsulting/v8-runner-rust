@@ -1395,6 +1395,9 @@ pub struct ArtifactsArgs {
     after_help = "Ветку выбирает format проекта: DESIGNER — /CheckConfig, EDT — проверка проекта.\nБез единого ключа режима выполняется профиль по умолчанию: --thin-client --server\n--unreference-procedures --handlers-existence --empty-handlers --extended-modules-check."
 )]
 pub struct SyntaxArgs {
+    /// Сохранить результаты проверки в SARIF 2.1.0.
+    #[arg(long, value_name = "FILE", help_heading = "Command options")]
+    pub sarif: Option<std::path::PathBuf>,
     /// Режимы `/CheckConfig`. Без единого ключа выполняется профиль по умолчанию.
     #[command(flatten)]
     pub modes: DesignerConfigSyntaxArgs,

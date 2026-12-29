@@ -3,6 +3,10 @@ id: CTR.WIRE.CHECK-DATA
 version: 9
 artifact: docs/schemas/command-data/check.schema.json
 check:
+  - tests/cli_syntax.rs::check_sarif_matches_json_in_one_run
+  - tests/cli_syntax.rs::check_sarif_separates_clean_failure_and_preview
+  - src/cli/syntax_sarif.rs::sarif_distinguishes_sets_and_never_guesses_a_location
+  - src/cli/syntax_sarif.rs::sarif_preserves_edt_rule_and_only_resolves_existing_files
   - src/use_cases/check_syntax.rs::check_groups_module_messages_by_location_and_counts_each_context
   - src/use_cases/check_syntax.rs::check_keeps_ambiguous_findings_and_groups_before_masking
   - src/use_cases/check_syntax.rs::edt_groups_only_complete_locations_with_the_same_rule_and_severity
@@ -64,8 +68,13 @@ check:
 группировки `unique_issues`. Счётчики важности учитывают каждое исходное сообщение.
 Если раннер сам добавил описание сбоя без разобранных сообщений, у него пустой
 `occurrences`. Оно по-прежнему учитывается в `errors` и не входит в два новых счётчика.
-Группировка сохраняет исходный журнал, код выхода и вердикт. Экспорт в SARIF (#19)
-должен использовать эти же группы без повторного объединения.
+Группировка сохраняет исходный журнал, код выхода и вердикт. По ключу `--sarif FILE` команда
+записывает те же группы в SARIF 2.1.0. Каждый результат сохраняет правило, важность,
+текст, набор и `properties.occurrences`. Для объекта сохраняется полное имя, для
+найденного модуля — URI от корня проекта и известные координаты. Неоднозначным
+замечаниям путь не назначается. Число результатов равно `unique_issues`, сумма
+повторов равна `raw_messages`. При `tool_failed` поле `executionSuccessful` равно
+`false`. Описание отказа без повторов остаётся уведомлением. Превью файл не меняет.
 
 **Что изменила версия 8.** У квитанции исполнителя в `endpoint` управляемого агента новое поле `live`: взяла ли команда уже живого агента (`reused`), его держатели (`holders`), остался ли он жить (`kept`) и почему нет (`reason`) ([правило](a-receipt-says-whether-the-agent-was-live.md)).
 
