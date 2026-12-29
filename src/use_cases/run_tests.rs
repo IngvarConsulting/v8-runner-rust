@@ -913,6 +913,33 @@ mod tests {
     }
 
     #[test]
+    fn va_session_rejects_credentials_before_creating_run_files() {
+        let dir = tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.infobase.user = Some("test".into());
+        cfg.infobase.password = Some("secret-marker".into());
+        cfg.tests.va.profiles.insert(
+            "ordered".into(),
+            VanessaProfileConfig {
+                session: Some(serde_json::from_str(r#"{"port":49522}"#).unwrap()),
+                ..Default::default()
+            },
+        );
+        let mut args = selection_request();
+        args.execution.profile.kind = RunnerKind::Vanessa;
+        args.execution.profile.id = "ordered".into();
+        let context = ExecutionContext::cli(CommandName::Test);
+        let failure = super::run_tests(&context, &cfg, &args).expect_err("credentials");
+        let message = failure.error.to_string();
+        assert!(
+            message.contains("without embedded credentials"),
+            "{message}"
+        );
+        assert!(!message.contains("secret-marker"));
+        assert!(!super::test_runs_root(&cfg, "ordered").exists());
+    }
+
+    #[test]
     fn va_manager_rejects_incomplete_credentials_without_echoing_them() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config(dir.path());
