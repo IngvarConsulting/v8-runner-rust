@@ -26,7 +26,7 @@ use crate::support::path::{
     filesystem_object_identity, is_indirect_entry, open_file_identity, PublicationTarget,
 };
 use crate::use_cases::context::ExecutionContext;
-use crate::use_cases::request::ToolsDownloadRequest;
+use crate::use_cases::request::{SingleToolRequest, ToolsDownloadRequest};
 use crate::use_cases::result::UseCaseError;
 
 pub(crate) mod pinned;
@@ -41,10 +41,37 @@ const YAXUNIT_SOURCE_PREFIX: &str = "exts/yaxunit/";
 const CLIENT_MCP_SOURCE_PREFIX: &str = "exts/client-mcp/";
 const DOWNLOAD_MARKER_FILE: &str = ".v8-runner-tools-download.json";
 
+pub enum DownloadResult {
+    Single(ToolsDownloadResult),
+    Project(crate::domain::tools_download::ProjectToolsResult),
+}
+
 pub fn execute(
     context: &ExecutionContext,
     config: &AppConfig,
     request: &ToolsDownloadRequest,
+) -> (Result<DownloadResult, UseCaseError>, Vec<String>) {
+    match request {
+        ToolsDownloadRequest::Project {
+            config_path,
+            offline,
+        } => (
+            pinned::project::execute(context, config, config_path, *offline)
+                .map(DownloadResult::Project)
+                .map_err(UseCaseError::from),
+            Vec::new(),
+        ),
+        ToolsDownloadRequest::Single(request) => {
+            let (result, warnings) = download_single(context, config, request);
+            (result.map(DownloadResult::Single), warnings)
+        }
+    }
+}
+
+fn download_single(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    request: &SingleToolRequest,
 ) -> (Result<ToolsDownloadResult, UseCaseError>, Vec<String>) {
     let mut install = Installation {
         context,
@@ -208,7 +235,7 @@ impl<'a> DownloadPath<'a> {
 fn tools_download(
     install: &mut Installation<'_>,
     config: &AppConfig,
-    request: &ToolsDownloadRequest,
+    request: &SingleToolRequest,
 ) -> Result<ToolsDownloadResult, AppError> {
     let started = Instant::now();
     let config_path = request.config_path.clone();

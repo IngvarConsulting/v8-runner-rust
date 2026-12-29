@@ -27,6 +27,8 @@ use crate::use_cases::context::ExecutionContext;
 use crate::use_cases::interruption::{SafePoint, SafePointCancel};
 use crate::use_cases::result::UseCaseError;
 
+pub(crate) mod project;
+
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
 const RECEIPT_FILE: &str = "asset.json";
@@ -38,6 +40,8 @@ impl PinnedTool {
             Self::Vanessa => VANESSA_REPO,
             Self::Yaxunit => YAXUNIT_REPO,
             Self::ClientMcp => super::CLIENT_MCP_REPO,
+            Self::BslLanguageServer => "1c-syntax/bsl-language-server",
+            Self::BslAnalyzer => "itrous/bsl-analyzer",
         }
     }
 
@@ -46,6 +50,17 @@ impl PinnedTool {
             Self::Vanessa => format!("vanessa-automation-single.{tag}.zip"),
             Self::Yaxunit => format!("YAxUnit-{tag}.cfe"),
             Self::ClientMcp => self.artifact_name().to_owned(),
+            Self::BslLanguageServer => format!(
+                "bsl-language-server-{}-exec.jar",
+                tag.trim_start_matches('v')
+            ),
+            Self::BslAnalyzer => match (std::env::consts::OS, std::env::consts::ARCH) {
+                ("windows", "x86_64") => "bsl-analyzer-windows-amd64.exe",
+                ("linux", "x86_64") => "bsl-analyzer-linux-amd64",
+                ("macos", "aarch64") => "bsl-analyzer-darwin-arm64",
+                _ => "",
+            }
+            .to_owned(),
         }
     }
 
@@ -54,6 +69,8 @@ impl PinnedTool {
             Self::Vanessa => "vanessa-automation-single.epf",
             Self::Yaxunit => "YAxUnit.cfe",
             Self::ClientMcp => "client_mcp.cfe",
+            Self::BslLanguageServer => "bsl-language-server.jar",
+            Self::BslAnalyzer => "bsl-analyzer",
         }
     }
 }
@@ -61,7 +78,8 @@ impl PinnedTool {
 pub(crate) struct PinnedToolRequest<'a> {
     pub tool: PinnedTool,
     pub tag: &'a str,
-    pub sha256: &'a str,
+    pub sha256: Option<&'a str>,
+    pub verify_release: bool,
     pub offline: bool,
     pub workdir: &'a Path,
 }
@@ -72,9 +90,17 @@ pub(crate) fn execute(
 ) -> Result<PinnedToolsDownloadResult, AppError> {
     validate(request)?;
     check_cancellation(context, SafePoint::Command)?;
-    let digest = request.sha256.to_ascii_lowercase();
+    let digest = request.sha256.map(str::to_ascii_lowercase);
     let asset_name = request.tool.asset_name(request.tag);
-    let key = sha256(format!("{}\0{}\0{digest}", request.tool.as_str(), request.tag).as_bytes());
+    if asset_name.is_empty() {
+        return Err(AppError::Validation(
+            "no BSL Analyzer release asset for this platform".into(),
+        ));
+    }
+    let pin = digest
+        .clone()
+        .unwrap_or_else(|| format!("release:{asset_name}"));
+    let key = sha256(format!("{}\0{}\0{pin}", request.tool.as_str(), request.tag).as_bytes());
     let cache = cache_directory(request.workdir)?;
     let target = cache.join(&key);
     let _lock = lock_pin(context, &cache.join(format!("{key}.lock")))?;
@@ -85,13 +111,26 @@ pub(crate) fn execute(
         Err(error) => return Err(cache_io(&target, &error)),
     };
     let (asset, artifact_sha256) = if reused {
-        verified_cache_hit(context, request.tool, &target, &asset_name, &digest)?
+        verified_cache_hit(
+            context,
+            request.tool,
+            &target,
+            &asset_name,
+            digest.as_deref(),
+        )?
     } else if request.offline {
         return Err(AppError::Runtime(
             "pinned tool is missing from the offline cache".to_owned(),
         ));
     } else {
-        fetch_and_publish(context, request, &cache, &target, &asset_name, &digest)?
+        fetch_and_publish(
+            context,
+            request,
+            &cache,
+            &target,
+            &asset_name,
+            digest.as_deref(),
+        )?
     };
     Ok(PinnedToolsDownloadResult {
         mode: PinnedDownloadMode::CacheOnly,
@@ -112,7 +151,10 @@ fn validate(request: &PinnedToolRequest<'_>) -> Result<(), AppError> {
             "--cache-only requires an absolute --workdir".to_owned(),
         ));
     }
-    if request.sha256.len() != 64 || !request.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request
+        .sha256
+        .is_some_and(|d| d.len() != 64 || !d.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
         return Err(AppError::Validation(
             "--sha256 must contain exactly 64 hexadecimal digits".to_owned(),
         ));
@@ -186,8 +228,9 @@ fn fetch_and_publish(
     cache: &Path,
     target: &Path,
     asset_name: &str,
-    digest: &str,
+    digest: Option<&str>,
 ) -> Result<(PinnedToolAsset, String), AppError> {
+    let expected_cache = super::DownloadPath::observe(cache)?;
     let release = fetch_exact_release(context, request.tool.repo(), request.tag)?;
     let asset = select_asset(&release, asset_name)?;
     let id = asset
@@ -200,9 +243,18 @@ fn fetch_and_publish(
         &context.cancellation(),
     )
     .map_err(|error| classify_download_error(error, DownloadStage::Asset))?;
-    verify_pin(asset_name, digest, &bytes)?;
+    if request.verify_release {
+        verify_asset_digest(asset_name, asset.digest.as_deref(), &bytes)?;
+    }
+    let digest = if let Some(pin) = digest {
+        verify_pin(asset_name, pin, &bytes)?;
+        pin.to_owned()
+    } else {
+        sha256(&bytes)
+    };
     check_cancellation(context, SafePoint::Before("tool extraction"))?;
 
+    expected_cache.check()?;
     let stage = tempfile::Builder::new()
         .prefix(".pinned-tool-")
         .tempdir_in(cache)
@@ -219,7 +271,10 @@ fn fetch_and_publish(
             write_stage_file(stage.path(), request.tool.artifact_name(), &epf)?;
             sha256(&epf)
         }
-        PinnedTool::Yaxunit | PinnedTool::ClientMcp => {
+        PinnedTool::Yaxunit
+        | PinnedTool::ClientMcp
+        | PinnedTool::BslAnalyzer
+        | PinnedTool::BslLanguageServer => {
             write_stage_file(stage.path(), request.tool.artifact_name(), &bytes)?;
             digest.to_owned()
         }
@@ -229,6 +284,7 @@ fn fetch_and_publish(
     })?;
     write_stage_file(stage.path(), RECEIPT_FILE, &receipt_json)?;
     check_cancellation(context, SafePoint::Before("pinned cache publication"))?;
+    expected_cache.check()?;
     publish_new_dir(stage.path(), target).map_err(|error| cache_io(target, &error))?;
     let _ = stage.keep();
     Ok((receipt, artifact_sha256))
@@ -313,7 +369,7 @@ fn verified_cache_hit(
     tool: PinnedTool,
     target: &Path,
     name: &str,
-    digest: &str,
+    digest: Option<&str>,
 ) -> Result<(PinnedToolAsset, String), AppError> {
     let receipt_path = target.join(RECEIPT_FILE);
     let receipt = serde_json::from_slice::<PinnedToolAsset>(&read_cache_file(
@@ -321,9 +377,10 @@ fn verified_cache_hit(
         MAX_RECEIPT_BYTES,
     )?)
     .map_err(|_| invalid_cache_entry(&receipt_path))?;
-    if receipt.id == 0 || receipt.name != name || receipt.sha256 != digest {
+    if receipt.id == 0 || receipt.name != name || digest.is_some_and(|pin| receipt.sha256 != pin) {
         return Err(invalid_cache_entry(&receipt_path));
     }
+    let digest = receipt.sha256.as_str();
     let artifact = target.join(tool.artifact_name());
     let artifact_bytes = read_cache_file(&artifact, MAX_ARTIFACT_BYTES)?;
     let artifact_sha256 = match tool {
@@ -336,7 +393,10 @@ fn verified_cache_hit(
             }
             sha256(&artifact_bytes)
         }
-        PinnedTool::Yaxunit | PinnedTool::ClientMcp => {
+        PinnedTool::Yaxunit
+        | PinnedTool::ClientMcp
+        | PinnedTool::BslAnalyzer
+        | PinnedTool::BslLanguageServer => {
             verify_pin(name, digest, &artifact_bytes)?;
             digest.to_owned()
         }

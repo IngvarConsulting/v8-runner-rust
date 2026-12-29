@@ -592,6 +592,15 @@
       },
       "type": "object"
     },
+    "ProjectTool": {
+      "enum": [
+        "yaxunit",
+        "vanessa",
+        "bsl-analyzer",
+        "bsl-language-server"
+      ],
+      "type": "string"
+    },
     "ProviderSchema": {
       "description": "Executors the runner can dispatch to. Names say who does the work, not how it is started.",
       "enum": [
@@ -880,6 +889,38 @@
       },
       "type": "object"
     },
+    "ToolDependency": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tag": {
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ProjectTool"
+        }
+      },
+      "required": [
+        "tool",
+        "tag",
+        "name"
+      ],
+      "type": "object"
+    },
     "ToolExtensionArtifactSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1010,6 +1051,13 @@
         "client_mcp": {
           "$ref": "#/$defs/ClientMcpToolSchema",
           "description": "onec-client-mcp tool settings."
+        },
+        "dependencies": {
+          "description": "Release files or local tools for tools download project.",
+          "items": {
+            "$ref": "#/$defs/ToolDependency"
+          },
+          "type": "array"
         },
         "designer_agent": {
           "$ref": "#/$defs/DesignerAgentSchema",

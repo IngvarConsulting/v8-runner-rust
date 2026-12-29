@@ -1153,10 +1153,25 @@ pub struct ToolsConfig {
     #[serde(default)]
     pub va: VanessaToolConfig,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<ToolDependency>,
+
     #[serde(default)]
     pub postgres: PostgresToolConfig,
     #[serde(default)]
     pub apache: ApacheToolConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolDependency {
+    pub tool: crate::domain::tools_download::ProjectTool,
+    pub tag: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// The PostgreSQL build for 1C that `dbms start` runs.

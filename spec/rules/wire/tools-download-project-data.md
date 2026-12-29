@@ -1,0 +1,34 @@
+---
+id: CTR.WIRE.TOOLS-DOWNLOAD-PROJECT-DATA
+version: 1
+artifact: docs/schemas/command-data/tools-download-project.schema.json
+check:
+  - src/command_data.rs::generated_command_data_schemas_are_current
+  - tests/cli_tools_download.rs::project_restores_verified_releases_without_network
+  - tests/cli_tools_download.rs::project_checks_local_version_pin_and_rejects_unsafe_names
+  - tests/cli_tools_download.rs::project_rejects_a_wrong_published_checksum
+---
+
+# `data` команды `tools download project`
+
+Для каждой зависимости в порядке объявления раннер сообщает инструмент,
+тег, источник и путь с SHA-256 установленного файла. Для релиза и кеша
+`asset` описывает исходный файл выпуска. Для локального файла тег задаёт
+проект, раннер сверяет байты с обязательным SHA-256. В режиме `--offline`
+запросов к сети нет. Ошибка отсутствия записи называет инструмент и тег.
+
+## Пример
+
+```json
+{
+  "tools": [{
+    "tool": "yaxunit",
+    "tag": "25.12",
+    "source": "local-pin",
+    "artifact": {
+      "path": "/work/tools/tests.cfe",
+      "sha256": "805a2277c997a3c24be0b0d080696479e91e4a15ed7e27aaf3991a7346522d70"
+    }
+  }]
+}
+```

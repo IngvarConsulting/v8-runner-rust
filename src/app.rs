@@ -520,7 +520,7 @@ pub(crate) fn load_cli_config(
     }) = &cli.command
     {
         match &download.command {
-            ToolsDownloadCommand::Vanessa(_) => {
+            ToolsDownloadCommand::Project { .. } | ToolsDownloadCommand::Vanessa(_) => {
                 load_config_for_vanessa_download(config_path, workdir, &selector)
             }
             ToolsDownloadCommand::Yaxunit(_) | ToolsDownloadCommand::ClientMcp(_) => {

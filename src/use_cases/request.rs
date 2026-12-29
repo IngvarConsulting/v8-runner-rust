@@ -76,7 +76,16 @@ impl PushMode {
 
 /// Transport-neutral request for the `tools download` use case.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolsDownloadRequest {
+pub enum ToolsDownloadRequest {
+    Project {
+        config_path: std::path::PathBuf,
+        offline: bool,
+    },
+    Single(SingleToolRequest),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleToolRequest {
     /// Canonical path to the primary project config that may be updated.
     pub config_path: std::path::PathBuf,
     /// Selected tool to download.

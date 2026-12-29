@@ -1105,10 +1105,17 @@ v8-runner agent status [--all]
 ### `tools download`
 
 ```bash
+v8-runner tools download project [--offline]
 v8-runner tools download yaxunit [--sources] [--force]
 v8-runner tools download vanessa [--prerelease] [--force]
 v8-runner tools download client-mcp [--sources] [--force]
 ```
+
+Команда `project` читает [tools.dependencies](CONFIGURATION.md#toolsdependencies),
+готовит файлы в `workPath/tools` и возвращает их пути в `data.tools[].artifact.path`.
+Для CI сохраните каталог `workPath/tools/pinned-v1` между запусками. С ключом
+`--offline` раннер использует только этот кеш и указанные локальные файлы.
+Установка не меняет YAML и не запускает инструменты.
 
 Внешний менеджер зависимостей может скачать точный выпуск в управляемый кэш:
 

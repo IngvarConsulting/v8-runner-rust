@@ -781,6 +781,7 @@ pub(crate) fn execute_pinned_tools_download(
     use crate::use_cases::tools_download::pinned::{self, PinnedToolRequest};
 
     let (tool, pin, conflicting_options) = match &args.command {
+        ToolsDownloadCommand::Project { .. } => return None,
         ToolsDownloadCommand::Yaxunit(args) => {
             (PinnedTool::Yaxunit, &args.pin, args.sources || args.force)
         }
@@ -823,7 +824,8 @@ pub(crate) fn execute_pinned_tools_download(
             &PinnedToolRequest {
                 tool,
                 tag,
-                sha256,
+                sha256: Some(sha256),
+                verify_release: false,
                 offline: pin.offline,
                 workdir: Path::new(workdir),
             },
@@ -863,13 +865,6 @@ fn execute_tools_download(
     presenter: &Presenter,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
-    let request = ToolsDownloadRequest {
-        config_path: primary_config_path,
-        target: map_tools_download_target(args),
-        extensions: map_tool_extension_mode(args),
-        force: map_tools_download_force(args),
-        release: map_tools_download_release(args),
-    };
     let context = cli_context(config, CommandName::ToolsDownload, cancellation);
     with_cli_workspace_lock(
         config,
@@ -879,11 +874,69 @@ fn execute_tools_download(
         // превью у загрузки инструментов нет.
         false,
         || {
+            use crate::use_cases::request::SingleToolRequest;
+            use tools_download::DownloadResult;
+            let single = |target, sources: bool, force, prerelease: bool| {
+                ToolsDownloadRequest::Single(SingleToolRequest {
+                    config_path: primary_config_path.clone(),
+                    target,
+                    extensions: if sources {
+                        ToolExtensionInstallMode::Sources
+                    } else {
+                        ToolExtensionInstallMode::Artifacts
+                    },
+                    force,
+                    release: if prerelease {
+                        ToolReleaseChannel::NewestIncludingPrerelease
+                    } else {
+                        ToolReleaseChannel::Latest
+                    },
+                })
+            };
+            let request = match &args.command {
+                ToolsDownloadCommand::Yaxunit(a) => {
+                    single(ToolDownloadTarget::Yaxunit, a.sources, a.force, false)
+                }
+                ToolsDownloadCommand::ClientMcp(a) => {
+                    single(ToolDownloadTarget::ClientMcp, a.sources, a.force, false)
+                }
+                ToolsDownloadCommand::Vanessa(a) => single(
+                    ToolDownloadTarget::VanessaAutomationSingle,
+                    false,
+                    a.force,
+                    a.prerelease,
+                ),
+                ToolsDownloadCommand::Project { offline } => ToolsDownloadRequest::Project {
+                    config_path: primary_config_path,
+                    offline: *offline,
+                },
+            };
+            let started = std::time::Instant::now();
             let (result, warnings) = tools_download::execute(&context, config, &request);
             let command = CommandName::ToolsDownload.as_str();
             presenter.note_leading_warnings(command, &warnings);
             match result {
-                Ok(result) => {
+                Ok(DownloadResult::Project(result)) => {
+                    if presenter.is_json() {
+                        presenter.print_envelope(&Envelope::ok(
+                            command,
+                            started.elapsed().as_millis() as u64,
+                            result,
+                        ));
+                    } else {
+                        for item in result.tools {
+                            presenter.print_bare(&format!(
+                                "{} {} ({:?}) -> {}",
+                                crate::domain::tools_download::PinnedTool::from(item.tool).as_str(),
+                                item.tag,
+                                item.source,
+                                item.artifact.path.display()
+                            ));
+                        }
+                    }
+                    Ok(())
+                }
+                Ok(DownloadResult::Single(result)) => {
                     if presenter.is_json() {
                         presenter.print_envelope(&Envelope::ok(
                             command,
@@ -4765,44 +4818,6 @@ fn map_extensions_request(args: &ExtensionsArgs, dry_run: bool) -> ConfigureExte
         names: args.names.clone(),
         installed_names: args.installed_names.clone(),
         dry_run,
-    }
-}
-
-fn map_tools_download_target(args: &ToolsDownloadArgs) -> ToolDownloadTarget {
-    match &args.command {
-        ToolsDownloadCommand::Yaxunit(_) => ToolDownloadTarget::Yaxunit,
-        ToolsDownloadCommand::Vanessa(_) => ToolDownloadTarget::VanessaAutomationSingle,
-        ToolsDownloadCommand::ClientMcp(_) => ToolDownloadTarget::ClientMcp,
-    }
-}
-
-fn map_tool_extension_mode(args: &ToolsDownloadArgs) -> ToolExtensionInstallMode {
-    let sources = match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => args.sources,
-        ToolsDownloadCommand::Vanessa(_) => false,
-    };
-    if sources {
-        ToolExtensionInstallMode::Sources
-    } else {
-        ToolExtensionInstallMode::Artifacts
-    }
-}
-
-fn map_tools_download_force(args: &ToolsDownloadArgs) -> bool {
-    match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => args.force,
-        ToolsDownloadCommand::Vanessa(args) => args.force,
-    }
-}
-
-fn map_tools_download_release(args: &ToolsDownloadArgs) -> ToolReleaseChannel {
-    match &args.command {
-        ToolsDownloadCommand::Vanessa(args) if args.prerelease => {
-            ToolReleaseChannel::NewestIncludingPrerelease
-        }
-        ToolsDownloadCommand::Yaxunit(_)
-        | ToolsDownloadCommand::ClientMcp(_)
-        | ToolsDownloadCommand::Vanessa(_) => ToolReleaseChannel::Latest,
     }
 }
 

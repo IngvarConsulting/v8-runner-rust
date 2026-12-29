@@ -164,6 +164,7 @@
     ],
     "tools download": [
       "tools-download",
+      "tools-download-project",
       "tools-download-cache-only"
     ],
     "upload": [
