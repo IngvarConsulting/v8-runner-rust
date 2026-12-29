@@ -2,28 +2,14 @@ use super::*;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-const KINDS: &[&str] = &[
-    "Справочники",
-    "Документы",
-    "ЖурналыДокументов",
-    "Отчеты",
-    "Обработки",
-    "ПланыСчетов",
-    "ПланыВидовХарактеристик",
-    "ПланыВидовРасчета",
-    "РегистрыСведений",
-    "РегистрыНакопления",
-    "РегистрыБухгалтерии",
-    "РегистрыРасчета",
-];
-const ACTIONS: &[&str] = &[
-    "ФормаСписка",
-    "ФормаОбъекта",
-    "Запись",
-    "Копирование",
-    "ВводНаОсновании",
-    "Печать",
-];
+use crate::domain::test::{SMOKE_ACTIONS as ACTIONS, SMOKE_KINDS as KINDS};
+use std::sync::LazyLock;
+
+// VA 1.2.043.55 writes the folder predicate into the query selecting the test object.
+// The item query negates it. Scenario captions and synonyms can contain arbitrary text.
+static FOLDER_QUERY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t]*\|[^\n]*?\bИ[ \t]+ТекДанныеИсточник\.ЭтоГруппа\b").unwrap()
+});
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,7 +125,10 @@ impl Profile {
         let text = text.replace("\r\n", "\n");
         let mut parts = text.split("\nСценарий: ");
         let header = parts.next().ok_or_else(invalid)?;
-        if !header.contains("Функциональность:") {
+        if !header.lines().any(|line| {
+            line.split_once("Функциональность:")
+                .is_some_and(|(key, value)| key.trim().is_empty() && !value.trim().is_empty())
+        }) {
             return Err(invalid());
         }
         let mut scenarios = parts.collect::<Vec<_>>();
@@ -150,7 +139,7 @@ impl Profile {
         let mut result = String::new();
         for part in scenarios {
             let (title, body) = part.split_once('\n').ok_or_else(invalid)?;
-            let (prefix, object) = title
+            let (_, object) = title
                 .trim_end()
                 .strip_suffix(')')
                 .and_then(|s| s.rsplit_once(" ("))
@@ -158,9 +147,7 @@ impl Profile {
             if object.is_empty() || body.trim().is_empty() {
                 return Err(invalid());
             }
-            let group = prefix
-                .strip_prefix(action)
-                .is_some_and(|s| s.starts_with(" элемента группы "));
+            let group = FOLDER_QUERY.is_match(body);
             let mut excluded = false;
             for rule in &self.exclusions {
                 if rule.kind == kind
@@ -293,7 +280,8 @@ impl Profile {
         let table = artifacts.run_dir.join("actions.csv");
         let params_path = artifacts.config_json.clone();
         vanessa::validate_params_payload_path(&params_path, "test va generate")?;
-        fs::create_dir(&raw).map_err(io_error)?;
+        // VA creates this directory even for an empty selection. Leave it absent
+        // so an early client exit cannot look like an empty generated suite.
         fs::create_dir(&exceptions).map_err(io_error)?;
         fs::write(&table, self.table()).map_err(io_error)?;
         write_json_file(
@@ -337,17 +325,7 @@ impl Profile {
         let result = enterprise
             .run_launch(&launch)
             .map_err(|error| enterprise_failure(error).error)?;
-        let log = result.platform_log.unwrap_or_default();
-        if result.process.outcome().is_err()
-            || ![
-                "Генерирование дымовых тестов завершено (",
-                "Smoke test generation completed (",
-                "Генерирование дымовых тестов не создало ни одного feature-файла (",
-                "Smoke test generation did not create any feature files (",
-            ]
-            .iter()
-            .any(|marker| log.contains(marker))
-        {
+        if result.process.outcome().is_err() || !raw.is_dir() {
             return Err(AppError::Runtime(format!(
                 "Vanessa did not confirm smoke generation (exit code {})",
                 result.process.exit_code
@@ -363,8 +341,8 @@ mod tests {
     const PROFILE: &str = r#"{"kinds":["Справочники"],"actions":["Запись"],"only_with_data":false,"mode":"skipped","exclusions":[{"id":"groups","kind":"Справочники","object":"Товары","group":true},{"id":"save","kind":"Справочники","object":"Товары","action":"Запись","group":true},{"id":"old","kind":"Документы","object":"Заказ"}]}"#;
     const HEADER: &str = "Функциональность: Тест\nКонтекст:\n\tДано контекст\n";
     const GROUP: &str =
-        "\nСценарий: Запись элемента группы справочника \"Товары\" (Товары)\n\tИ запись группы\n";
-    const ITEM:&str="\nСценарий: Запись элемента справочника \"элемента группы\" (Товары)\n\tИ запись элемента\n";
+        "\nСценарий: Произвольное название \"Товары\" (Товары)\n\tИ запись группы\n\t|И ТекДанныеИсточник.ЭтоГруппа\n";
+    const ITEM:&str="\nСценарий: Запись элемента справочника \"элемента группы\" (Товары)\n\tИ запись элемента\n\t|И НЕ ТекДанныеИсточник.ЭтоГруппа\n";
     #[test]
     fn smoke_rules_are_independent_and_order_is_stable() {
         let root = tempfile::tempdir().unwrap();

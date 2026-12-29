@@ -10,6 +10,30 @@ use crate::domain::execution::{
     ExecutionError, ExecutionMetrics, ExecutionOutcome, ExecutionStatus, StepResult,
 };
 
+// Допустимые значения JSON-профиля и оси таблицы настроек Vanessa.
+pub(crate) const SMOKE_KINDS: &[&str] = &[
+    "Справочники",
+    "Документы",
+    "ЖурналыДокументов",
+    "Отчеты",
+    "Обработки",
+    "ПланыСчетов",
+    "ПланыВидовХарактеристик",
+    "ПланыВидовРасчета",
+    "РегистрыСведений",
+    "РегистрыНакопления",
+    "РегистрыБухгалтерии",
+    "РегистрыРасчета",
+];
+pub(crate) const SMOKE_ACTIONS: &[&str] = &[
+    "ФормаСписка",
+    "ФормаОбъекта",
+    "Запись",
+    "Копирование",
+    "ВводНаОсновании",
+    "Печать",
+];
+
 pub const TEST_ERROR_CODE_INFOBASE_UNAVAILABLE: &str = "infobase_unavailable";
 pub const TEST_ERROR_CODE_TEST_SETUP_FAILED: &str = "test_setup_failed";
 pub const TEST_ERROR_CODE_ENTERPRISE_SPAWN_FAILED: &str = "enterprise_spawn_failed";
