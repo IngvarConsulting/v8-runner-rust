@@ -363,6 +363,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "test va first-run",
+        preview: Preview::Absent("it opens the selected infobase to verify initial setup"),
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "infobase check",
         preview: Preview::Absent("it opens the selected infobase"),
         base: Base::Resolves,
