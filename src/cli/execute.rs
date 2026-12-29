@@ -4849,6 +4849,7 @@ fn map_tools_download_release(args: &ToolsDownloadArgs) -> ToolReleaseChannel {
 fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, UseCaseError> {
     let client_mode = map_test_client_mode(args.client_mode.as_deref())?;
     match &args.runner {
+        TestRunner::Bsp { .. } => unreachable!("BSP has a separate report protocol"),
         TestRunner::Yaxunit(yaxunit) => {
             validate_yaxunit_options(yaxunit)?;
             let scope = match &yaxunit.scope {
@@ -4879,7 +4880,6 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
                 scope,
             })
         }
-        TestRunner::Bsp { .. } => unreachable!("BSP has a separate report protocol"),
         TestRunner::Va(_) => Ok(TestRequest {
             junit_dir: args.junit_dir.clone(),
             allure_dir: args.allure_dir.clone(),
