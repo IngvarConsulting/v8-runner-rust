@@ -3,6 +3,7 @@ use std::borrow::Cow;
 /// Parsed V8 connection and optional authentication parameters.
 #[derive(Clone)]
 pub struct V8Connection {
+    pub(crate) command_work_path: std::path::PathBuf,
     raw: String,
     connection_args: Vec<String>,
     declared_file_path: Option<String>,
@@ -37,6 +38,7 @@ impl V8Connection {
             raw: format!("/F {path}"),
             connection_args: file_args(path),
             declared_file_path: None,
+            command_work_path: Default::default(),
             maintenance_code: None,
             unlock_code: None,
             direct_gate: false,
@@ -54,12 +56,7 @@ impl V8Connection {
         } else {
             declared_parts(trimmed)
         };
-        let file = parts.as_ref().and_then(|parts| {
-            parts.iter().copied().enumerate().find_map(|(index, part)| {
-                let (key, value) = declared_parameter(part)?;
-                (key == "file").then_some((index, value))
-            })
-        });
+        let file = parts.as_deref().and_then(file_parameter);
         let connection_args = if raw_arguments {
             split_arg_string(trimmed)
         } else if let Some(address) =
@@ -70,19 +67,10 @@ impl V8Connection {
             // (Windows, 8.3.27.1936, #55), рядом с `/S` — принимает.
             vec!["/S".to_owned(), address]
         } else {
-            let address = match (parts, file) {
-                (Some(mut parts), Some((index, value)))
-                    if cfg!(windows)
-                        && value.chars().any(char::is_whitespace)
-                        && !value.starts_with(['"', '\'']) =>
-                {
-                    // Windows 1C requires the File value itself to be quoted.
-                    // The process layer encodes the outer argument separately.
-                    let segment = format!("File={}", quote_1c_argument(value));
-                    parts[index] = &segment;
-                    parts.join(";")
-                }
-                _ => trimmed.to_owned(),
+            let address = if cfg!(windows) {
+                quote_spaced_file(trimmed).into_owned()
+            } else {
+                trimmed.to_owned()
             };
             vec!["/IBConnectionString".to_owned(), address]
         };
@@ -93,6 +81,7 @@ impl V8Connection {
             raw: trimmed.to_owned(),
             connection_args,
             declared_file_path,
+            command_work_path: Default::default(),
             maintenance_code: None,
             unlock_code: None,
             direct_gate: false,
@@ -824,6 +813,28 @@ pub fn declared_parameters(raw: &str) -> Option<Vec<(String, &str)>> {
         .filter(|part| !part.trim().is_empty())
         .map(declared_parameter)
         .collect()
+}
+
+fn file_parameter<'a>(parts: &[&'a str]) -> Option<(usize, &'a str)> {
+    parts.iter().enumerate().find_map(|(index, part)| {
+        let (key, value) = declared_parameter(part)?;
+        (key == "file").then_some((index, value))
+    })
+}
+
+/// Windows argv and the /@ parser on both systems need inner File quotes
+/// independently of the outer quotes delimiting the whole connection argument.
+pub(super) fn quote_spaced_file(raw: &str) -> Cow<'_, str> {
+    if let Some(mut parts) = declared_parts(raw) {
+        if let Some((index, value)) = file_parameter(&parts) {
+            if value.chars().any(char::is_whitespace) && !value.starts_with(['"', '\'']) {
+                let segment = format!("File={}", quote_1c_argument(value));
+                parts[index] = &segment;
+                return Cow::Owned(parts.join(";"));
+            }
+        }
+    }
+    Cow::Borrowed(raw)
 }
 
 /// Preserve each spelling and split only outside a quoted value.

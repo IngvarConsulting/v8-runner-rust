@@ -1,3 +1,5 @@
+mod command_file;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -5,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 fn main() {
-    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let arguments = command_file::read();
     let mut output = None;
     let mut directory_output = None;
     let mut platform_log = None;
@@ -93,10 +95,18 @@ fn main() {
         let password = arguments
             .windows(2)
             .find(|pair| pair[0] == "/P")
-            .expect("password from Designer argv")[1]
+            .expect("password from Designer command")[1]
             .to_str()
             .expect("UTF-8 test password");
         if let Ok(expected) = std::env::var("V8_RUNNER_FAKE_EXPECT_DESIGNER_PASSWORD") {
+            // Read the original OS argument list independently of the decoded command.
+            let argv: Vec<_> = std::env::args_os().skip(1).collect();
+            assert!(
+                matches!(argv.as_slice(), [key, file] if key == "/@"
+                    && !file.to_string_lossy().contains("Оператор")
+                    && !file.to_string_lossy().contains("Проба")),
+                "Designer must receive only /@ and a credential-free path"
+            );
             assert!(
                 password == expected
                     && arguments.windows(2).any(|pair| {

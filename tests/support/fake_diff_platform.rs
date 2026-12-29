@@ -1,7 +1,12 @@
+mod command_file;
+
 use std::{env, fs, path::Path, process};
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<String> = command_file::read()
+        .into_iter()
+        .map(|arg| arg.into_string().expect("UTF-8 fixture argument"))
+        .collect();
     let value = |key: &str| {
         args.windows(2)
             .find(|pair| pair[0] == key)

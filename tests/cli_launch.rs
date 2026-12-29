@@ -3022,7 +3022,40 @@ fn a_file_web_address_keeps_the_infobase_credentials() {
     );
 }
 
-/// Маскируется отчёт, а не запуск: тонкий клиент автономной цели получает настоящий пароль
+/// Двойник читает исходный argv без разбора из support::write_shell_script.
+/// Разрешаем открыть /@ только после выхода раннера.
+#[test]
+fn a_detached_client_can_read_the_command_after_the_runner_exits() {
+    let (dir, config_path, _) = setup_standalone_project(STANDALONE_WITH_THE_DIRECT_GATE, "");
+    let client = dir.path().join("platform/bin/1cv8c");
+    fs::write(
+        &client,
+        r#"#!/bin/sh
+set -eu
+[ "$#" = 2 ] && [ "$1" = /@ ] || exit 10
+case "$2" in /dev/fd/*) ;; *) exit 11 ;; esac
+case "$2" in *Admin*|*s3cret*) exit 12 ;; esac
+i=0
+until [ -f "$0.read" ]; do
+    i=$((i+1))
+    [ "$i" -lt 500 ] || exit 13
+    sleep 0.02
+done
+cat < "$2" > "$0.tmp"
+mv "$0.tmp" "$0.command"
+"#,
+    )
+    .unwrap();
+    let reply = launch_json(&config_path, &["launch", "thin"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!reply.to_string().contains("s3cret"));
+    fs::write(client.with_extension("read"), "").unwrap();
+    let command = read_args_log(&client.with_extension("command"));
+    assert!(command.starts_with("\u{feff}ENTERPRISE "));
+    assert!(command.contains("/N Admin /P s3cret"));
+}
+
+/// Тонкий клиент автономной цели получает настоящий пароль
 /// базы, а ответ его не несёт.
 #[test]
 fn a_launched_standalone_client_receives_the_real_infobase_password() {

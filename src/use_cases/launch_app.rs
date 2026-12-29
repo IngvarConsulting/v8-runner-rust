@@ -263,14 +263,11 @@ fn run_launch(
         "[Launch] starting client process",
     );
     let runner = utilities.runner_for(utility);
+    let client_work = context.work().for_platform(&config.work_path);
 
     if let Some(plan) = client_wait {
         let managed = runner
-            .spawn_managed(
-                &process_request,
-                ManagedSpawnMode::Wait,
-                Some(context.work()),
-            )
+            .spawn_managed(&process_request, ManagedSpawnMode::Wait, Some(&client_work))
             .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
         let pid = managed.pid();
         // Чем кончилось ожидание уже запущенного клиента. Прерванное ожидание отвечает
@@ -355,7 +352,7 @@ fn run_launch(
             .spawn_managed(
                 &process_request,
                 ManagedSpawnMode::Detached,
-                Some(context.work()),
+                Some(&client_work),
             )
             .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
         let pid = managed.pid();
@@ -423,7 +420,7 @@ fn run_launch(
     }
 
     let spawned = runner
-        .spawn(&process_request, context.work())
+        .spawn(&process_request, &client_work)
         .map_err(|error| UseCaseFailure::without_payload(AppError::from(error)))?;
 
     Ok(LaunchResult {

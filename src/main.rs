@@ -14,6 +14,10 @@ mod use_cases;
 use std::process;
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = platform::process::command_file::cleanup_entry() {
+        process::exit(code);
+    }
     // Первым шагом, пока поток один и потомков нет: действие сигнала общее для процесса.
     #[cfg(unix)]
     if let Err(error) = platform::process::restore_default_child_signal() {

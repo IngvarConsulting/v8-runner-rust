@@ -115,4 +115,5 @@ flowchart TB
 | [`agent.rs`](../../../src/platform/agent.rs), [`sftp.rs`](../../../src/platform/sftp.rs) | Агент Конфигуратора и шлюз по встроенному SSH; SFTP поверх того же соединения |
 | [`interactive.rs`](../../../src/platform/interactive.rs), [`edt_session.rs`](../../../src/platform/edt_session.rs) | Общая сессия EDT с процессом `1cedtcli` на время одной команды CLI — [8.9](08-cross-cutting-concepts.md) |
 | [`download.rs`](../../../src/platform/download.rs), [`browser.rs`](../../../src/platform/browser.rs) | Загрузка по HTTPS, открытие адреса браузером |
+| [`process/command_file.rs`](../../../src/platform/process/command_file.rs) | Передача реквизитов Конфигуратора и клиентов через `/@`. На Unix клиент наследует дескриптор, на Windows отделённый клиент наследует блокировку, а фоновый экземпляр раннера отвечает за удаление файла |
 | [`secrets.rs`](../../../src/platform/secrets.rs) | Маскирование секретов в показанных командах |
