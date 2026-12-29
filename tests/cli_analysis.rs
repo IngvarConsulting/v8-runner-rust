@@ -255,6 +255,7 @@ fn project_exclusions_match_exactly_and_replay_originals() {
         json!({"ruleId":"Z","message":{"text":"Текст"}}),
         json!({"ruleId":"R","message":{"text":"Текст"},"properties":{"v8SourceSet":"unknown"}}),
         json!({"message":{"text":"Текст"}}),
+        json!({"message":{"text":"Текст"},"properties":{"check":"R"}}),
     ]);
     runs.push(json!({"tool":{"driver":{"name":"Other"}},"results":[{"ruleId":"R","message":{"text":"Текст"}}]}));
     runs.push(json!({"tool":{"driver":{"name":"CheckConfig"}},"results":[line,{"guid":guid,"ruleId":"R","message":{"text":"Текст"}},{"guid":guid,"message":{"text":"other"}}]}));
@@ -279,15 +280,15 @@ fn project_exclusions_match_exactly_and_replay_originals() {
     }
     let summary = read(root, "filtered/summary.json");
     let main = &summary["sets"]["main"];
-    assert_eq!(main["original"], 14);
+    assert_eq!(main["original"], 15);
     assert_eq!(main["project_excluded"], 6);
     assert_eq!(main["support_excluded"], 0);
-    assert_eq!(main["remaining"], 8);
+    assert_eq!(main["remaining"], 9);
     assert_eq!(main["audit"][4]["id"], "CheckConfig");
     assert_eq!(main["audit"][4]["reason"], "Принято");
     assert_eq!(main["audit"][4]["run"], 3);
     assert_eq!(main["audit"][4]["result"], 1);
-    assert_eq!(summary["sets"]["ext"]["remaining"], 14);
+    assert_eq!(summary["sets"]["ext"]["remaining"], 15);
     let filtered = read(root, "filtered/filtered.sarif");
     assert_eq!(
         filtered["runs"][3]["results"],
@@ -296,7 +297,7 @@ fn project_exclusions_match_exactly_and_replay_originals() {
     assert_eq!(filtered["runs"][5]["results"][0], line);
     assert_eq!(
         read(root, "again/summary.json")["sets"]["main"]["remaining"],
-        14
+        15
     );
     assert_eq!(
         fs::read_to_string(root.join("raw.sarif")).unwrap(),

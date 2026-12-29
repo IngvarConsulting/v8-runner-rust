@@ -19,6 +19,13 @@ pub struct AnalysisExclusion {
     pub source_set: String,
     pub reason: String,
 }
+
+impl AnalysisExclusion {
+    /// The runner's BSP exporter stores the check name in SARIF properties.
+    pub fn uses_bsp_check(&self) -> bool {
+        self.analyzer == "ПроверкаВнедренияБСП"
+    }
+}
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Analyzer {

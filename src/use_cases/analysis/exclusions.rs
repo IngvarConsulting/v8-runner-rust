@@ -21,9 +21,11 @@ pub(super) fn matches<'a>(
         .iter()
         .filter(|r| driver == r.analyzer.as_str() && set == r.source_set.as_str())
         .collect();
-    if candidates.is_empty() {
+    let Some(first) = candidates.first() else {
         return matched;
-    }
+    };
+    // All matching rules target the same configured analyzer.
+    let uses_bsp_check = first.uses_bsp_check();
     let Some(results) = run["results"].as_array() else {
         return matched;
     };
@@ -54,7 +56,7 @@ pub(super) fn matches<'a>(
         }
         let code = match finding.get("ruleId") {
             Some(id) => id,
-            None if driver == "ПроверкаВнедренияБСП" => &props["check"],
+            None if uses_bsp_check => &props["check"],
             None => continue,
         };
         if let Some(&rule) = candidates
