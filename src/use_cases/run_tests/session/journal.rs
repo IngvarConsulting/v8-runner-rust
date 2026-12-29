@@ -532,6 +532,17 @@ mod tests {
         );
     }
     #[test]
+    fn unrecognized_update_comment_never_confirms_readiness() {
+        let mut changed = success();
+        changed["Comment"] = json!("Обновление информационной базы на версию \"1.2\" начато.");
+        let events = [changed];
+        for before in [&events[..0], &events[..]] {
+            let result = classify(before, &events, "1.2", true, true, false);
+            assert_eq!(result.status, Unknown);
+            assert!(result.confirmation_source.is_none());
+        }
+    }
+    #[test]
     fn same_second_and_deferred_jobs() {
         let previous = [success()];
         let mut events = vec![success(), success()];
