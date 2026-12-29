@@ -67,6 +67,18 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
     ),
     (&["test", "va"], "test va"),
     (&["test", "va", "first-run"], "test va first-run"),
+    (
+        &[
+            "test",
+            "va",
+            "generate",
+            "--profile",
+            "smoke.json",
+            "--output",
+            "features",
+        ],
+        "test va generate",
+    ),
     (&["platforms"], "platforms"),
     (&["status"], "status"),
     (&["dbms", "status"], "dbms status"),

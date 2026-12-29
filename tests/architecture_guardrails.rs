@@ -356,6 +356,9 @@ fn every_scenario_is_dispatched_under_the_workspace_lock() {
     assert!(report.accepted_in.contains("crate::cli::sessions"));
     // The dedicated sessions adapter dispatches the four leaves through one locked call.
     report.accepted -= 1;
+    // Generation opens the selected infobase separately from the test player.
+    assert_eq!(report.smoke_generations, 1);
+    report.accepted -= report.smoke_generations;
 
     assert!(
         report.violations.is_empty(),
@@ -1131,6 +1134,7 @@ fn path_of(path: &str) -> Vec<String> {
 /// Итог проверки замка: что нарушено, что принято и где, какие исключения пригодились.
 #[derive(Default)]
 struct LockBoundaryReport {
+    smoke_generations: usize,
     violations: Vec<String>,
     accepted: usize,
     accepted_in: std::collections::BTreeSet<String>,
@@ -1195,6 +1199,9 @@ impl LockBoundaryReport {
                     .copied()
                     .unwrap_or(false);
             if covered {
+                if target == "crate::use_cases::run_tests::generate::execute" {
+                    report.smoke_generations += 1;
+                }
                 report.accepted += 1;
                 report.accepted_in.insert(reference.module.join("::"));
             } else {

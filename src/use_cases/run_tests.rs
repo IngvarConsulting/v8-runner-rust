@@ -31,6 +31,7 @@ const STACK_TRACE_LIMIT: usize = 500;
 
 mod coordinator;
 mod export;
+pub mod generate;
 mod helpers;
 mod session;
 mod va_privacy;

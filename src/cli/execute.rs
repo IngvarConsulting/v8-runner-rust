@@ -147,7 +147,7 @@ pub fn execute_command(
         Command::Diff(args) => execute_diff(config, args, presenter, cancellation),
         Command::Dist(args) => execute_dist(config, args, presenter, dry_run, cancellation),
         Command::Load(args) => execute_load(config, args, presenter, dry_run, cancellation),
-        Command::Test(args) => execute_test(config, args, presenter, cancellation),
+        Command::Test(args) => dispatch_test(config, args, presenter, cancellation),
         Command::Dump(args) => {
             execute_dump(config, args, command_line, presenter, dry_run, cancellation)
         }
@@ -2897,6 +2897,89 @@ fn render_diff_text(result: &crate::domain::diff::DiffResult, presenter: &Presen
         "Metadata version changes"
     };
     single_timeline(presenter, TimelineStatus::Succeeded, summary, details);
+}
+
+fn dispatch_test(
+    config: &AppConfig,
+    args: &TestArgs,
+    presenter: &Presenter,
+    cancellation: CancellationToken,
+) -> Result<(), UseCaseError> {
+    if let TestRunner::Va(va) = &args.runner {
+        if let Some(crate::cli::args::VaCommand::Generate { profile, output }) = &va.command {
+            let fail = |error: UseCaseError| {
+                render_pre_dispatch_error(presenter, CommandName::Test, error)
+            };
+            if va.has_profile_overrides()
+                || args.full
+                || args.junit_dir.is_some()
+                || args.allure_dir.is_some()
+            {
+                return Err(fail(UseCaseError::new(
+                    UseCaseErrorKind::Validation,
+                    "test va generate does not run tests or accept execution filters and reports",
+                )));
+            }
+            validate_test_launch_options(&args.launch).map_err(fail)?;
+            let launch = map_test_launch_options(&args.launch).map_err(fail)?;
+            let mode = map_test_client_mode(args.client_mode.as_deref())
+                .map_err(fail)?
+                .unwrap_or(LaunchClientModeRequest::Thin);
+            if !matches!(
+                mode,
+                LaunchClientModeRequest::Thin | LaunchClientModeRequest::Thick
+            ) {
+                return Err(fail(UseCaseError::new(
+                    UseCaseErrorKind::Validation,
+                    "generation requires a thin or thick client",
+                )));
+            }
+            let context = cli_context(config, CommandName::Test, cancellation);
+            return with_cli_workspace_lock(
+                config,
+                presenter,
+                CommandName::Test,
+                BaseAccess::FileLockOnly,
+                false,
+                || {
+                    let started = Instant::now();
+                    let report = run_tests::generate::execute(
+                        &context, config, profile, output, mode, launch,
+                    )
+                    .map_err(|error| fail(error.into()))?;
+                    if presenter.is_json() {
+                        presenter.print_envelope(&Envelope::ok(
+                            CommandName::Test.as_str(),
+                            started.elapsed().as_millis() as u64,
+                            report,
+                        ));
+                    } else {
+                        let mut lines = vec![format!(
+                            "{} files, {} scenarios, {} skipped, {} excluded",
+                            report.files.len(),
+                            report.scenarios,
+                            report.skipped,
+                            report.excluded
+                        )];
+                        for (id, names) in report.matches {
+                            lines.push(format!("{id} — {}", names.join(", ")));
+                        }
+                        if !report.unmatched.is_empty() {
+                            lines
+                                .push(format!("Unmatched rules — {}", report.unmatched.join(", ")));
+                        }
+                        presenter.print_timeline(&[TimelineItem::new(
+                            TimelineStatus::Succeeded,
+                            "test va generate",
+                        )
+                        .with_detail(lines.join("\n"))]);
+                    }
+                    Ok(())
+                },
+            );
+        }
+    }
+    execute_test(config, args, presenter, cancellation)
 }
 
 fn execute_test(

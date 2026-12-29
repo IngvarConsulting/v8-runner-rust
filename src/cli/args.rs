@@ -1085,6 +1085,15 @@ pub struct TestVaArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum VaCommand {
+    /// Generate smoke features from metadata in the selected infobase
+    Generate {
+        /// JSON selection and exclusion rules
+        #[arg(long)]
+        profile: std::path::PathBuf,
+        /// New or empty output directory
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
     /// Check initial filling with the bundled scenario and the target event log.
     FirstRun {
         /// Overall timeout in seconds, including connection.

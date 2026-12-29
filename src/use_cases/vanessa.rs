@@ -181,7 +181,7 @@ fn resolve_profile<'a>(
     })
 }
 
-fn validate_params_payload_path(path: &Path, command: &str) -> Result<(), AppError> {
+pub(super) fn validate_params_payload_path(path: &Path, command: &str) -> Result<(), AppError> {
     let payload_path = normalize_launch_payload_path(path);
     if payload_path.contains(';') {
         return Err(AppError::Validation(format!(

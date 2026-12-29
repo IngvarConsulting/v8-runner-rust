@@ -368,6 +368,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "test va generate",
+        preview: Preview::Absent("generation opens the selected infobase"),
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "infobase check",
         preview: Preview::Absent("it opens the selected infobase"),
         base: Base::Resolves,

@@ -281,6 +281,12 @@
 
 Правило: [вложенные шаги не берут замок повторно](../../../spec/rules/cli/nested-orchestration-does-not-relock.md).
 
+[`test va generate`](../../../src/use_cases/run_tests/generate.rs) запускает
+`GenerateSmokeTest` в выбранной ИБ через Enterprise с отдельными VAParams и CSV.
+После подтверждения от Vanessa раннер сортирует сценарии, применяет исключения
+и сохраняет файлы для обычного `test va`. Менеджер выполнения сценариев в
+генерации не участвует.
+
 ### 6.6 `pull` и публикация с заменой
 
 [`dump_config.rs`](../../../src/use_cases/dump_config.rs), [`staged_publication.rs`](../../../src/use_cases/staged_publication.rs):
