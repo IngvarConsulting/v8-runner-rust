@@ -199,7 +199,8 @@ const LABELS_NOT_VERDICTS: &[(&str, &str)] = &[
 ///
 /// Keep this list short and justify each entry. The guard cannot inspect data flow.
 const NOT_TOOL_OUTPUT: &[(&str, &str)] = &[
-    // The runner writes this exact SARIF tool.driver.name when exporting check results.
+    // The runner writes this identifier in SARIF tool.driver.name (check --sarif).
+    // It selects the base for relative URIs, never the verdict or message text.
     ("src/use_cases/analysis.rs", "v8-runner check"),
     // The runner tracks connection state and decides whether it can replay a request
     // by matching the command it sent. It reads the outcome from the JSON reply.
