@@ -241,10 +241,12 @@ fn apply_test_overlay(object: &mut Map<String, Value>, artifacts: VanessaTestArt
 }
 
 fn apply_allure_dir_overlay(object: &mut Map<String, Value>, dir: &Path) {
+    const SECTION: &str = "ОтчетAllure";
     // Vanessa resolves parameter names case-insensitively at both levels.
+    let section_key = SECTION.to_lowercase();
     let mut nested = Map::new();
     object.retain(|key, section| {
-        if key.to_lowercase() != "отчетallure" {
+        if key.to_lowercase() != section_key {
             return true;
         }
         if let Value::Object(fields) = section {
@@ -255,10 +257,11 @@ fn apply_allure_dir_overlay(object: &mut Map<String, Value>, dir: &Path) {
     // Vanessa's fullName may include the feature path, while JUnit uses
     // its title. Ask the engine for that same suite label unless configured.
     const GROUPING: &str = "ГруппировкаTestSuites";
+    let grouping_key = GROUPING.to_lowercase();
     if !object
         .keys()
         .chain(nested.keys())
-        .any(|k| k.to_lowercase() == "группировкаtestsuites")
+        .any(|k| k.to_lowercase() == grouping_key)
     {
         let grouping = Value::String("ИмяФичи".to_owned());
         object.insert(GROUPING.to_owned(), grouping.clone());
@@ -289,7 +292,7 @@ fn apply_allure_dir_overlay(object: &mut Map<String, Value>, dir: &Path) {
         nested.insert(key.to_owned(), value.clone());
         object.insert(key.to_owned(), value);
     }
-    object.insert("ОтчетAllure".to_owned(), Value::Object(nested));
+    object.insert(SECTION.to_owned(), Value::Object(nested));
 }
 
 /// Каталог JUnit-отчёта направляется в каталог прогона и в верхнем поле, и во вложенном
