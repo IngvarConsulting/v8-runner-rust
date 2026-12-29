@@ -5,8 +5,10 @@ use crate::domain::progress::ProgressPhase;
 use crate::domain::source_set::SourceSetPurpose;
 use crate::use_cases::context::shell_word;
 use crate::use_cases::exchange_guard::{BeforeLoad, GenerationGate};
+use crate::use_cases::extension_inventory::{create_from_set, ExtensionChangeRequest};
 use crate::use_cases::request::ApplyPolicy;
 use crate::use_cases::version_file::{RunnerVersionFile, VERSION_FILE_NAME};
+use std::collections::HashMap;
 
 /// Validate every extension that will be written before the first database load.
 fn preflight_extensions(
@@ -14,20 +16,28 @@ fn preflight_extensions(
     config: &AppConfig,
     sets: &[&SourceSetConfig],
     loading: &[&SourceSetContext],
+    mut install: Option<&mut HashMap<String, ExtensionChangeRequest>>,
     read: impl FnOnce() -> Result<Vec<String>, AppError>,
 ) -> Result<(), (String, AppError)> {
     // An unchanged dependency still owns its destination. Check the entire selected
     // graph, but only query the platform for extensions that will actually be loaded.
     let dependent = sets.iter().any(|set| !set.depends_on.is_empty());
     let tool = tool_extension::client_mcp_extension(config);
-    let mut targets = std::collections::HashMap::new();
+    let installing = install.is_some();
+    let mut targets = HashMap::new();
     for set in sets.iter().filter(|set| {
         set.purpose == SourceSetPurpose::Extension
-            && (dependent
+            && (installing
+                || dependent
                 || tool.is_some()
                 || loading.iter().any(|context| context.name() == set.name))
     }) {
-        if let Some(name) =
+        if let Some(pending) = install.as_mut() {
+            let request =
+                create_from_set(config, &set.name).map_err(|error| (set.name.clone(), error))?;
+            targets.insert(set.name.clone(), request.target().to_owned());
+            pending.insert(set.name.clone(), request);
+        } else if let Some(name) =
             extension_name(context, config, set).map_err(|error| (set.name.clone(), error))?
         {
             targets.insert(set.name.clone(), name);
@@ -52,7 +62,11 @@ fn preflight_extensions(
         let Some(name) = targets.get(alias) else {
             continue;
         };
-        if !SourceSetInventory::has_installed_extension(&installed, name) {
+        if SourceSetInventory::has_installed_extension(&installed, name) {
+            if let Some(pending) = install.as_mut() {
+                pending.remove(alias);
+            }
+        } else if install.is_none() {
             let message = format!(
                 "extension '{name}' of source-set '{alias}' is not installed; run extensions create --source-set {} before push",
                 shell_word(alias)
@@ -383,9 +397,14 @@ fn run_build_with(
     gate.check_foreign(&loading, tool).map_err(|(set, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &set, error)
     })?;
-    preflight_extensions(context, config, &ordered_source_sets, &loading, || {
-        loader.installed_extensions(context, config)
-    })
+    preflight_extensions(
+        context,
+        config,
+        &ordered_source_sets,
+        &loading,
+        None,
+        || loader.installed_extensions(context, config),
+    )
     .map_err(|(alias, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &alias, error)
     })?;
@@ -715,26 +734,34 @@ pub(super) fn run_build_ibcmd(
     let loading = sets_to_load(&inventory, &ordered_source_sets, args, |set| {
         loads_into_the_base(set, args.load, analysis_by_name.as_ref())
     });
-    preflight_extensions(context, config, &ordered_source_sets, &loading, || {
-        let binary = locate_designer_loader(
-            Provider::Ibcmd,
-            &mut utilities,
-            &mut None,
-            &mut ibcmd_binary,
-        )?;
-        crate::use_cases::installed_extensions::read_installed_extensions(
-            context,
-            config,
-            Operation::Build,
-            crate::use_cases::installed_extensions::InventorySource::Selected {
-                tool: crate::use_cases::generation_reader::LocatedTool {
-                    provider: Provider::Ibcmd,
-                    binary: Some(&binary),
+    let mut pending = std::collections::HashMap::new();
+    preflight_extensions(
+        context,
+        config,
+        &ordered_source_sets,
+        &loading,
+        (args.install && args.load == PushMode::Force).then_some(&mut pending),
+        || {
+            let binary = locate_designer_loader(
+                Provider::Ibcmd,
+                &mut utilities,
+                &mut None,
+                &mut ibcmd_binary,
+            )?;
+            crate::use_cases::installed_extensions::read_installed_extensions(
+                context,
+                config,
+                Operation::Build,
+                crate::use_cases::installed_extensions::InventorySource::Selected {
+                    tool: crate::use_cases::generation_reader::LocatedTool {
+                        provider: Provider::Ibcmd,
+                        binary: Some(&binary),
+                    },
+                    utilities: &utilities,
                 },
-                utilities: &utilities,
-            },
-        )
-    })
+            )
+        },
+    )
     .map_err(|(alias, error)| {
         refused_before_the_loads(started, &ordered_source_sets, &alias, error)
     })?;
@@ -901,6 +928,14 @@ pub(super) fn run_build_ibcmd(
                 };
 
                 if args.dry_run {
+                    let message = if let Some(request) = pending.get(&source_set.name) {
+                        format!(
+                            "create extension '{}' if missing, then {message}",
+                            request.target()
+                        )
+                    } else {
+                        message
+                    };
                     push_build_step(
                         &mut steps,
                         &source_set.name,
@@ -914,6 +949,30 @@ pub(super) fn run_build_ibcmd(
 
                 let step_started = Instant::now();
                 let runner = utilities.runner_for(UtilityType::Ibcmd);
+                let created = if let Some(request) = pending.get(&source_set.name) {
+                    let name = request.target();
+                    let warnings = match crate::use_cases::extension_inventory::create_for_push(
+                        context, config, &binary, runner, request,
+                    ) {
+                        Ok(warnings) => warnings,
+                        Err(error) => {
+                            let result = fail_from_source_set_index(
+                                started,
+                                steps,
+                                &ordered_source_sets,
+                                index,
+                                source_set,
+                                mode,
+                                format!("create extension '{name}': {error}"),
+                            );
+                            return Err(BuildExecutionFailure::with_payload(error, result));
+                        }
+                    };
+                    let note = append_warnings(format!("created extension '{name}'"), &warnings);
+                    format!("{note}; ")
+                } else {
+                    String::new()
+                };
                 let read = || read_ibcmd_generation(context, config, &binary, runner, source_set);
                 // Опись расширения отдельной выгрузкой не замерена ни у одного исполнителя (#403, #646).
                 let main_configuration =
@@ -973,7 +1032,7 @@ pub(super) fn run_build_ibcmd(
                         &source_set.name,
                         mode,
                         applied,
-                        append_warnings(message, &warnings),
+                        append_warnings(format!("{created}{message}"), &warnings),
                         step_started.elapsed().as_millis() as u64,
                     ),
                     Err(error) => {
@@ -984,7 +1043,7 @@ pub(super) fn run_build_ibcmd(
                             index,
                             source_set,
                             mode,
-                            append_warnings(error.to_string(), &gate.failed_load_note()),
+                            append_warnings(format!("{created}{error}"), &gate.failed_load_note()),
                         );
                         return Err(BuildExecutionFailure::with_payload(error, result));
                     }
@@ -1132,26 +1191,33 @@ pub(super) fn run_build_edt(
             .map_err(|(set, error)| {
                 refused_before_the_loads(started, &ordered_source_sets, &set, error)
             })?;
-        preflight_extensions(context, config, &ordered_source_sets, &loading, || {
-            let binary = locate_designer_loader(
-                provider,
-                &mut utilities,
-                &mut designer_binary,
-                &mut ibcmd_binary,
-            )?;
-            crate::use_cases::installed_extensions::read_installed_extensions(
-                context,
-                config,
-                Operation::Build,
-                crate::use_cases::installed_extensions::InventorySource::Selected {
-                    tool: crate::use_cases::generation_reader::LocatedTool {
-                        provider,
-                        binary: Some(&binary),
+        preflight_extensions(
+            context,
+            config,
+            &ordered_source_sets,
+            &loading,
+            None,
+            || {
+                let binary = locate_designer_loader(
+                    provider,
+                    &mut utilities,
+                    &mut designer_binary,
+                    &mut ibcmd_binary,
+                )?;
+                crate::use_cases::installed_extensions::read_installed_extensions(
+                    context,
+                    config,
+                    Operation::Build,
+                    crate::use_cases::installed_extensions::InventorySource::Selected {
+                        tool: crate::use_cases::generation_reader::LocatedTool {
+                            provider,
+                            binary: Some(&binary),
+                        },
+                        utilities: &utilities,
                     },
-                    utilities: &utilities,
-                },
-            )
-        })
+                )
+            },
+        )
         .map_err(|(alias, error)| {
             refused_before_the_loads(started, &ordered_source_sets, &alias, error)
         })?;

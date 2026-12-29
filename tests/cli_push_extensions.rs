@@ -6,6 +6,16 @@ use std::fs;
 use std::path::Path;
 use support::{temp_workspace, v8_runner_command, write_shell_script};
 
+fn inventory(root: &Path, installed: &str) {
+    let record = if installed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "name : \"{installed}\"\nversion :\nactive : yes\npurpose : add-on\nsafe-mode : yes\nsecurity-profile-name :\nunsafe-action-protection : yes\nused-in-distributed-infobase : no\nscope : infobase\nhash-sum : \"AAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\n"
+        )
+    };
+    fs::write(root.join("inventory"), record).unwrap();
+}
 fn fixture(root: &Path, installed: &str, answer_generation: bool) {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("main")).unwrap();
@@ -21,14 +31,7 @@ fn fixture(root: &Path, installed: &str, answer_generation: bool) {
         "Procedure Test()\nEndProcedure",
     )
     .unwrap();
-    let record = if installed.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "name : \"{installed}\"\nversion :\nactive : yes\npurpose : add-on\nsafe-mode : yes\nsecurity-profile-name :\nunsafe-action-protection : yes\nused-in-distributed-infobase : no\nscope : infobase\nhash-sum : \"AAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\n"
-        )
-    };
-    fs::write(root.join("inventory"), record).unwrap();
+    inventory(root, installed);
     let binary = root.join("ibcmd");
     write_shell_script(
         &binary,
@@ -36,7 +39,7 @@ fn fixture(root: &Path, installed: &str, answer_generation: bool) {
             r#"printf '%s\n' "$*" >> '{root}/calls'
 case "$*" in
  *'extension list'*) cat '{root}/inventory' ;;
- *'config import'*) if test -f '{root}/replacement.xml'; then cp '{root}/replacement.xml' '{root}/src/Configuration.xml' || exit 1; fi ;;
+ *'config import'*) if test -f '{root}/fail-import'; then exit 1; fi; if test -f '{root}/replacement.xml'; then cp '{root}/replacement.xml' '{root}/src/Configuration.xml' || exit 1; fi ;;
  *'generation-id'*) {generation} ;;
 esac
 exit 0"#,
@@ -211,4 +214,71 @@ fn changing_the_descriptor_during_import_cannot_redirect_apply_or_generation() {
         "{calls}"
     );
     assert!(!calls.contains("OtherNative"), "{calls}");
+}
+
+#[test]
+fn install_plans_then_creates_only_missing_dependencies_before_import() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    fixture(root, "", true);
+    let config = root.join("v8project.yaml");
+    let yaml = fs::read_to_string(&config).unwrap().replace(
+        "    path: src\n",
+        "    path: src\n    dependsOn: [main]\n  - name: unrelated\n    type: EXTENSION\n    path: other\n",
+    );
+    fs::write(config, yaml).unwrap();
+    fs::create_dir(root.join("other")).unwrap();
+    let calls = root.join("calls");
+    let (ok, preview) = run(root, &["sales", "--install", "--dry-run"]);
+    assert!(ok, "{preview}");
+    let steps = preview["data"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["source_set"], "main");
+    assert_eq!(steps[1]["source_set"], "sales");
+    assert!(steps[1]
+        .to_string()
+        .contains("create extension 'SalesNative'"));
+    assert!(!calls.exists());
+    let (ok, result) = run(root, &["sales", "--install"]);
+    assert!(ok, "{result}");
+    let log = fs::read_to_string(&calls).unwrap();
+    let create = log.find("extension create").unwrap();
+    assert!(log.find("config apply").unwrap() < create, "{log}");
+    assert!(
+        create < log.find("config import --extension SalesNative").unwrap(),
+        "{log}"
+    );
+    inventory(root, "SalesNative");
+    let (ok, result) = run(root, &["sales", "--install"]);
+    assert!(ok, "{result}");
+    assert_eq!(
+        fs::read_to_string(calls)
+            .unwrap()
+            .matches("extension create")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn install_reports_creation_when_import_fails() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    fixture(root, "", true);
+    fs::write(root.join("fail-import"), "").unwrap();
+    let (ok, response) = run(root, &["sales", "--install"]);
+    assert!(!ok, "{response}");
+    let step = &response["data"]["steps"][0];
+    assert_eq!(step["source_set"], "sales");
+    assert_eq!(step["ok"], false);
+    assert!(
+        step["message"]
+            .as_str()
+            .unwrap()
+            .contains("created extension 'SalesNative'"),
+        "{response}"
+    );
+    assert!(!fs::read_to_string(root.join("calls"))
+        .unwrap()
+        .contains("config apply"));
 }

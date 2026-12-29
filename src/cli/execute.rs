@@ -4738,11 +4738,12 @@ fn sessions_gate(
 
 fn map_build_request(args: &BuildArgs, dry_run: bool) -> BuildRequest {
     BuildRequest {
+        install: args.install,
         dry_run,
         // `--force` включает и полную загрузку: он сильнее `--full`.
         load: if args.force {
             PushMode::Force
-        } else if args.full_rebuild {
+        } else if args.full_rebuild || args.install {
             PushMode::Full
         } else {
             PushMode::Changes
@@ -7328,6 +7329,7 @@ mod tests {
         assert!(
             map_build_request(
                 &BuildArgs {
+                    install: false,
                     source_history_stdio: Default::default(),
                     full_rebuild: true,
                     source_set: SourceSetArg::default(),
@@ -7816,6 +7818,7 @@ mod tests {
         );
         assert_eq!(
             command_name(&Command::Build(BuildArgs {
+                install: false,
                 source_history_stdio: Default::default(),
                 full_rebuild: false,
                 source_set: SourceSetArg::default(),
@@ -7900,6 +7903,7 @@ mod tests {
         let error = execute_command(
             &config,
             &Command::Build(BuildArgs {
+                install: false,
                 source_history_stdio: Default::default(),
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),
@@ -8113,6 +8117,7 @@ mod tests {
         let _ = execute_command(
             &config,
             &Command::Build(BuildArgs {
+                install: false,
                 source_history_stdio: Default::default(),
                 full_rebuild: true,
                 source_set: SourceSetArg::default(),
