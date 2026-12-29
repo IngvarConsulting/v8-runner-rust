@@ -1396,6 +1396,58 @@ fn designer_configuration_and_dt_exports_publish_through_native_cli() {
     assert_eq!(fs::read(&dt).expect("published DT"), b"payload");
 }
 
+#[test]
+fn missing_allure_registration_keeps_native_test_failures() {
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = test_engines_config(root, "8.5.4.2028");
+    fs::write(root.join("fixture.xml"), MIXED_XML).unwrap();
+    fs::write(root.join("calls"), []).unwrap();
+    for engine in ["yaxunit", "va"] {
+        let plan = json!({
+            "revision":"abc","profile":"ci",
+            "steps":[{"id":"unit","name":"unit","group":"CI","required":true}],
+            "actions":{"unit":{"tool":"runner","args":["--infobase","origin","--config",config,"test","--full",engine,"--allure-dir","{run}/actual"],"allure_dir":"missing","timeout_ms":30000}}
+        });
+        fs::write(root.join("run.json"), plan.to_string()).unwrap();
+        let out = support::v8_runner_command()
+            .current_dir(root)
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT", root.join("fixture.xml"))
+            .env("V8_RUNNER_FAKE_PLATFORM_JUNIT_EXIT", "17")
+            .env("V8_RUNNER_FAKE_PLATFORM_CALLS", root.join("calls"))
+            .args([
+                "quality",
+                "run",
+                "--plan",
+                "run.json",
+                "--out",
+                "gate",
+                "--json-message",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{engine}: {out:?}");
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let data = &response["data"];
+        assert_eq!(data["summary"]["decision"], "fail");
+        assert_eq!(data["summary"]["tests"], 2);
+        let saved: Value = serde_json::from_slice(
+            &fs::read(Path::new(data["report"].as_str().unwrap()).join("results.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["allure"]["unit"], "Incomplete");
+        assert_eq!(saved["plan"]["results"][0]["metrics"]["failed"], 1);
+        assert_eq!(
+            saved["plan"]["results"][0]["cases"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}
+
 fn test_engines_config(root: &Path, version: &str) -> PathBuf {
     let platform = compile_fake_designer(&root.join("platform").join(version).join("bin"));
     fs::copy(

@@ -464,6 +464,14 @@ const UNLOCKED_SCENARIOS: &[(&str, &str)] = &[
         "кэш принадлежит вызову без загруженного проекта, проверка и публикация идут под замком пина (INV.USE-CASES.DOWNLOADED-TOOLS-LIVE-IN-THE-WORK-PATH)",
     ),
     (
+        "crate::use_cases::quality::package::export",
+        "читает сохранённые результаты без загрузки проекта и создаёт отдельный пакет (CTR.WIRE.QUALITY-EXPORT-DATA)",
+    ),
+    (
+        "crate::use_cases::quality::package::verify",
+        "автономно проверяет переданный каталог без загрузки проекта (CTR.WIRE.QUALITY-VERIFY-DATA)",
+    ),
+    (
         "crate::use_cases::infobase_check::check",
         "проверка входа работает только в приватном временном каталоге, общего состояния под workPath не меняет (CTR.WIRE.INFOBASE-CHECK-DATA)",
     ),

@@ -6,11 +6,17 @@ check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_quality.rs::portable_partial_plan_rebuilds_and_rejects_tampering
   - tests/cli_quality_run.rs::site_exports_only_registered_allure_and_detects_changes
+  - tests/cli_quality.rs::saved_plan_preserves_analyzer_identity_and_source_lines
+  - tests/cli_quality_run.rs::incomplete_allure_does_not_replace_a_step_verdict
+  - tests/cli_infobase_cross_platform.rs::missing_allure_registration_keeps_native_test_failures
 ---
 
 # Экспорт результатов Quality Gate
 
 `quality export` публикует новый каталог после проверки. В него входят входной план для повторной сборки отчёта, сводка и итоговые SARIF. Режим `site` добавляет зарегистрированные результаты Allure и их вложения. Текст модулей требует `--include-sources`.
+Для вложений требуется `--include-attachments`. Если регистрация Allure не удалась,
+результат проверки сохраняется, а экспорт сайта завершается ошибкой.
+Экспорт сверяет сводку с сохранёнными результатами перед публикацией.
 Число файлов в `data.files` не включает манифест.
 
 ## Пример

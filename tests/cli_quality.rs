@@ -369,3 +369,92 @@ fn portable_partial_plan_rebuilds_and_rejects_tampering() {
         assert!(!cmd(&verify).status.success());
     }
 }
+
+#[test]
+fn saved_plan_preserves_analyzer_identity_and_source_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(vec![], vec![]);
+    for (id, set, count) in [
+        ("tokenizer", "C:/a", 2),
+        ("b", "C:/b", 1),
+        ("c", "redacted-1", 0),
+    ] {
+        let mut s = step(id);
+        s["analyzer"] = json!("lint");
+        s["source_set"] = json!(set);
+        p["steps"].as_array_mut().unwrap().push(s);
+        let mut o = result(id);
+        o["dependency"] = json!("password=EXAMPLE");
+        o["findings"] = json!(vec![
+            json!({"rule":"r","object":"C:/src/M.bsl","severity":"warning","message":"<path>/home/build/app</path>"});
+            count
+        ]);
+        p["results"].as_array_mut().unwrap().push(o);
+    }
+    p["modules"] = json!([{"revision":"abc","source_set":"C:/a","object":"C:/src/M.bsl","text":"// Описание\nСумма = А / Б;\nCookie: session=EXAMPLE\nВозврат Сумма;"}]);
+    run(root, &p, "gate", &[], 0);
+    let original = verify(root, "gate", "pass");
+    // Presentation files are not the authoritative input.
+    fs::remove_file(root.join("gate/report.json")).unwrap();
+    let export = |out: &str| {
+        v8_runner_command()
+            .current_dir(root)
+            .args([
+                "quality",
+                "export",
+                "--report",
+                "gate",
+                "--attempt",
+                "1",
+                "--kind",
+                "diagnostics",
+                "--include-sources",
+                "--out",
+                out,
+            ])
+            .output()
+            .unwrap()
+    };
+    let o = export("packet");
+    assert!(o.status.success(), "{o:?}");
+    let text = read(root, "packet/plan.json");
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        saved["modules"][0]["text"],
+        "// Описание\nСумма = А / Б;\n[скрыто]\nВозврат Сумма;"
+    );
+    assert_eq!(
+        saved["modules"][0]["source_set"],
+        saved["steps"][0]["source_set"]
+    );
+    assert_eq!(
+        saved["modules"][0]["object"],
+        saved["results"][0]["findings"][0]["object"]
+    );
+    assert!(saved["modules"][0]["object"]
+        .as_str()
+        .unwrap()
+        .ends_with(".bsl"));
+    for hidden in ["EXAMPLE", "/home/build", "C:/"] {
+        assert!(!text.contains(hidden));
+    }
+    for i in 0..3 {
+        assert!(root.join(format!("packet/final-{i}.sarif")).is_file());
+    }
+    run(root, &saved, "rebuilt", &[], 0);
+    let rebuilt = verify(root, "rebuilt", "pass");
+    assert_eq!(rebuilt["findings"], 3);
+    assert_eq!(rebuilt["analyzers"].as_array().unwrap().len(), 3);
+    for key in ["findings", "statuses", "tests", "decision", "unavailable"] {
+        assert_eq!(original[key], rebuilt[key]);
+    }
+    let mut local: Value = serde_json::from_str(&read(root, "gate/results.json")).unwrap();
+    local["summary"]["findings"] = json!(1);
+    fs::write(root.join("gate/results.json"), local.to_string()).unwrap();
+    assert!(!export("bad").status.success());
+    local["summary"]["findings"] = json!(3);
+    local["schema_version"] = json!(999);
+    fs::write(root.join("gate/results.json"), local.to_string()).unwrap();
+    assert!(!export("unknown").status.success());
+}

@@ -226,7 +226,9 @@ fn fixture(root: &Path) -> PathBuf {
                 let dir=std::path::Path::new(&args[2]);
                 std::fs::create_dir(dir).unwrap();
                 std::fs::write(dir.join("x-result.json"),r#"{"uuid":"x","name":"case","status":"passed","labels":[{"name":"token","value":"sensitive"}],"parameters":[{"name":"password","value":"sensitive"}],"steps":[{"name":"nested","attachments":[{"name":"details","source":"one.txt"}]}]}"#).unwrap();
-                std::fs::write(dir.join("one.txt"),"public").unwrap();
+                if args.get(3).map(String::as_str)!=Some("missing"){
+                    std::fs::write(dir.join("one.txt"),args.get(3).map(String::as_str).unwrap_or("public")).unwrap();
+                }
                 std::fs::write(dir.join("1Cv8.1CD"),"sensitive").unwrap();
                 std::fs::write(dir.join("history.json"),"sensitive").unwrap();
             }
@@ -468,7 +470,10 @@ fn site_exports_only_registered_allure_and_detects_changes() {
     };
     invoke(&mut export("small", "diagnostics"), 0);
     assert!(!root.join("small/allure-results").exists());
-    invoke(&mut export("site", "site"), 0);
+    assert!(!export("denied", "site").output().unwrap().status.success());
+    assert!(!root.join("denied").exists());
+    let receipt = invoke(export("site", "site").arg("--include-attachments"), 0);
+    assert_eq!(receipt["data"]["files"], 4);
     let files = root.join("site/allure-results");
     assert_eq!(fs::read_dir(&files).unwrap().count(), 2);
     assert_eq!(fs::read_to_string(files.join("one.txt")).unwrap(), "public");
@@ -479,7 +484,12 @@ fn site_exports_only_registered_allure_and_detects_changes() {
         "changed",
     )
     .unwrap();
-    assert!(!export("bad", "site").output().unwrap().status.success());
+    assert!(!export("bad", "site")
+        .arg("--include-attachments")
+        .output()
+        .unwrap()
+        .status
+        .success());
     assert!(!root.join("bad").exists());
     let mut verify = v8_runner_command();
     verify.current_dir(root).args([
@@ -495,7 +505,7 @@ fn site_exports_only_registered_allure_and_detects_changes() {
         "1",
         "--json-message",
     ]);
-    invoke(&mut verify, 0);
+    assert_eq!(invoke(&mut verify, 0)["data"], receipt["data"]);
     #[cfg(windows)]
     {
         let actual = root.join("actual");
@@ -507,4 +517,50 @@ fn site_exports_only_registered_allure_and_detects_changes() {
     }
     fs::remove_file(files.join("one.txt")).unwrap();
     assert!(!verify.output().unwrap().status.success());
+}
+
+#[test]
+fn incomplete_allure_does_not_replace_a_step_verdict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = external(root, json!(["allure", "{run}/tests", "missing"]));
+    p["actions"]["main"]["allure_dir"] = json!("tests");
+    p["revision"] = json!("abc");
+    for (i, value) in [
+        "missing",
+        "Cookie: session=EXAMPLE",
+        "<path>/home/build/app</path>",
+        r#"{"password":"EXAMPLE"}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        p["actions"]["main"]["args"][2] = json!(value);
+        write(root, &p);
+        let response = invoke(&mut command(root, "gate"), 0);
+        assert_eq!(row(&report(&response), "main")["status"], "completed");
+        let dir = response["data"]["report"].as_str().unwrap();
+        for kind in ["diagnostics", "site"] {
+            let out = format!("{kind}-{i}");
+            let mut cmd = v8_runner_command();
+            cmd.current_dir(root).args([
+                "quality",
+                "export",
+                "--report",
+                dir,
+                "--out",
+                &out,
+                "--attempt",
+                "1",
+                "--kind",
+                kind,
+            ]);
+            if kind == "site" {
+                cmd.arg("--include-attachments");
+            }
+            let result = cmd.output().unwrap();
+            assert_eq!(result.status.success(), kind == "diagnostics", "{result:?}");
+            assert_eq!(root.join(out).exists(), kind == "diagnostics");
+        }
+    }
 }

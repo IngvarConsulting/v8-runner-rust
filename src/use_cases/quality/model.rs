@@ -3,7 +3,7 @@ use super::Summary;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     pub run_id: String,
@@ -12,15 +12,15 @@ pub(crate) struct Plan {
     pub started_at: chrono::DateTime<chrono::FixedOffset>,
     pub duration_ms: u64,
     pub steps: Vec<Step>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_results")]
     pub results: Vec<Outcome>,
     #[serde(default)]
     pub modules: Vec<Module>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allure: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Module {
     pub revision: String,
@@ -66,7 +66,7 @@ impl Status {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Finding {
     pub object: String,
@@ -78,14 +78,14 @@ pub(crate) struct Finding {
     pub excluded: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Case {
     pub name: String,
     pub status: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Outcome {
     #[serde(skip_serializing)]
@@ -103,8 +103,8 @@ pub(crate) struct Outcome {
     pub cases: Vec<Case>,
     #[serde(default)]
     pub attachments: Vec<String>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub(super) allure_batch: Option<super::package::Batch>,
+    #[serde(skip)]
+    pub(crate) allure_batch: Option<super::Registration>,
 }
 
 impl Outcome {
@@ -159,14 +159,14 @@ pub(crate) struct Analyzer {
     pub steps: Vec<usize>,
 }
 
-pub(super) fn identifier(s: &str) -> bool {
+pub(crate) fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
         && s != "."
         && s != ".."
 }
 
-pub(super) fn final_analyzers(steps: &[Step]) -> HashSet<String> {
+pub(crate) fn final_analyzers(steps: &[Step]) -> HashSet<String> {
     steps
         .iter()
         .filter_map(|s| Some(((s.analyzer.as_ref()?, s.source_set.as_ref()?), s.id.clone())))
@@ -176,7 +176,7 @@ pub(super) fn final_analyzers(steps: &[Step]) -> HashSet<String> {
 }
 
 /// Scheduling and reporting must agree on missing metrics and threshold violations.
-pub(super) fn evaluate(
+pub(crate) fn evaluate(
     step: &Step,
     result: &mut Outcome,
     final_steps: &HashSet<String>,
@@ -371,4 +371,23 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
         analyzers,
         allure: plan.allure.then(|| "../allure/index.html".into()),
     })
+}
+
+// Report rows flatten the step and result. Saved results also carry their own binding.
+fn serialize_results<S: serde::Serializer>(
+    rows: &[Outcome],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Bound<'a> {
+        run_id: &'a str,
+        step_id: &'a str,
+        #[serde(flatten)]
+        result: &'a Outcome,
+    }
+    serializer.collect_seq(rows.iter().map(|r| Bound {
+        run_id: &r.run_id,
+        step_id: &r.step_id,
+        result: r,
+    }))
 }

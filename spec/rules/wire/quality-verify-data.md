@@ -6,6 +6,7 @@ check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_quality.rs::portable_partial_plan_rebuilds_and_rejects_tampering
   - tests/cli_quality_run.rs::site_exports_only_registered_allure_and_detects_changes
+  - tests/cli_quality.rs::saved_plan_preserves_analyzer_identity_and_source_lines
 ---
 
 # Проверка пакета Quality Gate

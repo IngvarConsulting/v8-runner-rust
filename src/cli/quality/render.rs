@@ -1,76 +1,10 @@
 use super::model::Report;
-use regex::Regex;
-use std::{fs, io, path::Path, sync::LazyLock};
-
-// Never copy the input envelope, argv, diagnostics, or files named in tool output.
-// Only explicitly supplied publishable text crosses this boundary.
-pub(super) fn scrub(text: &mut String) {
-    static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r#"(?i)(password|пароль|секрет|passphrase|pwd|token|secret|bearer|authorization|api[_-]?key|private key|(?:^|\s)/p(?:\s|\S)|://[^/\s]+@)"#
-    ).unwrap()
-    });
-    if text.contains("PRIVATE KEY-----") {
-        *text = "[скрыто]".into();
-        return;
-    }
-    if SENSITIVE.is_match(text) {
-        *text = text
-            .split('\n')
-            .map(|l| {
-                if SENSITIVE.is_match(l) {
-                    "[скрыто]"
-                } else {
-                    l
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-}
+use std::{fs, io, path::Path};
 
 pub(super) fn write(report: &mut Report, dir: &Path, limit: usize) -> io::Result<String> {
-    scrub(&mut report.profile);
-    if let Some(v) = &mut report.revision {
-        scrub(v)
-    }
-    for m in &mut report.modules {
-        scrub(&mut m.text);
-        scrub(&mut m.object);
-        scrub(&mut m.source_set);
-        scrub(&mut m.revision);
-    }
-    for a in &mut report.analyzers {
-        scrub(&mut a.name);
-        scrub(&mut a.source_set);
-        scrub(&mut a.group);
-    }
     for (i, row) in report.steps.iter_mut().enumerate() {
-        let s = &mut row.step;
         let r = &mut row.result;
-        scrub(&mut s.name);
-        scrub(&mut s.group);
-        for v in [&mut s.analyzer, &mut s.source_set, &mut r.reason]
-            .into_iter()
-            .flatten()
-        {
-            scrub(v)
-        }
-        for c in &mut r.cases {
-            scrub(&mut c.name);
-            scrub(&mut c.status)
-        }
-        for f in r.findings.iter_mut().flatten() {
-            scrub(&mut f.object);
-            scrub(&mut f.message);
-            scrub(&mut f.rule);
-            scrub(&mut f.severity);
-            if let Some(reason) = &mut f.excluded {
-                scrub(reason)
-            }
-        }
         for (j, txt) in r.attachments.iter_mut().enumerate() {
-            scrub(txt);
             let name = format!("step-{i}-{j}.txt");
             fs::write(dir.join(&name), txt.as_bytes())?;
             *txt = name;

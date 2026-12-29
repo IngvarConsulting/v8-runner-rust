@@ -141,7 +141,8 @@ pub(super) fn check(
         .path
         .as_ref()
         .or(tool.receipt.as_ref())
-        .map(|p| p.display().to_string())
+        .and_then(|p| p.file_name())
+        .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let executable = input.actions.values().any(|a| a.tool == name);
     tool.probe(root,executable,context).map_err(|why|{

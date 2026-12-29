@@ -269,7 +269,7 @@ pub(super) fn run(
         .values()
         .flat_map(tools::dependencies)
         .collect();
-    model::collect(input.manifest(&names)).map_err(invalid)?;
+    super::Saved::prepare(input.manifest(&names)).map_err(invalid)?;
     let mut response = Response {
         levels,
         report: None,
@@ -536,12 +536,8 @@ impl<'a> Context<'a> {
             &a.findings,
         );
         if let Some(name) = &a.allure_dir {
-            // Preserve a partial batch if available without hiding a failure or cancellation.
-            let batch = super::package::capture(self.dir, name);
-            row.allure_batch = match &result {
-                Exit::Cancelled | Exit::Failure(_) => batch.ok(),
-                _ => Some(batch.map_err(|_| "missing or invalid Allure results")?),
-            };
+            // Registration is independent of the process exit and the native test verdict.
+            row.allure_batch = Some(super::package::capture(self.dir, name));
         }
         match result {
             Exit::Cancelled => row.status = Status::Cancelled,

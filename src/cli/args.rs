@@ -13,8 +13,11 @@ pub enum QualityCommand {
         /// Include module text from the reported revision
         #[arg(long)]
         include_sources: bool,
+        /// Permit publication of reviewed Allure attachments (site only)
+        #[arg(long)]
+        include_attachments: bool,
         #[arg(long, value_enum)]
-        kind: super::quality::package::Kind,
+        kind: crate::use_cases::quality::package::Kind,
     },
     /// Verify a transferred directory against the expected CI run
     Verify {

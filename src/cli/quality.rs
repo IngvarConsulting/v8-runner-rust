@@ -1,23 +1,10 @@
 use super::args::QualityCommand;
 use crate::output::presenter::Presenter;
+pub(crate) use crate::use_cases::quality::Summary;
+use crate::use_cases::quality::{model, package, Saved};
 use crate::use_cases::result::UseCaseError;
-use serde::Serialize;
-
-#[derive(Serialize, schemars::JsonSchema)]
-pub(crate) struct Summary {
-    run_id: String,
-    pub(crate) decision: String,
-    duration_ms: u64,
-    statuses: std::collections::BTreeMap<String, usize>,
-    tests: u64,
-    findings: u64,
-    unavailable: usize,
-}
-
 pub(crate) mod execution;
 mod import;
-pub(crate) mod model;
-pub(crate) mod package;
 mod render;
 
 use crate::command_envelope::Envelope;
@@ -38,8 +25,9 @@ pub fn run(
             attempt,
             kind,
             include_sources,
+            include_attachments,
         } => {
-            return package::present(
+            return present(
                 "quality export",
                 presenter,
                 package::export(
@@ -48,6 +36,7 @@ pub fn run(
                     *attempt,
                     *kind,
                     *include_sources,
+                    *include_attachments,
                 ),
             )
         }
@@ -58,7 +47,7 @@ pub fn run(
             attempt,
             manifest_sha256,
         } => {
-            return package::present(
+            return present(
                 "quality verify",
                 presenter,
                 package::verify(
@@ -124,7 +113,7 @@ pub(crate) fn build(
     {
         return Err(invalid("choose a new output directory"));
     }
-    let mut report = model::collect(input).map_err(invalid)?;
+    let (saved, mut report) = Saved::prepare(input).map_err(invalid)?;
     let parent = output
         .parent()
         .ok_or_else(|| invalid("expected output directory"))?;
@@ -150,6 +139,7 @@ pub(crate) fn build(
     };
     fs::create_dir_all(parent).map_err(publish_error)?;
     let stage = tempfile::tempdir_in(parent).map_err(publish_error)?;
+    saved.write(stage.path()).map_err(publish_error)?;
     let md = render::write(&mut report, stage.path(), limit).map_err(|e| {
         if e.kind() == std::io::ErrorKind::InvalidInput {
             invalid("Markdown budget too small")
@@ -167,4 +157,30 @@ fn invalid(message: &str) -> UseCaseError {
         UseCaseErrorKind::Validation,
         format!("quality report: {message}"),
     )
+}
+
+fn present(
+    command: &'static str,
+    presenter: &Presenter,
+    result: std::io::Result<package::Response>,
+) -> Result<i32, UseCaseError> {
+    let data = result.map_err(|e| {
+        let msg = if e.kind() == std::io::ErrorKind::InvalidData
+            && e.get_ref().is_some_and(|v| v.is::<package::Invalid>())
+        {
+            e.to_string()
+        } else {
+            "cannot read or write package data".into()
+        };
+        UseCaseError::new(UseCaseErrorKind::Validation, format!("{command}: {msg}"))
+    })?;
+    if presenter.is_json() {
+        presenter.print_envelope(&Envelope::ok(command, 0, data));
+    } else {
+        presenter.print_bare(&format!(
+            "{} · {} files · SHA-256 {}",
+            data.run_id, data.files, data.manifest_sha256
+        ));
+    }
+    Ok(0)
 }

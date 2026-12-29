@@ -79,6 +79,7 @@ pub mod platforms;
 mod progress;
 pub mod provider_selection;
 pub mod publish_infobase;
+pub(crate) mod quality;
 mod replacement_files;
 pub mod repo_locks;
 pub(crate) mod repo_operations;
