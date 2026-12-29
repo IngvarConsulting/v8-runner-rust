@@ -33,6 +33,7 @@ pub mod locator;
 /// PostgreSQL build for 1C: utility arguments and data directory files.
 pub mod postgres;
 pub mod process;
+pub(crate) mod quality_check;
 pub mod rac;
 pub mod ragent;
 pub(crate) mod repository;

@@ -36,7 +36,7 @@ pub(super) fn bind(
     Ok(())
 }
 
-fn envelope(v: &Value, r: &mut Outcome) -> Option<()> {
+pub(super) fn envelope(v: &Value, r: &mut Outcome) -> Option<()> {
     let ok = v["ok"].as_bool()?;
     let command = v["command"].as_str()?;
     r.duration_ms = v["duration_ms"].as_u64()?;
@@ -135,7 +135,7 @@ fn envelope(v: &Value, r: &mut Outcome) -> Option<()> {
     Some(())
 }
 
-fn sarif(v: &Value, step: &Step) -> Option<Vec<Finding>> {
+pub(super) fn sarif(v: &Value, step: &Step) -> Option<Vec<Finding>> {
     if v["version"] != "2.1.0" {
         return None;
     }

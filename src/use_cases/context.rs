@@ -63,6 +63,7 @@ pub enum CommandName {
     RepoLock,
     RepoUnlock,
     RepoCommit,
+    QualityRun,
     CacheClean,
     RepoLocks,
     SessionsList,
@@ -136,6 +137,7 @@ impl CommandName {
             | Self::RepoLock
             | Self::RepoUnlock
             | Self::RepoCommit
+            | Self::QualityRun
             | Self::CacheClean
             | Self::RepoLocks
             | Self::SessionsList
@@ -208,6 +210,7 @@ impl CommandName {
             Self::RepoLock => "repo lock",
             Self::RepoUnlock => "repo unlock",
             Self::RepoCommit => "repo commit",
+            Self::QualityRun => "quality run",
             Self::CacheClean => "cache clean",
             Self::RepoLocks => "repo locks",
             Self::SessionsList => "sessions list",

@@ -114,6 +114,9 @@
     "quality report": [
       "quality-report"
     ],
+    "quality run": [
+      "quality-run"
+    ],
     "repo bind": [
       "repo-bind"
     ],

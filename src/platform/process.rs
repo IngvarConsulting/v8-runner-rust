@@ -658,7 +658,7 @@ impl ProcessRunner for ProcessExecutor {
         request: &ProcessRequest,
         policy: &ProcessExecutionPolicy,
     ) -> Result<ProcessResult, ProcessError> {
-        self.run_internal(request, policy, None)
+        self.run_internal(request, policy, None, false)
     }
 
     fn run_with_input(
@@ -667,7 +667,7 @@ impl ProcessRunner for ProcessExecutor {
         policy: &ProcessExecutionPolicy,
         input: CapturedInput<'_>,
     ) -> Result<ProcessResult, ProcessError> {
-        self.run_internal(request, policy, Some(input))
+        self.run_internal(request, policy, Some(input), false)
     }
 
     fn spawn(
@@ -734,11 +734,26 @@ impl ProcessRunner for ProcessExecutor {
 }
 
 impl ProcessExecutor {
+    /// A quality check must not outlive its run on platforms with parent-death support.
+    pub(super) fn run_tied(
+        &self,
+        request: &ProcessRequest,
+        policy: &ProcessExecutionPolicy,
+    ) -> Result<ProcessResult, ProcessError> {
+        #[cfg(windows)]
+        children_die_with_this_process().map_err(|source| ProcessError::SpawnFailed {
+            cmd: render_command(request),
+            source,
+        })?;
+        self.run_internal(request, policy, None, true)
+    }
+
     fn run_internal(
         &self,
         request: &ProcessRequest,
         policy: &ProcessExecutionPolicy,
         input: Option<CapturedInput<'_>>,
+        tied: bool,
     ) -> Result<ProcessResult, ProcessError> {
         let rendered_command = render_command(request);
         debug!(
@@ -761,6 +776,8 @@ impl ProcessExecutor {
         }
         let io_mode = if input.is_some() {
             ProcessIoMode::CapturedWithInput
+        } else if tied {
+            ProcessIoMode::CapturedTied
         } else {
             ProcessIoMode::Captured
         };
@@ -864,6 +881,7 @@ pub(super) enum ProcessIoMode {
     /// Процесс, привязанный к жизни раннера; stderr без указанного журнала закрыт.
     ManagedTied,
     Captured,
+    CapturedTied,
     CapturedWithInput,
 }
 
@@ -873,9 +891,11 @@ impl ProcessIoMode {
             Self::Detached | Self::ManagedDetached => true,
             #[cfg(any(unix, windows))]
             Self::UnicaOwnedDetached => true,
-            Self::ManagedWait | Self::ManagedTied | Self::Captured | Self::CapturedWithInput => {
-                false
-            }
+            Self::ManagedWait
+            | Self::ManagedTied
+            | Self::Captured
+            | Self::CapturedTied
+            | Self::CapturedWithInput => false,
         }
     }
 
@@ -1387,7 +1407,12 @@ fn build_command(
             cmd.stderr(stderr);
             set_child_process_group(&mut cmd);
         }
-        ProcessIoMode::Captured | ProcessIoMode::CapturedWithInput => {
+        ProcessIoMode::Captured
+        | ProcessIoMode::CapturedTied
+        | ProcessIoMode::CapturedWithInput => {
+            if matches!(io_mode, ProcessIoMode::CapturedTied) {
+                die_with_parent(&mut cmd);
+            }
             cmd.stdout(Stdio::piped());
             cmd.stderr(Stdio::piped());
             set_child_process_group(&mut cmd);

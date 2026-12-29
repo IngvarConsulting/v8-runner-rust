@@ -2,6 +2,14 @@ use clap::{Args, Parser, Subcommand};
 
 #[derive(Subcommand, Debug)]
 pub enum QualityCommand {
+    /// Execute a dependency graph and publish its Quality Gate report
+    Run {
+        #[arg(long)]
+        plan: std::path::PathBuf,
+        /// Workspace containing one directory per run
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Build a portable HTML, JSON and Markdown report without executing checks
     Report {
         /// Run manifest in JSON

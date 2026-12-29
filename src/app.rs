@@ -223,9 +223,10 @@ pub fn run() -> i32 {
     }
 
     if let Command::Quality(args) = &cli.command {
-        return crate::cli::quality::run(args, &presenter, cli.workdir.as_deref()).unwrap_or_else(
-            |error| render_startup_refusal(&cli.command, cli.no_color, output_format, error),
-        );
+        return crate::cli::quality::run(args, &presenter, cli.workdir.as_deref(), cli.dry_run)
+            .unwrap_or_else(|error| {
+                render_startup_refusal(&cli.command, cli.no_color, output_format, error)
+            });
     }
 
     if let Command::Config(args) = &cli.command {
@@ -628,6 +629,7 @@ pub(crate) fn load_cli_config(
 
 fn command_name(command: &Command) -> &'static str {
     match command {
+        Command::Quality(crate::cli::args::QualityCommand::Run { .. }) => "quality run",
         Command::Quality(_) => "quality report",
         Command::Version => VERSION_COMMAND,
         Command::Bootstrap(_) => BOOTSTRAP_COMMAND,

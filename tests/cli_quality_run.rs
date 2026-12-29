@@ -1,0 +1,340 @@
+mod support;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+use support::v8_runner_command;
+
+fn plan(actions: Value) -> Value {
+    let steps: Vec<_> = actions
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|id| json!({"id":id,"group":"CI","name":id,"required":true}))
+        .collect();
+    json!({"profile":"ci","actions":actions,"steps":steps})
+}
+fn native() -> Value {
+    json!({"tool":"runner","args":["version"],"timeout_ms":20000})
+}
+fn command(root: &Path, out: &str) -> Command {
+    let mut cmd = v8_runner_command();
+    cmd.current_dir(root).args([
+        "quality",
+        "run",
+        "--plan",
+        "plan.json",
+        "--out",
+        out,
+        "--json-message",
+    ]);
+    cmd
+}
+fn invoke(cmd: &mut Command, code: i32) -> Value {
+    let output = cmd.output().unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+fn report(response: &Value) -> Value {
+    let dir = Path::new(response["data"]["report"].as_str().unwrap());
+    serde_json::from_slice(&fs::read(dir.join("report.json")).unwrap()).unwrap()
+}
+fn write(root: &Path, p: &Value) {
+    fs::write(root.join("plan.json"), p.to_string()).unwrap()
+}
+fn row<'a>(r: &'a Value, id: &str) -> &'a Value {
+    r["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == id)
+        .unwrap()
+}
+
+#[test]
+fn preview_validates_the_whole_graph_without_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(json!({"a":native(),"b":native(),"c":native()}));
+    p["actions"]["b"]["needs"] = json!(["a"]);
+    write(root, &p);
+    assert_eq!(
+        invoke(command(root, "out").arg("--dry-run"), 0)["data"]["levels"],
+        json!([["a", "c"], ["b"]])
+    );
+    for dep in ["b", "unknown"] {
+        p["actions"]["a"]["needs"] = json!([dep]);
+        write(root, &p);
+        invoke(&mut command(root, "out"), 2);
+    }
+    assert!(!root.join("out").exists());
+}
+
+#[test]
+fn dependent_steps_require_a_complete_analyzer_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut input = plan(json!({"a":native(),"b":native(),"c":native()}));
+    input["steps"][0]["analyzer"] = json!("Lint");
+    input["steps"][0]["source_set"] = json!("main");
+    input["actions"]["b"]["needs"] = json!(["a"]);
+    input["actions"]["c"]["args"] = json!(["--workdir", "{sources}", "version"]);
+    input["sources"] = json!("absent");
+    write(root, &input);
+    let r = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(row(&r, "a")["status"], "unfinished");
+    assert_eq!(row(&r, "b")["status"], "blocked");
+    assert_eq!(row(&r, "c")["status"], "failed");
+    input["actions"]["a"]["args"] = json!(["launch", "thin", "--execute", "prepare.epf"]);
+    write(root, &input);
+    assert!(invoke(command(root, "preview").arg("--dry-run"), 2)
+        .to_string()
+        .contains("wait-for-exit"));
+}
+
+#[test]
+fn unavailable_dependencies_only_block_their_branches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(json!({"a":native(),"b":native(),"c":native(),"d":native()}));
+    p["tools"] = json!({"missing":{"path":"absent","version":"2"},"wrong":{"path":env!("CARGO_BIN_EXE_v8-runner"),"version":"9.9","version_args":["version"]},"unused":{"path":"unused","version":"1"}});
+    p["actions"]["a"]["requires"] = json!(["missing", "wrong", "unknown"]);
+    p["actions"]["b"]["needs"] = json!(["a"]);
+    p["actions"]["c"]["needs"] = json!(["a"]);
+    p["actions"]["c"]["when"] = json!("always");
+    write(root, &p);
+    let r = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(r["steps"].as_array().unwrap().len(), 7);
+    for id in ["tool.missing", "tool.unknown", "tool.wrong"] {
+        assert_eq!(row(&r, id)["status"], "failed")
+    }
+    assert!(row(&r, "tool.wrong")["reason"]
+        .as_str()
+        .unwrap()
+        .contains(env!("CARGO_PKG_VERSION")));
+    for id in ["a", "b"] {
+        assert_eq!(row(&r, id)["status"], "blocked")
+    }
+    for id in ["c", "d"] {
+        assert_eq!(row(&r, id)["status"], "completed")
+    }
+}
+
+fn fixture(root: &Path) -> PathBuf {
+    let path = root.join(format!("probe{}", std::env::consts::EXE_SUFFIX));
+    fs::write(root.join("probe.rs"),r##"
+    fn main(){
+        let args:Vec<_>=std::env::args().collect();
+        match args[1].as_str(){
+            "--version"=>println!("probe 1.2"),
+            "sarif"=>std::fs::write(&args[2],r#"{"version":"2.1.0","runs":[{"results":[{"message":{"text":"issue"}}]}]}"#).unwrap(),
+            "hold" => {
+                let lock = std::fs::File::create("probe.lock").unwrap();
+                lock.lock().unwrap();
+                std::fs::write("started", "").unwrap();
+                for _ in 0..600 {
+                    if std::path::Path::new("release").exists() {return}
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                std::process::exit(9)
+            }
+            "read" => {
+                let path = std::path::Path::new(&args[2]).join("a");
+                assert_eq!(std::fs::read(&path).unwrap(), b"original");
+                std::fs::write(path, "changed").unwrap();
+            }
+            s=>std::process::exit(s.parse().unwrap()),
+        }
+    }"##).unwrap();
+    assert!(Command::new("rustc")
+        .current_dir(root)
+        .arg("probe.rs")
+        .arg("-o")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    path
+}
+fn external(root: &Path, args: Value) -> Value {
+    let mut p = plan(json!({"main":{"tool":"probe","args":args,"timeout_ms":15000}}));
+    p["tools"] = json!({"probe":{"path":fixture(root),"version":"1.2"}});
+    p
+}
+
+#[test]
+fn imports_fresh_sarif_even_on_zero_exit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = external(root, json!(["sarif", "{run}/filtered.sarif"]));
+    p["actions"]["main"]["sarif"] = json!("filtered.sarif");
+    write(root, &p);
+    let r = report(&invoke(&mut command(root, "out"), 1));
+    assert_eq!(r["findings"], 1);
+    p["actions"]["main"]["args"] = json!(["0"]);
+    write(root, &p);
+    let r = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(row(&r, "main")["status"], "failed");
+}
+
+#[test]
+fn cache_receipt_checks_bytes_without_downloading() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(json!({"run":native()}));
+    p["tools"] = json!({"engine":{"receipt":"saved.json","version":"1.2"}});
+    p["actions"]["run"]["requires"] = json!(["engine"]);
+    fs::write(root.join("engine"), "verified").unwrap();
+    let receipt = json!({"ok":true,"command":"tools download","data":{"tag":"1.2","artifact":{"path":"engine","sha256":format!("{:x}",Sha256::digest(b"verified"))}}});
+    fs::write(root.join("saved.json"), receipt.to_string()).unwrap();
+    write(root, &p);
+    invoke(&mut command(root, "out"), 0);
+    fs::write(root.join("engine"), "changed").unwrap();
+    let r = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(row(&r, "run")["status"], "blocked");
+    assert!(row(&r, "tool.engine")["reason"]
+        .as_str()
+        .unwrap()
+        .contains("checksum"));
+}
+
+#[test]
+fn separates_findings_timeout_failure_and_finalization() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = external(root, json!(["7"]));
+    p["actions"]["main"]["findings"] = json!([7]);
+    write(root, &p);
+    let r = report(&invoke(&mut command(root, "out"), 1));
+    assert_eq!(row(&r, "main")["quality"], "fail");
+    let mut multiple = plan(
+        json!({"prepare":p["actions"]["main"],"child":native(),"finish":native(),"timeout":p["actions"]["main"]}),
+    );
+    multiple["tools"] = p["tools"].clone();
+    multiple["actions"]["prepare"]["args"] = json!(["8"]);
+    multiple["actions"]["child"]["needs"] = json!(["prepare"]);
+    multiple["actions"]["finish"]["needs"] = json!(["prepare"]);
+    multiple["actions"]["finish"]["when"] = json!("always");
+    multiple["actions"]["timeout"]["args"] = json!(["hold"]);
+    multiple["actions"]["timeout"]["timeout_ms"] = json!(300);
+    write(root, &multiple);
+    let r = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(row(&r, "prepare")["status"], "failed");
+    assert_eq!(row(&r, "child")["status"], "blocked");
+    assert_eq!(row(&r, "finish")["status"], "completed");
+    assert!(row(&r, "timeout")["reason"]
+        .as_str()
+        .unwrap()
+        .contains("timeout"));
+}
+
+#[test]
+fn snapshot_is_isolated_and_old_results_are_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a"), "original").unwrap();
+    let p = external(root, json!(["read", "{sources}"]));
+    let mut both = plan(json!({"one":p["actions"]["main"],"two":p["actions"]["main"]}));
+    both["tools"] = p["tools"].clone();
+    both["sources"] = json!("src");
+    write(root, &both);
+    let first = invoke(&mut command(root, "out"), 0);
+    fs::write(root.join("out/user"), "mine").unwrap();
+    let next = invoke(&mut command(root, "out"), 0);
+    assert_ne!(first["data"]["report"], next["data"]["report"]);
+    assert_eq!(report(&first)["decision"], "pass");
+    assert_eq!(fs::read(root.join("out/user")).unwrap(), b"mine");
+    assert_eq!(fs::read(root.join("src/a")).unwrap(), b"original");
+}
+
+#[test]
+fn workspace_lock_survives_contenders_and_recovers_after_exit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let p = external(root, json!(["hold"]));
+    write(root, &p);
+    let mut child = command(root, "out").stdout(Stdio::piped()).spawn().unwrap();
+    assert!(support::wait_for_file(
+        &root.join("started"),
+        Duration::from_secs(20)
+    ));
+    write(root, &plan(json!({"version":native()})));
+    for _ in 0..2 {
+        assert!(invoke(&mut command(root, "out"), 3)
+            .to_string()
+            .contains("busy"));
+    }
+    invoke(&mut command(root, "other"), 0);
+    fs::write(root.join("release"), "").unwrap();
+    assert!(child.wait().unwrap().success());
+    invoke(&mut command(root, "out"), 0);
+}
+
+#[test]
+fn a_crash_does_not_reserve_the_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let p = external(root, json!(["hold"]));
+    write(root, &p);
+    let mut child = command(root, "out").stdout(Stdio::null()).spawn().unwrap();
+    assert!(support::wait_for_file(
+        &root.join("started"),
+        Duration::from_secs(20)
+    ));
+    #[cfg(any(windows, target_os = "linux"))]
+    let probe = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(root.join("probe.lock"))
+        .unwrap();
+    #[cfg(any(windows, target_os = "linux"))]
+    assert!(matches!(
+        probe.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    #[cfg(any(windows, target_os = "linux"))]
+    assert!(
+        support::wait_until(Duration::from_secs(5), Duration::from_millis(25), || probe
+            .try_lock()
+            .is_ok()),
+        "direct child survived the runner"
+    );
+    fs::write(root.join("release"), "").unwrap();
+    write(root, &plan(json!({"version":native()})));
+    invoke(&mut command(root, "out"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_keeps_completed_rows_and_releases_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let p = external(root, json!(["hold"]));
+    let mut input = plan(json!({"a":native(),"b":p["actions"]["main"],"c":native()}));
+    input["tools"] = p["tools"].clone();
+    input["actions"]["b"]["needs"] = json!(["a"]);
+    input["actions"]["c"]["needs"] = json!(["b"]);
+    write(root, &input);
+    let child = command(root, "out").stdout(Stdio::piped()).spawn().unwrap();
+    assert!(support::wait_for_file(
+        &root.join("started"),
+        Duration::from_secs(20)
+    ));
+    support::send_sigterm(&child);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    let r = report(&serde_json::from_slice(&output.stdout).unwrap());
+    assert_eq!(row(&r, "a")["status"], "completed");
+    for id in ["b", "c"] {
+        assert_eq!(row(&r, id)["status"], "cancelled")
+    }
+    write(root, &plan(json!({"a":native()})));
+    invoke(&mut command(root, "out"), 0);
+}

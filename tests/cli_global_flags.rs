@@ -103,6 +103,10 @@ const IGNORING_THE_BASE: &[(&[&str], &str)] = &[
         "quality report",
     ),
     (
+        &["quality", "run", "--plan", "plan.json", "--out", "out"],
+        "quality run",
+    ),
+    (
         &[
             "repo",
             "locks",

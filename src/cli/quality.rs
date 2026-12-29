@@ -14,6 +14,7 @@ pub(crate) struct Summary {
     unavailable: usize,
 }
 
+pub(crate) mod execution;
 mod import;
 pub(crate) mod model;
 mod render;
@@ -26,6 +27,7 @@ pub fn run(
     args: &QualityCommand,
     presenter: &Presenter,
     workdir: Option<&str>,
+    dry_run: bool,
 ) -> Result<i32, UseCaseError> {
     let QualityCommand::Report {
         plan,
@@ -34,7 +36,19 @@ pub fn run(
         sarif,
         markdown,
         markdown_bytes,
-    } = args;
+    } = args
+    else {
+        let QualityCommand::Run { plan, out } = args else {
+            unreachable!()
+        };
+        return execution::run(
+            Path::new(workdir.unwrap_or(".")),
+            plan,
+            out,
+            presenter,
+            dry_run,
+        );
+    };
     let root = Path::new(workdir.unwrap_or("."));
     let output = root.join(out);
     let bytes = fs::read(root.join(plan)).map_err(|_| invalid("cannot read plan"))?;

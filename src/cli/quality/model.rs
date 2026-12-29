@@ -29,7 +29,7 @@ pub(crate) struct Module {
     pub text: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
     pub id: String,
@@ -163,6 +163,53 @@ fn identifier(s: &str) -> bool {
         && s != ".."
 }
 
+pub(super) fn final_analyzers(steps: &[Step]) -> HashSet<String> {
+    steps
+        .iter()
+        .filter_map(|s| Some(((s.analyzer.as_ref()?, s.source_set.as_ref()?), s.id.clone())))
+        .collect::<HashMap<_, _>>()
+        .into_values()
+        .collect()
+}
+
+/// Scheduling and reporting must agree on missing metrics and threshold violations.
+pub(super) fn evaluate(
+    step: &Step,
+    result: &mut Outcome,
+    final_steps: &HashSet<String>,
+) -> Vec<String> {
+    if let Some(items) = &result.findings {
+        let count = items.iter().filter(|f| f.excluded.is_none()).count() as u64;
+        result.metrics.insert("findings".into(), count);
+    }
+    if result.status == Status::Completed
+        && step.limits.keys().any(|k| !result.metrics.contains_key(k))
+    {
+        result.status = Status::Unfinished;
+        result.reason = Some("Нет метрики для сравнения с порогом".into());
+    }
+    if final_steps.contains(&step.id)
+        && result.status == Status::Completed
+        && !result.metrics.contains_key("findings")
+    {
+        result.status = Status::Unfinished;
+        result.reason = Some("Нет итогового числа замечаний".into());
+    }
+    let mut violations = vec![];
+    if result.metrics.get("test_failure") == Some(&1) {
+        violations.push("test_failure = 1 > 0".into());
+    }
+    if result.status == Status::Completed {
+        for (metric, limit) in &step.limits {
+            let actual = result.metrics[metric];
+            if actual > *limit {
+                violations.push(format!("{metric} = {actual} > {limit}"))
+            }
+        }
+    }
+    violations
+}
+
 pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
     let ids: HashSet<_> = plan.steps.iter().map(|s| s.id.clone()).collect();
     if ids.is_empty()
@@ -203,12 +250,7 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
     let mut steps = Vec::new();
     let mut analyzers: Vec<Analyzer> = vec![];
     let mut groups = HashMap::new();
-    let final_steps: HashMap<_, _> = plan
-        .steps
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| Some(((s.analyzer.clone()?, s.source_set.clone()?), i)))
-        .collect();
+    let final_steps = final_analyzers(&plan.steps);
     for (i, step) in plan.steps.into_iter().enumerate() {
         let mut result = results
             .remove(&step.id)
@@ -231,24 +273,8 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
         {
             return Err("expected name, group and analyzer source set");
         }
-        if let Some(items) = &result.findings {
-            let count = items.iter().filter(|f| f.excluded.is_none()).count() as u64;
-            result.metrics.insert("findings".into(), count);
-        }
-        if result.status == Status::Completed
-            && step.limits.keys().any(|k| !result.metrics.contains_key(k))
-        {
-            result.status = Status::Unfinished;
-            result.reason = Some("Нет метрики для сравнения с порогом".into());
-        }
+        let violations = evaluate(&step, &mut result, &final_steps);
         if let (Some(name), Some(set)) = (&step.analyzer, &step.source_set) {
-            if final_steps.get(&(name.clone(), set.clone())) == Some(&i)
-                && result.status == Status::Completed
-                && !result.metrics.contains_key("findings")
-            {
-                result.status = Status::Unfinished;
-                result.reason = Some("Нет итогового числа замечаний".into());
-            }
             let idx = *groups
                 .entry((name.clone(), set.clone()))
                 .or_insert_with(|| {
@@ -271,18 +297,6 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
                 .checked_add(result.duration_ms)
                 .ok_or("duration overflow")?;
             a.steps.push(i);
-        }
-        let mut violations = vec![];
-        if result.metrics.get("test_failure") == Some(&1) {
-            violations.push("test_failure = 1 > 0".into());
-        }
-        if result.status == Status::Completed {
-            for (metric, limit) in &step.limits {
-                let actual = result.metrics[metric];
-                if actual > *limit {
-                    violations.push(format!("{metric} = {actual} > {limit}"))
-                }
-            }
         }
         let quality = if result.status != Status::Completed {
             summary.unavailable += 1;

@@ -1884,6 +1884,8 @@ v8-runner check --project <PROJECT>... [--dry-run]
 
 ### Сводный отчёт Quality Gate
 
+[`quality run`](QUALITY.md#исполнение-плана) проверяет зависимости, выполняет шаги и собирает отчёт в отдельном каталоге прогона.
+
 [`quality report`](QUALITY.md) собирает HTML, JSON и Markdown из плана и сохранённых результатов без подключения к базе.
 
 ## Файлы и артефакты
