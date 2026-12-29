@@ -2190,6 +2190,69 @@ fn project_restores_verified_releases_without_network() {
 }
 
 #[test]
+fn project_reuses_a_release_after_pinning_its_digest() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let base = fs::read_to_string(&config).unwrap();
+    let (server, port) = FixtureServer::start(root);
+    let name = "vanessa-automation-single.v1.zip";
+    let path = root.join("assets").join(name);
+    let publish = |contents: &str| {
+        make_zip(&path, &[("vanessa-automation-single.epf", contents)]);
+        let digest = pinned_sha256(&fs::read(&path).unwrap());
+        write_pinned_release(
+            root,
+            port,
+            "Pr-Mex/vanessa-automation-single",
+            "v1",
+            name,
+            42,
+            &digest,
+        );
+        digest
+    };
+    let configure = |pin: &str| {
+        let yaml = format!(
+            "{base}  dependencies:\n    - tool: vanessa\n      tag: v1\n      name: va.epf\n{pin}"
+        );
+        fs::write(&config, yaml).unwrap();
+    };
+    let digest = publish("first");
+    configure("");
+    assert_eq!(project_tools(root, port, false)["ok"], true);
+    let target = root.join("work/tools/va.epf");
+    fs::remove_file(&target).unwrap();
+    configure(&format!("      sha256: '{}'\n", digest.to_uppercase()));
+    for offline in [true, false] {
+        let response = project_tools(root, port, offline);
+        let item = &response["data"]["tools"][0];
+        assert_eq!(item["source"], "cache", "{response}");
+        assert_eq!(item["asset"]["sha256"], digest);
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        fs::remove_file(&target).unwrap();
+    }
+    // Project reuse must neither populate nor change the strict cache-only key.
+    let strict = pinned_download_command(root, &root.join("work"), port, "vanessa", "v1", &digest)
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_pinned_download_failure(&strict, None);
+    let other = publish("second");
+    configure(&format!("      sha256: '{other}'\n"));
+    assert_eq!(project_tools(root, port, true)["ok"], false);
+    assert!(!target.exists());
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        project_tools(root, port, false)["data"]["tools"][0]["source"],
+        "release"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"second");
+    assert_eq!(project_tools(root, port, true)["ok"], true);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 4);
+}
+
+#[test]
 fn project_checks_local_version_pin_and_rejects_unsafe_names() {
     let dir = temp_workspace();
     let root = dir.path();

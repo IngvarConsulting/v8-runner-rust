@@ -1352,6 +1352,10 @@ fn verify_asset_digest(
     let Some(digest) = digest else {
         return Ok(DigestVerdict::NotPublished);
     };
+    verify_asset_sha256(name, digest, &sha256(bytes))
+}
+
+fn verify_asset_sha256(name: &str, digest: &str, actual: &str) -> Result<DigestVerdict, AppError> {
     let algorithm_len = "sha256:".len();
     let expected = digest
         .get(..algorithm_len)
@@ -1362,7 +1366,6 @@ fn verify_asset_digest(
             "asset '{name}' carries a digest in an unsupported form: {digest}"
         )));
     };
-    let actual = sha256(bytes);
     if actual.eq_ignore_ascii_case(expected.trim()) {
         Ok(DigestVerdict::Matched)
     } else {

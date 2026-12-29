@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
 use super::{
@@ -67,7 +67,7 @@ fn request<'a>(dep: &'a ToolDependency, workdir: &'a Path, offline: bool) -> Pin
         tool: dep.tool.into(),
         tag: &dep.tag,
         sha256: dep.sha256.as_deref(),
-        verify_release: true,
+        project: true,
         offline,
         workdir,
     }
@@ -81,34 +81,25 @@ fn install(
     directory: &super::super::DownloadPath<'_>,
 ) -> Result<InstalledTool, AppError> {
     check_cancellation(context, SafePoint::Command)?;
-    let (input, source, asset) = if let Some(path) = &dep.path {
+    let (bytes, sha256, source, asset) = if let Some(path) = &dep.path {
         let path = config_path.parent().unwrap_or(Path::new(".")).join(path);
-        (
-            PinnedToolArtifact {
-                path,
-                sha256: dep
-                    .sha256
-                    .as_ref()
-                    .expect("validated local pin")
-                    .to_ascii_lowercase(),
-            },
-            ToolSource::LocalPin,
-            None,
-        )
+        let digest = dep
+            .sha256
+            .as_ref()
+            .expect("validated local pin")
+            .to_ascii_lowercase();
+        let bytes = read_cache_file(&path, MAX_ARTIFACT_BYTES)?;
+        verify_pin(&dep.name, &digest, &bytes)?;
+        (bytes, digest, ToolSource::LocalPin, None)
     } else {
-        let result = super::execute(context, req)?;
-        (
-            result.artifact,
-            if result.reused {
-                ToolSource::Cache
-            } else {
-                ToolSource::Release
-            },
-            Some(result.asset),
-        )
+        let (result, bytes) = super::resolve(context, req)?;
+        let source = if result.reused {
+            ToolSource::Cache
+        } else {
+            ToolSource::Release
+        };
+        (bytes, result.artifact.sha256, source, Some(result.asset))
     };
-    let bytes = read_cache_file(&input.path, MAX_ARTIFACT_BYTES)?;
-    verify_pin(&dep.name, &input.sha256, &bytes)?;
     directory.check()?;
     let target = directory.path.join(&dep.name);
     let io = |error: std::io::Error| {
@@ -116,7 +107,7 @@ fn install(
     };
     match fs::symlink_metadata(&target) {
         Ok(_) => {
-            if read_cache_file(&target, MAX_ARTIFACT_BYTES)? != bytes {
+            if !same_contents(&target, &bytes)? {
                 return Err(AppError::Runtime(format!(
                     "refusing to replace '{}'",
                     target.display()
@@ -152,7 +143,27 @@ fn install(
         asset,
         artifact: PinnedToolArtifact {
             path: normalize_windows_verbatim_path(&target),
-            sha256: input.sha256,
+            sha256,
         },
     })
+}
+
+// Compare the installed file without allocating a second artifact-sized buffer.
+fn same_contents(path: &Path, bytes: &[u8]) -> Result<bool, AppError> {
+    let io = |error| super::cache_io(path, &error);
+    let mut file =
+        super::open_regular_file_without_following_leaf(fs::OpenOptions::new().read(true), path)
+            .map_err(io)?;
+    let mut buffer = [0u8; 32 * 1024];
+    let mut remaining = bytes;
+    loop {
+        let n = file.read(&mut buffer).map_err(io)?;
+        if n == 0 {
+            return Ok(remaining.is_empty());
+        }
+        let Some(rest) = remaining.strip_prefix(&buffer[..n]) else {
+            return Ok(false);
+        };
+        remaining = rest;
+    }
 }

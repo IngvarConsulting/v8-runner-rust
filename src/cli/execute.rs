@@ -825,7 +825,7 @@ pub(crate) fn execute_pinned_tools_download(
                 tool,
                 tag,
                 sha256: Some(sha256),
-                verify_release: false,
+                project: false,
                 offline: pin.offline,
                 workdir: Path::new(workdir),
             },

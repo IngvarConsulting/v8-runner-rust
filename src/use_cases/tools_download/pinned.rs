@@ -9,7 +9,7 @@ use url::Url;
 use zip::ZipArchive;
 
 use super::{
-    release_base_url, sha256, verify_asset_digest, GitHubAsset, GitHubRelease,
+    release_base_url, sha256, verify_asset_sha256, GitHubAsset, GitHubRelease,
     TRANSFER_IS_BOUNDED_BY_SILENCE, VANESSA_REPO, YAXUNIT_REPO,
 };
 use crate::domain::tools_download::{
@@ -79,7 +79,7 @@ pub(crate) struct PinnedToolRequest<'a> {
     pub tool: PinnedTool,
     pub tag: &'a str,
     pub sha256: Option<&'a str>,
-    pub verify_release: bool,
+    pub project: bool,
     pub offline: bool,
     pub workdir: &'a Path,
 }
@@ -88,6 +88,20 @@ pub(crate) fn execute(
     context: &ExecutionContext,
     request: &PinnedToolRequest<'_>,
 ) -> Result<PinnedToolsDownloadResult, AppError> {
+    resolve(context, request).map(|(result, _)| result)
+}
+
+struct VerifiedArtifact {
+    asset: PinnedToolAsset,
+    sha256: String,
+    bytes: Vec<u8>,
+}
+
+// Hand the installer the exact bytes verified under the cache lock.
+fn resolve(
+    context: &ExecutionContext,
+    request: &PinnedToolRequest<'_>,
+) -> Result<(PinnedToolsDownloadResult, Vec<u8>), AppError> {
     validate(request)?;
     check_cancellation(context, SafePoint::Command)?;
     let digest = request.sha256.map(str::to_ascii_lowercase);
@@ -97,52 +111,62 @@ pub(crate) fn execute(
             "no BSL Analyzer release asset for this platform".into(),
         ));
     }
-    let pin = digest
-        .clone()
-        .unwrap_or_else(|| format!("release:{asset_name}"));
-    let key = sha256(format!("{}\0{}\0{pin}", request.tool.as_str(), request.tag).as_bytes());
     let cache = cache_directory(request.workdir)?;
-    let target = cache.join(&key);
-    let _lock = lock_pin(context, &cache.join(format!("{key}.lock")))?;
-    let reused = match fs::symlink_metadata(&target) {
-        Ok(metadata) if is_plain_filesystem_entry(&metadata) && metadata.is_dir() => true,
-        Ok(_) => return Err(invalid_cache_entry(&target)),
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => return Err(cache_io(&target, &error)),
+    let release = format!("release:{asset_name}");
+    let key =
+        |pin: &str| sha256(format!("{}\0{}\0{pin}", request.tool.as_str(), request.tag).as_bytes());
+    let primary = key(digest.as_deref().unwrap_or(&release));
+    let target = cache.join(&primary);
+    let _lock = lock_pin(context, &cache.join(format!("{primary}.lock")))?;
+    let result = |dir: &Path, verified: VerifiedArtifact, reused| {
+        (
+            PinnedToolsDownloadResult {
+                mode: PinnedDownloadMode::CacheOnly,
+                tool: request.tool,
+                tag: request.tag.to_owned(),
+                asset: verified.asset,
+                artifact: PinnedToolArtifact {
+                    path: normalize_windows_verbatim_path(&dir.join(request.tool.artifact_name())),
+                    sha256: verified.sha256,
+                },
+                reused,
+            },
+            verified.bytes,
+        )
     };
-    let (asset, artifact_sha256) = if reused {
-        verified_cache_hit(
-            context,
-            request.tool,
-            &target,
-            &asset_name,
-            digest.as_deref(),
-        )?
-    } else if request.offline {
+    if let Some(receipt) = cached_receipt(&target, &asset_name)? {
+        if digest.as_deref().is_some_and(|pin| receipt.sha256 != pin) {
+            return Err(invalid_cache_entry(&target.join(RECEIPT_FILE)));
+        }
+        let verified = verified_cache_hit(context, request.tool, &target, receipt)?;
+        return Ok(result(&target, verified, true));
+    }
+    // Only project installs can acquire two locks, always exact pin before tag.
+    if let (true, Some(pin)) = (request.project, digest.as_deref()) {
+        let automatic = key(&release);
+        let dir = cache.join(&automatic);
+        let _automatic_lock = lock_pin(context, &cache.join(format!("{automatic}.lock")))?;
+        if let Some(receipt) = cached_receipt(&dir, &asset_name)? {
+            if receipt.sha256 == pin {
+                let verified = verified_cache_hit(context, request.tool, &dir, receipt)?;
+                return Ok(result(&dir, verified, true));
+            }
+        }
+    }
+    if request.offline {
         return Err(AppError::Runtime(
             "pinned tool is missing from the offline cache".to_owned(),
         ));
-    } else {
-        fetch_and_publish(
-            context,
-            request,
-            &cache,
-            &target,
-            &asset_name,
-            digest.as_deref(),
-        )?
-    };
-    Ok(PinnedToolsDownloadResult {
-        mode: PinnedDownloadMode::CacheOnly,
-        tool: request.tool,
-        tag: request.tag.to_owned(),
-        asset,
-        artifact: PinnedToolArtifact {
-            path: normalize_windows_verbatim_path(&target.join(request.tool.artifact_name())),
-            sha256: artifact_sha256,
-        },
-        reused,
-    })
+    }
+    let verified = fetch_and_publish(
+        context,
+        request,
+        &cache,
+        &target,
+        &asset_name,
+        digest.as_deref(),
+    )?;
+    Ok(result(&target, verified, false))
 }
 
 fn validate(request: &PinnedToolRequest<'_>) -> Result<(), AppError> {
@@ -229,7 +253,7 @@ fn fetch_and_publish(
     target: &Path,
     asset_name: &str,
     digest: Option<&str>,
-) -> Result<(PinnedToolAsset, String), AppError> {
+) -> Result<VerifiedArtifact, AppError> {
     let expected_cache = super::DownloadPath::observe(cache)?;
     let release = fetch_exact_release(context, request.tool.repo(), request.tag)?;
     let asset = select_asset(&release, asset_name)?;
@@ -243,15 +267,16 @@ fn fetch_and_publish(
         &context.cancellation(),
     )
     .map_err(|error| classify_download_error(error, DownloadStage::Asset))?;
-    if request.verify_release {
-        verify_asset_digest(asset_name, asset.digest.as_deref(), &bytes)?;
+    let actual = sha256(&bytes);
+    if request.project {
+        if let Some(published) = asset.digest.as_deref() {
+            verify_asset_sha256(asset_name, published, &actual)?;
+        }
     }
-    let digest = if let Some(pin) = digest {
-        verify_pin(asset_name, pin, &bytes)?;
-        pin.to_owned()
-    } else {
-        sha256(&bytes)
-    };
+    if let Some(pin) = digest {
+        verify_pin_digest(asset_name, pin, &actual)?;
+    }
+    let digest = actual;
     check_cancellation(context, SafePoint::Before("tool extraction"))?;
 
     expected_cache.check()?;
@@ -264,19 +289,19 @@ fn fetch_and_publish(
         name: asset_name.to_owned(),
         sha256: digest.to_owned(),
     };
-    let artifact_sha256 = match request.tool {
+    let (artifact_sha256, artifact_bytes) = match request.tool {
         PinnedTool::Vanessa => {
             let epf = extract_vanessa_epf(context, &bytes)?;
             write_stage_file(stage.path(), VANESSA_ARCHIVE, &bytes)?;
             write_stage_file(stage.path(), request.tool.artifact_name(), &epf)?;
-            sha256(&epf)
+            (sha256(&epf), epf)
         }
         PinnedTool::Yaxunit
         | PinnedTool::ClientMcp
         | PinnedTool::BslAnalyzer
         | PinnedTool::BslLanguageServer => {
             write_stage_file(stage.path(), request.tool.artifact_name(), &bytes)?;
-            digest.to_owned()
+            (digest, bytes)
         }
     };
     let receipt_json = serde_json::to_vec(&receipt).map_err(|error| {
@@ -287,7 +312,11 @@ fn fetch_and_publish(
     expected_cache.check()?;
     publish_new_dir(stage.path(), target).map_err(|error| cache_io(target, &error))?;
     let _ = stage.keep();
-    Ok((receipt, artifact_sha256))
+    Ok(VerifiedArtifact {
+        asset: receipt,
+        sha256: artifact_sha256,
+        bytes: artifact_bytes,
+    })
 }
 
 fn fetch_exact_release(
@@ -364,22 +393,32 @@ fn download_failure(reason: DownloadReason, message: impl Into<String>) -> AppEr
     AppError::Refused(Box::new(UseCaseError::download_failure(reason, message)))
 }
 
-fn verified_cache_hit(
-    context: &ExecutionContext,
-    tool: PinnedTool,
-    target: &Path,
-    name: &str,
-    digest: Option<&str>,
-) -> Result<(PinnedToolAsset, String), AppError> {
+fn cached_receipt(target: &Path, name: &str) -> Result<Option<PinnedToolAsset>, AppError> {
+    match fs::symlink_metadata(target) {
+        Ok(metadata) if is_plain_filesystem_entry(&metadata) && metadata.is_dir() => {}
+        Ok(_) => return Err(invalid_cache_entry(target)),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(cache_io(target, &error)),
+    }
     let receipt_path = target.join(RECEIPT_FILE);
     let receipt = serde_json::from_slice::<PinnedToolAsset>(&read_cache_file(
         &receipt_path,
         MAX_RECEIPT_BYTES,
     )?)
     .map_err(|_| invalid_cache_entry(&receipt_path))?;
-    if receipt.id == 0 || receipt.name != name || digest.is_some_and(|pin| receipt.sha256 != pin) {
+    if receipt.id == 0 || receipt.name != name {
         return Err(invalid_cache_entry(&receipt_path));
     }
+    Ok(Some(receipt))
+}
+
+fn verified_cache_hit(
+    context: &ExecutionContext,
+    tool: PinnedTool,
+    target: &Path,
+    receipt: PinnedToolAsset,
+) -> Result<VerifiedArtifact, AppError> {
+    let name = &receipt.name;
     let digest = receipt.sha256.as_str();
     let artifact = target.join(tool.artifact_name());
     let artifact_bytes = read_cache_file(&artifact, MAX_ARTIFACT_BYTES)?;
@@ -402,7 +441,11 @@ fn verified_cache_hit(
         }
     };
     check_cancellation(context, SafePoint::Command)?;
-    Ok((receipt, artifact_sha256))
+    Ok(VerifiedArtifact {
+        asset: receipt,
+        sha256: artifact_sha256,
+        bytes: artifact_bytes,
+    })
 }
 
 fn extract_vanessa_epf(context: &ExecutionContext, bytes: &[u8]) -> Result<Vec<u8>, AppError> {
@@ -443,9 +486,13 @@ fn extract_vanessa_epf(context: &ExecutionContext, bytes: &[u8]) -> Result<Vec<u
 }
 
 fn verify_pin(name: &str, digest: &str, bytes: &[u8]) -> Result<(), AppError> {
+    verify_pin_digest(name, digest, &sha256(bytes))
+}
+
+fn verify_pin_digest(name: &str, digest: &str, actual: &str) -> Result<(), AppError> {
     // validate() has accepted 64 hex digits and we supply the algorithm, so
     // digest verification can fail here only when the bytes differ.
-    verify_asset_digest(name, Some(&format!("sha256:{digest}")), bytes)
+    verify_asset_sha256(name, &format!("sha256:{digest}"), actual)
         .map(|_| ())
         .map_err(|error| match error {
             AppError::Runtime(message) => {

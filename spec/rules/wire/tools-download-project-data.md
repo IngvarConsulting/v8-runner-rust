@@ -5,6 +5,7 @@ artifact: docs/schemas/command-data/tools-download-project.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_tools_download.rs::project_restores_verified_releases_without_network
+  - tests/cli_tools_download.rs::project_reuses_a_release_after_pinning_its_digest
   - tests/cli_tools_download.rs::project_checks_local_version_pin_and_rejects_unsafe_names
   - tests/cli_tools_download.rs::project_rejects_a_wrong_published_checksum
 ---
@@ -16,6 +17,10 @@ check:
 `asset` описывает исходный файл выпуска. Для локального файла тег задаёт
 проект, раннер сверяет байты с обязательным SHA-256. В режиме `--offline`
 запросов к сети нет. Ошибка отсутствия записи называет инструмент и тег.
+
+Если после установки по тегу проект закрепил сумму исходного файла,
+команда возвращает `source: cache` и для проверенной записи по тегу
+с той же суммой. Для Vanessa сравнивается сумма архива.
 
 ## Пример
 
