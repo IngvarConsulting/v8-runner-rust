@@ -1,4 +1,5 @@
 //! Static analysis of project sources. Reports remain independent of the infobase.
+mod exclusions;
 mod support;
 use super::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::config::model::{Analyzer, AppConfig};
@@ -214,7 +215,7 @@ pub fn execute(
                     "source set mismatch"
                 );
             }
-            for run in batch {
+            for (run_index, run) in batch.iter_mut().enumerate() {
                 if run["invocations"]
                     .as_array()
                     .is_some_and(|items| items.iter().any(|i| i["executionSuccessful"] == false))
@@ -223,7 +224,7 @@ pub fn execute(
                     entry.error = Some("unsuccessful SARIF invocation".into());
                 }
                 run["properties"]["v8SourceSet"] = json!(name);
-                set.filter(run, index);
+                set.filter(run, index, run_index, &policy.exclusions);
                 runs.push(run.take());
             }
             Ok(())

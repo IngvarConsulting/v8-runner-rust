@@ -3,6 +3,12 @@
     "Exclusion": {
       "additionalProperties": false,
       "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "index": {
           "format": "uint",
           "minimum": 0,
@@ -22,15 +28,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "result": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "rule": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "run": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "report",
+        "run",
+        "result",
         "index",
         "reason",
         "modules"
@@ -116,6 +134,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "project_excluded": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "reasons": {
           "additionalProperties": {
             "format": "uint",
@@ -129,6 +152,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "support_excluded": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "unresolved": {
           "format": "uint",
           "minimum": 0,
@@ -138,6 +166,8 @@
       "required": [
         "original",
         "excluded",
+        "project_excluded",
+        "support_excluded",
         "remaining",
         "unresolved",
         "reasons",

@@ -6,6 +6,18 @@ pub struct AnalysisConfig {
     pub exclude_locked: bool,
     pub exclude_editable: bool,
     pub keep_common: Vec<String>,
+    pub exclusions: Vec<AnalysisExclusion>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct AnalysisExclusion {
+    pub id: String,
+    pub analyzer: String,
+    pub code: String,
+    pub text: String,
+    pub source_set: String,
+    pub reason: String,
 }
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]

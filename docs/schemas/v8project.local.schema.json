@@ -33,6 +33,13 @@
           "default": false,
           "type": "boolean"
         },
+        "exclusions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AnalysisExclusion"
+          },
+          "type": "array"
+        },
         "keep-common": {
           "default": [],
           "items": {
@@ -41,6 +48,38 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "AnalysisExclusion": {
+      "additionalProperties": false,
+      "properties": {
+        "analyzer": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "source-set": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "analyzer",
+        "code",
+        "text",
+        "source-set",
+        "reason"
+      ],
       "type": "object"
     },
     "Analyzer": {

@@ -69,6 +69,7 @@ fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
         .push(json!({"message":{"text":"mixed"},"locations":[place("Locked"),place("Editable")]}));
     results.push(json!({"message":{"text":"BSP"},"relatedLocations":[place("Locked")]}));
     results.push(json!({"message":{"text":"unknown"},"locations":[place("Locked")],"relatedLocations":[place("Absent")]}));
+    results.push(json!({"ruleId":"R","message":{"text":"Locked"},"locations":[place("Locked")],"properties":{"v8SourceSet":"unknown"}}));
     report(root, json!(results));
     let original = fs::read(root.join("raw.sarif")).unwrap();
     for out in ["first", "again", "both"] {
@@ -95,11 +96,11 @@ fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
             .success();
         let summary = read(root, &format!("{out}/summary.json"));
         let main = &summary["sets"]["main"];
-        assert_eq!(main["original"], 9);
+        assert_eq!(main["original"], 10);
         assert_eq!(main["excluded"], if out == "both" { 3 } else { 1 });
-        assert_eq!(main["remaining"], if out == "both" { 6 } else { 8 });
-        assert_eq!(main["unresolved"], 3);
-        assert_eq!(summary["sets"]["ext"]["remaining"], 9);
+        assert_eq!(main["remaining"], if out == "both" { 7 } else { 9 });
+        assert_eq!(main["unresolved"], 4);
+        assert_eq!(summary["sets"]["ext"]["remaining"], 10);
         assert_eq!(main["audit"][0]["reason"], "locked");
         assert_eq!(
             read(root, &format!("{out}/filtered.sarif"))["runs"][1]["properties"]["v8SourceSet"],
@@ -111,6 +112,26 @@ fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
         read(root, "again/filtered.sarif")
     );
     assert_eq!(original, fs::read(root.join("raw.sarif")).unwrap());
+    fs::write(root.join("v8project.yaml"),format!("{config}    exclusions: [{{id: a, analyzer: check, code: R, text: Locked, source-set: main, reason: why}}]\n")).unwrap();
+    let mut doc = read(root, "raw.sarif");
+    doc["runs"][0]["results"][0]["ruleId"] = json!("R");
+    fs::write(root.join("other.sarif"), doc.to_string()).unwrap();
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "main=other.sarif",
+            "--out",
+            "project",
+        ])
+        .assert()
+        .success();
+    let stats = &read(root, "project/summary.json")["sets"]["main"];
+    assert_eq!(stats["project_excluded"], 1);
+    assert_eq!(stats["support_excluded"], 0);
+    assert_eq!(stats["remaining"], 9);
 }
 
 #[test]
@@ -195,5 +216,133 @@ fn edt_support_requires_the_configuration_uuid_and_preserves_failed_invocations(
         let summary = read(root, &format!("{out}/summary.json"));
         assert_eq!(summary["failed"], true);
         assert_eq!(summary["sets"]["main"]["remaining"], remaining);
+    }
+}
+
+fn project(root: &Path, rules: &str) {
+    fs::write(root.join("v8project.yaml"), format!("workPath: work\nformat: DESIGNER\nsource-set:\n  - {{name: main, type: CONFIGURATION, path: main}}\n  - {{name: ext, type: EXTENSION, path: ext}}\ntools:\n  analysis:\n    exclusions: {rules}\n")).unwrap();
+}
+
+#[test]
+fn project_exclusions_match_exactly_and_replay_originals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["main", "ext"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    let guid = "00000000-0000-4000-8000-000000000001";
+    let mut runs = vec![];
+    let mut rules = vec![];
+    for driver in [
+        "BSL Language Server",
+        "BSL Analyzer",
+        "ПроверкаВнедренияБСП",
+        "CheckConfig",
+    ] {
+        rules.push(json!({"id":driver,"source-set":"main","analyzer":driver,"code":"R","text":"Текст","reason":"Принято"}));
+        let mut finding = json!({"message":{"text":"Текст"},"ruleId":"R"});
+        if driver == "ПроверкаВнедренияБСП" {
+            finding = json!({"message":{"text":"Текст"},"properties":{"check":"R"}});
+        }
+        runs.push(json!({"tool":{"driver":{"name":driver}},"results":[finding]}));
+    }
+    runs[3]["results"][0]["guid"] = json!(guid);
+    let line = json!({"message":{"text":"X();"},"properties":{"v8CodeFor":guid}});
+    runs[3]["results"].as_array_mut().unwrap().extend([
+        line.clone(),
+        json!({"message":{"text":"X();"}}),
+        json!({"ruleId":"R","message":{"text":"Текст "}}),
+        json!({"ruleId":"Z","message":{"text":"Текст"}}),
+        json!({"ruleId":"R","message":{"text":"Текст"},"properties":{"v8SourceSet":"unknown"}}),
+        json!({"message":{"text":"Текст"}}),
+    ]);
+    runs.push(json!({"tool":{"driver":{"name":"Other"}},"results":[{"ruleId":"R","message":{"text":"Текст"}}]}));
+    runs.push(json!({"tool":{"driver":{"name":"CheckConfig"}},"results":[line,{"guid":guid,"ruleId":"R","message":{"text":"Текст"}},{"guid":guid,"message":{"text":"other"}}]}));
+    let original = json!({"version":"2.1.0","runs":runs}).to_string();
+    fs::write(root.join("raw.sarif"), &original).unwrap();
+    for (out, policy) in [("filtered", json!(rules)), ("again", json!([]))] {
+        project(root, &policy.to_string());
+        v8_runner_command()
+            .current_dir(root)
+            .args([
+                "analysis",
+                "filter",
+                "--input",
+                "main=raw.sarif",
+                "--input",
+                "ext=raw.sarif",
+                "--out",
+                out,
+            ])
+            .assert()
+            .success();
+    }
+    let summary = read(root, "filtered/summary.json");
+    let main = &summary["sets"]["main"];
+    assert_eq!(main["original"], 14);
+    assert_eq!(main["project_excluded"], 6);
+    assert_eq!(main["support_excluded"], 0);
+    assert_eq!(main["remaining"], 8);
+    assert_eq!(main["audit"][4]["id"], "CheckConfig");
+    assert_eq!(main["audit"][4]["reason"], "Принято");
+    assert_eq!(main["audit"][4]["run"], 3);
+    assert_eq!(main["audit"][4]["result"], 1);
+    assert_eq!(summary["sets"]["ext"]["remaining"], 14);
+    let filtered = read(root, "filtered/filtered.sarif");
+    assert_eq!(
+        filtered["runs"][3]["results"],
+        json!(&runs[3]["results"].as_array().unwrap()[2..])
+    );
+    assert_eq!(filtered["runs"][5]["results"][0], line);
+    assert_eq!(
+        read(root, "again/summary.json")["sets"]["main"]["remaining"],
+        14
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("raw.sarif")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn invalid_project_exclusions_fail_before_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["main", "ext"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    report(root, json!([]));
+    let rule = "{id: a, analyzer: check, code: R, text: x, source-set: main, reason: why}";
+    for (rules, detail) in [
+        (format!("{rule}, {rule}"), "duplicate id"),
+        (rule.replace("code: R, ", ""), "code"),
+        (rule.replace("why", "''"), "reason"),
+        (rule.replace("why", "why, extra: true"), "extra"),
+        (rule.replace("main", "missing"), "unknown source-set"),
+    ] {
+        project(root, &format!("[{rules}]"));
+        let output = v8_runner_command()
+            .current_dir(root)
+            .args([
+                "analysis",
+                "filter",
+                "--input",
+                "main=raw.sarif",
+                "--out",
+                "out",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout)
+            )
+            .contains(detail),
+            "{output:?}"
+        );
+        assert!(!root.join("out").exists());
     }
 }

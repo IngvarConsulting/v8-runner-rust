@@ -18,6 +18,8 @@ use uuid::Uuid;
 pub(super) struct Stats {
     original: usize,
     excluded: usize,
+    project_excluded: usize,
+    support_excluded: usize,
     remaining: usize,
     unresolved: usize,
     reasons: std::collections::BTreeMap<String, usize>,
@@ -27,14 +29,22 @@ impl std::fmt::Display for Stats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} original, {} excluded, {} remaining ({} unresolved)",
-            self.original, self.excluded, self.remaining, self.unresolved
+            "{} original, {} excluded ({} project, {} support), {} remaining ({} unresolved)",
+            self.original,
+            self.excluded,
+            self.project_excluded,
+            self.support_excluded,
+            self.remaining,
+            self.unresolved
         )
     }
 }
 #[derive(Serialize, schemars::JsonSchema)]
 struct Exclusion {
     report: usize,
+    run: usize,
+    result: usize,
+    id: Option<String>,
     index: usize,
     rule: Option<String>,
     reason: String,
@@ -241,16 +251,55 @@ impl Sources {
         Some((relative.to_owned(), mode, hide))
     }
 
-    pub fn filter(&mut self, run: &mut Value, report: usize) {
+    pub fn filter(
+        &mut self,
+        run: &mut Value,
+        report: usize,
+        run_index: usize,
+        rules: &[crate::config::model::AnalysisExclusion],
+    ) {
+        let matches = super::exclusions::matches(run, rules);
+        let set = run["properties"]["v8SourceSet"].clone();
         let Some(results) = run["results"].as_array_mut() else {
             return;
         };
-        results.retain(|finding| self.keep_finding(finding, report));
+        let start = self.stats.original;
+        results.retain(|finding| {
+            let index = self.stats.original;
+            self.stats.original += 1;
+            let result = index - start;
+            if let Some(rule) = matches.get(&result) {
+                self.stats.excluded += 1;
+                self.stats.project_excluded += 1;
+                self.stats.audit.push(Exclusion {
+                    report,
+                    run: run_index,
+                    result,
+                    index,
+                    id: Some(rule.id.clone()),
+                    rule: Some(rule.code.clone()),
+                    reason: rule.reason.clone(),
+                    modules: vec![],
+                });
+                return false;
+            }
+            if super::exclusions::other_set(finding, &set) {
+                self.stats.unresolved += 1;
+                self.stats.remaining += 1;
+                return true;
+            }
+            self.keep_finding(finding, report, run_index, result, index)
+        });
     }
 
-    fn keep_finding(&mut self, finding: &Value, report: usize) -> bool {
-        let index = self.stats.original;
-        self.stats.original += 1;
+    fn keep_finding(
+        &mut self,
+        finding: &Value,
+        report: usize,
+        run: usize,
+        result: usize,
+        index: usize,
+    ) -> bool {
         let places = ["locations", "relatedLocations"]
             .iter()
             .flat_map(|key| finding[key].as_array().into_iter().flatten())
@@ -276,6 +325,7 @@ impl Sources {
                 "mixed"
             };
             self.stats.excluded += 1;
+            self.stats.support_excluded += 1;
             *self.stats.reasons.entry(reason.into()).or_default() += 1;
             let modules = places
                 .into_iter()
@@ -283,6 +333,9 @@ impl Sources {
                 .collect();
             self.stats.audit.push(Exclusion {
                 report,
+                run,
+                result,
+                id: None,
                 index,
                 rule: finding["ruleId"].as_str().map(str::to_owned),
                 reason: reason.into(),
