@@ -347,3 +347,43 @@ fn invalid_project_exclusions_fail_before_output() {
         assert!(!root.join("out").exists());
     }
 }
+
+#[test]
+fn project_exclusions_cannot_hide_failed_invocations_or_malformed_reports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["main", "ext"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    project(
+        root,
+        "[{id: a, analyzer: check, code: R, text: x, source-set: main, reason: why}]",
+    );
+    report(root, json!([{"ruleId":"R","message":{"text":"x"}}]));
+    let mut doc = read(root, "raw.sarif");
+    doc["runs"][0]["invocations"] = json!([{"executionSuccessful":false}]);
+    fs::write(root.join("failed.sarif"), doc.to_string()).unwrap();
+    fs::write(root.join("broken.sarif"), "{").unwrap();
+    for (out, inputs) in [
+        ("invocation", vec!["main=failed.sarif"]),
+        ("parse", vec!["main=raw.sarif", "main=broken.sarif"]),
+    ] {
+        let mut command = v8_runner_command();
+        command
+            .current_dir(root)
+            .args(["analysis", "filter", "--out", out]);
+        for input in inputs {
+            command.args(["--input", input]);
+        }
+        command.assert().code(3);
+        let summary = read(root, &format!("{out}/summary.json"));
+        assert_eq!(summary["failed"], true);
+        assert_eq!(summary["sets"]["main"]["project_excluded"], 1);
+        assert_eq!(summary["sets"]["main"]["remaining"], 0);
+        assert!(summary["reports"].as_array().unwrap().last().unwrap()["error"].is_string());
+        assert_eq!(
+            read(root, &format!("{out}/filtered.sarif"))["runs"][0]["results"],
+            json!([])
+        );
+    }
+}
