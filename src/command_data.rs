@@ -100,6 +100,7 @@ command_data_forms! {
         => crate::domain::infobase_export::ExportConfigurationPackageResult;
     "download", "download-all" => crate::domain::infobase_export::DownloadAllResult;
     "infobase.check", "infobase-check" => crate::use_cases::infobase_check::ConnectionChecked;
+    "infobase.snapshot", "infobase-snapshot" => crate::use_cases::init_project::snapshot::Receipt;
     "infobase.dump", "infobase-dump"
         => crate::domain::infobase_export::ExportInfobaseSnapshotResult;
     "infobase.restore", "infobase-restore"

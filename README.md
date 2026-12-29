@@ -114,6 +114,7 @@ Mac на Intel не поддерживается с 0.17.2: соберите и�
 | Проверка | `check`, `test` | Проверка конфигурации, YAxUnit и Vanessa Automation |
 | Файлы и пакеты | `pull`, `download`, `convert`, `upload`, `dist`, `make` / `artifacts` | Создаёт поставки CF и обновления CFU из применённой конфигурации. Собирает и загружает `.cf`, `.cfe`, `.epf`, `.erf`. Команда `convert` выгружает EPF/ERF в новый каталог XML/BSL через временную базу |
 | Проверка подключения | `infobase check` | Проверяет вход в выбранную базу и сообщает версию клиента 1С |
+| Копии закрытой файловой базы | [`infobase snapshot`, `infobase create --from-snapshot`](docs/CAPABILITIES.md#infobase-snapshot) | Создаёт независимые базы из одного снимка без запуска платформы |
 | Образ базы | `infobase dump`, `infobase restore` | Сохраняет базу с данными в `.dt` и загружает из него |
 | Стенд | `dbms`, `standalone`, `cluster`, `web`, `agent`, `publish` | PostgreSQL, автономный сервер, кластер и агент Конфигуратора раннера, веб-публикация |
 | Прямой запуск | `launch <designer\|thin\|thick\|ordinary>` | `--debug <url>` подключает клиент к серверу отладки. `--interactive-login` оставляет вход штатному клиенту 1С без сохранённых в профиле реквизитов |

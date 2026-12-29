@@ -87,6 +87,9 @@
     "infobase.restore": [
       "infobase-restore"
     ],
+    "infobase.snapshot": [
+      "infobase-snapshot"
+    ],
     "init": [
       "init"
     ],

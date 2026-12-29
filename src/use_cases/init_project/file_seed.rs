@@ -59,21 +59,7 @@ impl FileCreation {
         crate::config::validate::validate_providers(config, &[Operation::Init])
             .map_err(|error| AppError::Validation(error.to_string()))?;
         let target_root = resolved_path(&target)?;
-        let memory = SourceSetsService::new(config)
-            .base_memory_dir()
-            .as_deref()
-            .map(resolved_path)
-            .transpose()?;
-        let logs = resolved_path(&config.work_path.join("logs/platform"))?;
-        for directory in memory.iter().chain(std::iter::once(&logs)) {
-            if is_within(&target_root, directory) || is_within(directory, &target_root) {
-                return Err(AppError::Validation(format!(
-                    "file infobase '{}' overlaps runner state at '{}'",
-                    target.display(),
-                    directory.display()
-                )));
-            }
-        }
+        let memory = validate_state_overlap(config, &target_root)?;
         let seed = match input {
             None => Seed::Empty,
             Some(path) => {
@@ -384,13 +370,35 @@ fn record_created_metadata(config: &AppConfig, empty: bool) -> Vec<String> {
     warnings
 }
 
-fn resolved_path(path: &Path) -> Result<PathBuf, AppError> {
+pub(super) fn validate_state_overlap(
+    config: &AppConfig,
+    target_root: &Path,
+) -> Result<Option<PathBuf>, AppError> {
+    let memory = SourceSetsService::new(config)
+        .base_memory_dir()
+        .as_deref()
+        .map(resolved_path)
+        .transpose()?;
+    let logs = resolved_path(&config.work_path.join("logs/platform"))?;
+    for directory in memory.iter().chain(std::iter::once(&logs)) {
+        if is_within(target_root, directory) || is_within(directory, target_root) {
+            return Err(AppError::Validation(format!(
+                "directory '{}' overlaps runner state at '{}'",
+                target_root.display(),
+                directory.display()
+            )));
+        }
+    }
+    Ok(memory)
+}
+
+pub(super) fn resolved_path(path: &Path) -> Result<PathBuf, AppError> {
     nearest_existing_canonical_path(path).map_err(|error| {
         AppError::Validation(format!("cannot resolve '{}': {error}", path.display()))
     })
 }
 
-fn is_within(path: &Path, directory: &Path) -> bool {
+pub(super) fn is_within(path: &Path, directory: &Path) -> bool {
     let directory = stable_path_identity(directory);
     path.ancestors()
         .any(|ancestor| stable_path_identity(ancestor) == directory)

@@ -748,7 +748,9 @@ pub fn infobase_transfer_operation(
             }) => Some(Operation::ConfigurationExport),
             InfobaseCommand::Dump(_) => Some(Operation::InfobaseDump),
             InfobaseCommand::Restore(_) => Some(Operation::InfobaseRestore),
-            InfobaseCommand::Create(_) | InfobaseCommand::Check => None,
+            InfobaseCommand::Snapshot { .. }
+            | InfobaseCommand::Create(_)
+            | InfobaseCommand::Check => None,
         },
         _ => None,
     }
@@ -3246,9 +3248,79 @@ pub struct PreparedInfobaseCliCommand {
     _signal_guard: CliSignalGuard,
 }
 
+pub(crate) fn run_file_snapshot(
+    command: &Command,
+    config: &AppConfig,
+    presenter: &Presenter,
+    dry_run: bool,
+) -> Option<Result<(), UseCaseError>> {
+    let (name, access, operation) = match command {
+        Command::Infobase(InfobaseArgs {
+            command: InfobaseCommand::Snapshot { output },
+        }) => (
+            CommandName::InfobaseSnapshot,
+            BaseAccess::FileLockOnly,
+            init_project::snapshot::Operation::Capture(output),
+        ),
+        Command::Init(args) => (
+            CommandName::Init,
+            BaseAccess::CreatesNewFile,
+            init_project::snapshot::Operation::Create(args.from_snapshot.as_deref()?),
+        ),
+        _ => return None,
+    };
+    let cancellation = CancellationToken::new();
+    let _guard = CliSignalGuard::install(cancellation.clone());
+    let start = std::time::Instant::now();
+    Some(with_cli_workspace_lock(
+        config,
+        presenter,
+        name,
+        access,
+        dry_run,
+        || {
+            let (result, warning) = operation
+                .run(config, dry_run, &cli_context(config, name, cancellation))
+                .map_err(|error| render_pre_dispatch_error(presenter, name, error))?;
+            if name == CommandName::Init {
+                if let Some(warning) = warning {
+                    presenter.note_leading_warning(
+                        name.as_str(),
+                        &crate::domain::warning::Warning::Plain(warning),
+                    );
+                }
+                let result = result.creation(start);
+                if presenter.is_json() {
+                    presenter.print_envelope(&Envelope::ok(
+                        name.as_str(),
+                        result.duration_ms,
+                        result,
+                    ));
+                } else {
+                    render_init_text(&result, presenter);
+                }
+            } else if presenter.is_json() {
+                presenter.print_envelope(&Envelope::ok(
+                    name.as_str(),
+                    start.elapsed().as_millis() as u64,
+                    result,
+                ));
+            } else {
+                presenter.print_bare(&format!(
+                    "{}{}: {}",
+                    if dry_run { "preview " } else { "" },
+                    name.as_str(),
+                    result.output.display()
+                ));
+            }
+            Ok(())
+        },
+    ))
+}
+
 pub fn validate_infobase_request(args: &InfobaseArgs) -> Result<(), AppError> {
     match &args.command {
-        InfobaseCommand::Check => Ok(()),
+        InfobaseCommand::Check | InfobaseCommand::Snapshot { .. } => Ok(()),
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create is normalised into its own command in app::run")
         }
@@ -3326,11 +3398,13 @@ pub fn render_infobase_pre_dispatch_failure(
     // Выбор исполнителя не начинался: квитанции нет, причина — в ошибке конверта.
     let selection: Option<ProviderReceipt> = None;
     match &args.command {
-        InfobaseCommand::Check => crate::cli::output::print_command_use_case_error(
-            presenter,
-            CommandName::InfobaseCheck,
-            &error,
-        ),
+        InfobaseCommand::Check | InfobaseCommand::Snapshot { .. } => {
+            crate::cli::output::print_command_use_case_error(
+                presenter,
+                infobase_command_name(args),
+                &error,
+            )
+        }
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create has no export request to render")
         }
@@ -3388,7 +3462,9 @@ pub fn prepare_infobase_command(
     dry_run: bool,
 ) -> Result<PreparedInfobaseCommand, UseCaseError> {
     match &args.command {
-        InfobaseCommand::Check => unreachable!("infobase check is dispatched before exports"),
+        InfobaseCommand::Snapshot { .. } | InfobaseCommand::Check => {
+            unreachable!("infobase check is dispatched before exports")
+        }
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create is dispatched before the export machinery")
         }
@@ -3500,6 +3576,7 @@ pub fn prepare_infobase_cli_command(
 
 fn infobase_command_name(args: &InfobaseArgs) -> CommandName {
     match &args.command {
+        InfobaseCommand::Snapshot { .. } => CommandName::InfobaseSnapshot,
         InfobaseCommand::Check => CommandName::InfobaseCheck,
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create is normalised into its own command in app::run")
