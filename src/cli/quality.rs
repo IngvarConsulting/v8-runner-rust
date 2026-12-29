@@ -17,6 +17,7 @@ pub(crate) struct Summary {
 pub(crate) mod execution;
 mod import;
 pub(crate) mod model;
+pub(crate) mod package;
 mod render;
 
 use crate::command_envelope::Envelope;
@@ -29,27 +30,58 @@ pub fn run(
     workdir: Option<&str>,
     dry_run: bool,
 ) -> Result<i32, UseCaseError> {
-    let QualityCommand::Report {
-        plan,
-        out,
-        cli,
-        sarif,
-        markdown,
-        markdown_bytes,
-    } = args
-    else {
-        let QualityCommand::Run { plan, out } = args else {
-            unreachable!()
-        };
-        return execution::run(
-            Path::new(workdir.unwrap_or(".")),
+    let root = Path::new(workdir.unwrap_or("."));
+    let (plan, out, cli, sarif, markdown, markdown_bytes) = match args {
+        QualityCommand::Export {
+            report,
+            out,
+            attempt,
+            kind,
+            include_sources,
+        } => {
+            return package::present(
+                "quality export",
+                presenter,
+                package::export(
+                    &root.join(report),
+                    &root.join(out),
+                    *attempt,
+                    *kind,
+                    *include_sources,
+                ),
+            )
+        }
+        QualityCommand::Verify {
+            package,
+            run_id,
+            revision,
+            attempt,
+            manifest_sha256,
+        } => {
+            return package::present(
+                "quality verify",
+                presenter,
+                package::verify(
+                    &root.join(package),
+                    run_id,
+                    revision,
+                    *attempt,
+                    manifest_sha256.as_deref(),
+                ),
+            )
+        }
+        QualityCommand::Run { plan, out } => {
+            return execution::run(root, plan, out, presenter, dry_run)
+        }
+        QualityCommand::Report {
             plan,
             out,
-            presenter,
-            dry_run,
-        );
+            cli,
+            sarif,
+            markdown,
+            markdown_bytes,
+        } => (plan, out, cli, sarif, markdown, markdown_bytes),
     };
-    let root = Path::new(workdir.unwrap_or("."));
     let output = root.join(out);
     let bytes = fs::read(root.join(plan)).map_err(|_| invalid("cannot read plan"))?;
     let mut input: model::Plan = serde_json::from_slice(&bytes)

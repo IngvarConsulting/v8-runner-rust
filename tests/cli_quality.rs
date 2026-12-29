@@ -248,3 +248,124 @@ fn saved_report_does_not_wait_for_the_project_workspace_lock() {
     run(root, &input, "gate", &[], 0);
     verify(root, "gate", "pass");
 }
+
+#[test]
+fn portable_partial_plan_rebuilds_and_rejects_tampering() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut check = step("lint");
+    check["analyzer"] = json!("lint");
+    check["source_set"] = json!("main");
+    let mut outcome = result("lint");
+    outcome["findings"] = json!([{"rule":"r","object":"Module.bsl","message":"unsafe C:\\private\\test","severity":"warning","line":1}]);
+    outcome["attachments"] = json!(["private content"]);
+    outcome["cases"] = json!([{"name":"test","status":"passed"}]);
+    let mut p = plan(
+        vec![check, step("test"), step("lost")],
+        vec![
+            outcome,
+            json!({"run_id":"r1","step_id":"test","duration_ms":0,"status":"cancelled","reason":"token=invalid"}),
+        ],
+    );
+    p["modules"] = json!([{"revision":"abc","source_set":"main","object":"Module.bsl","text":"module content"}]);
+    run(root, &p, "report", &[], 4);
+    let cmd = |args: &[&str]| {
+        v8_runner_command()
+            .current_dir(root)
+            .arg("quality")
+            .args(args)
+            .arg("--json-message")
+            .output()
+            .unwrap()
+    };
+    let export = [
+        "export",
+        "--report",
+        "report",
+        "--out",
+        "packet",
+        "--kind",
+        "diagnostics",
+        "--attempt",
+        "2",
+    ];
+    let mut site = export;
+    site[6] = "site";
+    assert!(!cmd(&site).status.success());
+    let o = cmd(&export);
+    assert!(o.status.success(), "{o:?}");
+    let data: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(!cmd(&export).status.success());
+    let mut with = export.to_vec();
+    with[4] = "allowed";
+    with.push("--include-sources");
+    assert!(cmd(&with).status.success());
+    assert!(read(root, "allowed/plan.json").contains("module content"));
+    let packet = root.join("packet");
+    assert!(packet.join("final-0.sarif").exists());
+    for path in fs::read_dir(&packet).unwrap() {
+        let text = fs::read_to_string(path.unwrap().path()).unwrap();
+        for hidden in ["module content", "private", "token=invalid"] {
+            assert!(!text.contains(hidden));
+        }
+    }
+    fs::rename(packet, root.join("moved")).unwrap();
+    let verify = [
+        "verify",
+        "--package",
+        "moved",
+        "--run-id",
+        "r1",
+        "--attempt",
+        "2",
+        "--revision",
+        "abc",
+    ];
+    assert!(cmd(&verify).status.success());
+    for i in [4, 6, 8] {
+        let mut bad = verify;
+        bad[i] = "3";
+        assert!(!cmd(&bad).status.success());
+    }
+    let mut pinned = verify.to_vec();
+    pinned.extend([
+        "--manifest-sha256",
+        data["data"]["manifest_sha256"].as_str().unwrap(),
+    ]);
+    assert!(cmd(&pinned).status.success());
+    *pinned.last_mut().unwrap() = "bad";
+    assert!(!cmd(&pinned).status.success());
+    let rebuilt = cmd(&["report", "--plan", "moved/plan.json", "--out", "rebuilt"]);
+    assert_eq!(rebuilt.status.code(), Some(4), "{rebuilt:?}");
+    let r: Value = serde_json::from_str(&read(root, "rebuilt/report.json")).unwrap();
+    assert_eq!(
+        r["statuses"],
+        json!({"completed":1,"cancelled":1,"unfinished":1})
+    );
+    let manifest_path = root.join("moved/manifest.json");
+    let original = fs::read(&manifest_path).unwrap();
+    for path in ["../other", "/tmp/other", "C:\\other"] {
+        let mut altered: Value = serde_json::from_slice(&original).unwrap();
+        altered["files"][0]["path"] = json!(path);
+        fs::write(&manifest_path, altered.to_string()).unwrap();
+        assert!(!cmd(&verify).status.success());
+    }
+    fs::write(&manifest_path, original).unwrap();
+    let target = root.join("moved/extra");
+    fs::write(&target, "").unwrap();
+    assert!(!cmd(&verify).status.success());
+    fs::remove_file(target).unwrap();
+    let summary = root.join("moved/summary.json");
+    let bytes = fs::read(&summary).unwrap();
+    fs::write(&summary, vec![b'a'; bytes.len()]).unwrap();
+    assert!(!cmd(&verify).status.success());
+    fs::remove_file(&summary).unwrap();
+    assert!(!cmd(&verify).status.success());
+    #[cfg(unix)]
+    {
+        let outside = root.join("other");
+        fs::write(&outside, bytes).unwrap();
+        std::os::unix::fs::symlink(outside, summary).unwrap();
+        assert!(!cmd(&verify).status.success());
+    }
+}

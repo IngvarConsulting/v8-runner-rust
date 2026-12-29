@@ -62,6 +62,7 @@ struct Action {
     args: Vec<String>,
     timeout_ms: u64,
     sarif: Option<PathBuf>,
+    allure_dir: Option<String>,
     epf_result: Option<epf::EpfResult>,
     #[serde(default)]
     needs: Vec<String>,
@@ -165,6 +166,12 @@ impl Input {
                 {
                     return Err(invalid("expected SARIF relative to the run directory"));
                 }
+            }
+            if a.allure_dir
+                .as_ref()
+                .is_some_and(|d| !super::package::safe_name(d))
+            {
+                return Err(invalid("expected a single Allure directory name"));
             }
             for dep in &a.needs {
                 if !self.actions.contains_key(dep) {
@@ -510,6 +517,13 @@ impl<'a> Context<'a> {
         if let Some(result) = &a.epf_result {
             result.before_launch(self.dir)?;
         }
+        if let Some(name) = &a.allure_dir {
+            if !fs::symlink_metadata(self.dir.join(name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err("Allure directory must be new".into());
+            }
+        }
         let result = execute(
             &program,
             args,
@@ -521,6 +535,14 @@ impl<'a> Context<'a> {
             success,
             &a.findings,
         );
+        if let Some(name) = &a.allure_dir {
+            // Preserve a partial batch if available without hiding a failure or cancellation.
+            let batch = super::package::capture(self.dir, name);
+            row.allure_batch = match &result {
+                Exit::Cancelled | Exit::Failure(_) => batch.ok(),
+                _ => Some(batch.map_err(|_| "missing or invalid Allure results")?),
+            };
+        }
         match result {
             Exit::Cancelled => row.status = Status::Cancelled,
             Exit::Failure(message) => return Err(message),

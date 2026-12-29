@@ -1888,6 +1888,8 @@ v8-runner check --project <PROJECT>... [--dry-run]
 
 [`quality report`](QUALITY.md) собирает HTML, JSON и Markdown из плана и сохранённых результатов без подключения к базе.
 
+[`quality export` и `quality verify`](QUALITY.md#перенос-между-исполнителями-ci) переносят результаты между исполнителями CI и проверяют пакет до публикации.
+
 ## Файлы и артефакты
 
 ### `pull`

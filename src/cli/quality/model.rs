@@ -103,6 +103,8 @@ pub(crate) struct Outcome {
     pub cases: Vec<Case>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(super) allure_batch: Option<super::package::Batch>,
 }
 
 impl Outcome {
@@ -118,6 +120,7 @@ impl Outcome {
             findings: None,
             cases: vec![],
             attachments: vec![],
+            allure_batch: None,
         }
     }
 }
@@ -156,7 +159,7 @@ pub(crate) struct Analyzer {
     pub steps: Vec<usize>,
 }
 
-fn identifier(s: &str) -> bool {
+pub(super) fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
         && s != "."

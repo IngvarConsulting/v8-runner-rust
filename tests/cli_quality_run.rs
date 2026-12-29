@@ -222,6 +222,14 @@ fn fixture(root: &Path) -> PathBuf {
             }
             "--version"=>println!("probe 1.2"),
             "sarif"=>std::fs::write(&args[2],r#"{"version":"2.1.0","runs":[{"results":[{"message":{"text":"issue"}}]}]}"#).unwrap(),
+            "allure" => {
+                let dir=std::path::Path::new(&args[2]);
+                std::fs::create_dir(dir).unwrap();
+                std::fs::write(dir.join("x-result.json"),r#"{"uuid":"x","name":"case","status":"passed","labels":[{"name":"token","value":"sensitive"}],"parameters":[{"name":"password","value":"sensitive"}],"steps":[{"name":"nested","attachments":[{"name":"details","source":"one.txt"}]}]}"#).unwrap();
+                std::fs::write(dir.join("one.txt"),"public").unwrap();
+                std::fs::write(dir.join("1Cv8.1CD"),"sensitive").unwrap();
+                std::fs::write(dir.join("history.json"),"sensitive").unwrap();
+            }
             "hold" => {
                 let lock = std::fs::File::create("probe.lock").unwrap();
                 lock.lock().unwrap();
@@ -428,4 +436,75 @@ fn cancellation_keeps_completed_rows_and_releases_workspace() {
     }
     write(root, &plan(json!({"a":native()})));
     invoke(&mut command(root, "out"), 0);
+}
+
+#[test]
+fn site_exports_only_registered_allure_and_detects_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = external(root, json!(["allure", "{run}/tests"]));
+    p["actions"]["main"]["allure_dir"] = json!("tests");
+    p["revision"] = json!("abc");
+    write(root, &p);
+    let response = invoke(&mut command(root, "gate"), 0);
+    let report = response["data"]["report"].as_str().unwrap();
+    let run = response["data"]["summary"]["run_id"].as_str().unwrap();
+    let export = |out: &str, kind: &str| {
+        let mut c = v8_runner_command();
+        c.current_dir(root).args([
+            "quality",
+            "export",
+            "--report",
+            report,
+            "--out",
+            out,
+            "--attempt",
+            "1",
+            "--kind",
+            kind,
+            "--json-message",
+        ]);
+        c
+    };
+    invoke(&mut export("small", "diagnostics"), 0);
+    assert!(!root.join("small/allure-results").exists());
+    invoke(&mut export("site", "site"), 0);
+    let files = root.join("site/allure-results");
+    assert_eq!(fs::read_dir(&files).unwrap().count(), 2);
+    assert_eq!(fs::read_to_string(files.join("one.txt")).unwrap(), "public");
+    let result = fs::read_to_string(files.join("x-result.json")).unwrap();
+    assert!(result.contains("nested") && !result.contains("sensitive"));
+    fs::write(
+        Path::new(report).parent().unwrap().join("tests/one.txt"),
+        "changed",
+    )
+    .unwrap();
+    assert!(!export("bad", "site").output().unwrap().status.success());
+    assert!(!root.join("bad").exists());
+    let mut verify = v8_runner_command();
+    verify.current_dir(root).args([
+        "quality",
+        "verify",
+        "--package",
+        "site",
+        "--run-id",
+        run,
+        "--revision",
+        "abc",
+        "--attempt",
+        "1",
+        "--json-message",
+    ]);
+    invoke(&mut verify, 0);
+    #[cfg(windows)]
+    {
+        let actual = root.join("actual");
+        fs::rename(&files, &actual).unwrap();
+        junction::create(&actual, &files).unwrap();
+        assert!(!verify.output().unwrap().status.success());
+        junction::delete(&files).unwrap();
+        fs::rename(actual, &files).unwrap();
+    }
+    fs::remove_file(files.join("one.txt")).unwrap();
+    assert!(!verify.output().unwrap().status.success());
 }

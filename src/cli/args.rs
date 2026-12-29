@@ -2,6 +2,34 @@ use clap::{Args, Parser, Subcommand};
 
 #[derive(Subcommand, Debug)]
 pub enum QualityCommand {
+    /// Export saved results to a new portable directory
+    Export {
+        #[arg(long)]
+        report: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        attempt: std::num::NonZeroU32,
+        /// Include module text from the reported revision
+        #[arg(long)]
+        include_sources: bool,
+        #[arg(long, value_enum)]
+        kind: super::quality::package::Kind,
+    },
+    /// Verify a transferred directory against the expected CI run
+    Verify {
+        #[arg(long)]
+        package: std::path::PathBuf,
+        #[arg(long)]
+        run_id: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        attempt: std::num::NonZeroU32,
+        /// Expected digest returned by export and delivered separately by CI
+        #[arg(long)]
+        manifest_sha256: Option<String>,
+    },
     /// Execute a dependency graph and publish its Quality Gate report
     Run {
         #[arg(long)]

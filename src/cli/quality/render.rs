@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, sync::LazyLock};
 
 // Never copy the input envelope, argv, diagnostics, or files named in tool output.
 // Only explicitly supplied publishable text crosses this boundary.
-fn scrub(text: &mut String) {
+pub(super) fn scrub(text: &mut String) {
     static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
         r#"(?i)(password|пароль|секрет|passphrase|pwd|token|secret|bearer|authorization|api[_-]?key|private key|(?:^|\s)/p(?:\s|\S)|://[^/\s]+@)"#

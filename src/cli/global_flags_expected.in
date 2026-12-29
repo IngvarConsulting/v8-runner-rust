@@ -15,6 +15,8 @@
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
     "version",
+    "quality export",
+    "quality verify",
     "quality report",
     "init",
     "config init",
@@ -110,6 +112,8 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_IGNORING_THE_BASE: &[&str] = &[
     "version",
+    "quality export",
+    "quality verify",
     "quality report",
     "quality run",
     "clone",

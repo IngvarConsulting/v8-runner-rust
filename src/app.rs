@@ -630,6 +630,8 @@ pub(crate) fn load_cli_config(
 fn command_name(command: &Command) -> &'static str {
     match command {
         Command::Quality(crate::cli::args::QualityCommand::Run { .. }) => "quality run",
+        Command::Quality(crate::cli::args::QualityCommand::Export { .. }) => "quality export",
+        Command::Quality(crate::cli::args::QualityCommand::Verify { .. }) => "quality verify",
         Command::Quality(_) => "quality report",
         Command::Version => VERSION_COMMAND,
         Command::Bootstrap(_) => BOOTSTRAP_COMMAND,
