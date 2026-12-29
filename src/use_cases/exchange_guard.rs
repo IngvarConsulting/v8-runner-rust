@@ -436,7 +436,7 @@ pub(crate) fn recorded_generation(set: &SourceSetContext) -> Option<GenerationRe
 
 /// Чьи токены сравнимы у записи набора — единственное место этого решения
 /// (`INV.USE-CASES.A-GENERATION-TOKEN-IS-COMPARED-WITHIN-ITS-OWN-TOOL`): у основной
-/// конфигурации файловой базы — любого из агента, Конфигуратора и `ibcmd` (замер #559), у
+/// конфигурации файловой базы — агента с Конфигуратором, у
 /// расширения, кластера и автономного сервера — только своего инструмента.
 pub(crate) fn token_scope(config: &AppConfig, set: &SourceSetContext) -> TokenScope {
     let main_configuration = config.source_sets.iter().any(|source_set| {
@@ -444,7 +444,7 @@ pub(crate) fn token_scope(config: &AppConfig, set: &SourceSetContext) -> TokenSc
             && source_set.purpose == crate::config::model::SourceSetPurpose::Configuration
     });
     if main_configuration && config.target_kind() == TargetKind::File {
-        TokenScope::AnyTool
+        TokenScope::FileMain
     } else {
         TokenScope::OwnTool
     }
@@ -494,9 +494,7 @@ pub(crate) fn extension_generation_blocker(
 /// Что покажет сверка поколения перед загрузкой набора — единственное место сравнения токена с
 /// записью: по нему отказывает `push` ([`GenerationGate`]) и отвечает `status`. Ничего
 /// не пишет и не отказывает. Токены сравниваются в пределах `scope` ([`token_scope`]).
-/// Запись другого инструмента при несравнимых токенах `status` называет `other_tool`
-/// и инструментом записи не спрашивает: его сессия держала бы базу. `push` такую запись
-/// сверяет инструментом записи и без его ответа отказывает ([`GenerationGate::check_foreign`]).
+/// Сверка инструментом записи передаёт сюда ответ именно этого инструмента.
 ///
 /// `answer` — инструмент и токен, которыми ответила база; `None` — ответа нет.
 pub(crate) fn predict(
@@ -549,6 +547,42 @@ impl LoadRecord {
             Self::Recorded | Self::NoLedger => None,
         }
     }
+}
+
+/// Одна и та же проверка до подключения загрузчика и для прогноза status.
+pub(super) fn read_for_comparison(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    utilities: &mut PlatformUtilities,
+    record: &GenerationRecord,
+    scope: TokenScope,
+    name: &str,
+    extension: Option<&str>,
+) -> Result<super::generation_reader::RecordToolAnswer, AppError> {
+    use super::generation_reader::{read_with_record_tool, RecordToolAnswer};
+    if record.merge_pending() {
+        return Ok(RecordToolAnswer::NoAnswer(
+            "the working merge baseline was not fully saved".into(),
+        ));
+    }
+    let answer = read_with_record_tool(context, config, utilities, record.tool, name, extension)?;
+    if scope == TokenScope::FileMain {
+        // finish завершает команду, но живой агент может остаться подключённым к базе.
+        if record.tool == Provider::Agent {
+            super::agent_session::release_live_connections(config, context.command().as_str());
+        }
+        let valid = |token: &str| {
+            crate::platform::generation::generation_token(token).as_deref() == Some(token)
+        };
+        if !valid(&record.token)
+            || matches!(&answer, RecordToolAnswer::Token(token) if !valid(token))
+        {
+            return Ok(RecordToolAnswer::NoAnswer(
+                "invalid configuration generation".into(),
+            ));
+        }
+    }
+    Ok(answer)
 }
 
 /// Сверка поколения у отправки: перед загрузкой набора и после неё.
@@ -717,7 +751,7 @@ impl<'a> GenerationGate<'a> {
     }
 
     /// Сверка заранее наборов, чью запись сделал другой известный инструмент при несравнимых
-    /// токенах (расширение, кластер, автономный сервер; #559): поколение спрашивает инструмент
+    /// токенах: поколение спрашивает инструмент
     /// записи. Первым проходом — до первого своего чтения и до сессии загрузчика, и даже у
     /// одного набора: файловая база, которую держит сессия агента, Конфигуратору и `ibcmd`
     /// не отвечает. Нет ответа — отказ, а не пропуск сверки. Ответы [`Self::before_load`]
@@ -797,12 +831,13 @@ impl<'a> GenerationGate<'a> {
         record: &GenerationRecord,
         utilities: &mut PlatformUtilities,
     ) -> Result<BeforeLoad, AppError> {
-        use crate::use_cases::generation_reader::{read_with_record_tool, RecordToolAnswer};
-        let answer = read_with_record_tool(
+        use crate::use_cases::generation_reader::RecordToolAnswer;
+        let answer = read_for_comparison(
             self.context,
             self.config,
             utilities,
-            record.tool,
+            record,
+            token_scope(self.config, set),
             &format!("push-{}-record-generation", set.name()),
             extension_of(self.context, self.config, set)?.as_deref(),
         )?;
@@ -823,7 +858,9 @@ impl<'a> GenerationGate<'a> {
             // `predict`, а не эта сверка.
             GenerationVerdict::OtherTool
             | GenerationVerdict::NoRecord
-            | GenerationVerdict::NoAnswer => Ok(BeforeLoad::Unchecked),
+            | GenerationVerdict::NoAnswer => {
+                Err(self.unanswered(set.name(), record, "the generation could not be confirmed"))
+            }
         }
     }
 
@@ -1131,10 +1168,19 @@ pub(crate) fn record_after_dump(
         return None;
     };
     let ledger = GenerationLedger::of(set)?;
-    // Выгрузка берёт основную конфигурацию и непринятого не снимает: запись сравнимого
-    // инструмента ([`token_scope`]) и того же поколения, загруженная без применения, остаётся
-    // непринятой — и тогда, когда выгружает другой инструмент, чем загружал.
-    let mark = dump_apply_mark(config, set, &ledger, tool, before);
+    // Нельзя переносить неприменённую загрузку на неподтверждённое поколение:
+    // следующий push мог бы автоматически применить чужую правку.
+    let Some(mark) = dump_apply_mark(config, set, &ledger, tool, before) else {
+        let drift = if before == after {
+            ""
+        } else {
+            "the infobase changed during the dump; "
+        };
+        return Some(format!(
+            "{drift}source-set '{}' has an unapplied load recorded by another tool; its original generation was retained",
+            set.name()
+        ));
+    };
     if let Err(error) = ledger.record_as(tool, before, GenerationAfter::Dump, mark) {
         return Some(format!(
             "the configuration generation of source-set '{}' was not recorded: {error}",
@@ -1156,16 +1202,18 @@ pub(super) fn dump_apply_mark(
     ledger: &GenerationLedger,
     tool: Provider,
     before: &str,
-) -> ApplyMark {
-    match ledger.read() {
-        Recorded::Ours(record)
-            if record.compare(tool, before, token_scope(config, set))
-                == GenerationComparison::Unchanged =>
-        {
-            record.mark()
+) -> Option<ApplyMark> {
+    let scope = token_scope(config, set);
+    if let Recorded::Ours(record) = ledger.read() {
+        match record.compare(tool, before, scope) {
+            GenerationComparison::Unchanged => return Some(record.mark()),
+            GenerationComparison::NoAnswer if scope == TokenScope::FileMain && !record.applied => {
+                return None
+            }
+            GenerationComparison::Changed | GenerationComparison::NoAnswer => {}
         }
-        Recorded::Ours(_) | Recorded::Nothing | Recorded::Foreign { .. } => ApplyMark::Applied,
     }
+    Some(ApplyMark::Applied)
 }
 
 /// Память о наборе, из которого раннер собирает созданную базу: дерево набора в формате
@@ -1457,6 +1505,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn file_main_pull_does_not_transfer_an_unverified_unapplied_load() {
+        let root = tempfile::tempdir().unwrap();
+        let config = project(root.path());
+        let main = &SourceSetsService::new(&config).designer_contexts()[0];
+        let ledger = GenerationLedger::of(main).unwrap();
+        let token = "1".repeat(40);
+        for (writer, reader) in [
+            (Provider::Ibcmd, Provider::Agent),
+            (Provider::Designer, Provider::Ibcmd),
+        ] {
+            ledger
+                .record_as(writer, &token, GenerationAfter::Build, ApplyMark::Unapplied)
+                .unwrap();
+            let original = recorded_generation(main).unwrap();
+            assert!(unchanged_since_the_record(&config, main, reader, &token).is_none());
+            for observed in [token.clone(), "2".repeat(40)] {
+                assert!(
+                    record_after_dump(&config, main, reader, Some(&observed), Some(&observed))
+                        .is_some()
+                );
+                assert_eq!(recorded_generation(main).unwrap(), original);
+            }
+        }
+    }
+
     /// Второй запрос поколения после выгрузки уходит, только когда ответ что-то решает
     /// (#637): у набора с журналом поколений — всегда
     /// (`INV.USE-CASES.A-BASE-CHANGED-DURING-A-DUMP-IS-NAMED-AND-NOT-REMEMBERED`); у набора без
@@ -1495,7 +1569,7 @@ mod tests {
     /// Поколение расширения, записанное `ibcmd`, у отправки агентом спрашивает `ibcmd` своим
     /// процессом, и об этом известно до разбора: по этому ответу `push` не подключает к базе
     /// агента, поднятого заранее, пока сверка не прошла (#653). Запись самого агента, запись
-    /// основной конфигурации файловой базы (токены сравнимы) и `push --force` сверки не дают.
+    /// Конфигуратора для основной конфигурации файловой базы и `push --force` сверки не дают.
     #[test]
     fn a_push_knows_before_the_analysis_that_the_record_tool_will_be_asked() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -1526,9 +1600,10 @@ mod tests {
 
         record(main, Provider::Ibcmd);
         assert!(
-            !gate.asks_the_record_tool(&[main, ext], Provider::Agent),
-            "the main configuration of a file base compares tokens of any tool"
+            gate.asks_the_record_tool(&[main, ext], Provider::Agent),
+            "ibcmd must answer before the agent connects"
         );
+        record(main, Provider::Designer);
 
         record(ext, Provider::Agent);
         assert!(!gate.asks_the_record_tool(&[main, ext], Provider::Agent));

@@ -514,7 +514,7 @@ fn run_dump_selected(
             use crate::use_cases::exchange_guard::{generation_after_dump_decides, token_scope};
             let check = set
                 .filter(|set| {
-                    token_scope(config, set) == TokenScope::AnyTool
+                    token_scope(config, set) == TokenScope::FileMain
                         && generation_after_dump_decides(set, false)
                 })
                 .and_then(|_| {
@@ -574,7 +574,7 @@ fn run_dump_selected(
             &resolved,
             &plan,
             partial_objects,
-            provider,
+            generation_tool,
             generation_before.as_deref(),
         );
         if let GenerationDecision::UpToDate(unchanged) = decided.map_err(refused)? {

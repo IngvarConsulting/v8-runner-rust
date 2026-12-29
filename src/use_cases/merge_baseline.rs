@@ -320,7 +320,7 @@ pub(crate) fn accept(
                 .as_ref()
                 .is_some_and(|merge| merge.id == receipt.id && merge.pending_generation.is_none())
     });
-    if !check_only && !already_accepted {
+    if !already_accepted {
         let ledger = GenerationLedger::of(set).ok_or_else(|| {
             AppError::Validation("working merge requires an infobase generation ledger".into())
         })?;
@@ -341,15 +341,23 @@ pub(crate) fn accept(
             {
                 record.mark()
             }
-            _ => exchange_guard::dump_apply_mark(config, set, &ledger, receipt.provider, &current),
+            _ => exchange_guard::dump_apply_mark(config, set, &ledger, receipt.provider, &current)
+                .ok_or_else(|| {
+                    AppError::Validation(
+                        "resolve the unapplied load recorded by another tool before accepting this baseline".into()
+                    )
+                })?,
         };
-        // Commit guard first: an interrupted multi-file update cannot authorize a push.
-        let binding_sha256 = prepared.binding.fingerprint()?;
-        ledger.record_merge(&receipt, mark, None)?;
-        analyzer::commit_full_snapshot(set, &config.work_path, &prepared.snapshot)
-            .map_err(|error| AppError::Runtime(error.to_string()))?;
-        version_file.record_prepared(version)?;
-        ledger.record_merge(&receipt, mark, Some(binding_sha256))?;
+        // Ready promises that acceptance can proceed with the same inputs.
+        if !check_only {
+            // Commit guard first: an interrupted multi-file update cannot authorize a push.
+            let binding_sha256 = prepared.binding.fingerprint()?;
+            ledger.record_merge(&receipt, mark, None)?;
+            analyzer::commit_full_snapshot(set, &config.work_path, &prepared.snapshot)
+                .map_err(|error| AppError::Runtime(error.to_string()))?;
+            version_file.record_prepared(version)?;
+            ledger.record_merge(&receipt, mark, Some(binding_sha256))?;
+        }
     }
     Ok(MergeBaselineResult {
         source_set: set.name().to_owned(),

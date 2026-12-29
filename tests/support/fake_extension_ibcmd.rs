@@ -25,7 +25,9 @@ fn main() {
     };
     let last = args.last().cloned().unwrap_or_default();
     if has("config", "generation-id") {
-        println!("0123456789abcdef0123456789abcdef01234567");
+        let token = std::fs::read_to_string(dir.join("generation"))
+            .unwrap_or_else(|_| "0123456789abcdef0123456789abcdef01234567".to_owned());
+        println!("{token}");
         return;
     }
     if has("config", "export") && !args.iter().any(|arg| arg.starts_with("--file=")) {

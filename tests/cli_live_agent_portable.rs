@@ -1745,6 +1745,81 @@ fn extension_project() -> Bench {
 }
 
 #[test]
+fn file_main_switch_checks_the_record_tool_before_the_load() {
+    use support::memory::{remember_base, Base, Set};
+    if in_a_closed_job() {
+        return;
+    }
+    let bench = Bench::new();
+    let root = bench.dir.path();
+    bench.with_ibcmd();
+    bench.assign("push", "agent");
+    remember_base(
+        root,
+        "origin",
+        Base::File(&root.join("dev")),
+        &[Set::configuration(
+            "main",
+            &root.join("project/configuration"),
+        )],
+    );
+    let ledger = root.join(".local/infobases/origin/generation.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&ledger).unwrap()).unwrap();
+    let mut records = read();
+    records["main"]["tool"] = json!("ibcmd");
+    let saved = "0123456789abcdef0123456789abcdef01234567";
+    records["main"]["token"] = json!(saved);
+    fs::write(&ledger, records.to_string()).unwrap();
+    let status = || {
+        let (code, reply) = bench.run(&["status"]);
+        assert_eq!(code, 0, "{reply}");
+        reply["data"]["infobases"][0]["source_sets"][0]["base"].clone()
+    };
+    for (answer, verdict) in [
+        ("not-a-token", "no_answer"),
+        (&"a".repeat(40), "moved_ahead"),
+    ] {
+        fs::write(bench.marks.join("generation"), answer).unwrap();
+        let base = status();
+        assert_eq!(base["tool"], "ibcmd", "{base}");
+        assert_eq!(base["comparison"], verdict, "{base}");
+        let (code, reply) = bench.run(&["push"]);
+        assert_ne!(code, 0, "{reply}");
+        assert_eq!(reply["error"]["code"], "non_fast_forward", "{reply}");
+        assert_eq!(read(), records);
+        assert!(!bench
+            .agent_commands()
+            .iter()
+            .any(|s| s.starts_with("config load-config-from-files")));
+    }
+    fs::write(bench.marks.join("generation"), saved).unwrap();
+    assert_eq!(status()["comparison"], "unchanged");
+    let (code, reply) = bench.run(&["push"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(read()["main"]["tool"], "agent");
+    assert_ne!(read()["main"]["token"], saved);
+    let yaml = fs::read_to_string(&bench.config_path).unwrap();
+    fs::write(
+        &bench.config_path,
+        yaml.replace("push: agent", "push: ibcmd"),
+    )
+    .unwrap();
+    let base = status();
+    assert_eq!(base["tool"], "agent", "{base}");
+    assert_eq!(base["comparison"], "unchanged", "{base}");
+    let mut stale = read();
+    stale["main"]["token"] = json!(saved);
+    fs::write(&ledger, stale.to_string()).unwrap();
+    let (code, reply) = bench.run(&["push", "--full"]);
+    assert_ne!(code, 0, "{reply}");
+    assert_eq!(reply["error"]["code"], "non_fast_forward", "{reply}");
+    assert!(!bench
+        .ibcmd_calls()
+        .iter()
+        .any(|s| s.contains("config import")));
+}
+
+#[test]
 fn extension_plans_prefer_the_loaded_generation_without_releasing_the_agent() {
     if in_a_closed_job() {
         return;

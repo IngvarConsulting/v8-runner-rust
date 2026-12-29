@@ -1749,24 +1749,25 @@ pub(crate) enum GenerationComparison {
 
 /// Чьи токены поколения сравнимы у записи набора.
 ///
-/// Замер #559 (файловые базы, 8.3.24, 8.3.27, 8.5.4): токен основной конфигурации у агента,
-/// Конфигуратора и `ibcmd` один и тот же в каждом состоянии — как есть, после применённой
-/// правки, загруженной без применения и применённой снова. У расширения токены инструментов
-/// различаются (один читает загруженное, другой применённое), кластер и автономный сервер не
-/// замерены: там токен сравнивается только внутри своего инструмента.
+/// У файловой основной конфигурации общий токен есть у агента и Конфигуратора.
+/// Даже для этой пары с ibcmd нужно заново спросить инструмент записи.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenScope {
     /// Только тот же инструмент.
     OwnTool,
-    /// Любой из агента, Конфигуратора и `ibcmd`.
-    AnyTool,
+    /// У основной конфигурации файловой базы агент и Конфигуратор взаимозаменяемы.
+    FileMain,
 }
 
 impl TokenScope {
     /// Сравним ли токен инструмента `read` с токеном, записанным инструментом `recorded`.
     pub(crate) fn compares(self, recorded: Provider, read: Provider) -> bool {
         recorded == read
-            || (self == Self::AnyTool && Self::measured(recorded) && Self::measured(read))
+            || (self == Self::FileMain
+                && matches!(
+                    (recorded, read),
+                    (Provider::Designer, Provider::Agent) | (Provider::Agent, Provider::Designer)
+                ))
     }
 
     /// Отвечает ли инструмент поколением, которое раннер записывает: агент, Конфигуратор и
@@ -2570,9 +2571,7 @@ mod tests {
         }
     }
 
-    /// Основная конфигурация файловой базы (#559): запись любого из агента, Конфигуратора и
-    /// `ibcmd` сравнивается с токеном, прочитанным любым другим из них, — и совпадением, и
-    /// расхождением. Инструмент без замера и там сравним только с собой.
+    /// Совпадение строк разных групп не доказывает тождества поколений.
     #[test]
     fn a_token_of_another_measured_tool_is_compared_where_tokens_are_shared() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2582,19 +2581,28 @@ mod tests {
                 .expect("record");
             let record = recorded(&main);
             for read_by in [Provider::Agent, Provider::Designer, Provider::Ibcmd] {
+                let separate = (recorded_by == Provider::Ibcmd) != (read_by == Provider::Ibcmd);
                 assert_eq!(
-                    record.compare(read_by, "abc", TokenScope::AnyTool),
-                    GenerationComparison::Unchanged,
+                    record.compare(read_by, "abc", TokenScope::FileMain),
+                    if separate {
+                        GenerationComparison::NoAnswer
+                    } else {
+                        GenerationComparison::Unchanged
+                    },
                     "{recorded_by} then {read_by}"
                 );
                 assert_eq!(
-                    record.compare(read_by, "def", TokenScope::AnyTool),
-                    GenerationComparison::Changed,
+                    record.compare(read_by, "def", TokenScope::FileMain),
+                    if separate {
+                        GenerationComparison::NoAnswer
+                    } else {
+                        GenerationComparison::Changed
+                    },
                     "{recorded_by} then {read_by}"
                 );
             }
             assert_eq!(
-                record.compare(Provider::IbcmdRs, "abc", TokenScope::AnyTool),
+                record.compare(Provider::IbcmdRs, "abc", TokenScope::FileMain),
                 GenerationComparison::NoAnswer
             );
         }

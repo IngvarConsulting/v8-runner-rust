@@ -3101,6 +3101,40 @@ fn prune_merge_receipt(project: &Project, id: &str) {
 }
 
 #[test]
+fn an_unconfirmed_unapplied_load_blocks_both_merge_check_and_acceptance() {
+    let project = Project::new("designer", false);
+    project.seed_baseline();
+    let path = project.local().join("infobases/origin/generation.json");
+    let mut records: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    records["main"]["applied"] = json!(false);
+    fs::write(&path, records.to_string()).unwrap();
+    let id = prepare_merge_receipt(&project, false);
+    for tool in ["designer", "agent"] {
+        records["main"]["tool"] = json!(tool);
+        fs::write(&path, records.to_string()).unwrap();
+        let memory = project.baseline();
+        for action in ["--check-merge-baseline", "--accept-merge-baseline"] {
+            let output = project
+                .command()
+                .args(["--json-message", "pull", "main", action, &id])
+                .output()
+                .unwrap();
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(!output.status.success(), "{response}");
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unapplied load"),
+                "{response}"
+            );
+            assert_eq!(project.baseline(), memory);
+            assert_eq!(project.generation(), records["main"]);
+        }
+    }
+}
+
+#[test]
 fn a_pruned_accepted_merge_is_confirmed_without_rewriting_its_memory() {
     let project = Project::new("designer", false);
     let id = prepare_merge_receipt(&project, true);
