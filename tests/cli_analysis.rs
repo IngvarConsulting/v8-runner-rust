@@ -14,6 +14,56 @@ fn read(root: &Path, file: &str) -> Value {
     serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap()
 }
 
+#[test]
+fn streaming_keeps_complete_inputs_only_and_preserves_the_wire_format() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("main")).unwrap();
+    fs::write(root.join("v8project.yaml"), "workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n").unwrap();
+    let mut first = check_run(Some("main"), "main/missing.bsl");
+    first["properties"]["extra"] = json!({"vendor": [1, true, "кириллица"]});
+    let mut second = check_run(None, "");
+    second["results"] = json!([]);
+    let valid = json!({"version":"2.1.0","runs":[first, second]});
+    let expected = serde_json::to_vec_pretty(&valid).unwrap();
+    fs::write(root.join("valid.sarif"), &expected).unwrap();
+    let mut broken = valid.clone();
+    broken["runs"][1]["results"] = json!([{"message":false}]);
+    fs::write(root.join("broken.sarif"), broken.to_string()).unwrap();
+    for (out, files) in [
+        ("mixed", vec!["valid.sarif", "broken.sarif"]),
+        ("empty", vec!["broken.sarif"]),
+    ] {
+        let mut cmd = v8_runner_command();
+        cmd.current_dir(root)
+            .args(["analysis", "filter", "--out", out]);
+        for file in files {
+            cmd.args(["--input", file]);
+        }
+        cmd.assert().failure();
+        let dir = root.join(out);
+        let summary = read(&dir, "summary.json");
+        assert_eq!(summary["failed"], true);
+        let mixed = out == "mixed";
+        assert_eq!(summary["sets"]["main"]["original"], usize::from(mixed));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |name: &str| fs::metadata(dir.join(name)).unwrap().permissions().mode();
+            assert_eq!(mode("filtered.sarif"), mode("summary.json"));
+        }
+        let bytes = fs::read(dir.join("filtered.sarif")).unwrap();
+        if mixed {
+            assert_eq!(bytes, expected);
+        } else {
+            assert_eq!(
+                bytes,
+                serde_json::to_vec_pretty(&json!({"version":"2.1.0","runs":[]})).unwrap()
+            );
+        }
+    }
+}
+
 fn write_source_sets(root: &Path) {
     let id = "00000000-0000-4000-8000-000000000001";
     for dir in ["main", "ext"] {

@@ -1,5 +1,6 @@
 //! Static analysis of project sources. Reports remain independent of the infobase.
 mod support;
+mod wire;
 use super::context::{ExecutionContext, InterruptionSafetyClass};
 use crate::config::model::{Analyzer, AppConfig};
 use crate::platform::process::{ProcessExecutor, ProcessRequest, ProcessRunner};
@@ -8,6 +9,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -183,7 +185,16 @@ pub fn execute(
         .with_context(|| format!("new output directory required: {}", out.display()))?;
     let mut reports = vec![];
     let mut failed = false;
-    let mut runs = vec![];
+    let builder = &mut tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut output = builder.tempfile_in(&out)?;
+    let mut writer = BufWriter::new(output.as_file_mut());
+    let mut serializer = wire::serializer(&mut writer)?;
+    let mut runs = wire::start(&mut serializer)?;
     for (index, (name, label, tool, path)) in jobs.into_iter().enumerate() {
         let mut entry = Report {
             set: name.unwrap_or_default().into(),
@@ -205,23 +216,20 @@ pub fn execute(
             };
             let raw =
                 fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-            let mut doc: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
-            ensure!(doc["version"] == "2.1.0", "expected SARIF 2.1.0");
-            let batch = doc["runs"].as_array_mut().context("missing runs")?;
+            let mut doc: wire::Document<'_> =
+                serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+            ensure!(doc.version == "2.1.0", "expected SARIF 2.1.0");
+            let batch = &mut doc.runs;
             ensure!(!batch.is_empty(), "empty runs");
-            for run in batch.iter() {
+            let single = batch.len() == 1;
+            for run in batch.iter_mut() {
                 ensure!(
                     run.pointer("/tool/driver/name")
                         .and_then(Value::as_str)
                         .is_some(),
                     "missing driver"
                 );
-                ensure!(
-                    run["results"]
-                        .as_array()
-                        .is_some_and(|rs| rs.iter().all(|r| r["message"].is_object())),
-                    "invalid results"
-                );
+                run.validate_results(single)?;
                 ensure!(
                     run["properties"].is_null() || run["properties"].is_object(),
                     "invalid run properties"
@@ -249,6 +257,7 @@ pub fn execute(
                     failed = true;
                     entry.error = Some("unsuccessful SARIF invocation".into());
                 }
+                let run = run.materialize()?;
                 // A check run without a set can carry object diagnostics or a failed invocation.
                 // Keep it verbatim instead of assigning it to an unrelated configuration.
                 let declared = run["properties"]["v8SourceSet"].as_str();
@@ -272,6 +281,7 @@ pub fn execute(
             }
             Ok(())
         })();
+        runs.check()?;
         if let Err(err) = attempt {
             entry.error = Some(format!("{err:#}"));
             failed = true;
@@ -291,13 +301,13 @@ pub fn execute(
         sets: totals,
         output: out.clone(),
     };
-    fs::write(
-        out.join("filtered.sarif"),
-        serde_json::to_vec_pretty(&json!({"version":"2.1.0","runs":runs}))?,
-    )?;
-    fs::write(
-        out.join("summary.json"),
-        serde_json::to_vec_pretty(&summary)?,
-    )?;
+    runs.finish()?;
+    writer.write_all(b",\n  \"version\": \"2.1.0\"\n}")?;
+    writer.flush()?;
+    drop(writer);
+    output.persist(out.join("filtered.sarif"))?;
+    let mut summary_file = BufWriter::new(fs::File::create(out.join("summary.json"))?);
+    serde_json::to_writer_pretty(&mut summary_file, &summary)?;
+    summary_file.flush()?;
     Ok(summary)
 }
