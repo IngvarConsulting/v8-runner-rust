@@ -41,11 +41,12 @@ impl ManagerTemp {
             .to_str()
             .ok_or_else(|| io::Error::other("invalid Vanessa temporary path"))?;
         // A template may contain both spellings. Never leave a second override.
+        let key = "КаталогВременныхФайлов";
+        let folded = key.to_lowercase();
         obj.retain(|k, _| {
-            !k.eq_ignore_ascii_case("TemporaryFilesDirectory")
-                && k.to_lowercase() != "каталогвременныхфайлов"
+            !k.eq_ignore_ascii_case("TemporaryFilesDirectory") && k.to_lowercase() != folded
         });
-        obj.insert("КаталогВременныхФайлов".into(), Value::String(dir.into()));
+        obj.insert(key.into(), Value::String(dir.into()));
         Ok(())
     }
 
