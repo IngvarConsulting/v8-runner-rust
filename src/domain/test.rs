@@ -192,6 +192,13 @@ impl RetainedPaths {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AllureSource {
+    Native,
+    Generated,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct TestRunResult {
     pub target: TestTarget,
     pub mode: TestOutputMode,
@@ -202,6 +209,8 @@ pub struct TestRunResult {
     #[serde(skip)]
     pub duration_ms: u64,
     pub execution: ExecutionOutcome<TestReport>,
+    #[serde(skip)]
+    pub allure_source: Option<AllureSource>,
 }
 
 impl TestRunResult {
@@ -225,6 +234,7 @@ impl TestRunResult {
             steps,
             duration_ms,
             execution: outcome,
+            allure_source: None,
         }
     }
 

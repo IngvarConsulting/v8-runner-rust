@@ -11,7 +11,8 @@ use crate::domain::artifact::{
     ArtifactKind, ArtifactRef, ArtifactSet, ARTIFACT_ROLE_ALLURE, ARTIFACT_ROLE_REPORT,
 };
 use crate::domain::runner::RunnerKind;
-use crate::domain::test::{TestCase, TestProblem, TestSuite};
+mod native;
+use crate::domain::test::{AllureSource, TestCase, TestProblem, TestSuite};
 use crate::support::path::{absolute_from_current_dir, nearest_existing_canonical_path};
 
 pub(super) fn combine(
@@ -36,9 +37,10 @@ pub(super) fn publish(
     xml: Option<&[u8]>,
     version: Option<&str>,
     exported: &mut ArtifactSet,
-) -> io::Result<()> {
+    warnings: &mut Vec<String>,
+) -> io::Result<Option<AllureSource>> {
     if args.junit_dir.is_none() && args.allure_dir.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     if artifacts.parsed_report.is_none() || open_junit(artifacts)?.is_none() {
         return Err(io::Error::other("cannot confirm the parsed JUnit report"));
@@ -74,12 +76,25 @@ pub(super) fn publish(
             version: version.unwrap_or("unknown"),
             dir: &dir,
         };
-        for suite in &report.suites {
-            writer.suite(suite)?;
-        }
+        let source = match native::load(artifacts, report) {
+            Ok(batch) => {
+                batch.publish(&dir, warnings)?;
+                AllureSource::Native
+            }
+            Err(reason) => {
+                warnings.push(format!(
+                    "Native Allure unavailable ({reason}), generated from JUnit"
+                ));
+                for suite in &report.suites {
+                    writer.suite(suite)?;
+                }
+                AllureSource::Generated
+            }
+        };
         exported.push(ArtifactRef::new(ArtifactKind::Report, dir).with_role(ARTIFACT_ROLE_ALLURE));
+        return Ok(Some(source));
     }
-    Ok(())
+    Ok(None)
 }
 
 // CI can collect a directory while other processes are still adding results.

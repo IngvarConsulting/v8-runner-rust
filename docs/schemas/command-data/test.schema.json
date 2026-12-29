@@ -1,5 +1,12 @@
 {
   "$defs": {
+    "AllureSource": {
+      "enum": [
+        "native",
+        "generated"
+      ],
+      "type": "string"
+    },
     "ArtifactKind": {
       "description": "Stable artifact classification for runner/package outputs.",
       "oneOf": [
@@ -672,6 +679,16 @@
   "additionalProperties": false,
   "description": "Shared JSON data projection for test command envelopes.",
   "properties": {
+    "allure_source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllureSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "diagnostics": {
       "items": {
         "type": "string"

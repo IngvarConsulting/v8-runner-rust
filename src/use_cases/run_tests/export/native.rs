@@ -1,0 +1,297 @@
+//! Validate the complete batch before adding any results to a shared CI directory.
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::super::{check_run_dir, RunArtifacts};
+use super::{status, write_new, TestReport};
+use crate::support::path::{filesystem_object_identity, open_file_identity, single_link};
+
+pub(super) struct Batch<'a> {
+    run: &'a RunArtifacts,
+    results: Vec<Value>,
+    containers: Vec<Value>,
+}
+
+// Both engines write flat Allure 2 directories. Never resolve an attachment
+// against the workspace or follow a link into another run.
+fn read(run: &RunArtifacts, name: &str) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::other("invalid native Allure file");
+    if name.is_empty() || name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
+        return Err(invalid());
+    }
+    check_run_dir(run)?;
+    let path = run.canonical_run_dir.join("allure").join(name);
+    if !path.symlink_metadata()?.is_file() || path.canonicalize()? != path {
+        return Err(invalid());
+    }
+    let expected = filesystem_object_identity(&path)?;
+    let mut file = fs::File::open(&path)?;
+    if !expected.reliable()
+        || open_file_identity(&file)? != expected
+        || !single_link(&file)?
+        || path.canonicalize()? != path
+        || filesystem_object_identity(&path)? != expected
+    {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn load<'a>(run: &'a RunArtifacts, report: &TestReport) -> io::Result<Batch<'a>> {
+    check_run_dir(run)?;
+    let dir = run.canonical_run_dir.join("allure");
+    if dir.canonicalize().ok().as_ref() != Some(&dir) {
+        return Err(io::Error::other("no native results in this run"));
+    }
+    let mut results = Vec::new();
+    let mut containers = Vec::new();
+    let mut ids = HashSet::new();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        let items = if name.ends_with("-result.json") {
+            &mut results
+        } else if name.ends_with("-container.json") {
+            &mut containers
+        } else {
+            continue;
+        };
+        let bytes = read(run, &name)?;
+        let item: Value =
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+                .map_err(|_| io::Error::other("malformed native JSON"))?;
+        let id = item["uuid"].as_str().unwrap_or_default();
+        if id.is_empty() || !ids.insert(id.to_owned()) {
+            return Err(io::Error::other("missing or duplicate Allure uuid"));
+        }
+        items.push(item);
+    }
+    if results.is_empty() || results.len() != report.summary.total as usize {
+        return Err(io::Error::other(format!(
+            "{} Allure results for {} JUnit cases",
+            results.len(),
+            report.summary.total
+        )));
+    }
+    if !containers.is_empty() {
+        let tests: HashSet<_> = results
+            .iter()
+            .filter_map(|item| item["uuid"].as_str())
+            .collect();
+        for container in &containers {
+            let children = container["children"]
+                .as_array()
+                .ok_or_else(|| io::Error::other("invalid Allure container"))?;
+            if children
+                .iter()
+                .any(|child| !tests.contains(child.as_str().unwrap_or_default()))
+            {
+                return Err(io::Error::other("unknown test in Allure container"));
+            }
+        }
+    }
+    reconcile(&mut results, report)?;
+    Ok(Batch {
+        run,
+        results,
+        containers,
+    })
+}
+
+#[derive(Default)]
+struct Attempts {
+    statuses: Vec<&'static str>,
+    seen: usize,
+    last_start: Option<i64>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct Identity<'a> {
+    suite: &'a str,
+    package: Option<&'a str>,
+    suite_class: Option<&'a str>,
+    suite_context: Option<&'a str>,
+    class: Option<&'a str>,
+    context: Option<&'a str>,
+}
+
+fn reconcile(results: &mut [Value], report: &TestReport) -> io::Result<()> {
+    // JUnit lists attempts in execution order. Allure filenames are random.
+    results.sort_by_key(|item| item["start"].as_i64());
+    let mut cases = HashMap::new();
+    for suite in &report.suites {
+        for case in &suite.cases {
+            let key = Identity {
+                suite: &suite.name,
+                package: suite.package.as_deref(),
+                suite_class: suite.class_name.as_deref(),
+                suite_context: suite.context.as_deref(),
+                class: case.class_name.as_deref(),
+                context: case.context.as_deref(),
+            };
+            cases
+                .entry(case.name.as_str())
+                .or_insert_with(HashMap::new)
+                .entry(key)
+                .or_insert_with(Attempts::default)
+                .statuses
+                .push(status(&case.status));
+        }
+    }
+    for item in results {
+        let name = item["name"].as_str().unwrap_or_default();
+        let candidates = cases
+            .get_mut(name)
+            .ok_or_else(|| io::Error::other("Allure test name missing in JUnit"))?;
+        let mut matches: Vec<_> = candidates.iter_mut().collect();
+        // Allure suite labels may be customized. Use them to disambiguate
+        // repeated names, not as a mandatory spelling of the JUnit suite.
+        let full = item["fullName"].as_str().unwrap_or_default();
+        let label = |key: &str| {
+            item["labels"]
+                .as_array()?
+                .iter()
+                .find(|l| l["name"] == key)?["value"]
+                .as_str()
+        };
+        let (method, mode) = full
+            .strip_suffix(']')
+            .and_then(|s| s.rsplit_once(" ["))
+            .map_or((full, None), |(method, mode)| (method, Some(mode)));
+        let class = label("testClass").unwrap_or(method);
+        // YaXUnit writes Class.Method [mode] in fullName and separates
+        // classname and context in JUnit.
+        if mode.is_some()
+            && matches
+                .iter()
+                .any(|(id, _)| id.class == Some(method) && id.context.is_some())
+        {
+            matches.retain(|(id, _)| id.class == Some(method) && id.context == mode);
+        }
+        let mut narrow = |agrees: &dyn Fn(&Identity) -> bool| {
+            if matches.len() > 1 && matches.iter().any(|(id, _)| agrees(id)) {
+                matches.retain(|(id, _)| agrees(id));
+            }
+        };
+        narrow(&|id| id.class == Some(class));
+        narrow(&|id| Some(id.suite) == label("subSuite"));
+        narrow(&|id| {
+            Some(id.suite) == label("suite")
+                || id.suite_class.is_some() && id.suite_class == label("suite")
+        });
+        narrow(&|id| id.package.is_some() && id.package == label("package"));
+        let [(identity, attempt)] = matches.as_mut_slice() else {
+            return Err(io::Error::other("ambiguous Allure test identity"));
+        };
+        let start = item["start"].as_i64();
+        if attempt.statuses.len() > 1 && (start.is_none() || start == attempt.last_start) {
+            return Err(io::Error::other("ambiguous Allure retry order"));
+        }
+        let expected = attempt
+            .statuses
+            .get(attempt.seen)
+            .ok_or_else(|| io::Error::other("extra Allure attempt"))?;
+        attempt.seen += 1;
+        attempt.last_start = start;
+        if item["status"] != *expected {
+            return Err(io::Error::other(format!(
+                "status mismatch for JUnit test {} / {}, attempt {} (expected {})",
+                identity.suite, name, attempt.seen, expected
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl Batch<'_> {
+    pub(super) fn publish(self, dir: &Path, warnings: &mut Vec<String>) -> io::Result<()> {
+        for (items, kind) in [(self.results, "result"), (self.containers, "container")] {
+            for mut item in items {
+                attachments(&mut item, self.run, dir, warnings)?;
+                let path = dir.join(format!("{}-{kind}.json", Uuid::new_v4()));
+                write_new(&path, &serde_json::to_vec(&item)?)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn attachments(
+    item: &mut Value,
+    run: &RunArtifacts,
+    dir: &Path,
+    warnings: &mut Vec<String>,
+) -> io::Result<()> {
+    if let Some(list) = item.get_mut("attachments").and_then(Value::as_array_mut) {
+        let mut valid = Vec::new();
+        for mut entry in list.drain(..) {
+            let source = entry["source"].as_str().unwrap_or_default();
+            let Ok(bytes) = read(run, source) else {
+                warnings
+                    .push("Native Allure attachment unavailable or outside this run".to_owned());
+                continue;
+            };
+            let extension = Path::new(source)
+                .extension()
+                .and_then(|s| s.to_str())
+                .filter(|s| s.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .unwrap_or("bin");
+            let file = format!("{}-attachment.{extension}", Uuid::new_v4());
+            write_new(&dir.join(&file), &bytes)?;
+            entry["source"] = Value::String(file);
+            valid.push(entry);
+        }
+        *list = valid;
+    }
+    for key in ["steps", "befores", "afters"] {
+        if let Some(children) = item.get_mut(key).and_then(Value::as_array_mut) {
+            for child in children {
+                attachments(child, run, dir, warnings)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reconcile;
+    use crate::parsers::junit;
+    use serde_json::json;
+
+    #[test]
+    fn yaxunit_context_distinguishes_tests_with_the_same_name() {
+        let xml = br#"<testsuite name="S"><testcase classname="A" context="Client" name="t"/><testcase classname="A" context="Server" name="t"><error/></testcase></testsuite>"#;
+        let report = junit::parse(xml.as_slice()).unwrap();
+        let mut results = [
+            json!({"name":"t","fullName":"A [Server]","status":"broken"}),
+            json!({"name":"t","fullName":"A [Client]","status":"passed"}),
+        ];
+        reconcile(&mut results, &report).unwrap();
+        results[0]["fullName"] = json!("A [Client]");
+        assert!(reconcile(&mut results, &report).is_err());
+    }
+
+    #[test]
+    fn attempts_require_distinct_start_times_and_matching_classes() {
+        let xml = br#"<testsuite name="S"><testcase classname="A" name="t"><failure/></testcase><testcase classname="A" name="t"/><testcase classname="B" name="t"><error/></testcase></testsuite>"#;
+        let report = junit::parse(xml.as_slice()).unwrap();
+        let mut results = [
+            json!({"name":"t","fullName":"A [Client]","status":"passed","start":2}),
+            json!({"name":"t","fullName":"B [Client]","status":"broken","start":1,"labels":[{"name":"suite","value":"S"}]}),
+            json!({"name":"t","fullName":"A [Client]","status":"failed","start":1}),
+        ];
+        reconcile(&mut results, &report).unwrap();
+        results[2]["start"] = json!(1);
+        assert!(reconcile(&mut results, &report).is_err());
+        results[2]["start"] = json!(null);
+        assert!(reconcile(&mut results, &report).is_err());
+    }
+}

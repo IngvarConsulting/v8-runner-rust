@@ -410,7 +410,7 @@ pub(super) fn run_tests(
 
     let parse_junit_started = Instant::now();
     let mut xml = args.junit_dir.as_ref().map(|_| Vec::new());
-    let mut junit_parse = match report_path {
+    let junit_parse = match report_path {
         Ok(()) => parse_junit_report(&mut artifacts, xml.as_mut()),
         Err(error) => {
             crate::parsers::NormalizedParse::default().with_errors(vec![test_execution_error(
@@ -424,17 +424,6 @@ pub(super) fn run_tests(
     } else {
         &artifacts.run_dir
     };
-    if !yaxunit
-        && junit_parse.payload.as_ref().is_some_and(|report| {
-            report.summary.total == 0 && report.suites.iter().all(|suite| suite.problems.is_empty())
-        })
-    {
-        junit_parse.payload = None;
-        junit_parse.errors.push(test_execution_error(
-            TestErrorKind::JunitEmpty,
-            "JUnit report is empty",
-        ));
-    }
     let mut report = match junit_parse.payload {
         Some(report) => {
             steps.push(
@@ -508,16 +497,18 @@ pub(super) fn run_tests(
     mask_report(&mut report, config);
 
     let mut exported = ArtifactSet::default();
-    let export_error = export::publish(
+    let mut export_warnings = Vec::new();
+    let publication = export::publish(
         args,
         &artifacts,
         &report,
         xml.as_deref(),
         platform_version.as_deref(),
         &mut exported,
-    )
-    .err()
-    .map(|error| {
+        &mut export_warnings,
+    );
+    let allure_source = publication.as_ref().ok().cloned().flatten();
+    let export_error = publication.err().map(|error| {
         format!(
             "cannot export test reports: {}",
             sanitize_text_full(&error.to_string(), config)
@@ -541,6 +532,8 @@ pub(super) fn run_tests(
         ));
     }
     diagnostics.extend(export_error.iter().cloned());
+    diagnostics.extend(export_warnings.iter().cloned());
+    warnings.extend(export_warnings);
 
     let failed = if has_test_failures {
         Some((
@@ -555,7 +548,7 @@ pub(super) fn run_tests(
                 platform_result.process.exit_code
             ),
         ))
-    } else if report.summary.total == 0 && yaxunit {
+    } else if report.summary.total == 0 {
         Some((
             TestErrorKind::NoTestsSelected,
             "JUnit reported no selected tests".to_owned(),
@@ -581,7 +574,7 @@ pub(super) fn run_tests(
                 .with_payload(rendered_report),
             retained_paths,
         );
-        let result = make_test_result(
+        let mut result = make_test_result(
             target,
             mode,
             outcome,
@@ -589,6 +582,7 @@ pub(super) fn run_tests(
             steps,
             started.elapsed().as_millis() as u64,
         );
+        result.allure_source = allure_source;
         return Err(TestExecutionFailure::with_payload(
             AppError::Runtime(message),
             result,
@@ -633,14 +627,16 @@ pub(super) fn run_tests(
         exported
     };
     let outcome = with_retained_artifacts(outcome, (!paths.items.is_empty()).then_some(paths));
-    Ok(make_test_result(
+    let mut result = make_test_result(
         target,
         mode,
         outcome,
         warnings,
         steps,
         started.elapsed().as_millis() as u64,
-    ))
+    );
+    result.allure_source = allure_source;
+    Ok(result)
 }
 
 fn validate_retained_run_root(config: &AppConfig, runner_id: &str) -> Result<PathBuf, AppError> {

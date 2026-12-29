@@ -60,6 +60,8 @@ struct YaXUnitConfig {
     report_format: &'static str,
     #[serde(rename = "reportPath")]
     report_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reports: Option<serde_json::Value>,
     #[serde(rename = "closeAfterTests")]
     close_after_tests: bool,
     #[serde(rename = "showReport")]
@@ -135,6 +137,7 @@ fn build_yaxunit_config(
     }
     YaXUnitConfig {
         filter: (extension.is_some() || !matches!(target, TestTarget::All)).then_some(filter),
+        reports: None,
         report_format: "jUnit",
         report_path: artifacts.junit_xml.display().to_string(),
         close_after_tests: true,
@@ -200,6 +203,7 @@ fn prepare_vanessa_run(
         VanessaTestArtifacts {
             run_dir: &artifacts.run_dir,
             junit_dir: &artifacts.junit_dir,
+            allure: args.allure_dir.is_some(),
             runner_log: &artifacts.runner_log,
         },
     )?;
@@ -1176,7 +1180,16 @@ mod tests {
         args.junit_dir = Some(dir.path().join("xml"));
         let mut files = super::ArtifactSet::default();
         std::fs::write(&artifacts.junit_xml, "changed after parsing").unwrap();
-        super::export::publish(&args, &artifacts, &report, Some(&bytes), None, &mut files).unwrap();
+        super::export::publish(
+            &args,
+            &artifacts,
+            &report,
+            Some(&bytes),
+            None,
+            &mut files,
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&files.items[0].path).unwrap(), xml);
 
         std::fs::rename(&artifacts.junit_xml, dir.path().join("old.xml")).unwrap();
@@ -1184,10 +1197,16 @@ mod tests {
         args.allure_dir = Some(dir.path().join("allure"));
         for snapshot in [Some(bytes.as_slice()), None] {
             let mut files = super::ArtifactSet::default();
-            assert!(
-                super::export::publish(&args, &artifacts, &report, snapshot, None, &mut files)
-                    .is_err()
-            );
+            assert!(super::export::publish(
+                &args,
+                &artifacts,
+                &report,
+                snapshot,
+                None,
+                &mut files,
+                &mut Vec::new()
+            )
+            .is_err());
             assert!(files.items.is_empty());
             assert!(!args.allure_dir.as_ref().unwrap().exists());
             args.junit_dir = None;
@@ -1218,6 +1237,7 @@ mod tests {
             None,
             None,
             &mut Default::default(),
+            &mut Vec::new(),
         )
         .unwrap();
         let mut statuses = Vec::new();

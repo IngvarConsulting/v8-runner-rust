@@ -313,6 +313,8 @@ pub struct TestEnvelopeData {
     pub mode: TestOutputMode,
     pub error_kind: Option<TestErrorKind>,
     pub diagnostics: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allure_source: Option<crate::domain::test::AllureSource>,
     pub retained_paths: Option<RetainedPaths>,
     pub report: Option<TestReport>,
     pub execution: crate::domain::execution::ExecutionOutcome<TestReport>,
@@ -330,6 +332,7 @@ impl TestEnvelopeData {
                 .first()
                 .and_then(|error| TestErrorKind::from_code(&error.code)),
             diagnostics: execution.diagnostics.clone(),
+            allure_source: result.allure_source.clone(),
             retained_paths: execution
                 .artifacts
                 .as_ref()

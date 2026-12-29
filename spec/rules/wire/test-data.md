@@ -1,6 +1,6 @@
 ---
 id: CTR.WIRE.TEST-DATA
-version: 11
+version: 12
 artifact: docs/schemas/command-data/test.schema.json
 check:
   - src/use_cases/run_tests.rs::export_requires_the_original_report_even_for_allure_only
@@ -8,6 +8,8 @@ check:
   - tests/cli_infobase_cross_platform.rs::test_exports_full_reports_in_one_run_for_both_engines
   - tests/cli_infobase_cross_platform.rs::test_export_rejects_invalid_reports_and_preserves_existing_files
   - tests/cli_infobase_cross_platform.rs::test_export_parallel_platforms_and_retries
+  - tests/cli_infobase_cross_platform.rs::test_export_native_allure_for_both_engines
+  - tests/cli_infobase_cross_platform.rs::test_export_distinguishes_empty_selection_and_timeout
   - src/use_cases/run_tests.rs::junit_rejects_a_different_run_at_the_original_path
   - src/use_cases/run_tests.rs::junit_rechecks_the_parsed_report_before_retention
   - src/use_cases/run_tests.rs::junit_does_not_read_or_publish_a_hard_link_to_another_report
@@ -28,6 +30,15 @@ check:
 полного отчёта до сокращения вывода. Ключи независимы. Без указания области
 с ключом выгрузки YaXUnit запускает все тесты. Файлы добавляются в каталоги
 под уникальными именами. При неподтверждённом JUnit результаты не публикуются.
+
+**Что изменила версия 12.** При выгрузке Allure поле `allure_source` содержит
+`native`, если результаты движка согласованы с JUnit по тестам, попыткам и
+статусам (`failure → failed`, `error → broken`, `skipped → skipped`, успех → `passed`).
+Сохраняются наборы, шаги, история и доступные вложения. Если вложение
+недоступно, его ссылку исключают с предупреждением. При отсутствии,
+повреждении или расхождении нативных результатов раннер формирует Allure
+из JUnit (`generated`). Причины попадают в `warnings` и `diagnostics` и не меняют
+код завершения. Без выгрузки Allure поле отсутствует.
 
 После уборки успешного запуска в `retained_paths` остаются только запрошенные
 `junit_xml` (файл) и `allure_results` (каталог). При сохранении каталога

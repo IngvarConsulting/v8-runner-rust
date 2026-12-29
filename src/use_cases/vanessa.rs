@@ -18,6 +18,7 @@ pub(crate) struct VanessaLaunch {
 
 pub(crate) struct VanessaTestArtifacts<'a> {
     pub(crate) run_dir: &'a Path,
+    pub(crate) allure: bool,
     pub(crate) junit_dir: &'a Path,
     pub(crate) runner_log: &'a Path,
 }
@@ -229,6 +230,32 @@ fn apply_test_overlay(object: &mut Map<String, Value>, artifacts: VanessaTestArt
     );
     object.insert("ДелатьОтчетВФорматеjUnit".to_owned(), Value::Bool(true));
     apply_junit_dir_overlay(object, artifacts.junit_dir);
+    if artifacts.allure {
+        let directory = Value::String(artifacts.run_dir.join("allure").display().to_string());
+        let mut nested = object
+            .remove("ОтчетAllure")
+            .filter(Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}));
+        // A base directory makes Vanessa append the build name and clean
+        // that directory. Legacy template keys can override the run path.
+        for key in ["КаталогOutputAllure", "КаталогOutputAllureБазовый"] {
+            object.remove(key);
+            nested.as_object_mut().unwrap().remove(key);
+        }
+        for (key, value) in [
+            ("ДелатьОтчетВФорматеАллюр", Value::Bool(true)),
+            ("КаталогВыгрузкиAllure", directory),
+            ("КаталогВыгрузкиAllureБазовый", Value::String(String::new())),
+            (
+                "СоздаватьПодкаталогВКаталогеAllureДляЭтойСборки",
+                Value::Bool(false),
+            ),
+        ] {
+            nested[key] = value.clone();
+            object.insert(key.to_owned(), value);
+        }
+        object.insert("ОтчетAllure".to_owned(), nested);
+    }
     apply_logging_overlay(
         object,
         artifacts.runner_log,
