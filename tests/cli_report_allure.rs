@@ -134,6 +134,19 @@ fn real_allure_keeps_retries_steps_attachments_and_history() {
             1
         );
     }
+    // A malformed nested time can make the generator silently restart every counter.
+    let mut broken = read(dir.join("three/allure/history/history.json"));
+    broken["stable"]["items"][0]["time"] = json!("bad");
+    fs::create_dir(dir.join("broken")).unwrap();
+    // No overlap with this launch. Losing an earlier test must still prevent publication.
+    broken["earlier"] = broken.as_object_mut().unwrap().remove("stable").unwrap();
+    fs::write(dir.join("broken/history.json"), broken.to_string()).unwrap();
+    let error = run(dir, "restart", Some("broken"), false);
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("history"));
+    assert!(!dir.join("restart/allure").exists());
     assert!(!results.join("history").exists());
     assert_eq!(read(dir.join("three/plan.json"))["allure"], true);
     let site = dir.join("moved");
@@ -155,5 +168,114 @@ fn real_allure_keeps_retries_steps_attachments_and_history() {
         )
         .unwrap(),
         "proof"
+    );
+}
+
+// The site package removes parameters. Only historyId distinguishes platform versions.
+fn platform_results(dir: &Path) {
+    fs::create_dir(dir.join("results")).unwrap();
+    for (i, (version, status)) in [("8.3", "failed"), ("8.5", "passed")]
+        .into_iter()
+        .enumerate()
+    {
+        let row = json!({"uuid":format!("u{i}"),"name":"Покупка","fullName":"Suite.Покупка",
+            "testCaseId":"case","historyId":format!("version-{version}"),
+            "status":status,"start":1000+i*1000,"stop":1500+i*1000});
+        fs::write(
+            dir.join(format!("results/{i}-result.json")),
+            row.to_string(),
+        )
+        .unwrap();
+    }
+    plan(dir, 2);
+}
+
+#[test]
+fn damaged_history_cannot_replace_a_successful_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    platform_results(dir);
+    let mut previous = json!({});
+    for id in ["version-8.3", "version-8.5"] {
+        previous[id] = json!({"statistic":{"passed":1,"failed":0,"skipped":0,"broken":0,"unknown":0,"total":1},
+            "items":[{"uid":"previous","status":"passed","time":{"start":1,"stop":2,"duration":1}}]});
+    }
+    previous["version-8.5"]["items"] = json!("bad");
+    fs::write(dir.join("history.json"), previous.to_string()).unwrap();
+    let result = run(dir, "out", Some("."), false);
+    assert!(result["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("history"));
+    assert_eq!(read(dir.join("history.json")), previous);
+    assert!(!dir.join("out/allure").exists());
+    let failed = read(dir.join("out/plan.json"));
+    assert_eq!(failed["allure"], false);
+    assert_eq!(failed["results"][1]["status"], "unfinished");
+    assert!(failed["results"][1]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("history"));
+}
+
+#[test]
+#[ignore = "requires Allure 2 and Java on PATH"]
+fn platform_versions_remain_distinct_without_parameters() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    platform_results(dir);
+    let result = run(dir, "out", None, true);
+    assert_eq!(result["warnings"], json!([]));
+    let site = dir.join("out/allure");
+    let stats = &read(site.join("widgets/summary.json"))["statistic"];
+    assert_eq!(stats["total"], 2);
+    assert_eq!(stats["failed"], 1);
+    assert_eq!(stats["passed"], 1);
+    let history = read(site.join("history/history.json"));
+    assert_eq!(history["version-8.3"]["items"][0]["status"], "failed");
+    assert_eq!(history["version-8.5"]["items"][0]["status"], "passed");
+    assert_eq!(
+        read(site.join("history/retry-trend.json"))[0]["data"]["retry"],
+        0
+    );
+}
+
+#[test]
+#[ignore = "requires Allure 2 and Java on PATH"]
+fn native_results_without_history_id_warn_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir(dir.join("results")).unwrap();
+    for i in 0..2 {
+        let row = json!({"uuid":format!("native-{i}"),"name":"native","testCaseId":"case","status":"passed"});
+        fs::write(
+            dir.join(format!("results/{i}-result.json")),
+            row.to_string(),
+        )
+        .unwrap();
+    }
+    let result = run(dir, "out", None, true);
+    assert_eq!(result["data"]["status"], "generated");
+    let warnings = result["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().unwrap().contains("historyId"));
+    assert!(dir.join("out/allure/index.html").is_file());
+    let text = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
+        .current_dir(dir)
+        .args([
+            "report",
+            "allure",
+            "--results",
+            "results",
+            "--out",
+            "text",
+            "--no-color",
+        ])
+        .output()
+        .unwrap();
+    assert!(text.status.success(), "{text:?}");
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("historyId")
+            || String::from_utf8_lossy(&text.stderr).contains("historyId")
     );
 }

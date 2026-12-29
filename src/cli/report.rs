@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use serde_json::{json, Value};
-use std::{fs, path::Path, time::Instant};
+use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -74,7 +74,15 @@ pub(crate) fn run(
             stage.path(),
             expected,
         )
-        .map(|_| Summary::Generated)
+        .map(|missing| {
+            if missing > 0 {
+                let warning = format!(
+                    "Allure results without historyId: {missing}. These results lack history and retry grouping."
+                );
+                presenter.note_leading_warnings("report allure", &[warning]);
+            }
+            Summary::Generated
+        })
     };
     let duration = start.elapsed().as_millis() as u64;
     if let Some(ref mut plan) = plan {
@@ -191,12 +199,35 @@ fn allure_program() -> Check<std::path::PathBuf> {
         .ok_or("install Allure 2 on PATH")
 }
 
-fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64) -> Check<()> {
+// Allure 2 can discard the entire file after a malformed entry and still exit successfully.
+fn history_totals(data: &Value) -> Check<BTreeMap<String, u64>> {
+    let mut totals = BTreeMap::new();
+    for (id, entry) in data.as_object().ok_or(HISTORY)? {
+        let total = entry["statistic"]["total"].as_u64().ok_or(HISTORY)?;
+        let items = entry["items"].as_array().ok_or(HISTORY)?;
+        if items.is_empty()
+            || items.len() as u64 > total
+            || items
+                .iter()
+                .any(|item| !item["uid"].is_string() || !item["status"].is_string())
+        {
+            return Err(HISTORY);
+        }
+        totals.insert(id.clone(), total);
+    }
+    Ok(totals)
+}
+
+fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64) -> Check<u64> {
     // Keep the generator's input and any partial output outside the published tree.
     let temp = tempfile::tempdir_in(stage.parent().ok_or(GENERATOR)?).map_err(|_| GENERATOR)?;
     let input = temp.path().join("results");
     fs::create_dir(&input).map_err(|_| GENERATOR)?;
-    let count = copy_results(results, &input)?;
+    let Batch {
+        count,
+        mut expected_totals,
+        missing,
+    } = copy_results(results, &input)?;
     if count < expected {
         return Err(RESULTS);
     }
@@ -216,11 +247,13 @@ fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64)
             }
             copy_file(&file, &dest.join(name)).map_err(|_| HISTORY)?;
             let data = read_json(&dest.join(name)).ok_or(HISTORY)?;
-            if !(if name == "history.json" {
-                data.is_object()
-            } else {
-                data.is_array()
-            }) {
+            if name == "history.json" {
+                for (id, total) in history_totals(&data)? {
+                    // Preserve previous tests even when the current selection is different.
+                    let minimum = expected_totals.entry(id).or_default();
+                    *minimum = minimum.checked_add(total).ok_or(HISTORY)?;
+                }
+            } else if !data.is_array() {
                 return Err(HISTORY);
             }
         }
@@ -249,7 +282,6 @@ fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64)
             .join("index.html")
             .metadata()
             .is_ok_and(|m| m.is_file() && m.len() > 0)
-        || !read_json(&site.join("history/history.json")).is_some_and(|v| v.is_object())
         || fs::read_dir(site.join("data/test-cases"))
             .map_err(|_| GENERATOR)?
             .count() as u64
@@ -257,7 +289,16 @@ fn generate(results: &Path, history: Option<&Path>, stage: &Path, expected: u64)
     {
         return Err(GENERATOR);
     }
-    fs::rename(site, stage.join("allure")).map_err(|_| GENERATOR)
+    // Retries count as one launch. Allure caps the items list, but not the statistic.
+    let after = history_totals(&read_json(&site.join("history/history.json")).ok_or(GENERATOR)?)?;
+    if expected_totals
+        .iter()
+        .any(|(id, minimum)| after.get(id).is_none_or(|total| total < minimum))
+    {
+        return Err("Allure 2 did not continue test history");
+    }
+    fs::rename(site, stage.join("allure")).map_err(|_| GENERATOR)?;
+    Ok(missing)
 }
 
 fn copy_file(src: &Path, dest: &Path) -> Check<()> {
@@ -268,8 +309,15 @@ fn copy_file(src: &Path, dest: &Path) -> Check<()> {
     Ok(())
 }
 
-fn copy_results(src: &Path, dest: &Path) -> Check<u64> {
-    let mut count = 0;
+#[derive(Default)]
+struct Batch {
+    count: u64,
+    expected_totals: BTreeMap<String, u64>,
+    missing: u64,
+}
+
+fn copy_results(src: &Path, dest: &Path) -> Check<Batch> {
+    let mut batch = Batch::default();
     for entry in fs::read_dir(src).map_err(|_| RESULTS)? {
         let entry = entry.map_err(|_| RESULTS)?;
         let name = entry.file_name().into_string().map_err(|_| RESULTS)?;
@@ -284,11 +332,16 @@ fn copy_results(src: &Path, dest: &Path) -> Check<u64> {
             if value["name"].as_str().is_none_or(str::is_empty) {
                 return Err(RESULTS);
             }
-            count += 1;
+            if let Some(id) = value["historyId"].as_str().filter(|s| !s.trim().is_empty()) {
+                batch.expected_totals.insert(id.to_owned(), 1);
+            } else {
+                batch.missing += 1;
+            }
+            batch.count += 1;
         }
         attachments(&value, src, dest)?;
     }
-    Ok(count)
+    Ok(batch)
 }
 
 fn attachments(node: &Value, src: &Path, dest: &Path) -> Check<()> {

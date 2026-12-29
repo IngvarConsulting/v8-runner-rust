@@ -6,6 +6,9 @@ check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_report_allure.rs::empty_plan_and_missing_required_results_are_distinct
   - tests/cli_report_allure.rs::rejects_broken_inputs_without_publishing
+  - tests/cli_report_allure.rs::damaged_history_cannot_replace_a_successful_run
+  - tests/cli_report_allure.rs::platform_versions_remain_distinct_without_parameters
+  - tests/cli_report_allure.rs::native_results_without_history_id_warn_once
   - tests/cli_report_allure.rs::real_allure_keeps_retries_steps_attachments_and_history
 ---
 
@@ -17,6 +20,14 @@ check:
 При потере обязательных результатов команда возвращает ошибку и добавляет
 в копию плана обязательный шаг со статусом `unfinished`. Предыдущая история
 остаётся входом только для чтения.
+
+Разные `historyId` сохраняют результаты разных версий платформы раздельно,
+даже если в пакете нет параметров. До публикации раннер проверяет структуру
+записей `history.json` и рост `statistic.total` для каждого `historyId` текущего
+запуска. Счётчики остальных тестов должны сохраниться. При повреждении списка `items` или сбросе счётчика сайт не публикуется.
+
+Без `historyId` команда сохраняет отчёт и один раз предупреждает о количестве
+таких результатов в `warnings` или текстовом выводе.
 
 ## Пример
 
