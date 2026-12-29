@@ -397,6 +397,11 @@ pub(crate) fn deferred_interruption_warning_for_command(
     )
 }
 
+/// Запрошена ли остановка конкретной операции или её родителя.
+pub(crate) fn stop_requested(token: &tokio_util::sync::CancellationToken) -> bool {
+    token.is_cancelled()
+}
+
 /// Пришла ли отмена — для работы, которая только прекращается и сама отмену не сообщает:
 /// обход того, что записала выгрузка, пока платформа отвечает про поколение (#571).
 pub(crate) fn interruption_pending(context: &ExecutionContext) -> bool {

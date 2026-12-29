@@ -108,7 +108,7 @@ fn connection_overlay(
     let args = format!("{args} /Out \"{}\"", owner.output);
     let port = spec.port;
     params["КлиентыТестирования"] = json!([{"Имя":"v8-runner","АктивизироватьСтроку":true,
-        "ИмяКомпьютера":"localhost","ТипКлиента":"Тонкий","ПутьКИнфобазе":address(config)?,"ДопПараметры":args}]);
+        "ИмяКомпьютера":crate::support::authority::LOCALHOST,"ТипКлиента":"Тонкий","ПутьКИнфобазе":address(config)?,"ДопПараметры":args}]);
     let options = params.get_mut("КлиентТестирования");
     if options.is_some_and(|v| !v.is_object()) {
         return Err(invalid("invalid client settings"));
@@ -414,12 +414,13 @@ impl Session {
                     .trim_start_matches('\u{feff}')
                     .lines()
                     .find_map(|line| {
-                        let (prefix, name) = line.trim().split_once(':')?;
-                        matches!(
-                            prefix.trim(),
-                            "Функционал" | "Функция" | "Feature" | "Функциональность"
-                        )
-                        .then(|| name.trim().to_owned())
+                        let line = line.trim_start();
+                        ["Функционал", "Функция", "Feature", "Функциональность"]
+                            .into_iter()
+                            .find_map(|keyword| {
+                                line.strip_prefix(keyword)?.trim_start().strip_prefix(':')
+                            })
+                            .map(|name| name.trim().to_owned())
                     })
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| invalid("feature title missing"))?;
@@ -487,7 +488,7 @@ impl Session {
         if self
             .watch
             .as_ref()
-            .is_some_and(|watch| !watch.stop.is_cancelled())
+            .is_some_and(|watch| !crate::use_cases::interruption::stop_requested(&watch.stop))
         {
             self.error = None;
         }

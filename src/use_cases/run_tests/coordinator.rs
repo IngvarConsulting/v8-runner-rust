@@ -382,7 +382,7 @@ pub(super) fn run_tests(
             state.interrupted(&artifacts.runner_log);
             let failure = enterprise_failure(error);
             // A local observer may end the launch before Vanessa emits JUnit.
-            if !context.cancellation().is_cancelled() {
+            if !crate::use_cases::interruption::interruption_pending(context) {
                 let cause = state
                     .technical
                     .as_ref()

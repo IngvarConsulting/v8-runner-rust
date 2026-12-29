@@ -35,6 +35,10 @@ pub(super) struct Watch {
     source: Snapshot,
 }
 
+fn valid_registry_dir(base: &Path, port: u16) -> bool {
+    base.is_absolute() && base.file_name() == Some(std::ffi::OsStr::new(&format!("reg_{port}")))
+}
+
 fn unavailable() -> AppError {
     invalid("registration log unavailable or changed")
 }
@@ -230,9 +234,7 @@ impl Watch {
                 return Err(unavailable());
             }
             let base = settings.registry_dir.as_ref().ok_or_else(unavailable)?;
-            if !base.is_absolute()
-                || base.file_name() != Some(std::ffi::OsStr::new(&format!("reg_{}", cluster.port)))
-            {
+            if !valid_registry_dir(base, cluster.port) {
                 return Err(unavailable());
             }
             registration = Some(Registration {
@@ -279,7 +281,8 @@ impl Watch {
             args: vec![
                 "eventlog".into(),
                 "export".into(),
-                "--format=json".into(),
+                "-f".into(),
+                "json".into(),
                 "--skip-root".into(),
                 format!("--out={}", out.display()),
                 self.dir.display().to_string(),
@@ -409,7 +412,9 @@ impl Watch {
             if matches!(s, "ready" | "closed") {
                 break Some(s == "ready");
             }
-            if Instant::now() >= self.deadline || self.policy.cancellation.is_cancelled() {
+            if Instant::now() >= self.deadline
+                || crate::use_cases::interruption::stop_requested(&self.policy.cancellation)
+            {
                 break None;
             }
             if done.recv_timeout(Duration::from_millis(100)) != Err(mpsc::RecvTimeoutError::Timeout)
@@ -447,7 +452,7 @@ impl Watch {
                 && result.ui_ready
                 && matches!(result.status, Initialized | AlreadyInitialized)
                 && Instant::now() < self.deadline
-                && !self.policy.cancellation.is_cancelled();
+                && !crate::use_cases::interruption::stop_requested(&self.policy.cancellation);
             let tmp = self.root.join("decision.tmp");
             fs::write(&tmp, if allow { "allow" } else { "deny" }).map_err(io_error)?;
             fs::rename(tmp, self.root.join("permit.txt")).map_err(io_error)?;
@@ -462,7 +467,7 @@ impl Watch {
             let (tx, rx) = mpsc::channel();
             let worker = scope.spawn(move || {
                 let observed=match self.observe(rx){
-                    Err(_) if Instant::now()>=self.deadline && !self.policy.cancellation.is_cancelled()=>{
+                    Err(_) if Instant::now()>=self.deadline && !crate::use_cases::interruption::stop_requested(&self.policy.cancellation)=>{
                         // The last ibcmd export shares the manager deadline.
                         Ok(classify(&[],&[],&self.version,false,false,true))
                     }

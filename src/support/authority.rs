@@ -6,6 +6,8 @@
 //! Разбор отдан парсеру URL, который знает про userinfo, скобки IPv6, порт и IDN.
 
 use std::net::IpAddr;
+
+pub(crate) const LOCALHOST: &str = "localhost";
 use std::str::FromStr;
 
 use url::Url;
@@ -33,7 +35,7 @@ impl Host {
     pub fn is_loopback(&self) -> bool {
         match self {
             Host::Address(address) => address.to_canonical().is_loopback(),
-            Host::Name(name) => name == "localhost",
+            Host::Name(name) => name == LOCALHOST,
         }
     }
 
