@@ -62,8 +62,7 @@ const TEXT_PREDICATES: &[&str] = &[
 const PROSE_DEBT: &[(&str, &str)] = &[];
 
 /// #985, INV.PLATFORM.PROSE-DEBT-ONLY-SHRINKS. The modal must belong to
-/// the launched PID. Require the requested file or matching fresh journal
-/// evidence before stopping a wait. No marker establishes successful execution.
+/// the launched PID and identify the requested file. No marker establishes success.
 const EPF_WAIT_MARKERS: &[(&str, &str)] = &[
     ("src/platform/epf_dialog/windows.rs", "1С:Предприятие"),
     ("src/platform/epf_dialog.rs", "Предупреждение безопасности"),
@@ -72,14 +71,13 @@ const EPF_WAIT_MARKERS: &[(&str, &str)] = &[
         "src/platform/epf_dialog.rs",
         "Разрешить открывать данный файл?",
     ),
-    ("src/platform/epf_dialog/journal.rs", "1CV8LOG(ver 2.0)"),
     (
-        "src/platform/epf_dialog/journal.rs",
-        r#"{"S","ИнтерактивноеОткрытиеВнешнихОбработок"}"#,
+        "src/platform/epf_dialog.rs",
+        "Неверный формат хранилища данных",
     ),
     (
-        "src/platform/epf_dialog/journal.rs",
-        "Неверный формат хранилища данных",
+        "src/platform/epf_dialog.rs",
+        "ИнтерактивноеОткрытиеВнешнихОбработок",
     ),
 ];
 

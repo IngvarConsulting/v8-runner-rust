@@ -6,7 +6,7 @@ check:
   - src/use_cases/launch_app.rs::epf_wait_failure_is_distinct_from_cancellation
   - src/platform/epf_dialog.rs::security_warning_requires_the_requested_file_and_both_choices
   - src/platform/epf_dialog.rs::generic_denial_needs_matching_evidence
-  - src/platform/epf_dialog/journal.rs::denial_is_specific_to_one_new_thin_session_and_right
+  - src/platform/epf_dialog.rs::stale_observations_never_stop_a_wait
   - tests/cli_launch.rs::thin_external_epf_wait_returns_structured_exit_and_artifacts
   - tests/cli_launch.rs::thin_external_epf_wait_timeout_terminates_client_group
   - src/use_cases/launch_app.rs::direct_managed_cluster_debug_reports_the_registered_ref
@@ -89,7 +89,7 @@ NUL отклоняется до запуска. Сочетание `--c` и `--e
 без нажатия кнопок и изменения защиты. Ответ содержит `ok: false`, `provider_dispatched: true`,
 `exit_code: null`, `timed_out: false` и `diagnostic` с источником, событием и причиной.
 Диалог должен принадлежать клиенту, предупреждение должно называть запрошенный файл.
-Для общей ошибки требуется подтверждение в журнале того же сеанса. При сомнениях,
+Общее сообщение об ошибке не доказывает отказ. События ЖР без привязки к PID игнорируются. При сомнениях,
 включая чужие предупреждения и отсутствие отчёта, ожидание продолжается.
 
 ## Пример

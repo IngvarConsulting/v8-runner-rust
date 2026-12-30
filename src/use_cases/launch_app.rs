@@ -56,7 +56,7 @@ fn epf_wait_error(error: &AppError) -> (EpfWaitStatus, Option<EpfDiagnostic>) {
         Some(EpfDiagnostic {
             source: "process".into(),
             event: "wait_failed".into(),
-            message: "Не удалось подтвердить завершение клиента.".into(),
+            message: "Ошибка при ожидании завершения клиента.".into(),
         }),
     )
 }
@@ -283,10 +283,7 @@ fn run_launch(
     if let Some(plan) = client_wait {
         use crate::platform::epf_dialog::{Block, Observer};
         use std::ops::ControlFlow::{Break, Continue};
-        let observer = plan
-            .execute_path
-            .as_deref()
-            .map(|path| Observer::prepare(path, via, &connection));
+        let observer = plan.execute_path.as_deref().map(Observer::prepare);
         let managed = runner
             .spawn_managed(
                 &process_request,

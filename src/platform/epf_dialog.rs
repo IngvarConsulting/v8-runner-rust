@@ -1,10 +1,7 @@
 //! Observation only. No dialog actions and no forwarding of arbitrary UI text.
-use super::connection::V8Connection;
-use crate::domain::launch::{EpfDiagnostic, EpfWaitStatus, LaunchVia};
+use crate::domain::launch::{EpfDiagnostic, EpfWaitStatus};
 use std::sync::mpsc;
 
-#[cfg(any(windows, test))]
-mod journal;
 #[cfg(windows)]
 mod windows;
 
@@ -35,8 +32,8 @@ impl Block {
     pub fn diagnostic(self) -> EpfDiagnostic {
         let (source, event) = match self {
             Self::Confirm => ("windows_ui_automation", "security_warning"),
-            Self::Denied => ("event_log", "_$Access$_.AccessDenied"),
-            Self::Invalid => ("event_log", "_$Session$_.ExternalDataProcessorConnectError"),
+            Self::Denied => ("windows_ui_automation", "access_denied"),
+            Self::Invalid => ("windows_ui_automation", "invalid_format"),
         };
         EpfDiagnostic {
             source: source.into(),
@@ -49,52 +46,42 @@ impl Block {
 pub(crate) struct Observer {
     #[cfg(windows)]
     path: String,
-    #[cfg(windows)]
-    journal: Option<journal::Journal>,
 }
 
 pub(crate) struct Monitor {
-    result: mpsc::Receiver<Block>,
+    result: mpsc::Receiver<(std::time::Instant, Block)>,
     // Dropping the sender wakes the polling thread, even on timeout/cancellation.
     _stop: mpsc::Sender<()>,
 }
 impl Monitor {
     pub fn poll(&self) -> Option<Block> {
-        self.result.try_recv().ok()
+        let (observed, block) = self.result.try_recv().ok()?;
+        (observed.elapsed() <= std::time::Duration::from_millis(100)).then_some(block)
     }
 }
 
 impl Observer {
-    #[cfg(windows)]
-    pub fn prepare(path: &str, via: LaunchVia, connection: &V8Connection) -> Self {
-        let journal = if via == LaunchVia::Connection && connection.has_single_file_launch_target()
-        {
-            journal::Journal::capture(connection)
-        } else {
-            None
-        };
+    pub fn prepare(_path: &str) -> Self {
         Self {
-            path: path.replace('/', "\\"),
-            journal,
+            #[cfg(windows)]
+            path: _path.replace('/', "\\"),
         }
     }
     #[cfg(windows)]
     pub fn start(self, pid: u32) -> Option<Monitor> {
-        let (tx, result) = mpsc::channel();
+        let (tx, result) = mpsc::sync_channel(0);
         let (_stop, stop) = mpsc::channel();
         std::thread::Builder::new()
             .name("epf-dialog".into())
             .spawn(move || {
-                if let Some(reason) = windows::observe(self, pid, stop) {
-                    let _ = tx.send(reason);
+                while let Some(reason) = windows::observe(&self, pid, &stop) {
+                    if tx.send(reason).is_err() {
+                        break;
+                    }
                 }
             })
             .ok()?;
         Some(Monitor { result, _stop })
-    }
-    #[cfg(not(windows))]
-    pub fn prepare(_: &str, _: LaunchVia, _: &V8Connection) -> Self {
-        Self {}
     }
     #[cfg(not(windows))]
     pub fn start(self, _: u32) -> Option<Monitor> {
@@ -103,34 +90,67 @@ impl Observer {
 }
 
 #[cfg(any(windows, test))]
-fn classify(
-    names: &[String],
-    path: &str,
-    evidence: impl FnOnce() -> Option<Block>,
-) -> Option<Block> {
-    let has = |text: &str| names.iter().any(|s| s.trim() == text);
-    if has("Да")
-        && has("Нет")
-        && names.iter().any(|s| {
-            s.starts_with("Предупреждение безопасности")
-                && s.trim_end().ends_with("Разрешить открывать данный файл?")
-                && s.lines().any(|line| {
-                    line.starts_with("Открывается ")
-                        && line.ends_with(&format!(" из файла \"{path}\"."))
+#[derive(PartialEq, Eq)]
+enum Kind {
+    Button,
+    Text,
+}
+
+#[cfg(any(windows, test))]
+struct Control {
+    pid: i32,
+    kind: Kind,
+    name: String,
+    enabled: bool,
+    visible: bool,
+}
+
+#[cfg(any(windows, test))]
+fn classify(nodes: &[Control], pid: i32, path: &str) -> Option<Block> {
+    let active = |node: &&Control| node.pid == pid && node.enabled && node.visible;
+    let has = |text: &str| {
+        nodes
+            .iter()
+            .filter(active)
+            .any(|n| n.kind == Kind::Button && n.name.trim() == text)
+    };
+    let messages = nodes
+        .iter()
+        .filter(active)
+        .filter(|n| n.kind == Kind::Text)
+        .map(|n| n.name.as_str());
+    for s in messages {
+        if has("Да")
+            && has("Нет")
+            && s.starts_with("Предупреждение безопасности")
+            && s.trim_end().ends_with("Разрешить открывать данный файл?")
+            && s.lines().any(|line| {
+                line.starts_with("Открывается ")
+                    && line.ends_with(&format!(" из файла \"{path}\"."))
+            })
+        {
+            return Some(Block::Confirm);
+        }
+        // A file journal v2 session number is reusable and carries no OS PID.
+        // Only a complete cause and path in the client's own dialog can identify a refusal.
+        if has("OK") {
+            let address = format!("file://{}", path.replace('\\', "/"));
+            if s.lines().any(|line| {
+                line.split_once(" '").is_some_and(|(reason, tail)| {
+                    reason == "Неверный формат хранилища данных"
+                        && tail.strip_suffix('\'') == Some(address.as_str())
                 })
-        })
-    {
-        return Some(Block::Confirm);
-    }
-    if !has("OK") {
-        return None;
-    }
-    let starts = |text: &str| names.iter().any(|s| s.lines().next() == Some(text));
-    if starts("Нарушение прав доступа!") {
-        return evidence().filter(|b| *b == Block::Denied);
-    }
-    if starts("К сожалению, возникла непредвиденная ошибка") {
-        return evidence().filter(|b| *b == Block::Invalid);
+            }) {
+                return Some(Block::Invalid);
+            }
+            if s.lines().next() == Some("Нарушение прав доступа!")
+                && s.lines()
+                    .any(|line| line == "ИнтерактивноеОткрытиеВнешнихОбработок")
+                && s.lines().any(|line| line == path)
+            {
+                return Some(Block::Denied);
+            }
+        }
     }
     None
 }
@@ -138,38 +158,84 @@ fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn node(kind: Kind, text: &str) -> Control {
+        Control {
+            pid: 1,
+            kind,
+            name: text.to_owned(),
+            enabled: true,
+            visible: true,
+        }
+    }
 
     #[test]
     fn security_warning_requires_the_requested_file_and_both_choices() {
-        let mut names = vec!["1С:Предприятие".to_string(),
-            "Предупреждение безопасности\nОткрывается \"Обработка\" из файла \"C:\\x.epf\".\nРазрешить открывать данный файл?".to_string(),
-            " Да ".to_string(), "Нет".to_string()];
-        let path = r"C:\x.epf";
-        assert_eq!(classify(&names, path, || None), Some(Block::Confirm));
-        assert_eq!(classify(&names, r"C:\y.epf", || None), None);
-        let original = names[1].clone();
+        let mut nodes = [node(Kind::Text, "Предупреждение безопасности\nОткрывается \"Обработка\" из файла \"C:\\x.epf\".\nРазрешить открывать данный файл?"),
+            node(Kind::Button," Да "),node(Kind::Button,"Нет")];
+        let check = |nodes: &[Control]| classify(nodes, 1, r"C:\x.epf");
+        assert_eq!(check(&nodes), Some(Block::Confirm));
+        assert_eq!(classify(&nodes, 1, r"C:\y.epf"), None);
+        let original = nodes[0].name.clone();
         for marker in [
             "Предупреждение безопасности",
             "Открывается ",
             "Разрешить открывать данный файл?",
         ] {
-            names[1] = original.replace(marker, "Другой текст");
-            assert_eq!(classify(&names, path, || None), None);
+            nodes[0].name = original.replace(marker, "Другой текст");
+            assert_eq!(check(&nodes), None);
         }
-        names[1] = original;
-        names.pop();
-        assert_eq!(classify(&names, path, || None), None);
+        nodes[0].name = original;
+        assert_eq!(check(&nodes[..2]), None);
+        for i in 0..3 {
+            nodes[i].visible = false;
+            assert_eq!(check(&nodes), None);
+            nodes[i].visible = true;
+            nodes[i].enabled = false;
+            assert_eq!(check(&nodes), None);
+            nodes[i].enabled = true;
+            nodes[i].pid = 2;
+            assert_eq!(check(&nodes), None);
+            nodes[i].pid = 1;
+        }
+        nodes[1].kind = Kind::Text;
+        assert_eq!(check(&nodes), None);
+    }
+
+    #[test]
+    fn stale_observations_never_stop_a_wait() {
+        let (tx, result) = mpsc::channel();
+        let (_stop, _rx) = mpsc::channel();
+        let monitor = Monitor { result, _stop };
+        tx.send((
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+            Block::Confirm,
+        ))
+        .unwrap();
+        assert_eq!(monitor.poll(), None);
     }
 
     #[test]
     fn generic_denial_needs_matching_evidence() {
-        let names = ["1С:Предприятие", "Нарушение прав доступа!\nОписание", "OK"].map(String::from);
-        assert_eq!(classify(&names, "x", || None), None);
-        assert_eq!(classify(&names, "x", || Some(Block::Invalid)), None);
-        assert_eq!(
-            classify(&names, "x", || Some(Block::Denied)),
-            Some(Block::Denied)
-        );
-        assert_eq!(classify(&[], "x", || Some(Block::Denied)), None);
+        let mut nodes = [
+            node(Kind::Text, "Нарушение прав доступа!\nОписание"),
+            node(Kind::Button, "OK"),
+        ];
+        let check = |nodes: &[Control]| classify(nodes, 1, r"C:\x.epf");
+        assert_eq!(check(&nodes), None);
+        nodes[0].name =
+            "Нарушение прав доступа!\nИнтерактивноеОткрытиеВнешнихОбработок\nC:\\x.epf".into();
+        assert_eq!(check(&nodes), Some(Block::Denied));
+        assert_eq!(classify(&nodes, 1, r"C:\y.epf"), None);
+        nodes[0].name = "К сожалению, возникла непредвиденная ошибка".into();
+        assert_eq!(check(&nodes), None);
+        nodes[0].name = "Неверный формат хранилища данных 'file://C:/x.epf'".into();
+        assert_eq!(check(&nodes), Some(Block::Invalid));
+        assert_eq!(classify(&nodes, 1, r"C:\y.epf"), None);
+        nodes[0].name = "Неверный формат хранилища данных другого файла 'file://C:/x.epf'".into();
+        assert_eq!(check(&nodes), None);
+        nodes[0].name = "Неверный формат хранилища данных 'file://C:/x.epf'".into();
+        nodes[0].pid = 2;
+        assert_eq!(check(&nodes), None);
+        assert_eq!(check(&[]), None);
     }
 }
