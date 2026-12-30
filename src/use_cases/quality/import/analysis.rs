@@ -25,14 +25,17 @@ pub(super) fn apply(a: &Value, log: Sarif, steps: &[&Step], rows: &mut [Outcome]
                 return None;
             }
             if !item["execution_successful"].as_bool()? {
-                failures.push(item);
+                failures.push((item, None));
             }
         }
         if !report["error"].is_null() {
             let targets = report["error_targets"].as_array()?;
-            failures.extend(targets);
+            // A strict SET=file binding owns the failure. Older summaries
+            // list the conflicting declared set, which may have its own valid run.
+            let expected = report["set"].as_str().filter(|s| !s.is_empty());
+            failures.extend(targets.iter().map(|target| (target, expected)));
             if entries.is_empty() && targets.is_empty() {
-                failures.push(report);
+                failures.push((report, None));
             }
         }
     }
@@ -49,14 +52,18 @@ pub(super) fn apply(a: &Value, log: Sarif, steps: &[&Step], rows: &mut [Outcome]
             for (_, r) in steps
                 .iter()
                 .zip(rows.iter_mut())
-                .filter(|(s, _)| matches_target(s, target))
+                .filter(|(s, _)| matches_target(s, target, None))
             {
                 r.findings.get_or_insert_default().push(Finding {
                     object: entry["modules"][0]["module"]
                         .as_str()
                         .unwrap_or("Без объекта")
                         .into(),
-                    rule: entry["rule"].as_str()?.into(),
+                    rule: match entry.get("rule")? {
+                        Value::Null => "—",
+                        rule => rule.as_str()?,
+                    }
+                    .into(),
                     message: format!(
                         "Исключено при фильтрации, результат {}",
                         entry["result"].as_u64()?
@@ -70,14 +77,17 @@ pub(super) fn apply(a: &Value, log: Sarif, steps: &[&Step], rows: &mut [Outcome]
         }
     }
     for (s, r) in steps.iter().zip(rows) {
-        if failures.iter().any(|t| matches_target(s, t)) {
+        if failures
+            .iter()
+            .any(|&(t, expected)| matches_target(s, t, expected))
+        {
             r.status = Status::Failed;
             r.reason = Some("Анализатор завершился с ошибкой или результаты файла отозваны".into());
         }
     }
     Some(())
 }
-fn matches_target(s: &Step, t: &Value) -> bool {
+fn matches_target(s: &Step, t: &Value, expected: Option<&str>) -> bool {
     let set = t["source_set"]
         .as_str()
         .or(t["set"].as_str().filter(|s| !s.is_empty()));
@@ -85,5 +95,6 @@ fn matches_target(s: &Step, t: &Value) -> bool {
     if analyzer == Some("sarif") && t.get("analyzer").is_none() {
         return set.is_none() || s.source_set.as_deref() == set;
     }
-    s.source_set.as_deref() == set && s.analyzer.as_deref().is_none_or(|a| Some(a) == analyzer)
+    s.source_set.as_deref() == expected.or(set)
+        && s.analyzer.as_deref().is_none_or(|a| Some(a) == analyzer)
 }

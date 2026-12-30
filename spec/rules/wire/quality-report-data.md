@@ -3,6 +3,7 @@ id: CTR.WIRE.QUALITY-REPORT-DATA
 version: 1
 artifact: docs/schemas/command-data/quality-report.schema.json
 check:
+  - tests/cli_quality.rs::strict_sarif_binding_keeps_the_expected_driver_failure_and_independent_results
   - tests/cli_quality.rs::analysis_rollback_never_reuses_a_filtered_index_or_a_foreign_set
   - tests/cli_quality.rs::masked_command_names_remain_distinct_in_saved_model
   - src/command_data.rs::generated_command_data_schemas_are_current

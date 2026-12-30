@@ -660,6 +660,63 @@ fn analysis_rollback_never_reuses_a_filtered_index_or_a_foreign_set() {
 }
 
 #[test]
+fn strict_sarif_binding_keeps_the_expected_driver_failure_and_independent_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(vec![], vec![]);
+    let mut runs = vec![];
+    let mut reports = vec![];
+    for (i, (id, driver, set)) in [("x", "X", "main"), ("y", "Y", "main"), ("ext", "X", "ext")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut s = step(id);
+        s["analyzer"] = json!(driver);
+        s["source_set"] = json!(set);
+        s["limits"] = json!({"findings":0});
+        p["steps"].as_array_mut().unwrap().push(s);
+        runs.push(json!({"tool":{"driver":{"name":driver}},"properties":{"v8SourceSet":set},"results":[]}));
+        reports.push(json!({"tool":"sarif","set":set,"runs":[{"run":0,"filtered_run":i,"analyzer":driver,"source_set":set,"execution_successful":true,"remaining":0}]}));
+    }
+    reports.push(
+        json!({"tool":"sarif","set":"main","runs":[],"error":"source set mismatch",
+        "error_targets":[{"analyzer":"X","source_set":"ext"}]}),
+    );
+    let mut summary = json!({"failed":true,"reports":reports,"sets":{}});
+    let sarif = json!({"version":"2.1.0","runs":runs});
+    fs::write(root.join("filtered.sarif"), sarif.to_string()).unwrap();
+    let args = [
+        "--sarif",
+        "r1/x=filtered.sarif",
+        "--sarif",
+        "r1/y=filtered.sarif",
+        "--sarif",
+        "r1/ext=filtered.sarif",
+    ];
+    for (out, target) in [("legacy", "ext"), ("current", "main")] {
+        summary["reports"][3]["error_targets"][0]["source_set"] = json!(target);
+        fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+        run(root, &p, out, &args, 4);
+        let r = verify(root, out, "incomplete");
+        assert_eq!(r["steps"][0]["status"], "failed");
+        assert_eq!(r["steps"][1]["quality"], "pass");
+        assert_eq!(r["steps"][2]["quality"], "pass");
+    }
+
+    summary["reports"].as_array_mut().unwrap().pop();
+    summary["failed"] = json!(false);
+    summary["sets"]["main"] =
+        json!({"audit":[{"report":0,"run":0,"result":0,"rule":null,"reason":"support"}]});
+    fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+    run(root, &p, "excluded", &args, 0);
+    let r = verify(root, "excluded", "pass");
+    assert_eq!(r["findings"], 0);
+    assert_eq!(r["steps"][0]["findings"][0]["rule"], "—");
+    assert_eq!(r["steps"][0]["findings"][0]["excluded"], "support");
+    assert_eq!(r["steps"][1]["findings"], json!([]));
+}
+
+#[test]
 fn masked_command_names_remain_distinct_in_saved_model() {
     let tmp = tempfile::tempdir().unwrap();
     let mut p = plan(vec![step("x"), step("lost")], vec![result("x")]);
