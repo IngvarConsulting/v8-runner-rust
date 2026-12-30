@@ -2722,7 +2722,7 @@ v8-runner launch mcp [va] [--mode <thin|thick|ordinary>] [--via <web|connection>
   В `external_epf_wait` поле `launch_status: "started"` подтверждает запуск процесса.
   Поле `wait_status` показывает исход ожидания. При `exited` проверьте `exit_code` и собственный результат обработки.
   При `timed_out` истёк срок, при `cancelled` ожидание прервано.
-  При техническом сбое ожидания `diagnostic.event` содержит `wait_failed`.
+  Если раннер не смог подтвердить завершение клиента, `wait_status` и `diagnostic.event` содержат `wait_failed`. Перед повторным запуском проверьте, завершился ли клиент.
   В Windows раннер распознаёт русский диалог подтверждения для указанного файла (`confirmation_required`)
   и подтверждённый отказ (`rejected`). В обоих случаях он завершает группу без ответа на диалог,
   возвращает ошибку с `diagnostic.source`, `event`, `message`, `exit_code: null` и `timed_out: false`.

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use crate::config::model::AppConfig;
 use crate::domain::launch::{
-    ClientWaitResult, EpfLaunchStatus, EpfWaitStatus, ExternalEpfWaitResult, LaunchMode,
-    LaunchPlan, LaunchResult, LaunchVia,
+    ClientWaitResult, EpfDiagnostic, EpfLaunchStatus, EpfWaitStatus, ExternalEpfWaitResult,
+    LaunchMode, LaunchPlan, LaunchResult, LaunchVia,
 };
 use crate::domain::next_step::NextStep;
 use crate::domain::progress::ProgressPhase;
@@ -46,6 +46,21 @@ pub fn execute(
 ) -> UseCaseResult<LaunchResult> {
     stamp_dispatch(run_launch(context, config, args), context.work())
 }
+
+fn epf_wait_error(error: &AppError) -> (EpfWaitStatus, Option<EpfDiagnostic>) {
+    if error.cancellation().is_some() {
+        return (EpfWaitStatus::Cancelled, None);
+    }
+    (
+        EpfWaitStatus::WaitFailed,
+        Some(EpfDiagnostic {
+            source: "process".into(),
+            event: "wait_failed".into(),
+            message: "Не удалось подтвердить завершение клиента.".into(),
+        }),
+    )
+}
+
 fn run_launch(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -329,34 +344,25 @@ fn run_launch(
             output_path: plan.output_path,
             stderr_path: plan.stderr_path.display().to_string(),
         };
-        // Select the wire projection once for every terminal outcome.
         let (external_epf_wait, client_wait) = match plan.execute_path {
-            Some(execute_path) => (
-                Some(Box::new(ExternalEpfWaitResult {
-                    execute_path,
-                    wait,
-                    launch_status: Some(EpfLaunchStatus::Started),
-                    wait_status: Some(match &end {
-                        WaitEnd::Exited(_) => EpfWaitStatus::Exited,
-                        WaitEnd::TimedOut(_) => EpfWaitStatus::TimedOut,
-                        WaitEnd::Interrupted(_) => EpfWaitStatus::Cancelled,
-                        WaitEnd::Blocked(block) => block.status(),
-                    }),
-                    diagnostic: match &end {
-                        WaitEnd::Blocked(block) => Some(block.diagnostic()),
-                        WaitEnd::Interrupted(error) if error.cancellation().is_none() => {
-                            Some(crate::domain::launch::EpfDiagnostic {
-                                source: "process".into(),
-                                event: "wait_failed".into(),
-                                message: "Ожидание прервано из-за ошибки наблюдения за процессом."
-                                    .into(),
-                            })
-                        }
-                        _ => None,
-                    },
-                })),
-                None,
-            ),
+            Some(execute_path) => {
+                let (status, diagnostic) = match &end {
+                    WaitEnd::Exited(_) => (EpfWaitStatus::Exited, None),
+                    WaitEnd::TimedOut(_) => (EpfWaitStatus::TimedOut, None),
+                    WaitEnd::Interrupted(error) => epf_wait_error(error),
+                    WaitEnd::Blocked(block) => (block.status(), Some(block.diagnostic())),
+                };
+                (
+                    Some(Box::new(ExternalEpfWaitResult {
+                        execute_path,
+                        wait,
+                        launch_status: Some(EpfLaunchStatus::Started),
+                        wait_status: Some(status),
+                        diagnostic,
+                    })),
+                    None,
+                )
+            }
             None => (None, Some(Box::new(wait))),
         };
         let result = LaunchResult {
@@ -1030,6 +1036,29 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
     use tempfile::tempdir;
+
+    #[test]
+    fn epf_wait_failure_is_distinct_from_cancellation() {
+        use super::{epf_wait_error, AppError, EpfWaitStatus};
+        use crate::support::error::CancelledAt;
+
+        let error = crate::platform::process::ProcessError::InterruptedEndUnconfirmed {
+            cmd: "client".into(),
+            source: std::io::Error::other("wait"),
+        };
+        let (status, diagnostic) = epf_wait_error(&AppError::from(error));
+        assert_eq!(serde_json::to_value(status).unwrap(), "wait_failed");
+        let diagnostic = diagnostic.unwrap();
+        assert_eq!(diagnostic.source, "process");
+        assert_eq!(diagnostic.event, "wait_failed");
+
+        let (status, diagnostic) = epf_wait_error(&AppError::Cancelled {
+            message: "cancel".into(),
+            at: CancelledAt::Work,
+        });
+        assert_eq!(status, EpfWaitStatus::Cancelled);
+        assert!(diagnostic.is_none());
+    }
 
     /// Both a detached and an awaited client keep the `/C` value verbatim.
     #[test]

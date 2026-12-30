@@ -3,6 +3,7 @@ id: CTR.WIRE.LAUNCH-DATA
 version: 10
 artifact: docs/schemas/command-data/launch.schema.json
 check:
+  - src/use_cases/launch_app.rs::epf_wait_failure_is_distinct_from_cancellation
   - src/platform/epf_dialog.rs::security_warning_requires_the_requested_file_and_both_choices
   - src/platform/epf_dialog.rs::generic_denial_needs_matching_evidence
   - src/platform/epf_dialog/journal.rs::denial_is_specific_to_one_new_thin_session_and_right
@@ -79,7 +80,10 @@ NUL отклоняется до запуска. Сочетание `--c` и `--e
 равен зарегистрированному имени базы из `Ref`.
 
 **Что изменила версия 10.** Для EPF после старта обязательны `launch_status: "started"`
-и `wait_status` (`exited`, `timed_out`, `cancelled`, `rejected`, `confirmation_required`).
+и `wait_status` (`exited`, `timed_out`, `cancelled`, `rejected`, `confirmation_required`, `wait_failed`).
+Если ошибка наблюдения помешала подтвердить завершение клиента, раннер возвращает
+`wait_failed` с `diagnostic.source: "process"` и `diagnostic.event: "wait_failed"`.
+Статус `cancelled` требует подтверждённой отмены.
 Старые ответы по-прежнему читаются. Старт и выход клиента не подтверждают результат EPF.
 При подтверждённом отказе или запросе подтверждения Windows завершает группу до таймаута
 без нажатия кнопок и изменения защиты. Ответ содержит `ok: false`, `provider_dispatched: true`,

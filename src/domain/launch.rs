@@ -221,6 +221,7 @@ pub enum EpfWaitStatus {
     Cancelled,
     Rejected,
     ConfirmationRequired,
+    WaitFailed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]

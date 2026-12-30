@@ -119,7 +119,8 @@
             "timed_out",
             "cancelled",
             "rejected",
-            "confirmation_required"
+            "confirmation_required",
+            "wait_failed"
           ],
           "type": "string"
         }
