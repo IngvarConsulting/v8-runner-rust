@@ -206,9 +206,14 @@ impl Input {
             })
             .collect();
         steps.extend(self.steps.iter().cloned());
+        let final_steps = model::final_analyzers(&self.steps);
         for step in steps.iter_mut().skip(names.len()) {
-            if !self.actions[&step.id].findings.is_empty() || self.actions[&step.id].sarif.is_some()
-            {
+            // Intermediate findings are input to the next step. Keep any explicit limits.
+            if step.analyzer.is_some() && !final_steps.contains(&step.id) {
+                continue;
+            }
+            let action = &self.actions[&step.id];
+            if !action.findings.is_empty() || action.sarif.is_some() {
                 step.limits.entry("findings".into()).or_insert(0);
             }
         }

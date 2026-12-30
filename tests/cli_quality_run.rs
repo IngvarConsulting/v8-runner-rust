@@ -228,6 +228,11 @@ fn fixture(root: &Path) -> PathBuf {
             }
             "--version"=>println!("probe 1.2"),
             "sarif"=>std::fs::write(&args[2],r#"{"version":"2.1.0","runs":[{"results":[{"message":{"text":"issue"}}]}]}"#).unwrap(),
+            "copy" => {
+                for pair in args[2..].chunks_exact(2) {
+                    std::fs::copy(&pair[0], &pair[1]).unwrap();
+                }
+            }
             "allure" => {
                 let dir=std::path::Path::new(&args[2]);
                 std::fs::create_dir(dir).unwrap();
@@ -285,6 +290,74 @@ fn imports_fresh_sarif_even_on_zero_exit() {
     write(root, &p);
     let r = report(&invoke(&mut command(root, "out"), 4));
     assert_eq!(row(&r, "main")["status"], "failed");
+}
+
+#[test]
+fn analyzer_threshold_applies_after_filtering_unless_explicit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let driver = "ПроверкаВнедренияБСП";
+    let object = "Документ.Счёт";
+    let issue = json!({"ruleId":"BSP01","message":{"text":"issue"},
+        "locations":[{"logicalLocations":[{"fullyQualifiedName":object}]}]});
+    let batch = |results: Value| {
+        json!({"version":"2.1.0","runs":[{
+        "tool":{"driver":{"name":driver}},"properties":{"v8SourceSet":"main"},"results":results}]})
+    };
+    let save = |name: &str, data: Value| fs::write(root.join(name), data.to_string()).unwrap();
+    save("raw.json", batch(json!([issue])));
+    save("filtered.json", batch(json!([])));
+    save(
+        "audit.json",
+        json!({"reports":[{"runs":[{"run":0,"filtered_run":0,"analyzer":driver,
+        "source_set":"main","execution_successful":true,"remaining":0}]}],
+        "sets":{"main":{"audit":[{"report":0,"run":0,"result":0,"rule":"BSP01",
+            "reason":"project","logical_object":object}]}}}),
+    );
+    let mut p = external(root, json!(["copy", "raw.json", "{run}/raw.sarif"]));
+    p["actions"]["main"]["sarif"] = json!("raw.sarif");
+    p["steps"][0]["analyzer"] = json!(driver);
+    p["steps"][0]["source_set"] = json!("main");
+    write(root, &p);
+    let single = report(&invoke(&mut command(root, "out"), 1));
+    assert_eq!(row(&single, "main")["quality"], "fail");
+
+    let mut last = p["steps"][0].clone();
+    last["id"] = json!("filter");
+    p["steps"].as_array_mut().unwrap().push(last);
+    p["actions"]["filter"] = json!({"tool":"probe","timeout_ms":15000,"needs":["main"],
+        "args":["copy","filtered.json","{run}/filtered.sarif","audit.json","{run}/summary.json"],
+        "sarif":"filtered.sarif"});
+    write(root, &p);
+    let r = report(&invoke(&mut command(root, "out"), 0));
+    assert_eq!(r["findings"], 0);
+    assert_eq!(row(&r, "main")["metrics"]["findings"], 1);
+    for id in ["main", "filter"] {
+        assert_eq!(row(&r, id)["findings"][0]["object"], object);
+        assert_eq!(row(&r, id)["findings"][0]["rule"], "BSP01");
+    }
+    assert_eq!(row(&r, "filter")["findings"][0]["excluded"], "project");
+
+    p["steps"][0]["limits"] = json!({"findings":0});
+    write(root, &p);
+    let strict = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(row(&strict, "main")["quality"], "fail");
+    assert_eq!(row(&strict, "filter")["status"], "blocked");
+
+    p["steps"][0]["limits"] = json!({"findings":1});
+    p["actions"]["filter"]["args"] = json!(["copy", "raw.json", "{run}/filtered.sarif"]);
+    write(root, &p);
+    let remaining = report(&invoke(&mut command(root, "out"), 1));
+    assert_eq!(row(&remaining, "filter")["quality"], "fail");
+    p["steps"][1]["limits"] = json!({"findings":1});
+    write(root, &p);
+    invoke(&mut command(root, "out"), 0);
+
+    p["actions"]["main"]["args"] = json!(["8"]);
+    write(root, &p);
+    let failed = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(row(&failed, "main")["status"], "failed");
+    assert_eq!(row(&failed, "filter")["status"], "blocked");
 }
 
 #[test]

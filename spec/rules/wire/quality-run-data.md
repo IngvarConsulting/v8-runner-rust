@@ -12,6 +12,7 @@ check:
   - tests/cli_quality_run.rs::preview_validates_the_whole_graph_without_writes
   - tests/cli_quality_run.rs::unavailable_dependencies_only_block_their_branches
   - tests/cli_quality_run.rs::separates_findings_timeout_failure_and_finalization
+  - tests/cli_quality_run.rs::analyzer_threshold_applies_after_filtering_unless_explicit
   - tests/cli_quality_run.rs::imports_fresh_sarif_even_on_zero_exit
 ---
 

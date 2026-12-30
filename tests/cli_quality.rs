@@ -712,6 +712,7 @@ fn strict_sarif_binding_keeps_the_expected_driver_failure_and_independent_result
     let r = verify(root, "excluded", "pass");
     assert_eq!(r["findings"], 0);
     assert_eq!(r["steps"][0]["findings"][0]["rule"], "—");
+    assert_eq!(r["steps"][0]["findings"][0]["object"], "Без объекта");
     assert_eq!(r["steps"][0]["findings"][0]["excluded"], "support");
     assert_eq!(r["steps"][1]["findings"], json!([]));
 }

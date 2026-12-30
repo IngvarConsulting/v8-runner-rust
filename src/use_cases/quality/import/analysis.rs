@@ -55,8 +55,10 @@ pub(super) fn apply(a: &Value, log: Sarif, steps: &[&Step], rows: &mut [Outcome]
                 .filter(|(s, _)| matches_target(s, target, None))
             {
                 r.findings.get_or_insert_default().push(Finding {
-                    object: entry["modules"][0]["module"]
+                    object: entry["logical_object"]
                         .as_str()
+                        .filter(|name| !name.trim().is_empty())
+                        .or_else(|| entry["modules"][0]["module"].as_str())
                         .unwrap_or("Без объекта")
                         .into(),
                     rule: match entry.get("rule")? {
