@@ -1783,10 +1783,11 @@ mod imp {
         fn a_service_reads_what_was_given_to_its_stdin_and_the_argument_stays_clean() {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("service.log");
-            let system = std::env::var_os("ComSpec").expect("ComSpec");
+            // При длинном PATH cmd.exe теряет путь к findstr. Проверяем сам канал stdin.
+            let system = std::env::var_os("SystemRoot").expect("SystemRoot");
             run_console_command(&ServiceRequest {
-                program: system.into(),
-                args: vec!["/C".to_owned(), "findstr .".to_owned()],
+                program: std::path::PathBuf::from(system).join(r"System32\findstr.exe"),
+                args: vec![".".to_owned()],
                 workdir: Some(dir.path().to_path_buf()),
                 log_path: log.clone(),
                 stdin: Some("secret-value".to_owned()),

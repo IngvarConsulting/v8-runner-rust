@@ -1,6 +1,6 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,9 @@ use super::{
 };
 
 pub(super) trait ManagedSession: Send {
+    #[cfg(test)]
     fn pid(&self) -> Option<u32>;
+    fn group_stop(&self) -> Box<dyn Fn() + Send>;
 
     /// `delivered` вызывается, как только команда доставлена в процесс; служебные команды
     /// сессии передают пустой вызов.
@@ -48,8 +50,12 @@ pub(super) trait ManagedSession: Send {
 }
 
 impl ManagedSession for InteractiveProcessExecutor {
+    #[cfg(test)]
     fn pid(&self) -> Option<u32> {
         Self::pid(self)
+    }
+    fn group_stop(&self) -> Box<dyn Fn() + Send> {
+        Self::group_stop(self)
     }
 
     fn execute(
@@ -184,9 +190,8 @@ pub(super) fn run_worker(inner: Arc<EdtSessionManagerInner>, factory: Arc<dyn Se
         if session.is_none() {
             match factory.spawn_session() {
                 Ok(new_session) => {
-                    inner
-                        .active_pid
-                        .store(new_session.pid().unwrap_or(0), Ordering::SeqCst);
+                    *inner.active_stop.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(new_session.group_stop());
                     session = Some(new_session);
                 }
                 Err(error) => {
@@ -199,7 +204,7 @@ pub(super) fn run_worker(inner: Arc<EdtSessionManagerInner>, factory: Arc<dyn Se
                         },
                         EdtSessionDrainReason::Restart,
                     );
-                    inner.active_pid.store(0, Ordering::SeqCst);
+
                     continue;
                 }
             }
@@ -219,7 +224,7 @@ pub(super) fn run_worker(inner: Arc<EdtSessionManagerInner>, factory: Arc<dyn Se
                 error,
                 EdtSessionError::QueuedCancelled | EdtSessionError::QueuedTimeout
             ) {
-                if kill_and_drop_session(&mut session, inner.active_pid.as_ref()) {
+                if kill_and_drop_session(&mut session, &inner.active_stop) {
                     inner
                         .observer
                         .record_restart(EdtRestartReason::BaselineFailure);
@@ -307,7 +312,7 @@ pub(super) fn run_worker(inner: Arc<EdtSessionManagerInner>, factory: Arc<dyn Se
                 queued.reply(Err(EdtSessionError::RunningCancelled { delivered: false }));
             }
             Err(InteractiveProcessError::CommandTimeout { .. }) => {
-                if kill_and_drop_session(&mut session, inner.active_pid.as_ref()) {
+                if kill_and_drop_session(&mut session, &inner.active_stop) {
                     inner
                         .observer
                         .record_restart(EdtRestartReason::CommandTimeout);
@@ -322,7 +327,7 @@ pub(super) fn run_worker(inner: Arc<EdtSessionManagerInner>, factory: Arc<dyn Se
                 queued.reply(Err(EdtSessionError::RunningTimeout));
             }
             Err(error) => {
-                if kill_and_drop_session(&mut session, inner.active_pid.as_ref()) {
+                if kill_and_drop_session(&mut session, &inner.active_stop) {
                     inner
                         .observer
                         .record_restart(EdtRestartReason::SessionFailure);
@@ -341,47 +346,32 @@ pub(super) fn run_worker(inner: Arc<EdtSessionManagerInner>, factory: Arc<dyn Se
         }
     }
 
-    shutdown_session(
-        &mut session,
-        inner.shutdown_timeout,
-        inner.active_pid.as_ref(),
-    );
-    inner.active_pid.store(0, Ordering::SeqCst);
+    shutdown_session(&mut session, inner.shutdown_timeout, &inner.active_stop);
 }
 
 pub(super) fn kill_and_drop_session(
     session: &mut Option<Box<dyn ManagedSession>>,
-    active_pid: &AtomicU32,
+    active_stop: &Mutex<Option<Box<dyn Fn() + Send>>>,
 ) -> bool {
-    let had_live_session = session.is_some() || active_pid.load(Ordering::SeqCst) != 0;
-    if let Some(mut session) = session.take() {
-        if session.kill().is_err() {
-            let pid = active_pid.load(Ordering::SeqCst);
-            let _ = super::kill_process_group_by_pid(pid);
-        }
-    } else {
-        let pid = active_pid.load(Ordering::SeqCst);
-        let _ = super::kill_process_group_by_pid(pid);
-    }
-    active_pid.store(0, Ordering::SeqCst);
-    had_live_session
+    let Some(mut session) = session.take() else {
+        return false;
+    };
+    let _ = session.kill();
+    active_stop.lock().unwrap_or_else(|e| e.into_inner()).take();
+    true
 }
 
 pub(super) fn shutdown_session(
     session: &mut Option<Box<dyn ManagedSession>>,
     timeout: Duration,
-    active_pid: &AtomicU32,
+    active_stop: &Mutex<Option<Box<dyn Fn() + Send>>>,
 ) {
     if let Some(mut session) = session.take() {
-        if session.shutdown(timeout).is_err() && session.kill().is_err() {
-            let pid = active_pid.load(Ordering::SeqCst);
-            let _ = super::kill_process_group_by_pid(pid);
+        if session.shutdown(timeout).is_err() {
+            let _ = session.kill();
         }
-    } else {
-        let pid = active_pid.load(Ordering::SeqCst);
-        let _ = super::kill_process_group_by_pid(pid);
     }
-    active_pid.store(0, Ordering::SeqCst);
+    active_stop.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 fn is_deadline_exhausted(deadline: Instant) -> bool {
