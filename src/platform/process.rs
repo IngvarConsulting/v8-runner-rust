@@ -186,14 +186,16 @@ impl ManagedSpawnResult {
             })?;
         let started = std::time::Instant::now();
         loop {
-            if let Some(status) =
-                spawned
-                    .child
-                    .try_wait()
-                    .map_err(|source| ProcessError::StartupCheckFailed {
-                        cmd: self.rendered_command.clone(),
-                        source,
-                    })?
+            if let Some(status) = spawned
+                .child
+                .try_wait()
+                .inspect_err(|source| {
+                    cleanup_failed_poll(&mut spawned, &self.rendered_command, source)
+                })
+                .map_err(|source| ProcessError::StartupCheckFailed {
+                    cmd: self.rendered_command.clone(),
+                    source,
+                })?
             {
                 return Ok(ManagedProcessOutcome {
                     exit_code: Some(status.code().unwrap_or(-1)),
@@ -229,6 +231,23 @@ impl ManagedSpawnResult {
 pub struct ManagedProcessOutcome {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
+}
+
+// wait_for_exit has taken the child, so Drop cannot clean up a failed poll.
+fn cleanup_failed_poll(spawned: &mut SpawnedChild, command: &str, source: &std::io::Error) {
+    if reaped_elsewhere(source) {
+        return;
+    }
+    #[cfg(unix)]
+    if let Err(error) = signal_group(&spawned.child, libc::SIGKILL) {
+        warn!(%error, "could not signal process group after a failed poll");
+        return;
+    }
+    #[cfg(not(unix))]
+    terminate_child_group(spawned);
+    if let Err(error) = confirm_interrupted_exit(spawned, command) {
+        warn!(%error, "could not confirm process exit after a failed poll");
+    }
 }
 
 impl Drop for ManagedSpawnResult {
@@ -958,6 +977,10 @@ impl ChildHandle {
     }
 
     pub(super) fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(all(test, unix))]
+        if REFUSE_NEXT_POLL.replace(false) {
+            return Err(std::io::Error::other("poll refused by the test"));
+        }
         match self {
             Self::Standard(child) => child.try_wait(),
             #[cfg(windows)]
@@ -1894,6 +1917,8 @@ pub(in crate::platform) fn reaped_elsewhere(error: &std::io::Error) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    #[cfg(unix)]
+    static REFUSE_NEXT_POLL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Тестовый шов: сколько следующих ожиданий снимаемого процесса на этом потоке
     /// отказывают.
     static REFUSED_INTERRUPTED_WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2879,7 +2904,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let script = dir.path().join("waits.sh");
         write_script(&script, "sleep 30");
-        for with_work in [true, false] {
+        for (with_work, failed_poll) in [(true, false), (false, false), (true, true)] {
             let work = WorkGiven::for_command();
             let request = ProcessRequest {
                 stdout_log_path: Some(dir.path().join("stdout.log")),
@@ -2889,11 +2914,23 @@ mod tests {
             let managed = ProcessExecutor
                 .spawn_managed(&request, ManagedSpawnMode::Wait, with_work.then_some(&work))
                 .expect("spawn managed");
+            let pid = managed.pid();
+            super::REFUSE_NEXT_POLL.set(failed_poll);
             let policy = ProcessExecutionPolicy::default();
             policy.cancellation.cancel();
 
             let outcome = managed.wait_for_exit(&policy);
 
+            if failed_poll {
+                assert!(matches!(
+                    outcome,
+                    Err(ProcessError::StartupCheckFailed { .. })
+                ));
+                assert!(super::reaped_elsewhere(
+                    &super::leader_exited(pid).unwrap_err()
+                ));
+                continue;
+            }
             assert!(
                 matches!(
                     outcome,
@@ -3693,6 +3730,30 @@ mod tests {
         peer.read_exact(&mut reply)
             .expect("observer error must not signal a stale process group");
         assert_eq!(&reply, b"pong");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_managed_poll_reaps_the_leader_and_stops_its_descendant() {
+        use std::io::Read;
+        let dir = tempfile::Builder::new()
+            .prefix("v8w")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
+        let mut request = failed_detached_fixture_request(dir.path());
+        request.startup_probe = None;
+        let mut managed = ProcessExecutor
+            .spawn_managed(&request, ManagedSpawnMode::Detached, None)
+            .unwrap();
+        let mut spawned = managed.child.take().unwrap();
+        let mut peer = accept_detached_fixture(&listener);
+        let pid = spawned.child.id();
+        super::cleanup_failed_poll(&mut spawned, "fixture", &std::io::Error::other("poll"));
+        assert!(super::reaped_elsewhere(
+            &super::leader_exited(pid).unwrap_err()
+        ));
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[cfg(unix)]
