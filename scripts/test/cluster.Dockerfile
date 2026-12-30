@@ -1,5 +1,5 @@
 FROM debian:bookworm-slim
-COPY *.deb /tmp/
+# PACKAGES
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/*.deb && localedef -i ru_RU -f UTF-8 ru_RU.UTF-8
 ENV PATH="/opt/pgpro/1c-17/bin:${PATH}" PGDATA=/tmp/data
 USER postgres

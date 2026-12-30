@@ -1,6 +1,5 @@
 """Disposable Docker database and local v8-runner cluster for the RAC smoke test."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,6 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
-from urllib.request import urlopen
 
 import psycopg
 
@@ -32,25 +30,22 @@ def docker(*args, **kwargs):
 
 def build():
     url = "https://repo.postgrespro.ru/1c-17/debian/pool/main/p/postgrespro-1c-17/"
-    with tempfile.TemporaryDirectory() as tmp:
-        for part, digest in HASHES.items():
-            name = f"postgrespro-1c-17-{part}_{BUILD}_amd64.deb"
-            with urlopen(url + name, timeout=60) as response:
-                data = response.read()
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise RuntimeError(f"SHA256 mismatch: {name}")
-            Path(tmp, name).write_bytes(data)
-        recipe = Path(__file__).with_suffix(".Dockerfile")
-        return docker("build", "-q", "-f", recipe, tmp).splitlines()[-1]
+    packages = []
+    for part, digest in HASHES.items():
+        name = f"postgrespro-1c-17-{part}_{BUILD}_amd64.deb"
+        packages.append(f"ADD --checksum=sha256:{digest} {url}{name} /tmp/{name}")
+    recipe = Path(__file__).with_suffix(".Dockerfile").read_text(encoding="utf8")
+    return docker("build", "-q", "-", input=recipe.replace("# PACKAGES", "\n".join(packages)))
 
 
 @contextmanager
 def container(image, password):
     name = "v8test-" + secrets.token_hex(10)
-    cid = docker("run", "-d", "--name", name, "-p", HOST + "::5432",
+    cid = docker("create", "--name", name, "-p", HOST + "::5432",
                  "-e", "POSTGRES_PASSWORD", image,
                  env=dict(os.environ, POSTGRES_PASSWORD=password))
     try:
+        docker("start", cid)
         port = int(docker("port", cid, "5432/tcp").split(":")[-1])
         for _ in range(60):
             try:
@@ -80,8 +75,14 @@ def preflight(cid, port, password):
     expected = f"{PACKAGE} {BUILD}"
     if actual != expected:
         raise RuntimeError(f"Expected {expected}, got {actual}")
+    bindings = docker("port", cid, "5432/tcp").splitlines()
+    if not {f"{HOST}:{port}", f"0.0.0.0:{port}"}.intersection(bindings):
+        raise RuntimeError(f"{HOST}:{port} is not published by {cid} ({actual}): {bindings}")
+
+    # Ignore libpq settings such as PGHOST inside an existing container.
     query = "SELECT system_identifier FROM pg_control_system()"
-    local = inside("psql", "-XAt", "-U", "postgres", "-c", query)
+    local = inside("env", "-i", "/opt/pgpro/1c-17/bin/psql",
+                   "-XAt", "-U", "postgres", "-c", query)
     with connect(port, password) as admin:
         remote = admin.execute(query).fetchone()[0]
         if str(remote) != local:
