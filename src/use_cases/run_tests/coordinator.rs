@@ -692,7 +692,7 @@ fn validate_retained_junit(
 /// доказать существование именованной серверной базы заранее нечем, кроме
 /// ложноположительной проверки TCP или новой внешней зависимости. Её доступность
 /// устанавливает само подключение движка тестов и его типизированные ошибки процесса.
-pub(in crate::use_cases) fn validate_prepared_infobase(config: &AppConfig) -> Result<(), AppError> {
+pub(super) fn validate_prepared_infobase(config: &AppConfig) -> Result<(), AppError> {
     let connection = config.v8_connection();
     let Some(file_path) = connection.file_path() else {
         return Ok(());

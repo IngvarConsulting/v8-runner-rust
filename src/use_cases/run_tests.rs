@@ -29,7 +29,10 @@ use tracing::debug;
 
 const STACK_TRACE_LIMIT: usize = 500;
 
-pub(super) use coordinator::validate_prepared_infobase;
+pub(super) fn validate_prepared_infobase(config: &AppConfig) -> Result<(), AppError> {
+    coordinator::validate_prepared_infobase(config)
+}
+
 pub(super) use export::write_new;
 mod coordinator;
 mod export;
