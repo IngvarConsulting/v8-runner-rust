@@ -197,7 +197,14 @@ pub(super) fn prepare_runner_artifacts(
                 path = %artifacts.config_json.display(),
                 "writing YaXUnit configuration"
             );
-            let config_payload = build_yaxunit_config(target, artifacts, extension);
+            let mut config_payload = build_yaxunit_config(target, artifacts, extension);
+            // Older versions use reportFormat/reportPath and ignore reports.
+            if args.allure_dir.is_some() {
+                config_payload.reports = Some(serde_json::json!([
+                    {"format":config_payload.report_format,"path":config_payload.report_path},
+                    {"format":"allure","path":artifacts.run_dir.join("allure")}
+                ]));
+            }
             super::write_json_file(&artifacts.config_json, &config_payload).map_err(|error| {
                 AppError::Runtime(format!("failed to write YaXUnit config: {error}"))
             })?;

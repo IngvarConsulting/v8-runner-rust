@@ -52,7 +52,20 @@ fn main() {
     }
 
     if let Some(fixture) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_JUNIT") {
-        let write_junit = |report| {
+        let write_junit = |report, config: &str| {
+            if let Ok(seconds) = std::env::var("V8_RUNNER_FAKE_PLATFORM_JUNIT_DELAY") {
+                std::thread::sleep(Duration::from_secs(seconds.parse().unwrap()));
+            }
+            if let Some(native) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_ALLURE") {
+                let source = Path::new(&native);
+                fs::copy(config,source.with_extension("config")).unwrap();
+                let dir = Path::new(config).parent().unwrap().join("allure");
+                fs::create_dir_all(&dir).unwrap();
+                for file in fs::read_dir(source).unwrap() {
+                    let file = file.unwrap();
+                    fs::copy(file.path(), dir.join(file.file_name())).unwrap();
+                }
+            }
             fs::copy(&fixture, report).expect("write JUnit fixture");
             if let Ok(code) = std::env::var("V8_RUNNER_FAKE_PLATFORM_JUNIT_EXIT") {
                 std::process::exit(code.parse().expect("fixture exit code"));
@@ -65,7 +78,7 @@ fn main() {
                 .strip_prefix("StartFeaturePlayer;VAParams=")
         }) {
             let run_dir = Path::new(params).parent().expect("Vanessa run directory");
-            write_junit(run_dir.join("junit/report.xml"));
+            write_junit(run_dir.join("junit/report.xml"),params);
             return;
         }
         if let Some(config) = arguments.iter().find_map(|argument| {
@@ -78,7 +91,7 @@ fn main() {
                 fs::copy(config, capture).expect("capture YaXUnit configuration");
             }
             let run_dir = Path::new(config).parent().expect("YaXUnit run directory");
-            write_junit(run_dir.join("report.xml"));
+            write_junit(run_dir.join("report.xml"),config);
             return;
         }
     }

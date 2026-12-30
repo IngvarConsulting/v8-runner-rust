@@ -192,7 +192,18 @@ impl RetainedPaths {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AllureSource {
+    Native,
+    Generated,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct TestRunResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_run: Option<Box<FirstRunResult>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<VaFileResult>,
     pub target: TestTarget,
     pub mode: TestOutputMode,
     #[serde(skip)]
@@ -202,6 +213,34 @@ pub struct TestRunResult {
     #[serde(skip)]
     pub duration_ms: u64,
     pub execution: ExecutionOutcome<TestReport>,
+    #[serde(skip)]
+    pub allure_source: Option<AllureSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstRunStatus {
+    Initialized,
+    AlreadyInitialized,
+    InitializationFailed,
+    Timeout,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct FirstRunResult {
+    pub status: FirstRunStatus,
+    pub initialization_window_closed: bool,
+    pub ui_ready: bool,
+    pub handler: Option<String>,
+    pub message: Option<String>,
+    pub confirmation_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct VaFileResult {
+    pub file: String,
+    pub status: String,
 }
 
 impl TestRunResult {
@@ -224,7 +263,10 @@ impl TestRunResult {
             warnings,
             steps,
             duration_ms,
+            first_run: None,
+            files: vec![],
             execution: outcome,
+            allure_source: None,
         }
     }
 

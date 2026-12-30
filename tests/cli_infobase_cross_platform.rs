@@ -1433,6 +1433,12 @@ fn run_report_fixture(config: &Path, xml: Option<&str>, exit_code: i32, args: &[
     let fixture = root.join("fixture.xml");
     let calls = root.join("calls");
     let mut command = support::v8_runner_command();
+    if root.join("slow").exists() {
+        command.env("V8_RUNNER_FAKE_PLATFORM_JUNIT_DELAY", "3");
+    }
+    if root.join("native").exists() {
+        command.env("V8_RUNNER_FAKE_PLATFORM_ALLURE", root.join("native"));
+    }
     command.args(["--infobase", "origin"]);
     if let Some(xml) = xml {
         fs::write(&fixture, xml).unwrap();
@@ -1472,6 +1478,20 @@ const PASSED_XML: &str =
 const MIXED_XML: &str = r#"<testsuite name="Suite"><testcase name="pass" time="0.125"/><testcase name="fail"><failure message="assertion"/></testcase></testsuite>"#;
 
 #[test]
+fn test_export_empty_va_selection_keeps_the_report() {
+    let dir = tempdir().unwrap();
+    let config = test_engines_config(dir.path(), "8.5.4.2028");
+    let data = run_report_fixture(
+        &config,
+        Some("<testsuites/>"),
+        0,
+        &["va", "--junit-dir", "xml", "--allure-dir", "results"],
+    );
+    assert_eq!(data["error_kind"], "no_tests_selected", "{data}");
+    assert_eq!(data["report"]["summary"]["total"], 0);
+}
+
+#[test]
 fn test_exports_full_reports_in_one_run_for_both_engines() {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -1495,6 +1515,14 @@ fn test_exports_full_reports_in_one_run_for_both_engines() {
                 let data = run_report_fixture(&config, Some(xml), exit, &args);
                 assert_eq!(data["ok"], exit == 0, "{args:?}: {data}");
                 assert_eq!(data["mode"], "compact");
+                if allure {
+                    assert_eq!(data["allure_source"], "generated");
+                    assert!(data["diagnostics"]
+                        .to_string()
+                        .contains("Native Allure unavailable"));
+                } else {
+                    assert!(data.get("allure_source").is_none());
+                }
                 let report = &data["report"];
                 let failures = usize::from(exit != 0);
                 assert_eq!(report["summary"]["passed"], 1);
@@ -1591,6 +1619,234 @@ fn assert_allure_cases(dir: &Path, failures: usize) {
             .as_str()
             .unwrap()
             .contains("assertion"));
+    }
+}
+
+#[test]
+fn test_export_distinguishes_empty_selection_and_timeout() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = test_engines_config(root, "8.5.4.2028");
+    for engine in ["va", "yaxunit"] {
+        let args = [engine, "--junit-dir", "xml", "--allure-dir", "results"];
+        let data = run_report_fixture(&config, Some("<testsuites/>"), 0, &args);
+        assert_eq!(data["error_kind"], "no_tests_selected", "{engine}: {data}");
+        assert_eq!(data["report"]["summary"]["total"], 0);
+    }
+    let settings = fs::read_to_string(&config)
+        .unwrap()
+        .replace("tests:\n", "tests:\n  execution_timeout_seconds: 1\n");
+    fs::write(&config, settings).unwrap();
+    fs::write(root.join("slow"), []).unwrap();
+    for engine in ["va", "yaxunit"] {
+        let args = [engine, "--junit-dir", "xml", "--allure-dir", "results"];
+        let data = run_report_fixture(&config, Some(PASSED_XML), 0, &args);
+        assert_eq!(data["execution"]["status"], "timed_out", "{engine}: {data}");
+        assert!(data.get("allure_source").is_none());
+    }
+}
+
+#[test]
+fn test_export_rejects_incomplete_native_batches_before_publication() {
+    for engine in ["va", "yaxunit"] {
+        for suite_error in [false, true] {
+            let dir = tempdir().unwrap();
+            let root = dir.path();
+            let config = test_engines_config(root, "8.5.4.2028");
+            let input = root.join("native");
+            fs::create_dir(&input).unwrap();
+            let mut result = serde_json::json!({"name":"pass","uuid":"original","status":"passed"});
+            let xml = if suite_error {
+                r#"<testsuite name="Suite"><error message="setup"/><testcase name="pass"/></testsuite>"#
+            } else {
+                result["steps"] = serde_json::json!([{"attachments":{}}]);
+                PASSED_XML
+            };
+            fs::write(input.join("n-result.json"), result.to_string()).unwrap();
+            let data =
+                run_report_fixture(&config, Some(xml), 0, &[engine, "--allure-dir", "results"]);
+            assert_eq!(data["allure_source"], "generated", "{data}");
+            assert_eq!(data["error_kind"].is_string(), suite_error, "{data}");
+            let mut fixtures = 0;
+            for file in fs::read_dir(root.join("results")).unwrap() {
+                let item: Value =
+                    serde_json::from_slice(&fs::read(file.unwrap().path()).unwrap()).unwrap();
+                assert_ne!(item["uuid"], "original");
+                if item["children"].is_array() {
+                    assert_eq!(item["befores"][0]["status"], "broken");
+                    fixtures += 1;
+                }
+            }
+            assert_eq!(fixtures, usize::from(suite_error));
+        }
+    }
+}
+
+#[test]
+fn test_export_native_allure_for_both_engines() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = test_engines_config(root, "8.5.4.2028");
+    fs::write(root.join("va.json"),r#"{"КаталогOutputAllure":"old","ОтчетAllure":{"КаталогOutputAllureБазовый":"old","КаталогВыгрузкиAllureБазовый":"old","custom":true}}"#).unwrap();
+    let input = root.join("native");
+
+    let shot = include_bytes!("../docs/assets/test-yaxunit.png").as_slice();
+
+    let xml = r#"<testsuite name="Suite"><testcase name="retry"><failure/></testcase><testcase name="retry"/><testcase name="skip"><skipped/></testcase><testcase name="err"><error/></testcase></testsuite>"#;
+    for engine in ["va", "yaxunit"] {
+        for (scenario, body, exit) in [
+            ("success", PASSED_XML, 0),
+            ("failure", xml, 7),
+            ("mismatch", xml, 7),
+        ] {
+            fs::create_dir(&input).unwrap();
+            fs::write(input.join("screen.png"), shot).unwrap();
+            let results = root.join(format!("{engine}-{scenario}"));
+            let args = [
+                engine,
+                "--junit-dir",
+                "xml",
+                "--allure-dir",
+                results.to_str().unwrap(),
+            ];
+            let cases = if exit == 0 {
+                vec![("pass", "passed")]
+            } else {
+                vec![
+                    ("retry", "failed"),
+                    ("retry", "passed"),
+                    ("skip", "skipped"),
+                    ("err", "broken"),
+                ]
+            };
+            for (i, (name, status)) in cases.iter().enumerate() {
+                let status = if scenario == "mismatch" && i < 2 {
+                    cases[1 - i].1
+                } else {
+                    *status
+                };
+                let result = serde_json::json!({
+                    "uuid":format!("id{i}"),"historyId":format!("history-{name}"),
+                    "name":name,"status":status,"start":i+1,"stop":i+2,
+                    "labels":[{"name":"suite","value":"Suite"}],
+                    "steps":[{"name":"outer","steps":[{"name":"inner","attachments":[
+                        {"source":"screen.png","type":"image/png"},{"source":"../config.json"},{"source":"absent.png"}
+                    ]}]}]
+                });
+                fs::write(
+                    input.join(format!("{}-result.json", 4 - i)),
+                    format!("\u{feff}{result}"),
+                )
+                .unwrap();
+            }
+            fs::write(input.join("c-container.json"),r#"{"uuid":"fixture","children":["id0"],"befores":[{"attachments":[{"source":"screen.png"}]}]}"#).unwrap();
+            let data = run_report_fixture(&config, Some(body), exit, &args);
+            let params: Value =
+                serde_json::from_slice(&fs::read(root.join("native.config")).unwrap()).unwrap();
+            let path = if engine == "va" {
+                assert_eq!(params["ДелатьОтчетВФорматеАллюр"], true);
+                for section in [&params, &params["ОтчетAllure"]] {
+                    assert_eq!(section["ГруппировкаTestSuites"], "ИмяФичи");
+                    assert!(section
+                        .get("СоздаватьПодкаталогВКаталогеAllureДляЭтойСборки")
+                        .is_none());
+                }
+                assert_eq!(params["КаталогВыгрузкиAllureБазовый"], "");
+                assert_eq!(params["ОтчетAllure"]["КаталогВыгрузкиAllureБазовый"], "");
+                assert_eq!(params["ОтчетAllure"]["custom"], true);
+                assert!(params.get("КаталогOutputAllure").is_none());
+                assert!(params["ОтчетAllure"]
+                    .get("КаталогOutputAllureБазовый")
+                    .is_none());
+                assert_eq!(
+                    params["ОтчетAllure"]["КаталогВыгрузкиAllure"],
+                    params["КаталогВыгрузкиAllure"]
+                );
+                &params["КаталогВыгрузкиAllure"]
+            } else {
+                assert_eq!(params["reports"][0]["path"], params["reportPath"]);
+                assert_eq!(params["reports"][1]["format"], "allure");
+                &params["reports"][1]["path"]
+            };
+            let source = Path::new(path.as_str().unwrap());
+            assert!(source.ends_with("allure"));
+            if exit == 0 {
+                assert!(!source.exists());
+            } else {
+                assert_eq!(data["error_kind"], "test_failures", "{data}");
+                assert_eq!(
+                    data["report"]["summary"],
+                    serde_json::json!({"total":4,"passed":1,"failed":1,"skipped":1,"errors":1})
+                );
+            }
+            assert_eq!(
+                fs::read(data["retained_paths"]["junit_xml"].as_str().unwrap()).unwrap(),
+                body.as_bytes()
+            );
+            let diagnostics = data["diagnostics"].to_string();
+            let native = scenario != "mismatch";
+            assert_eq!(
+                data["allure_source"],
+                if native { "native" } else { "generated" },
+                "{data}"
+            );
+            assert!(
+                diagnostics.contains(if native {
+                    "attachment unavailable"
+                } else {
+                    "attempt 1"
+                }),
+                "{diagnostics}"
+            );
+            let mut statuses = Vec::new();
+            let mut containers = 0;
+            for file in fs::read_dir(&results).unwrap() {
+                let path = file.unwrap().path();
+                if path.extension().unwrap() != "json" {
+                    assert_eq!(fs::read(path).unwrap(), shot);
+                    continue;
+                }
+                let item: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                if item["children"].is_array() {
+                    containers += 1;
+                    assert_eq!(item["children"][0], "id0");
+                    assert_eq!(
+                        fs::read(
+                            results.join(
+                                item["befores"][0]["attachments"][0]["source"]
+                                    .as_str()
+                                    .unwrap()
+                            )
+                        )
+                        .unwrap(),
+                        shot
+                    );
+                    continue;
+                }
+                statuses.push(item["status"].as_str().unwrap().to_owned());
+                if native {
+                    assert_eq!(
+                        item["historyId"],
+                        format!("history-{}", item["name"].as_str().unwrap())
+                    );
+                    assert_eq!(item["labels"][0]["value"], "Suite");
+                    let links = item["steps"][0]["steps"][0]["attachments"]
+                        .as_array()
+                        .unwrap();
+                    assert_eq!(links.len(), 1);
+                    assert_eq!(
+                        fs::read(results.join(links[0]["source"].as_str().unwrap())).unwrap(),
+                        shot
+                    );
+                }
+            }
+            assert_eq!(containers, usize::from(native));
+            statuses.sort();
+            let mut expected = cases.iter().map(|(_, status)| *status).collect::<Vec<_>>();
+            expected.sort();
+            assert_eq!(statuses, expected);
+            fs::rename(&input, root.join(format!("input-{engine}-{scenario}"))).unwrap();
+        }
     }
 }
 

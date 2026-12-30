@@ -1,5 +1,12 @@
 {
   "$defs": {
+    "AllureSource": {
+      "enum": [
+        "native",
+        "generated"
+      ],
+      "type": "string"
+    },
     "ArtifactKind": {
       "description": "Stable artifact classification for runner/package outputs.",
       "oneOf": [
@@ -305,6 +312,54 @@
         "cancelled",
         "timed_out",
         "invalid_output"
+      ],
+      "type": "string"
+    },
+    "FirstRunResult": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmation_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handler": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "initialization_window_closed": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FirstRunStatus"
+        },
+        "ui_ready": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "status",
+        "initialization_window_closed",
+        "ui_ready"
+      ],
+      "type": "object"
+    },
+    "FirstRunStatus": {
+      "enum": [
+        "initialized",
+        "already_initialized",
+        "initialization_failed",
+        "timeout",
+        "unknown"
       ],
       "type": "string"
     },
@@ -665,6 +720,22 @@
           "type": "object"
         }
       ]
+    },
+    "VaFileResult": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "status"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/test.schema.json",
@@ -672,6 +743,16 @@
   "additionalProperties": false,
   "description": "Shared JSON data projection for test command envelopes.",
   "properties": {
+    "allure_source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllureSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "diagnostics": {
       "items": {
         "type": "string"
@@ -690,6 +771,22 @@
     },
     "execution": {
       "$ref": "#/$defs/ExecutionOutcome"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/VaFileResult"
+      },
+      "type": "array"
+    },
+    "first_run": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FirstRunResult"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "mode": {
       "$ref": "#/$defs/TestOutputMode"

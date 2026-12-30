@@ -1,3 +1,4 @@
+pub(super) mod manager;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ pub(crate) struct VanessaLaunch {
 
 pub(crate) struct VanessaTestArtifacts<'a> {
     pub(crate) run_dir: &'a Path,
+    pub(crate) allure: bool,
     pub(crate) junit_dir: &'a Path,
     pub(crate) runner_log: &'a Path,
 }
@@ -25,6 +27,7 @@ pub(crate) struct VanessaTestArtifacts<'a> {
 pub(crate) fn prepare_test_launch(
     config: &AppConfig,
     profile_name: &str,
+    privacy: &mut super::run_tests::Privacy,
     artifacts: VanessaTestArtifacts<'_>,
 ) -> Result<VanessaLaunch, AppError> {
     let va = &config.tests.va;
@@ -41,9 +44,26 @@ pub(crate) fn prepare_test_launch(
     let object = payload
         .as_object_mut()
         .ok_or_else(|| AppError::Runtime("Vanessa params JSON must be an object".to_owned()))?;
+    if profile.session.is_some() && !object.is_empty() {
+        return Err(AppError::Validation(
+            "VA session requires an empty JSON object as params template".into(),
+        ));
+    }
     apply_workspace_root_overlay(object, &config.base_path);
     apply_profile_overlay(object, profile, va.fail_fast);
+    if profile.manager_infobase.is_some() || profile.session.is_some() {
+        manager::add_client(config, object)?;
+        privacy.isolate(artifacts.run_dir, object).map_err(|e| {
+            AppError::Runtime(format!("cannot isolate Vanessa temporary files: {e}"))
+        })?;
+    }
+    let dir = artifacts.run_dir;
     apply_test_overlay(object, artifacts);
+    if profile.manager_infobase.is_some() || profile.session.is_some() {
+        privacy
+            .protect(dir, &payload, config)
+            .map_err(|e| AppError::Runtime(format!("cannot protect VA parameters: {e}")))?;
+    }
     write_params_file(&runtime_params_path, &payload)
         .map_err(|error| AppError::Runtime(format!("failed to write Vanessa params: {error}")))?;
 
@@ -229,11 +249,69 @@ fn apply_test_overlay(object: &mut Map<String, Value>, artifacts: VanessaTestArt
     );
     object.insert("ДелатьОтчетВФорматеjUnit".to_owned(), Value::Bool(true));
     apply_junit_dir_overlay(object, artifacts.junit_dir);
+    if artifacts.allure {
+        apply_allure_dir_overlay(object, &artifacts.run_dir.join("allure"));
+    }
     apply_logging_overlay(
         object,
         artifacts.runner_log,
         &artifacts.run_dir.join("va-status.log"),
     );
+}
+
+fn apply_allure_dir_overlay(object: &mut Map<String, Value>, dir: &Path) {
+    const SECTION: &str = "ОтчетAllure";
+    // Vanessa resolves parameter names case-insensitively at both levels.
+    let section_key = SECTION.to_lowercase();
+    let mut nested = Map::new();
+    object.retain(|key, section| {
+        if key.to_lowercase() != section_key {
+            return true;
+        }
+        if let Value::Object(fields) = section {
+            nested.append(fields);
+        }
+        false
+    });
+    // Vanessa's fullName may include the feature path, while JUnit uses
+    // its title. Ask the engine for that same suite label unless configured.
+    const GROUPING: &str = "ГруппировкаTestSuites";
+    let grouping_key = GROUPING.to_lowercase();
+    if !object
+        .keys()
+        .chain(nested.keys())
+        .any(|k| k.to_lowercase() == grouping_key)
+    {
+        let grouping = Value::String("ИмяФичи".to_owned());
+        object.insert(GROUPING.to_owned(), grouping.clone());
+        nested.insert(GROUPING.to_owned(), grouping);
+    }
+    // A base directory makes Vanessa append the build name and clean
+    // that directory. Legacy template keys can override the run path.
+    for section in [&mut *object, &mut nested] {
+        section.retain(|key, _| {
+            !matches!(
+                key.to_lowercase().as_str(),
+                "каталогoutputallure"
+                    | "каталогoutputallureбазовый"
+                    | "каталогвыгрузкиallure"
+                    | "каталогвыгрузкиallureбазовый"
+                    | "делатьотчетвформатеаллюр"
+            )
+        });
+    }
+    for (key, value) in [
+        ("ДелатьОтчетВФорматеАллюр", Value::Bool(true)),
+        (
+            "КаталогВыгрузкиAllure",
+            Value::String(dir.display().to_string()),
+        ),
+        ("КаталогВыгрузкиAllureБазовый", Value::String(String::new())),
+    ] {
+        nested.insert(key.to_owned(), value.clone());
+        object.insert(key.to_owned(), value);
+    }
+    object.insert(SECTION.to_owned(), Value::Object(nested));
 }
 
 /// Каталог JUnit-отчёта направляется в каталог прогона и в верхнем поле, и во вложенном
@@ -312,7 +390,7 @@ fn insert_normalized_tag_array_if_non_empty(
     );
 }
 
-fn write_params_file(path: &Path, payload: &Value) -> std::io::Result<()> {
+pub(super) fn write_params_file(path: &Path, payload: &Value) -> std::io::Result<()> {
     let payload = serde_json::to_vec_pretty(payload)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -360,6 +438,39 @@ fn set_file_permissions(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allure_resolves_template_keys_like_vanessa() {
+        let mut params = serde_json::json!({
+            "каталогвыгрузкиallureбазовый": "old",
+            "ОтчетAllure": {"КаталогВыгрузкиAllure":"old","custom":true},
+            "отчетALLURE": {"ГРУППИРОВКАtestsuites":"Каталог1","каталогoutputallure":"old"}
+        });
+        apply_allure_dir_overlay(params.as_object_mut().unwrap(), Path::new("allure"));
+        assert!(params.get("каталогвыгрузкиallureбазовый").is_none());
+        assert!(params.get("отчетALLURE").is_none());
+        assert!(params.get("ГруппировкаTestSuites").is_none());
+        let nested = &params["ОтчетAllure"];
+        assert!(nested.get("ГруппировкаTestSuites").is_none());
+        assert_eq!(nested["ГРУППИРОВКАtestsuites"], "Каталог1");
+        assert_eq!(nested["custom"], true);
+        assert!(nested.get("каталогoutputallure").is_none());
+        assert_eq!(nested["КаталогВыгрузкиAllure"], "allure");
+    }
+
+    #[test]
+    fn allure_preserves_explicit_grouping_in_either_template_section() {
+        let key = "ГруппировкаTestSuites";
+        for mut params in [
+            serde_json::json!({"ГруппировкаTestSuites":"Каталог1"}),
+            serde_json::json!({"ОтчетAllure":{"ГруппировкаTestSuites":""}}),
+        ] {
+            let original = params.clone();
+            apply_allure_dir_overlay(params.as_object_mut().unwrap(), Path::new("allure"));
+            assert_eq!(params[key], original[key]);
+            assert_eq!(params["ОтчетAllure"][key], original["ОтчетAllure"][key]);
+        }
+    }
 
     #[test]
     fn junit_dir_overlay_replaces_a_non_object_nested_report_section() {

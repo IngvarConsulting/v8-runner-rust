@@ -34,6 +34,7 @@ const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
     ("test yaxunit procedure", "тесты на готовой базе"),
     ("test yaxunit rerun", "тесты на готовой базе"),
     ("test va", "тесты на готовой базе"),
+    ("test va first-run", "первый запуск в отдельном каталоге прогона"),
     ("check", "проект DESIGNER, ветка EDT проверяется отдельно"),
     ("check designer-config", "проверка через Конфигуратор"),
     ("check designer-modules", "проверка через Конфигуратор"),

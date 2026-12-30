@@ -10,6 +10,8 @@ use std::str::FromStr;
 
 use url::Url;
 
+pub(crate) const LOCALHOST: &str = "localhost";
+
 /// Хост, каким его назвали в адресе.
 ///
 /// `PartialEq` здесь структурное: оно сравнивает записи, а не машины, на которые
@@ -33,7 +35,7 @@ impl Host {
     pub fn is_loopback(&self) -> bool {
         match self {
             Host::Address(address) => address.to_canonical().is_loopback(),
-            Host::Name(name) => name == "localhost",
+            Host::Name(name) => name == LOCALHOST,
         }
     }
 

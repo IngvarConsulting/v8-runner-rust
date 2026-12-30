@@ -1,5 +1,5 @@
 //! Export only results from the JUnit report already accepted for this run.
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -11,7 +11,9 @@ use crate::domain::artifact::{
     ArtifactKind, ArtifactRef, ArtifactSet, ARTIFACT_ROLE_ALLURE, ARTIFACT_ROLE_REPORT,
 };
 use crate::domain::runner::RunnerKind;
-use crate::domain::test::{TestCase, TestProblem, TestSuite};
+mod native;
+use crate::domain::test::{AllureSource, TestCase, TestProblem, TestSuite};
+use crate::support::allure::{validate, Kind};
 use crate::support::path::{absolute_from_current_dir, nearest_existing_canonical_path};
 
 pub(super) fn combine(
@@ -36,9 +38,10 @@ pub(super) fn publish(
     xml: Option<&[u8]>,
     version: Option<&str>,
     exported: &mut ArtifactSet,
-) -> io::Result<()> {
+    warnings: &mut Vec<String>,
+) -> io::Result<Option<AllureSource>> {
     if args.junit_dir.is_none() && args.allure_dir.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     if artifacts.parsed_report.is_none() || open_junit(artifacts)?.is_none() {
         return Err(io::Error::other("cannot confirm the parsed JUnit report"));
@@ -58,6 +61,25 @@ pub(super) fn publish(
     };
     let junit = args.junit_dir.as_deref().map(prepare).transpose()?;
     let allure = args.allure_dir.as_deref().map(prepare).transpose()?;
+    // Inspect the exact bytes selected for publication before writing either report.
+    let mut native_batch = None;
+    if let Some(dir) = &allure {
+        match native::load(artifacts, report, &args.execution.profile.kind) {
+            Ok(mut batch) => {
+                batch.stage(dir, warnings)?;
+                native_batch = Some(batch);
+            }
+            Err(reason)
+                if artifacts.privacy.protected
+                    && reason.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                return Err(reason)
+            }
+            Err(reason) => warnings.push(format!(
+                "Native Allure unavailable ({reason}), generated from JUnit"
+            )),
+        }
+    }
     if let (Some(dir), Some(bytes)) = (junit, xml) {
         let path = dir.join(format!("{}.xml", Uuid::new_v4()));
         write_new(&path, bytes)?;
@@ -74,23 +96,34 @@ pub(super) fn publish(
             version: version.unwrap_or("unknown"),
             dir: &dir,
         };
-        for suite in &report.suites {
-            writer.suite(suite)?;
-        }
+        let source = if let Some(batch) = native_batch {
+            batch.publish(&dir)?;
+            AllureSource::Native
+        } else {
+            for suite in &report.suites {
+                writer.suite(suite)?;
+            }
+            AllureSource::Generated
+        };
         exported.push(ArtifactRef::new(ArtifactKind::Report, dir).with_role(ARTIFACT_ROLE_ALLURE));
+        return Ok(Some(source));
     }
-    Ok(())
+    Ok(None)
 }
 
 // CI can collect a directory while other processes are still adding results.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_new(path: &Path, mut bytes: &[u8]) -> io::Result<()> {
+    stage_file(path, &mut bytes)?.persist_noclobber(path)?;
+    Ok(())
+}
+
+fn stage_file(path: &Path, input: &mut impl io::Read) -> io::Result<tempfile::TempPath> {
     let mut temp = tempfile::NamedTempFile::new_in(
         path.parent()
             .ok_or_else(|| io::Error::other("missing report directory"))?,
     )?;
-    temp.write_all(bytes)?;
-    temp.persist_noclobber(path)?;
-    Ok(())
+    io::copy(input, temp.as_file_mut())?;
+    Ok(temp.into_temp_path())
 }
 
 struct Allure<'a> {
@@ -129,6 +162,7 @@ impl Allure<'_> {
         for case in &suite.cases {
             let id = Uuid::new_v4().to_string();
             let result = self.result(suite, case, &id)?;
+            validate(&result, Kind::Result)?;
             write_new(
                 &self.dir.join(format!("{id}-result.json")),
                 &serde_json::to_vec(&result)?,
@@ -153,6 +187,7 @@ impl Allure<'_> {
                 .collect();
             let container =
                 json!({"uuid": id, "name": suite.name, "children": children, "befores": fixtures});
+            validate(&container, Kind::Container)?;
             write_new(
                 &self.dir.join(format!("{id}-container.json")),
                 &serde_json::to_vec(&container)?,

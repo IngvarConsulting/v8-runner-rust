@@ -66,6 +66,7 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
         "test yaxunit rerun",
     ),
     (&["test", "va"], "test va"),
+    (&["test", "va", "first-run"], "test va first-run"),
     (&["platforms"], "platforms"),
     (&["status"], "status"),
     (&["dbms", "status"], "dbms status"),

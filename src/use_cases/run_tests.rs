@@ -32,6 +32,10 @@ const STACK_TRACE_LIMIT: usize = 500;
 mod coordinator;
 mod export;
 mod helpers;
+mod session;
+mod va_privacy;
+mod va_temp;
+pub(super) use va_privacy::Privacy;
 
 use self::helpers::{
     build_enterprise_dsl, build_platform_launch, collect_diagnostics, degraded_step,
@@ -60,6 +64,8 @@ struct YaXUnitConfig {
     report_format: &'static str,
     #[serde(rename = "reportPath")]
     report_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reports: Option<serde_json::Value>,
     #[serde(rename = "closeAfterTests")]
     close_after_tests: bool,
     #[serde(rename = "showReport")]
@@ -88,6 +94,8 @@ use crate::support::path::{filesystem_object_identity, open_file_identity, singl
 
 #[derive(Debug)]
 struct RunArtifacts {
+    privacy: Privacy,
+    sensitive_report: bool,
     run_dir: PathBuf,
     canonical_run_dir: PathBuf,
     run_handle: fs::File,
@@ -115,7 +123,16 @@ fn run_tests(
     config: &AppConfig,
     args: &TestArgs,
 ) -> UseCaseResult<TestRunResult> {
-    coordinator::run_tests(context, config, args)
+    let mut state = session::Session::default();
+    let mut result = coordinator::run_tests(context, config, args, &mut state);
+    if let Some(payload) = match &mut result {
+        Ok(value) => Some(value),
+        Err(error) => error.payload.as_mut(),
+    } {
+        payload.first_run = state.first_run.map(Box::new);
+        payload.files = state.files;
+    }
+    result
 }
 
 fn build_yaxunit_config(
@@ -135,6 +152,7 @@ fn build_yaxunit_config(
     }
     YaXUnitConfig {
         filter: (extension.is_some() || !matches!(target, TestTarget::All)).then_some(filter),
+        reports: None,
         report_format: "jUnit",
         report_path: artifacts.junit_xml.display().to_string(),
         close_after_tests: true,
@@ -151,7 +169,16 @@ fn test_runs_root(config: &AppConfig, runner_id: &str) -> PathBuf {
     config.work_path.join("temp").join(runner_id).join("runs")
 }
 
+#[cfg(test)]
 fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<RunArtifacts> {
+    create_artifacts(config, runner_id, false)
+}
+
+fn create_artifacts(
+    config: &AppConfig,
+    runner_id: &str,
+    private: bool,
+) -> std::io::Result<RunArtifacts> {
     crate::support::local_dir::prepare_work_dir(&config.work_path)?;
     let run_id = format!(
         "{}-{}-{}",
@@ -161,8 +188,14 @@ fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<
     );
     let run_dir = test_runs_root(config, runner_id).join(&run_id);
     debug!(path = %run_dir.display(), "creating test artifact directory");
-    fs::create_dir_all(&run_dir)?;
-    set_dir_permissions(&run_dir)?;
+    if private {
+        // Apply the DACL at creation, before the first credential-bearing file exists.
+        fs::create_dir_all(test_runs_root(config, runner_id))?;
+        crate::support::temp::create_private_dir(&run_dir)?;
+    } else {
+        fs::create_dir_all(&run_dir)?;
+        set_dir_permissions(&run_dir)?;
+    }
 
     let sentinel = run_dir.join("run.inprogress");
     fs::write(&sentinel, &run_id)?;
@@ -172,6 +205,8 @@ fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<
         run_dir: run_dir.clone(),
         canonical_run_dir: run_dir.canonicalize()?,
         run_handle: open_run_directory(&run_dir)?,
+        privacy: Privacy::default(),
+        sensitive_report: false,
         parsed_report: None,
         config_json: run_dir.join("config.json"),
         junit_xml: run_dir.join("report.xml"),
@@ -197,9 +232,11 @@ fn prepare_vanessa_run(
     let launch = vanessa::prepare_test_launch(
         config,
         profile_name,
+        &mut artifacts.privacy,
         VanessaTestArtifacts {
             run_dir: &artifacts.run_dir,
             junit_dir: &artifacts.junit_dir,
+            allure: args.allure_dir.is_some(),
             runner_log: &artifacts.runner_log,
         },
     )?;
@@ -570,18 +607,23 @@ fn retain_run_artifacts(artifacts: &RunArtifacts) -> ArtifactSet {
         return ArtifactSet::default();
     }
     // A client may have left a partial report before timeout or cancellation.
-    let junit_xml = artifacts.parsed_report.as_ref().and_then(|_| {
-        let (path, _) = open_junit(artifacts).ok()??;
-        let relative = path.strip_prefix(&artifacts.canonical_run_dir).ok()?;
-        Some(artifacts.run_dir.join(relative))
-    });
+    let junit_xml = artifacts
+        .parsed_report
+        .as_ref()
+        .filter(|_| !artifacts.sensitive_report)
+        .and_then(|_| {
+            let (path, _) = open_junit(artifacts).ok()??;
+            let relative = path.strip_prefix(&artifacts.canonical_run_dir).ok()?;
+            Some(artifacts.run_dir.join(relative))
+        });
     if check_run_dir(artifacts).is_err() {
         return ArtifactSet::default();
     }
     crate::domain::test::RetainedPaths {
         allure_results: None,
         run_dir: Some(artifacts.run_dir.clone()),
-        config_json: Some(artifacts.config_json.clone()),
+        config_json: (!artifacts.privacy.protected && artifacts.config_json.exists())
+            .then(|| artifacts.config_json.clone()),
         junit_xml,
         yaxunit_log: Some(artifacts.runner_log.clone()),
         platform_log: Some(artifacts.platform_log.clone()),
@@ -768,6 +810,296 @@ mod tests {
         let first = create_run_artifacts(&config, "yaxunit").expect("first");
         let second = create_run_artifacts(&config, "yaxunit").expect("second");
         assert_ne!(first.run_dir, second.run_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn va_manager_isolates_batches_and_ignores_unrelated_temp_xml() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let mut a = create_run_artifacts(&cfg, "smoke").unwrap();
+        let mut payload = serde_json::json!({"TemporaryFilesDirectory":"external", "каталогвременныхфайлов":"other"});
+        a.privacy
+            .isolate(&a.run_dir, payload.as_object_mut().unwrap())
+            .unwrap();
+        let temp = a.privacy.temp_path().unwrap().to_owned();
+        assert_eq!(payload, serde_json::json!({"КаталогВременныхФайлов":temp}));
+        let foreign = a.run_dir.join("outside.bat");
+        let batch = temp.join("command.BAT");
+        let xml = temp.join("unrelated.xml");
+        for f in [&foreign, &batch, &xml] {
+            std::fs::write(f, [0xff, 0xfe]).unwrap();
+        }
+        super::va_privacy::finish(&mut a).unwrap();
+        assert!(foreign.exists() && xml.exists() && !batch.exists());
+        assert!(!a.sensitive_report);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn va_manager_cleans_other_files_when_parameters_are_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let mut a = create_run_artifacts(&cfg, "smoke").unwrap();
+        let path = a.run_dir.join("va-params.json");
+        a.privacy
+            .protect(&a.run_dir, &serde_json::Value::Null, &cfg)
+            .unwrap();
+        a.privacy.remember("fixture-private");
+        std::fs::write(&path, "fixture-private").unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        std::fs::write(&a.runner_log, "ERROR fixture-private").unwrap();
+        assert!(super::va_privacy::finish(&mut a).is_err());
+        assert!(!a.runner_log.exists());
+        drop(lock);
+        drop(a);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn va_private_allure_checks_decoded_json_and_attachments() {
+        let dir = tempdir().unwrap();
+        let cfg = config(dir.path());
+        for (name, data) in [
+            (
+                "a-result.json",
+                br#"{"steps":[{"name":"fixture\u002dsecret"}]}"#.to_vec(),
+            ),
+            (
+                "b-container.json",
+                br#"{"name":"with password \"other\""}"#.to_vec(),
+            ),
+            (
+                "duplicate-result.json",
+                br#"{"name":"fixture\u002dsecret","name":"ok"}"#.to_vec(),
+            ),
+            ("bad-result.json", b"{".to_vec()),
+            (
+                "f-attachment.json",
+                "\u{feff}{\"name\":\"fixture\\u002dsecret\"}"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            ),
+            ("c-attachment.txt", b"log: fixture-secret".to_vec()),
+            ("d-attachment.bin", b"\xff\0fixture-secret\0".to_vec()),
+            (
+                "e-attachment.txt",
+                "\u{feff}fixture-secret"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            ),
+        ] {
+            let mut a = super::create_artifacts(&cfg, "private", true).unwrap();
+            a.privacy
+                .protect(&a.run_dir, &serde_json::json!({}), &cfg)
+                .unwrap();
+            a.privacy.remember("fixture-secret");
+            let native = a.run_dir.join("allure");
+            std::fs::create_dir(&native).unwrap();
+            std::fs::write(native.join(name), data).unwrap();
+            std::fs::write(native.join("safe.txt"), "ok").unwrap();
+            std::fs::write(&a.junit_xml, "<testsuites/>").unwrap();
+            super::va_privacy::finish(&mut a).unwrap();
+            assert!(a.sensitive_report, "{name}");
+            super::va_privacy::discard_sensitive(&mut a).unwrap();
+            assert!(!native.exists());
+            assert!(a.junit_xml.exists());
+        }
+    }
+
+    #[test]
+    fn va_private_allure_keeps_safe_files_until_abort_and_refuses_links() {
+        let dir = tempdir().unwrap();
+        let cfg = config(dir.path());
+        let mut a = super::create_artifacts(&cfg, "private", true).unwrap();
+        a.privacy
+            .protect(&a.run_dir, &serde_json::json!({}), &cfg)
+            .unwrap();
+        let native = a.run_dir.join("allure");
+        std::fs::create_dir(&native).unwrap();
+        let result = native.join("ok-result.json");
+        std::fs::write(&result, r#"{"name":"ok"}"#).unwrap();
+        super::va_privacy::finish(&mut a).unwrap();
+        assert!(!a.sensitive_report && result.is_file());
+        super::va_privacy::discard_sensitive(&mut a).unwrap();
+        assert!(!native.exists());
+        let other = dir.path().join("unrelated");
+        std::fs::write(&other, "keep").unwrap();
+        std::fs::create_dir(&native).unwrap();
+        std::fs::hard_link(&other, native.join("attachment")).unwrap();
+        super::va_privacy::finish(&mut a).unwrap();
+        assert!(a.sensitive_report);
+        super::va_privacy::discard_sensitive(&mut a).unwrap();
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "keep");
+    }
+
+    #[test]
+    fn va_manager_removes_sensitive_artifacts_and_preserves_safe_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let mut a = create_run_artifacts(&config, "smoke").unwrap();
+        let path = a.run_dir.join("va-params.json");
+        let payload =
+            serde_json::json!({"КлиентыТестирования":[{"ДопПараметры":"/P\"fixture-secret\""}]});
+        a.privacy.protect(&a.run_dir, &payload, &config).unwrap();
+        std::fs::write(&path, "fixture-secret").unwrap();
+        std::fs::write(&a.runner_log, "с паролем 'other'").unwrap();
+        std::fs::write(&a.platform_log, "safe").unwrap();
+        std::fs::write(&a.junit_xml, "<test>fixture-secret</test>").unwrap();
+        super::va_privacy::finish(&mut a).unwrap();
+        assert!(!path.exists() && !a.runner_log.exists());
+        assert!(a.platform_log.exists() && a.sensitive_report);
+        super::va_privacy::discard_sensitive(&mut a).unwrap();
+        assert!(!a.junit_xml.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn va_manager_protects_run_before_writing_parameters() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::{
+            GetFileSecurityW, GetSecurityDescriptorControl, DACL_SECURITY_INFORMATION,
+            SE_DACL_PROTECTED,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let a = super::create_artifacts(&config(dir.path()), "smoke", true).unwrap();
+        let path: Vec<_> = a.run_dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut buffer = [0u64; 1024];
+        let sd = buffer.as_mut_ptr().cast();
+        let (mut size, mut flags, mut revision) = (0, 0, 0);
+        // SAFETY: the path is NUL-terminated and the aligned descriptor buffer remains live.
+        unsafe {
+            assert_ne!(
+                GetFileSecurityW(
+                    path.as_ptr(),
+                    DACL_SECURITY_INFORMATION,
+                    sd,
+                    std::mem::size_of_val(&buffer) as u32,
+                    &mut size
+                ),
+                0
+            );
+            assert_ne!(
+                GetSecurityDescriptorControl(sd, &mut flags, &mut revision),
+                0
+            );
+        }
+        assert_ne!(flags & SE_DACL_PROTECTED, 0);
+        assert!(!a.run_dir.join("va-params.json").exists());
+    }
+
+    #[test]
+    fn va_session_rejects_credentials_before_creating_run_files() {
+        let dir = tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.infobase.user = Some("test".into());
+        cfg.infobase.password = Some("secret-marker".into());
+        cfg.tests.va.profiles.insert(
+            "ordered".into(),
+            VanessaProfileConfig {
+                session: Some(serde_json::from_str(r#"{"port":49522}"#).unwrap()),
+                ..Default::default()
+            },
+        );
+        let mut args = selection_request();
+        args.execution.profile.kind = RunnerKind::Vanessa;
+        args.execution.profile.id = "ordered".into();
+        let context = ExecutionContext::cli(CommandName::Test);
+        let failure = super::run_tests(&context, &cfg, &args).expect_err("credentials");
+        let message = failure.error.to_string();
+        assert!(
+            message.contains("without embedded credentials"),
+            "{message}"
+        );
+        assert!(!message.contains("secret-marker"));
+        assert!(!super::test_runs_root(&cfg, "ordered").exists());
+    }
+
+    #[test]
+    fn va_manager_rejects_incomplete_credentials_without_echoing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.infobase.connection = "Srvr=localhost:2741;Ref=Test".into();
+        cfg.infobase.password = Some("marker".into());
+        for user in [None, Some(" ".into()), Some("".into())] {
+            cfg.infobase.user = user;
+            let error = super::vanessa::manager::add_client(&cfg, &mut serde_json::Map::new())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("password") && error.contains("user") && !error.contains("marker")
+            );
+        }
+    }
+
+    #[test]
+    fn va_manager_builds_client_from_selected_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.infobase.connection = "Srvr=localhost:2741;Ref=Test".into();
+        cfg.infobase.user = Some("Иван Петров".into());
+        cfg.infobase.password = Some("x%y".into());
+        let mut obj = serde_json::Map::new();
+        super::vanessa::manager::add_client(&cfg, &mut obj).unwrap();
+        let row = &obj["КлиентыТестирования"][0];
+        assert_eq!(
+            row["ПутьКИнфобазе"],
+            "Srvr=\"localhost:2741\";Ref=\"Test\";"
+        );
+        assert_eq!(row["ДопПараметры"], "/N\"Иван Петров\" /P\"x%%y\"");
+        assert_eq!(row["АктивизироватьСтроку"], true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn va_manager_requires_a_distinct_prepared_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        let file = |name: &str| {
+            crate::config::model::InfobaseConfig::file(format!(
+                "File={}",
+                dir.path().join(name).display()
+            ))
+        };
+        cfg.infobase = file("client");
+        cfg.tests.va.profiles.insert(
+            "smoke".into(),
+            VanessaProfileConfig {
+                manager_infobase: Some("mgr".into()),
+                ..Default::default()
+            },
+        );
+        let resolve = |c: &AppConfig| {
+            super::vanessa::manager::resolve(c, "smoke", &LaunchOptions::default(), true)
+        };
+        assert!(resolve(&cfg).is_err());
+        cfg.infobases.insert("mgr".into(), file("manager"));
+        assert!(resolve(&cfg).is_err());
+        for n in ["client", "manager"] {
+            std::fs::create_dir(dir.path().join(n)).unwrap();
+        }
+        let m = dir.path().join("manager/1Cv8.1CD");
+        let c = dir.path().join("client/1Cv8.1CD");
+        std::fs::write(&m, []).unwrap();
+        std::fs::hard_link(&m, &c).unwrap();
+        assert!(resolve(&cfg).is_err());
+        std::fs::remove_file(&c).unwrap();
+        std::fs::write(&c, []).unwrap();
+        assert_eq!(
+            resolve(&cfg).unwrap().unwrap().infobase.connection,
+            file("manager").connection
+        );
+        cfg.infobase.connection = "Srvr=localhost;Ref=Test;Usr=Other".into();
+        assert!(resolve(&cfg).is_err());
+        cfg.tests.va.profiles.clear();
+        assert!(resolve(&cfg).unwrap().is_none());
     }
 
     #[test]
@@ -1158,6 +1490,57 @@ mod tests {
     }
 
     #[test]
+    fn private_allure_rechecks_exact_bytes_before_exporting_either_report() {
+        for replace_json in [true, false] {
+            let dir = tempdir().unwrap();
+            let cfg = config(dir.path());
+            let mut a = super::create_artifacts(&cfg, "private", true).unwrap();
+            a.privacy
+                .protect(&a.run_dir, &serde_json::json!({}), &cfg)
+                .unwrap();
+            a.privacy.remember("fixture-secret");
+            let native = a.run_dir.join("allure");
+            std::fs::create_dir(&native).unwrap();
+            let input = native.join("a-result.json");
+            let mut item = serde_json::json!({"name":"pass","uuid":"id","status":"passed",
+                "attachments":[{"source":"safe.txt"},{"source":"log.txt"}]});
+            std::fs::write(&input, item.to_string()).unwrap();
+            std::fs::write(native.join("safe.txt"), "safe").unwrap();
+            std::fs::write(native.join("log.txt"), "safe").unwrap();
+            let xml = br#"<testsuite name="s"><testcase name="pass"/></testsuite>"#;
+            std::fs::write(&a.junit_xml, xml).unwrap();
+            super::va_privacy::finish(&mut a).unwrap();
+            assert!(!a.sensitive_report);
+            let report = parse_junit_report(&mut a, None).payload.unwrap();
+            if replace_json {
+                item["description"] = serde_json::json!("fixture-secret");
+                std::fs::write(input, item.to_string()).unwrap();
+            } else {
+                std::fs::write(native.join("log.txt"), "fixture-secret").unwrap();
+            }
+            let mut args = selection_request();
+            args.junit_dir = Some(dir.path().join("xml"));
+            args.allure_dir = Some(dir.path().join("out"));
+            let mut exported = super::ArtifactSet::default();
+            let err = super::export::publish(
+                &args,
+                &a,
+                &report,
+                Some(xml),
+                None,
+                &mut exported,
+                &mut Vec::new(),
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(exported.items.is_empty());
+            for name in ["out", "xml"] {
+                assert_eq!(std::fs::read_dir(dir.path().join(name)).unwrap().count(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn export_requires_the_original_report_even_for_allure_only() {
         let dir = tempdir().unwrap();
         let mut artifacts = create_artifacts(dir.path());
@@ -1176,7 +1559,16 @@ mod tests {
         args.junit_dir = Some(dir.path().join("xml"));
         let mut files = super::ArtifactSet::default();
         std::fs::write(&artifacts.junit_xml, "changed after parsing").unwrap();
-        super::export::publish(&args, &artifacts, &report, Some(&bytes), None, &mut files).unwrap();
+        super::export::publish(
+            &args,
+            &artifacts,
+            &report,
+            Some(&bytes),
+            None,
+            &mut files,
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&files.items[0].path).unwrap(), xml);
 
         std::fs::rename(&artifacts.junit_xml, dir.path().join("old.xml")).unwrap();
@@ -1184,10 +1576,16 @@ mod tests {
         args.allure_dir = Some(dir.path().join("allure"));
         for snapshot in [Some(bytes.as_slice()), None] {
             let mut files = super::ArtifactSet::default();
-            assert!(
-                super::export::publish(&args, &artifacts, &report, snapshot, None, &mut files)
-                    .is_err()
-            );
+            assert!(super::export::publish(
+                &args,
+                &artifacts,
+                &report,
+                snapshot,
+                None,
+                &mut files,
+                &mut Vec::new()
+            )
+            .is_err());
             assert!(files.items.is_empty());
             assert!(!args.allure_dir.as_ref().unwrap().exists());
             args.junit_dir = None;
@@ -1218,6 +1616,7 @@ mod tests {
             None,
             None,
             &mut Default::default(),
+            &mut Vec::new(),
         )
         .unwrap();
         let mut statuses = Vec::new();
@@ -1455,6 +1854,8 @@ mod tests {
         RunArtifacts {
             canonical_run_dir: run_dir.canonicalize().unwrap(),
             run_handle: open_run_directory(&run_dir).unwrap(),
+            privacy: Default::default(),
+            sensitive_report: false,
             parsed_report: None,
             run_dir,
             config_json: root.join("run/config.json"),
@@ -1466,7 +1867,7 @@ mod tests {
         }
     }
 
-    fn sample_report() -> TestReport {
+    pub(super) fn sample_report() -> TestReport {
         TestReport {
             summary: TestSummary {
                 total: 2,
