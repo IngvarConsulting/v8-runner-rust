@@ -1,6 +1,15 @@
 ---
 id: INV.CLI.SECRETS-NEVER-REACH-THE-OUTPUT
 check:
+  - src/use_cases/run_tests.rs::va_private_allure_checks_decoded_json_and_attachments
+  - src/use_cases/run_tests.rs::va_private_allure_keeps_safe_files_until_abort_and_refuses_links
+  - src/use_cases/run_tests.rs::private_allure_rechecks_exact_bytes_before_exporting_either_report
+  - src/use_cases/run_tests.rs::va_manager_protects_run_before_writing_parameters
+  - src/use_cases/run_tests/va_privacy.rs::va_manager_recognizes_connection_and_pwd_switches
+  - src/use_cases/run_tests/va_privacy.rs::va_manager_checks_short_passwords_only_in_content_not_junit_metrics
+  - src/use_cases/run_tests.rs::va_manager_isolates_batches_and_ignores_unrelated_temp_xml
+  - src/use_cases/run_tests/va_temp.rs::va_manager_skips_hardlinks_and_continues_after_a_sharing_violation
+  - src/use_cases/run_tests/va_privacy.rs::va_manager_masks_template_and_gherkin_secrets
   - src/platform/designer.rs::an_interrupted_utf16_log_cannot_leave_the_password_on_disk
   - src/platform/process.rs::designer_quotes_only_credentials_in_the_connection_prefix
   - src/platform/process.rs::an_oem_refusal_and_a_utf8_refusal_keep_the_same_diagnostic
@@ -48,3 +57,22 @@ check:
 раннер удваивает по синтаксису 1С. Агент получает оба значения как строки SSH.
 При отказе выгрузки диагностические сообщения передаются с маской секретов, в том числе
 вывод `ibcmd`, журнал `/Out` Конфигуратора и полученное описание разрыва SSH.
+
+При отдельном менеджере Vanessa или в упорядоченном сеансе раннер удаляет временные параметры и исключает известные пароли профилей и шаги с паролем из диагностики.
+
+Каталог прогона отдельного менеджера закрыт до записи параметров. Проверка
+отчёта учитывает Pwd в адресах клиентов и /P и /Pwd в их параметрах.
+Для JUnit проверка различает текст и служебные счётчики, длительности и даты.
+
+Менеджер получает отдельный закрытый каталог временных файлов через TEMP, TMP и копию
+параметров Vanessa. После успеха, ошибки, тайм-аута и обработанной отмены
+раннер удаляет обычные BAT в этом каталоге без обхода вложенных папок.
+Ошибку удаления раннер сообщает вызывающей стороне. Файлы по внешним
+адресам из шаблона и общий временный каталог очистке не подлежат.
+
+При отдельном менеджере или в упорядоченном сеансе Vanessa проверка до экспорта
+охватывает файлы каталога `allure` текущего прогона, включая JSON и вложения.
+Известный пароль или шаг с паролем в одном из файлов блокирует экспорт
+обоих отчётов. Раннер удаляет приватный каталог Allure при отказе экспорта,
+прерывании запуска или отсутствии пригодного JUnit. При ошибке удаления
+он сообщает о ней. Ссылки на внешние файлы не дают права читать или удалять их.

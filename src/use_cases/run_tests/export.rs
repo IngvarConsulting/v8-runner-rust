@@ -61,6 +61,25 @@ pub(super) fn publish(
     };
     let junit = args.junit_dir.as_deref().map(prepare).transpose()?;
     let allure = args.allure_dir.as_deref().map(prepare).transpose()?;
+    // Inspect the exact bytes selected for publication before writing either report.
+    let mut native_batch = None;
+    if let Some(dir) = &allure {
+        match native::load(artifacts, report, &args.execution.profile.kind) {
+            Ok(mut batch) => {
+                batch.stage(dir, warnings)?;
+                native_batch = Some(batch);
+            }
+            Err(reason)
+                if artifacts.privacy.protected
+                    && reason.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                return Err(reason)
+            }
+            Err(reason) => warnings.push(format!(
+                "Native Allure unavailable ({reason}), generated from JUnit"
+            )),
+        }
+    }
     if let (Some(dir), Some(bytes)) = (junit, xml) {
         let path = dir.join(format!("{}.xml", Uuid::new_v4()));
         write_new(&path, bytes)?;
@@ -77,20 +96,14 @@ pub(super) fn publish(
             version: version.unwrap_or("unknown"),
             dir: &dir,
         };
-        let source = match native::load(artifacts, report, &args.execution.profile.kind) {
-            Ok(batch) => {
-                batch.publish(&dir, warnings)?;
-                AllureSource::Native
+        let source = if let Some(batch) = native_batch {
+            batch.publish(&dir)?;
+            AllureSource::Native
+        } else {
+            for suite in &report.suites {
+                writer.suite(suite)?;
             }
-            Err(reason) => {
-                warnings.push(format!(
-                    "Native Allure unavailable ({reason}), generated from JUnit"
-                ));
-                for suite in &report.suites {
-                    writer.suite(suite)?;
-                }
-                AllureSource::Generated
-            }
+            AllureSource::Generated
         };
         exported.push(ArtifactRef::new(ArtifactKind::Report, dir).with_role(ARTIFACT_ROLE_ALLURE));
         return Ok(Some(source));
@@ -100,17 +113,17 @@ pub(super) fn publish(
 
 // CI can collect a directory while other processes are still adding results.
 fn write_new(path: &Path, mut bytes: &[u8]) -> io::Result<()> {
-    write_stream(path, &mut bytes)
+    stage_file(path, &mut bytes)?.persist_noclobber(path)?;
+    Ok(())
 }
 
-fn write_stream(path: &Path, input: &mut impl io::Read) -> io::Result<()> {
+fn stage_file(path: &Path, input: &mut impl io::Read) -> io::Result<tempfile::TempPath> {
     let mut temp = tempfile::NamedTempFile::new_in(
         path.parent()
             .ok_or_else(|| io::Error::other("missing report directory"))?,
     )?;
     io::copy(input, temp.as_file_mut())?;
-    temp.persist_noclobber(path)?;
-    Ok(())
+    Ok(temp.into_temp_path())
 }
 
 struct Allure<'a> {

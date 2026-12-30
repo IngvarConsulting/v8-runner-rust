@@ -2,6 +2,7 @@
 id: INV.PLATFORM.PROSE-DEBT-ONLY-SHRINKS
 check:
   - tests/tool_output_contract.rs::tool_prose_never_decides_and_the_declared_debt_only_shrinks
+  - src/use_cases/run_tests/session/journal.rs::unrecognized_update_comment_never_confirms_readiness
   - src/platform/process.rs::input_waits_for_a_matching_first_line_and_never_answers_host_confirmation
   - src/platform/ibsrv.rs::a_prompt_is_removed_without_changing_the_session_list
 ---
@@ -36,6 +37,15 @@ check:
 `IBCMD_SESSION_INPUT_MARKERS` в проверке фиксирует границы этого исключения.
 Поведение диалога измерено на
 [8.3.27.2074](../../../references/1c/confirmed-runtime-measurements.md#автономный-сервер).
+
+Для `test va first-run` и шага `first-run` в пакете Vanessa действует исключение № 22.
+Только в `src/use_cases/run_tests/session/journal.rs` разрешены шесть маркеров
+`VA_JOURNAL_MARKERS` из проверки. Они относятся к полям `Event` и `Comment` записей
+ЖР после успешного экспорта `ibcmd eventlog export`. Консольный вывод команды
+не участвует в решении. Для подтверждения обновления требуется полное совпадение
+сообщения об успехе с ожидаемой версией. Один префикс сообщения не подтверждает
+успех. Неизвестный результат не разрешает запуск зависимого файла.
+Проверено на платформе 8.3.27.2490 с БП 3.0.206.19 и УТ 11.5.22.72.
 
 Для CLI `infobase check` узкое исключение задаёт [CTR.WIRE.INFOBASE-CHECK-DATA](../wire/infobase-check-data.md).
 Точные измеренные сигнатуры приватного `/Out` разделяют причины уже установленного отказа.

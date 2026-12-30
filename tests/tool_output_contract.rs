@@ -77,6 +77,22 @@ const IBCMD_SESSION_INPUT_MARKERS: &[(&str, &str)] = &[
     ("src/platform/ibsrv.rs", "Имя пользователя: Пароль:"),
 ];
 
+/// #22: exact Event and Comment markers in exported registration log records
+/// for БП 3.0 and УТ 11.5. These are not ibcmd console diagnostics.
+/// A version prefix alone never confirms a successful update.
+const VA_JOURNAL: &str = "src/use_cases/run_tests/session/journal.rs";
+const VA_JOURNAL_MARKERS: &[(&str, &str)] = &[
+    (VA_JOURNAL, "Обновление информационной базы"),
+    (VA_JOURNAL, "Обновление информационной базы на версию"),
+    (VA_JOURNAL, "При вызове обработчика обновления:"),
+    (VA_JOURNAL, "\nотложенного обработчика обновления\n"),
+    (
+        VA_JOURNAL,
+        "Невозможно выполнить обновление информационной базы:",
+    ),
+    (VA_JOURNAL, "Невозможно установить монопольный режим"),
+];
+
 /// Only authorise terminal input for the already confirmed delete operation.
 /// These strings never determine whether the platform completed the operation.
 const IBCMD_DELETE_INPUT_MARKERS: &[(&str, &str)] = &[
@@ -458,6 +474,7 @@ fn tool_prose_never_decides_and_the_declared_debt_only_shrinks() {
     let found = prose_decisions();
     let declared = PROSE_DEBT
         .iter()
+        .chain(VA_JOURNAL_MARKERS)
         .chain(IBCMD_SESSION_INPUT_MARKERS)
         .chain(IBCMD_DELETE_INPUT_MARKERS)
         .chain(INFOBASE_CHECK_OUT_SIGNATURES)

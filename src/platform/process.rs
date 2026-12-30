@@ -343,6 +343,8 @@ const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
 /// Shared execution policy passed from transport-neutral command context into the runner.
 #[derive(Debug, Clone)]
 pub struct ProcessExecutionPolicy {
+    pub(crate) child_path: Option<std::ffi::OsString>,
+    pub(crate) child_temp: Option<std::path::PathBuf>,
     pub timeout: Option<Duration>,
     pub cancellation: CancellationToken,
     pub safety: ProcessInterruptionSafety,
@@ -387,6 +389,8 @@ impl ProcessExecutionPolicy {
             safety,
             graceful_shutdown_timeout: GRACEFUL_SHUTDOWN_TIMEOUT,
             work: Some(work),
+            child_path: None,
+            child_temp: None,
             stops_a_repeated_question: false,
             gate_probes: GateProbes::for_command(),
         }
@@ -413,6 +417,8 @@ impl ProcessExecutionPolicy {
             safety,
             graceful_shutdown_timeout: GRACEFUL_SHUTDOWN_TIMEOUT,
             work: None,
+            child_path: None,
+            child_temp: None,
             stops_a_repeated_question: false,
             gate_probes: GateProbes::for_command(),
         }
@@ -764,7 +770,13 @@ impl ProcessExecutor {
         } else {
             ProcessIoMode::Captured
         };
-        let spawned = spawn_command(request, io_mode, &rendered_command)?;
+        let spawned = spawn_with_environment(
+            request,
+            io_mode,
+            &rendered_command,
+            policy.child_path.as_deref(),
+            policy.child_temp.as_deref(),
+        )?;
         if let Some(work) = &policy.work {
             work.mark_work_given();
         }
@@ -1129,6 +1141,21 @@ fn spawn_command(
     io_mode: ProcessIoMode,
     rendered_command: &str,
 ) -> Result<SpawnedChild, ProcessError> {
+    spawn_with_environment(request, io_mode, rendered_command, None, None)
+}
+fn set_child_temp(cmd: &mut Command, child_temp: Option<&std::path::Path>) {
+    if let Some(temp) = child_temp {
+        cmd.env("TEMP", temp).env("TMP", temp);
+    }
+}
+
+fn spawn_with_environment(
+    request: &ProcessRequest,
+    io_mode: ProcessIoMode,
+    rendered_command: &str,
+    child_path: Option<&std::ffi::OsStr>,
+    child_temp: Option<&std::path::Path>,
+) -> Result<SpawnedChild, ProcessError> {
     let io_mode = io_mode
         .with_client_owner()
         .map_err(|source| ProcessError::SpawnFailed {
@@ -1142,7 +1169,11 @@ fn spawn_command(
                 source,
             })?;
         }
-        let cmd = build_command(request, io_mode, rendered_command)?;
+        let mut cmd = build_command(request, io_mode, rendered_command)?;
+        set_child_temp(&mut cmd, child_temp);
+        if let Some(path) = child_path {
+            cmd.env("PATH", path);
+        }
         match spawn_child(cmd, io_mode) {
             Ok(child) => return Ok(SpawnedChild { child, io_mode }),
             Err(source) if is_executable_busy(&source) && attempt < EXECUTABLE_BUSY_MAX_RETRIES => {
@@ -2238,6 +2269,22 @@ fn wait_until(deadline: std::time::Instant, condition: impl Fn() -> bool) -> boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn va_manager_temp_is_only_in_the_selected_child_environment() {
+        let mut manager = std::process::Command::new("manager");
+        let mut other = std::process::Command::new("other");
+        let private = std::path::Path::new("work/run/va-tmp");
+        super::set_child_temp(&mut manager, Some(private));
+        super::set_child_temp(&mut other, None);
+        assert_eq!(manager.get_envs().count(), 2);
+        for key in ["TEMP", "TMP"] {
+            assert!(manager
+                .get_envs()
+                .any(|(k, v)| k.eq_ignore_ascii_case(key) && v == Some(private.as_os_str())));
+        }
+        assert_eq!(other.get_envs().count(), 0);
+    }
+
     #[test]
     fn utf8_output_is_kept_as_written() {
         assert_eq!(

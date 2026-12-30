@@ -8,7 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::super::{check_run_dir, RunArtifacts};
-use super::{status, write_new, write_stream, RunnerKind, TestReport};
+use super::{stage_file, status, write_new, RunnerKind, TestReport};
 use crate::support::allure::{self, Kind};
 use crate::support::path::{filesystem_object_identity, open_file_identity, single_link};
 
@@ -16,6 +16,7 @@ pub(super) struct Batch<'a> {
     run: &'a RunArtifacts,
     results: Vec<Value>,
     containers: Vec<Value>,
+    files: HashMap<String, (String, tempfile::TempPath)>,
 }
 
 // Both engines write flat Allure 2 directories. Never resolve an attachment
@@ -73,6 +74,7 @@ pub(super) fn load<'a>(
         };
         let mut bytes = Vec::new();
         io::Read::read_to_end(&mut open(run, &name)?, &mut bytes)?;
+        check_private(run, &name, &bytes)?;
         let item: Value =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .map_err(|_| io::Error::other("malformed native JSON"))?;
@@ -114,6 +116,7 @@ pub(super) fn load<'a>(
         run,
         results,
         containers,
+        files: HashMap::new(),
     })
 }
 
@@ -179,13 +182,13 @@ fn reconcile(results: &mut [Value], report: &TestReport, engine: &RunnerKind) ->
             .map_or((full, None), |(method, mode)| (method, Some(mode)));
         // Only YaXUnit records the JUnit method and context in fullName.
         // Vanessa may instead supply a feature path or a custom grouping.
-        if *engine == RunnerKind::YaXUnit {
-            if let Some(mode) = mode {
-                matches.retain(|(id, _)| {
-                    id.class.is_none_or(|class| class == method)
-                        && id.context.is_none_or(|context| context == mode)
-                });
-            }
+        if *engine == RunnerKind::YaXUnit && !method.is_empty() {
+            matches.retain(|(id, _)| {
+                id.class.is_none_or(|class| class == method)
+                    && mode
+                        .zip(id.context)
+                        .is_none_or(|(expected, actual)| actual == expected)
+            });
         }
         let mut narrow = |agrees: &dyn Fn(&Identity) -> bool| {
             if matches.len() > 1 && matches.iter().any(|(id, _)| agrees(id)) {
@@ -224,11 +227,30 @@ fn reconcile(results: &mut [Value], report: &TestReport, engine: &RunnerKind) ->
     Ok(())
 }
 
+fn check_private(run: &RunArtifacts, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if run.privacy.unsafe_allure(name, bytes) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "sensitive Vanessa report withheld",
+        ));
+    }
+    Ok(())
+}
+
 impl Batch<'_> {
-    pub(super) fn publish(self, dir: &Path, warnings: &mut Vec<String>) -> io::Result<()> {
+    pub(super) fn stage(&mut self, dir: &Path, warnings: &mut Vec<String>) -> io::Result<()> {
+        for item in self.results.iter_mut().chain(&mut self.containers) {
+            attachments(item, self.run, dir, warnings, &mut self.files)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(self, dir: &Path) -> io::Result<()> {
+        for (name, temp) in self.files.into_values() {
+            temp.persist_noclobber(dir.join(name))?;
+        }
         for (items, kind) in [(self.results, "result"), (self.containers, "container")] {
-            for mut item in items {
-                attachments(&mut item, self.run, dir, warnings)?;
+            for item in items {
                 let path = dir.join(format!("{}-{kind}.json", Uuid::new_v4()));
                 write_new(&path, &serde_json::to_vec(&item)?)?;
             }
@@ -242,11 +264,17 @@ fn attachments(
     run: &RunArtifacts,
     dir: &Path,
     warnings: &mut Vec<String>,
+    files: &mut HashMap<String, (String, tempfile::TempPath)>,
 ) -> io::Result<()> {
     if let Some(list) = item.get_mut("attachments").and_then(Value::as_array_mut) {
         let mut valid = Vec::new();
         for mut entry in list.drain(..) {
             let source = entry["source"].as_str().unwrap_or_default();
+            if let Some((name, _)) = files.get(source) {
+                entry["source"] = Value::String(name.clone());
+                valid.push(entry);
+                continue;
+            }
             let Some(mut input) = allure::valid_source(source)
                 .then(|| open(run, source).ok())
                 .flatten()
@@ -261,7 +289,17 @@ fn attachments(
                 .filter(|s| s.bytes().all(|b| b.is_ascii_alphanumeric()))
                 .unwrap_or("bin");
             let file = format!("{}-attachment.{extension}", Uuid::new_v4());
-            write_stream(&dir.join(&file), &mut input)?;
+            let path = dir.join(&file);
+            let temp = if run.privacy.protected {
+                // Inspect a whole private attachment so split and escaped secrets are visible.
+                let mut bytes = Vec::new();
+                io::Read::read_to_end(&mut input, &mut bytes)?;
+                check_private(run, source, &bytes)?;
+                stage_file(&path, &mut bytes.as_slice())?
+            } else {
+                stage_file(&path, &mut input)?
+            };
+            files.insert(source.to_owned(), (file.clone(), temp));
             entry["source"] = Value::String(file);
             valid.push(entry);
         }
@@ -270,7 +308,7 @@ fn attachments(
     for key in ["steps", "befores", "afters"] {
         if let Some(children) = item.get_mut(key).and_then(Value::as_array_mut) {
             for child in children {
-                attachments(child, run, dir, warnings)?;
+                attachments(child, run, dir, warnings, files)?;
             }
         }
     }
@@ -305,6 +343,10 @@ mod tests {
         let mut items = [json!({"name":"t","fullName":"B.t [Client]","status":"passed"})];
         assert!(reconcile(&mut items, &report, &RunnerKind::YaXUnit).is_err());
         reconcile(&mut items, &report, &RunnerKind::Vanessa).unwrap();
+        items[0]["fullName"] = json!("B.t");
+        assert!(reconcile(&mut items, &report, &RunnerKind::YaXUnit).is_err());
+        items[0]["fullName"] = json!("A.t");
+        reconcile(&mut items, &report, &RunnerKind::YaXUnit).unwrap();
     }
 
     #[test]
