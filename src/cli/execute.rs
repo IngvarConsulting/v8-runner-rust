@@ -107,10 +107,11 @@ pub fn execute_command(
     presenter: &Presenter,
     dry_run: bool,
 ) -> Result<(), UseCaseError> {
-    let cancellation = CancellationToken::new();
-    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let (cancellation, _signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
     match command {
-        Command::Version => unreachable!("version command is handled outside cli::execute"),
+        Command::Quality(_) | Command::Version => {
+            unreachable!("command is handled outside cli::execute")
+        }
         Command::Cache(_) => unreachable!("cache clean runs without a project"),
         Command::Repo(args) => execute_repo_operation(
             config,
@@ -655,7 +656,9 @@ fn render_publish_text(
 /// Returns the canonical command identifier for a parsed CLI command.
 pub fn command_name(command: &Command) -> CommandName {
     match command {
-        Command::Version => unreachable!("version command does not map to execution use cases"),
+        Command::Quality(_) | Command::Version => {
+            unreachable!("command does not map to execution use cases")
+        }
         Command::Bootstrap(_) => CommandName::Bootstrap,
         Command::Cache(_) => CommandName::CacheClean,
         Command::Repo(repo) => {
@@ -781,6 +784,7 @@ pub(crate) fn execute_pinned_tools_download(
     use crate::use_cases::tools_download::pinned::{self, PinnedToolRequest};
 
     let (tool, pin, conflicting_options) = match &args.command {
+        ToolsDownloadCommand::Project { .. } => return None,
         ToolsDownloadCommand::Yaxunit(args) => {
             (PinnedTool::Yaxunit, &args.pin, args.sources || args.force)
         }
@@ -814,8 +818,7 @@ pub(crate) fn execute_pinned_tools_download(
                 "a pinned download requires --cache-only, --tag, --sha256 and an absolute --workdir",
             ));
         };
-        let cancellation = CancellationToken::new();
-        let _signal_guard = CliSignalGuard::install(cancellation.clone());
+        let (cancellation, _signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
         let context = ExecutionContext::cli(command).with_cancellation(cancellation);
         let started = std::time::Instant::now();
         let receipt = pinned::execute(
@@ -823,7 +826,8 @@ pub(crate) fn execute_pinned_tools_download(
             &PinnedToolRequest {
                 tool,
                 tag,
-                sha256,
+                sha256: Some(sha256),
+                project: false,
                 offline: pin.offline,
                 workdir: Path::new(workdir),
             },
@@ -863,13 +867,6 @@ fn execute_tools_download(
     presenter: &Presenter,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
-    let request = ToolsDownloadRequest {
-        config_path: primary_config_path,
-        target: map_tools_download_target(args),
-        extensions: map_tool_extension_mode(args),
-        force: map_tools_download_force(args),
-        release: map_tools_download_release(args),
-    };
     let context = cli_context(config, CommandName::ToolsDownload, cancellation);
     with_cli_workspace_lock(
         config,
@@ -879,11 +876,72 @@ fn execute_tools_download(
         // превью у загрузки инструментов нет.
         false,
         || {
+            use crate::use_cases::request::SingleToolRequest;
+            use tools_download::DownloadResult;
+            let single = |target, sources: bool, force, prerelease: bool| {
+                ToolsDownloadRequest::Single(SingleToolRequest {
+                    config_path: primary_config_path.clone(),
+                    target,
+                    extensions: if sources {
+                        ToolExtensionInstallMode::Sources
+                    } else {
+                        ToolExtensionInstallMode::Artifacts
+                    },
+                    force,
+                    release: if prerelease {
+                        ToolReleaseChannel::NewestIncludingPrerelease
+                    } else {
+                        ToolReleaseChannel::Latest
+                    },
+                })
+            };
+            let request = match &args.command {
+                ToolsDownloadCommand::Yaxunit(a) => {
+                    single(ToolDownloadTarget::Yaxunit, a.sources, a.force, false)
+                }
+                ToolsDownloadCommand::ClientMcp(a) => {
+                    single(ToolDownloadTarget::ClientMcp, a.sources, a.force, false)
+                }
+                ToolsDownloadCommand::Vanessa(a) => single(
+                    ToolDownloadTarget::VanessaAutomationSingle,
+                    false,
+                    a.force,
+                    a.prerelease,
+                ),
+                ToolsDownloadCommand::Project { offline, update } => {
+                    ToolsDownloadRequest::Project {
+                        config_path: primary_config_path,
+                        offline: *offline,
+                        update: *update,
+                    }
+                }
+            };
+            let started = std::time::Instant::now();
             let (result, warnings) = tools_download::execute(&context, config, &request);
             let command = CommandName::ToolsDownload.as_str();
             presenter.note_leading_warnings(command, &warnings);
             match result {
-                Ok(result) => {
+                Ok(DownloadResult::Project(result)) => {
+                    if presenter.is_json() {
+                        presenter.print_envelope(&Envelope::ok(
+                            command,
+                            started.elapsed().as_millis() as u64,
+                            result,
+                        ));
+                    } else {
+                        for item in result.tools {
+                            presenter.print_bare(&format!(
+                                "{} {} ({:?}) -> {}",
+                                crate::domain::tools_download::PinnedTool::from(item.tool).as_str(),
+                                item.tag,
+                                item.source,
+                                item.artifact.path.display()
+                            ));
+                        }
+                    }
+                    Ok(())
+                }
+                Ok(DownloadResult::Single(result)) => {
                     if presenter.is_json() {
                         presenter.print_envelope(&Envelope::ok(
                             command,
@@ -2235,8 +2293,7 @@ pub(crate) fn execute_agent_account(
 ) -> Result<(), UseCaseError> {
     use crate::use_cases::live_agent::AgentScope;
 
-    let cancellation = CancellationToken::new();
-    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let (cancellation, _signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
     let name = agent_command_name(command);
     let context = ExecutionContext::cli(name).with_cancellation(cancellation);
     execute_agent_scoped(command, presenter, &context, AgentScope::Account)
@@ -2374,8 +2431,7 @@ pub(crate) fn execute_cache(
     presenter: &Presenter,
 ) -> Result<(), UseCaseError> {
     let crate::cli::args::CacheCommand::Clean { apply } = command;
-    let cancellation = CancellationToken::new();
-    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let (cancellation, _signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
     let name = CommandName::CacheClean;
     let context = ExecutionContext::cli(name).with_cancellation(cancellation);
     let outcome = crate::use_cases::cache::execute(&context, *apply);
@@ -2427,8 +2483,7 @@ pub(crate) fn execute_repo(
     else {
         unreachable!("only repo locks runs without a project")
     };
-    let cancellation = CancellationToken::new();
-    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let (cancellation, _signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
     let name = CommandName::RepoLocks;
     let context = ExecutionContext::cli(name).with_cancellation(cancellation);
     let request = repo_locks::Request {
@@ -3243,7 +3298,7 @@ pub enum PreparedInfobaseCommand {
 pub struct PreparedInfobaseCliCommand {
     command: PreparedInfobaseCommand,
     context: ExecutionContext,
-    _signal_guard: CliSignalGuard,
+    _signal_guard: Option<CliSignalGuard>,
 }
 
 pub fn validate_infobase_request(args: &InfobaseArgs) -> Result<(), AppError> {
@@ -3487,8 +3542,7 @@ pub fn prepare_infobase_cli_command(
     presenter: &Presenter,
     dry_run: bool,
 ) -> Result<PreparedInfobaseCliCommand, UseCaseError> {
-    let cancellation = CancellationToken::new();
-    let signal_guard = CliSignalGuard::install(cancellation.clone());
+    let (cancellation, signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
     let context = cli_context(config, infobase_command_name(args), cancellation);
     let command = prepare_infobase_command(config, args, presenter, &context, dry_run)?;
     Ok(PreparedInfobaseCliCommand {
@@ -3549,8 +3603,7 @@ pub(crate) fn execute_infobase_check(
     presenter: &Presenter,
 ) -> Result<(), UseCaseError> {
     let command = CommandName::InfobaseCheck;
-    let cancellation = CancellationToken::new();
-    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let (cancellation, _signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
     let context = cli_context(config, command, cancellation);
     let started = std::time::Instant::now();
     let result = crate::use_cases::infobase_check::check(&context, config);
@@ -4488,8 +4541,7 @@ pub fn execute_download_all_command(
     presenter: &Presenter,
     dry_run: bool,
 ) -> Result<(), UseCaseError> {
-    let cancellation = CancellationToken::new();
-    let _signal_guard = CliSignalGuard::install(cancellation.clone());
+    let (cancellation, _signal_guard) = CliSignalGuard::for_command(presenter.step.as_ref());
     execute_download_all(config, export, presenter, dry_run, cancellation)
 }
 
@@ -4765,44 +4817,6 @@ fn map_extensions_request(args: &ExtensionsArgs, dry_run: bool) -> ConfigureExte
         names: args.names.clone(),
         installed_names: args.installed_names.clone(),
         dry_run,
-    }
-}
-
-fn map_tools_download_target(args: &ToolsDownloadArgs) -> ToolDownloadTarget {
-    match &args.command {
-        ToolsDownloadCommand::Yaxunit(_) => ToolDownloadTarget::Yaxunit,
-        ToolsDownloadCommand::Vanessa(_) => ToolDownloadTarget::VanessaAutomationSingle,
-        ToolsDownloadCommand::ClientMcp(_) => ToolDownloadTarget::ClientMcp,
-    }
-}
-
-fn map_tool_extension_mode(args: &ToolsDownloadArgs) -> ToolExtensionInstallMode {
-    let sources = match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => args.sources,
-        ToolsDownloadCommand::Vanessa(_) => false,
-    };
-    if sources {
-        ToolExtensionInstallMode::Sources
-    } else {
-        ToolExtensionInstallMode::Artifacts
-    }
-}
-
-fn map_tools_download_force(args: &ToolsDownloadArgs) -> bool {
-    match &args.command {
-        ToolsDownloadCommand::Yaxunit(args) | ToolsDownloadCommand::ClientMcp(args) => args.force,
-        ToolsDownloadCommand::Vanessa(args) => args.force,
-    }
-}
-
-fn map_tools_download_release(args: &ToolsDownloadArgs) -> ToolReleaseChannel {
-    match &args.command {
-        ToolsDownloadCommand::Vanessa(args) if args.prerelease => {
-            ToolReleaseChannel::NewestIncludingPrerelease
-        }
-        ToolsDownloadCommand::Yaxunit(_)
-        | ToolsDownloadCommand::ClientMcp(_)
-        | ToolsDownloadCommand::Vanessa(_) => ToolReleaseChannel::Latest,
     }
 }
 

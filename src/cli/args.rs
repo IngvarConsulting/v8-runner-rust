@@ -1,5 +1,69 @@
 use clap::{Args, Parser, Subcommand};
 
+#[derive(Subcommand, Debug)]
+pub enum QualityCommand {
+    /// Export saved results to a new portable directory
+    Export {
+        #[arg(long)]
+        report: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        attempt: std::num::NonZeroU32,
+        /// Include module text from the reported revision
+        #[arg(long)]
+        include_sources: bool,
+        /// Permit publication of reviewed Allure attachments (site only)
+        #[arg(long)]
+        include_attachments: bool,
+        #[arg(long, value_enum)]
+        kind: crate::use_cases::quality::package::Kind,
+    },
+    /// Verify a transferred directory against the expected CI run
+    Verify {
+        #[arg(long)]
+        package: std::path::PathBuf,
+        #[arg(long)]
+        run_id: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        attempt: std::num::NonZeroU32,
+        /// Expected digest returned by export and delivered separately by CI
+        #[arg(long)]
+        manifest_sha256: Option<String>,
+    },
+    /// Execute a dependency graph and publish its Quality Gate report
+    Run {
+        #[arg(long)]
+        plan: std::path::PathBuf,
+        /// Workspace containing one directory per run
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Build a portable HTML, JSON and Markdown report without executing checks
+    Report {
+        /// Run manifest in JSON
+        #[arg(long)]
+        plan: std::path::PathBuf,
+        /// New directory for the report
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Bind a native --json-message envelope to RUN/STEP=FILE (repeatable)
+        #[arg(long)]
+        cli: Vec<String>,
+        /// Bind filtered SARIF to RUN/STEP=FILE (repeatable)
+        #[arg(long)]
+        sarif: Vec<String>,
+        /// Also print the summary to stdout
+        #[arg(long, conflicts_with = "json_message")]
+        markdown: bool,
+        /// Maximum UTF-8 size of summary.md
+        #[arg(long, default_value_t = 65536)]
+        markdown_bytes: usize,
+    },
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "v8-runner",
@@ -69,6 +133,9 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Collect quality checks for CI
+    #[command(subcommand)]
+    Quality(QualityCommand),
     /// Print application version
     Version,
     /// Create a v8-runner project from an existing infobase
@@ -609,6 +676,15 @@ pub struct ToolsDownloadArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ToolsDownloadCommand {
+    /// Restore tools.dependencies into workPath/tools
+    Project {
+        /// Use only cached releases and pinned local files
+        #[arg(long)]
+        offline: bool,
+        /// Replace only unchanged files installed by this project command
+        #[arg(long)]
+        update: bool,
+    },
     /// Download YAxUnit extension assets or sources
     Yaxunit(ToolsDownloadExtensionArgs),
     /// Download Vanessa Automation Single external processor

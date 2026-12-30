@@ -30,6 +30,17 @@ pub struct CliSignalGuard {
 }
 
 impl CliSignalGuard {
+    /// Plan steps inherit the operator listener and a separate step deadline.
+    pub(crate) fn for_command(
+        step: Option<&CancellationToken>,
+    ) -> (CancellationToken, Option<Self>) {
+        if let Some(token) = step {
+            return (token.clone(), None);
+        }
+        let token = CancellationToken::new();
+        let guard = Self::install(token.clone());
+        (token, Some(guard))
+    }
     /// Starts a background listener that maps `Ctrl+C` and `SIGTERM` into the token.
     pub fn install(cancellation: CancellationToken) -> Self {
         let insistence = CancellationToken::new();

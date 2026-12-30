@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "Kind": {
+      "enum": [
+        "diagnostics",
+        "site"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/quality-export.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "files": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "kind": {
+      "$ref": "#/$defs/Kind"
+    },
+    "manifest_sha256": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "revision",
+    "attempt",
+    "kind",
+    "files",
+    "manifest_sha256"
+  ],
+  "title": "Response",
+  "type": "object"
+}

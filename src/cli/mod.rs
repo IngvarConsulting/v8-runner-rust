@@ -8,6 +8,7 @@ pub(crate) mod external_pull;
 pub mod global_flags;
 /// CLI-facing output helpers.
 pub mod output;
+pub(crate) mod quality;
 mod sessions;
 /// CLI signal routing helpers.
 pub mod signal;

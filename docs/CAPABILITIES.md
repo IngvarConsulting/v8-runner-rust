@@ -1105,10 +1105,19 @@ v8-runner agent status [--all]
 ### `tools download`
 
 ```bash
+v8-runner tools download project [--offline] [--update]
 v8-runner tools download yaxunit [--sources] [--force]
 v8-runner tools download vanessa [--prerelease] [--force]
 v8-runner tools download client-mcp [--sources] [--force]
 ```
+
+Команда `project` читает [tools.dependencies](CONFIGURATION.md#toolsdependencies),
+готовит файлы в `workPath/tools` и возвращает их пути в `data.tools[].artifact.path`.
+Для CI сохраните каталог `workPath/tools/pinned-v1` между запусками или задайте
+общий корень кеша `tools.cache_root`. Ключ `--update` разрешает обновить
+неизменённые файлы, которые установила команда `project`. С ключом
+`--offline` раннер использует только этот кеш и указанные локальные файлы.
+Установка не меняет YAML и не запускает инструменты.
 
 Внешний менеджер зависимостей может скачать точный выпуск в управляемый кэш:
 
@@ -1881,6 +1890,14 @@ v8-runner check --project <PROJECT>... [--dry-run]
 Прежние имена `check designer-config`, `check designer-modules` и `check edt` приняты один
 цикл скрытыми синонимами. Отдельного пути `/CheckModules` не осталось: его режимы целиком
 покрыты `/CheckConfig`, и ответ такого вызова называет `check_name: designer-config`.
+
+### Сводный отчёт Quality Gate
+
+[`quality run`](QUALITY.md#исполнение-плана) проверяет зависимости, выполняет шаги и собирает отчёт в отдельном каталоге прогона.
+
+[`quality report`](QUALITY.md) собирает HTML, JSON и Markdown из плана и сохранённых результатов без подключения к базе.
+
+[`quality export` и `quality verify`](QUALITY.md#перенос-между-исполнителями-ci) переносят результаты между исполнителями CI и проверяют пакет до публикации.
 
 ## Файлы и артефакты
 

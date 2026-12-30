@@ -368,7 +368,7 @@ const SYSTEM_LOCK_REOPEN_PAUSE: Duration = Duration::from_millis(5);
 /// Locks the file currently named `path`. The holder removes that file before
 /// releasing it, so a lock taken on a handle opened earlier may belong to a file that
 /// no longer has the name; such a lock is dropped and the name is opened again.
-fn lock_named_system_file(path: &Path) -> std::io::Result<File> {
+pub(crate) fn lock_named_system_file(path: &Path) -> std::io::Result<File> {
     let mut attempt = 0;
     loop {
         attempt += 1;

@@ -78,6 +78,26 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "quality run",
+        preview: Preview::Runs,
+        base: Base::Ignores,
+    },
+    Leaf {
+        path: "quality export",
+        preview: Preview::Absent("it only reads saved results"),
+        base: Base::Ignores,
+    },
+    Leaf {
+        path: "quality verify",
+        preview: Preview::Absent("it only reads saved results"),
+        base: Base::Ignores,
+    },
+    Leaf {
+        path: "quality report",
+        preview: Preview::Absent("it only reads saved results"),
+        base: Base::Ignores,
+    },
+    Leaf {
         path: "version",
         preview: Preview::Absent("it prints the version and starts nothing"),
         base: Base::Ignores,
@@ -137,6 +157,11 @@ const LEAVES: &[Leaf] = &[
     Leaf {
         path: "tools download yaxunit",
         preview: Preview::Absent("its preview is not written yet"),
+        base: Base::Resolves,
+    },
+    Leaf {
+        path: "tools download project",
+        preview: Preview::Absent("it installs the declared tools"),
         base: Base::Resolves,
     },
     Leaf {

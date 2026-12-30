@@ -15,9 +15,13 @@
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
     "version",
+    "quality export",
+    "quality verify",
+    "quality report",
     "init",
     "config init",
     "tools download yaxunit",
+    "tools download project",
     "tools download vanessa",
     "tools download client-mcp",
     "test yaxunit",
@@ -53,6 +57,7 @@ const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
 /// `tests/support/previews.rs`. Перечни, жившие в них прежде, расхождения не видели.
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_WITH_PREVIEW: &[&str] = &[
+    "quality run",
     "clone",
     "repo bind",
     "repo unbind",
@@ -108,6 +113,10 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
 #[allow(dead_code, reason = "список включается в несколько крейтов, каждый берёт своё")]
 const LEAVES_IGNORING_THE_BASE: &[&str] = &[
     "version",
+    "quality export",
+    "quality verify",
+    "quality report",
+    "quality run",
     "clone",
     "cache clean",
     "repo locks",

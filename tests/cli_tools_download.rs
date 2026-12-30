@@ -2075,3 +2075,455 @@ fn tools_download_preserves_project_replaced_during_transfer() {
     assert_eq!(fs::read_to_string(config).unwrap(), replacement);
     assert!(!output.status.success());
 }
+
+fn project_tools(root: &Path, port: u16, offline: bool) -> Value {
+    project_options(root, port, offline, false)
+}
+fn project_options(root: &Path, port: u16, offline: bool, update: bool) -> Value {
+    let mut cmd = v8_runner_command();
+    cmd.current_dir(root)
+        .env_remove("V8TR_CONFIG")
+        .env(
+            "V8TR_GITHUB_API_BASE_URL",
+            format!("http://127.0.0.1:{port}"),
+        )
+        .args(["--json-message", "tools", "download", "project"]);
+    if update {
+        cmd.arg("--update");
+    }
+    if offline {
+        cmd.arg("--offline");
+    }
+    let out = cmd.output().unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    assert_eq!(value["ok"], out.status.success(), "{value}");
+    if out.status.success() {
+        assert_data_matches_its_command_form(&value, "tools download project");
+    }
+    value
+}
+
+#[test]
+fn project_restores_verified_releases_without_network() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let (server, port) = FixtureServer::start(root);
+    let analyzer = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "bsl-analyzer-windows-amd64.exe",
+        ("linux", "x86_64") => "bsl-analyzer-linux-amd64",
+        ("macos", "aarch64") => "bsl-analyzer-darwin-arm64",
+        _ => return,
+    };
+    let mut yaml = fs::read_to_string(&config).unwrap();
+    yaml.push_str("  dependencies:\n");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    for (tool, repo, name, file) in [
+        (
+            "yaxunit",
+            "bia-technologies/yaxunit",
+            "YAxUnit-v1.cfe",
+            "suite.cfe",
+        ),
+        (
+            "vanessa",
+            "Pr-Mex/vanessa-automation-single",
+            "vanessa-automation-single.v1.zip",
+            "va.epf",
+        ),
+        (
+            "bsl-analyzer",
+            "itrous/bsl-analyzer",
+            analyzer,
+            "analyzer.exe",
+        ),
+        (
+            "bsl-language-server",
+            "1c-syntax/bsl-language-server",
+            "bsl-language-server-1-exec.jar",
+            "server.jar",
+        ),
+    ] {
+        yaml.push_str(&format!("    - {{tool: {tool}, tag: v1, name: {file}}}\n"));
+        let path = root.join("assets").join(name);
+        if tool == "vanessa" {
+            make_zip(&path, &[("vanessa-automation-single.epf", tool)]);
+        } else {
+            fs::write(&path, tool).unwrap();
+        }
+        write_pinned_release(
+            root,
+            port,
+            repo,
+            "v1",
+            name,
+            42,
+            &pinned_sha256(&fs::read(&path).unwrap()),
+        );
+        if tool == "yaxunit" {
+            let meta = root.join("repos").join(repo).join("releases/tags/v1");
+            let mut release: Value = serde_json::from_slice(&fs::read(&meta).unwrap()).unwrap();
+            release["assets"][0]["digest"] = Value::Null;
+            fs::write(meta, release.to_string()).unwrap();
+        }
+    }
+    fs::write(&config, yaml).unwrap();
+    let miss = project_tools(root, port, true);
+    assert!(miss["error"].to_string().contains("yaxunit v1"), "{miss}");
+    assert_eq!(server.connections.load(Ordering::SeqCst), 0);
+    let first = project_tools(root, port, false);
+    assert_eq!(first["ok"], true, "{first}");
+    let calls = server.connections.load(Ordering::SeqCst);
+    for file in ["suite.cfe", "va.epf", "analyzer.exe", "server.jar"] {
+        fs::remove_file(root.join("work/tools").join(file)).unwrap();
+    }
+    let again = project_tools(root, port, true);
+    assert_eq!(again["ok"], true, "{again}");
+    for i in 0..4 {
+        let item = &again["data"]["tools"][i];
+        assert_eq!(item["tag"], "v1");
+        assert_eq!(item["source"], "cache");
+        assert_eq!(first["data"]["tools"][i]["source"], "release");
+        let bytes = fs::read(item["artifact"]["path"].as_str().unwrap()).unwrap();
+        assert_eq!(item["artifact"]["sha256"], pinned_sha256(&bytes));
+        assert_eq!(bytes, item["tool"].as_str().unwrap().as_bytes());
+    }
+    let target = root.join("work/tools/suite.cfe");
+    fs::write(&target, "mine").unwrap();
+    assert_eq!(project_tools(root, port, true)["ok"], false);
+    assert_eq!(fs::read(target).unwrap(), b"mine");
+    assert_eq!(server.connections.load(Ordering::SeqCst), calls);
+}
+
+#[test]
+fn project_reuses_a_release_after_pinning_its_digest() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let base = fs::read_to_string(&config).unwrap();
+    let (server, port) = FixtureServer::start(root);
+    let name = "vanessa-automation-single.v1.zip";
+    let path = root.join("assets").join(name);
+    let publish = |contents: &str| {
+        make_zip(&path, &[("vanessa-automation-single.epf", contents)]);
+        let digest = pinned_sha256(&fs::read(&path).unwrap());
+        write_pinned_release(
+            root,
+            port,
+            "Pr-Mex/vanessa-automation-single",
+            "v1",
+            name,
+            42,
+            &digest,
+        );
+        digest
+    };
+    let configure = |pin: &str| {
+        let yaml = format!(
+            "{base}  dependencies:\n    - tool: vanessa\n      tag: v1\n      name: va.epf\n{pin}"
+        );
+        fs::write(&config, yaml).unwrap();
+    };
+    let digest = publish("first");
+    configure("");
+    assert_eq!(project_tools(root, port, false)["ok"], true);
+    let target = root.join("work/tools/va.epf");
+    fs::remove_file(&target).unwrap();
+    configure(&format!("      sha256: '{}'\n", digest.to_uppercase()));
+    for offline in [true, false] {
+        let response = project_tools(root, port, offline);
+        let item = &response["data"]["tools"][0];
+        assert_eq!(item["source"], "cache", "{response}");
+        assert_eq!(item["asset"]["sha256"], digest);
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        fs::remove_file(&target).unwrap();
+    }
+    // Project reuse must neither populate nor change the strict cache-only key.
+    let strict = pinned_download_command(root, &root.join("work"), port, "vanessa", "v1", &digest)
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_pinned_download_failure(&strict, None);
+    let other = publish("second");
+    configure(&format!("      sha256: '{other}'\n"));
+    assert_eq!(project_tools(root, port, true)["ok"], false);
+    assert!(!target.exists());
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        project_tools(root, port, false)["data"]["tools"][0]["source"],
+        "release"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"second");
+    assert_eq!(project_tools(root, port, true)["ok"], true);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn project_checks_local_version_pin_and_rejects_unsafe_names() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let base = fs::read_to_string(&config).unwrap();
+    let (server, port) = FixtureServer::start(root);
+    fs::write(root.join("local.jar"), "jar").unwrap();
+    let pin = pinned_sha256(b"jar");
+    for (name, digest, ok) in [
+        ("../bad", &pin[..], false),
+        (".va.epf.v8-runner-tools-download.json", &pin, false),
+        ("server.jar", "", false),
+        ("server.jar", &pinned_sha256(b"other"), false),
+        ("server.jar", &pin, true),
+    ] {
+        let sha = if digest.is_empty() {
+            String::new()
+        } else {
+            format!(", sha256: '{digest}'")
+        };
+        fs::write(&config,format!("{base}  dependencies:\n    - {{tool: bsl-language-server, tag: v1, path: local.jar, name: {name}{sha}}}\n")).unwrap();
+        let value = project_tools(root, port, false);
+        assert_eq!(value["ok"], ok, "{value}");
+        if ok {
+            assert_eq!(value["data"]["tools"][0]["source"], "local-pin");
+        }
+    }
+    assert_eq!(server.connections.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn project_rejects_a_wrong_published_checksum() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let (server, port) = FixtureServer::start(root);
+    fs::write(
+        &config,
+        format!(
+            "{}  dependencies:\n    - {{tool: yaxunit, tag: v1, name: unit.cfe}}\n",
+            fs::read_to_string(&config).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/YAxUnit-v1.cfe"), "bad").unwrap();
+    write_pinned_release(
+        root,
+        port,
+        "bia-technologies/yaxunit",
+        "v1",
+        "YAxUnit-v1.cfe",
+        1,
+        &pinned_sha256(b"good"),
+    );
+    let failed = project_tools(root, port, false);
+    assert!(
+        failed["error"].to_string().contains("published sha256"),
+        "{failed}"
+    );
+    let pinned = fs::read_to_string(&config).unwrap().replace(
+        "name: unit.cfe",
+        &format!("name: unit.cfe, sha256: '{}'", pinned_sha256(b"bad")),
+    );
+    fs::write(&config, pinned).unwrap();
+    assert_eq!(project_tools(root, port, false)["ok"], false);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 4);
+    assert!(!root.join("work/tools/unit.cfe").exists());
+}
+
+// Windows prevents renaming a directory containing the active pin lock.
+#[cfg(unix)]
+#[test]
+fn project_rejects_tools_directory_replaced_during_download() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let tools = root.join("work/tools");
+    let (_server, port) =
+        FixtureServer::start_with_hook(Some(root.to_owned()), Duration::ZERO, move |path| {
+            if path == "/assets/YAxUnit-v1.cfe" {
+                fs::rename(&tools, tools.with_file_name("original")).unwrap();
+                fs::create_dir_all(tools.join("pinned-v1")).unwrap();
+            }
+        });
+    fs::write(
+        &config,
+        format!(
+            "{}  dependencies:\n    - {{tool: yaxunit, tag: v1, name: unit.cfe}}\n",
+            fs::read_to_string(&config).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/YAxUnit-v1.cfe"), "good").unwrap();
+    write_pinned_release(
+        root,
+        port,
+        "bia-technologies/yaxunit",
+        "v1",
+        "YAxUnit-v1.cfe",
+        1,
+        &pinned_sha256(b"good"),
+    );
+    let error = project_tools(root, port, false);
+    assert_eq!(error["ok"], false, "{error}");
+    assert!(root.join("work/original").is_dir());
+    assert_eq!(
+        fs::read_dir(root.join("work/tools/pinned-v1"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(!root.join("work/tools/unit.cfe").exists());
+}
+
+#[test]
+fn project_updates_only_the_unchanged_owned_file_offline() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let base = fs::read_to_string(&config).unwrap();
+    let (server, port) = FixtureServer::start(root);
+    let target = root.join("work/tools/unit.cfe");
+    let set = |v: &str| {
+        fs::write(root.join("input"), v).unwrap();
+        fs::write(&config,format!("{base}  dependencies:\n    - {{tool: yaxunit, tag: {v}, name: unit.cfe, path: input, sha256: '{}'}}\n",pinned_sha256(v.as_bytes()))).unwrap();
+    };
+    let update = || project_options(root, port, true, true);
+    set("v1");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let marker = target.with_file_name(".unit.cfe.project.v8-runner-tools-download.json");
+    fs::write(&marker, "[]").unwrap();
+    assert_eq!(update()["ok"], false);
+    assert_eq!(fs::read(&marker).unwrap(), b"[]");
+    fs::remove_file(&marker).unwrap();
+    assert_eq!(project_tools(root, port, true)["ok"], true);
+    set("v2");
+    assert_eq!(project_tools(root, port, true)["ok"], false);
+    assert_eq!(fs::read(&target).unwrap(), b"v1");
+    #[cfg(windows)]
+    {
+        // Force Windows to reject replacement after the new marker was published.
+        use std::os::windows::fs::OpenOptionsExt;
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&target)
+            .unwrap();
+        let previous = fs::read(&marker).unwrap();
+        assert_eq!(update()["ok"], false);
+        assert_ne!(fs::read(&marker).unwrap(), previous);
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+    }
+    let answer = update();
+    assert_eq!(answer["data"]["tools"][0]["tag"], "v2", "{answer}");
+    assert_eq!(fs::read(&target).unwrap(), b"v2");
+    assert_eq!(update()["ok"], true);
+    set("v3");
+    fs::write(&target, "manual").unwrap();
+    assert_eq!(update()["ok"], false);
+    assert_eq!(fs::read(&target).unwrap(), b"manual");
+    fs::rename(&target, target.with_extension("saved")).unwrap();
+    fs::write(&target, "v2").unwrap();
+    assert_eq!(update()["ok"], false);
+    assert_eq!(fs::read(&target).unwrap(), b"v2");
+    assert_eq!(server.connections.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn project_shares_a_release_but_not_working_files() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let (server, port) = FixtureServer::start(root);
+    let hash = pinned_sha256(b"good");
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/YAxUnit-v1.cfe"), "good").unwrap();
+    write_pinned_release(
+        root,
+        port,
+        "bia-technologies/yaxunit",
+        "v1",
+        "YAxUnit-v1.cfe",
+        1,
+        &hash,
+    );
+    let cache = root.join("shared");
+    let projects:Vec<_>=(0..10).map(|i|{
+        let project=root.join(i.to_string());
+        let cfg=write_minimal_config(&project);
+        let pin=if i==0{format!(", sha256: '{hash}'")}else{String::new()};
+        fs::write(&cfg,format!("{}  cache_root: '{}'\n  dependencies:\n    - {{tool: yaxunit, tag: v1, name: unit.cfe{pin}}}\n",fs::read_to_string(&cfg).unwrap(),cache.display())).unwrap();
+        project
+    }).collect();
+    std::thread::scope(|scope| {
+        for project in &projects[..4] {
+            scope.spawn(move || {
+                let r = project_tools(project, port, false);
+                assert_eq!(r["ok"], true, "{r}");
+            });
+        }
+    });
+    fs::write(projects[0].join("work/tools/unit.cfe"), "manual").unwrap();
+    for project in &projects[1..] {
+        assert_eq!(project_tools(project, port, true)["ok"], true);
+        assert_eq!(
+            fs::read(project.join("work/tools/unit.cfe")).unwrap(),
+            b"good"
+        );
+        assert!(!project.join("work/tools/pinned-v1").exists());
+    }
+    let entry = fs::read_dir(cache.join("tools/pinned-v1"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .unwrap()
+        .path();
+    let mut bytes = vec![7; 1024 * 1024 + 1];
+    let mut meta: Value =
+        serde_json::from_slice(&fs::read(entry.join("asset.json")).unwrap()).unwrap();
+    meta["sha256"] = Value::String(pinned_sha256(&bytes));
+    fs::write(entry.join("asset.json"), meta.to_string()).unwrap();
+    *bytes.last_mut().unwrap() = 8;
+    fs::write(entry.join("YAxUnit.cfe"), bytes).unwrap();
+    let target = projects[1].join("work/tools/unit.cfe");
+    fs::remove_file(&target).unwrap();
+    assert_eq!(project_tools(&projects[1], port, true)["ok"], false);
+    assert!(!target.exists());
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn project_detects_in_place_edits_during_download() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let target = root.join("work/tools/unit.cfe");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "good").unwrap();
+    let edited = target.clone();
+    let (_server, port) =
+        FixtureServer::start_with_hook(Some(root.to_owned()), Duration::ZERO, move |path| {
+            if path == "/assets/YAxUnit-v1.cfe" {
+                fs::write(&edited, "edit").unwrap();
+            }
+        });
+    fs::write(
+        &config,
+        format!(
+            "{}  dependencies:\n    - {{tool: yaxunit, tag: v1, name: unit.cfe}}\n",
+            fs::read_to_string(&config).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/YAxUnit-v1.cfe"), "good").unwrap();
+    write_pinned_release(
+        root,
+        port,
+        "bia-technologies/yaxunit",
+        "v1",
+        "YAxUnit-v1.cfe",
+        1,
+        &pinned_sha256(b"good"),
+    );
+    assert_eq!(project_tools(root, port, false)["ok"], false);
+    assert_eq!(fs::read(target).unwrap(), b"edit");
+}

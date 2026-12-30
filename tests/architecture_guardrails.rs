@@ -460,8 +460,24 @@ fn the_lock_guard_tells_locked_dispatches_from_unlocked_ones() {
 /// больше никто не пользуется, валит проверку.
 const UNLOCKED_SCENARIOS: &[(&str, &str)] = &[
     (
+        "crate::use_cases::quality::execution::run",
+        "владеет отдельным каталогом прогона, каждая команда сама занимает свой workPath (CTR.WIRE.QUALITY-RUN-DATA)",
+    ),
+    (
+        "crate::use_cases::quality::import::bind",
+        "читает входные файлы автономного отчёта без загрузки проекта (CTR.WIRE.QUALITY-REPORT-DATA)",
+    ),
+    (
         "crate::use_cases::tools_download::pinned::execute",
         "кэш принадлежит вызову без загруженного проекта, проверка и публикация идут под замком пина (INV.USE-CASES.DOWNLOADED-TOOLS-LIVE-IN-THE-WORK-PATH)",
+    ),
+    (
+        "crate::use_cases::quality::package::export",
+        "читает сохранённые результаты без загрузки проекта и создаёт отдельный пакет (CTR.WIRE.QUALITY-EXPORT-DATA)",
+    ),
+    (
+        "crate::use_cases::quality::package::verify",
+        "автономно проверяет переданный каталог без загрузки проекта (CTR.WIRE.QUALITY-VERIFY-DATA)",
     ),
     (
         "crate::use_cases::infobase_check::check",

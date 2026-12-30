@@ -111,6 +111,18 @@
     "push": [
       "push"
     ],
+    "quality export": [
+      "quality-export"
+    ],
+    "quality report": [
+      "quality-report"
+    ],
+    "quality run": [
+      "quality-run"
+    ],
+    "quality verify": [
+      "quality-verify"
+    ],
     "repo bind": [
       "repo-bind"
     ],
@@ -164,6 +176,7 @@
     ],
     "tools download": [
       "tools-download",
+      "tools-download-project",
       "tools-download-cache-only"
     ],
     "upload": [

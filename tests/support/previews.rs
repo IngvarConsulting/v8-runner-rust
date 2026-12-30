@@ -18,6 +18,7 @@ use super::{v8_runner_command, write_shell_script};
 /// `with_platform`, поддельные утилиты платформы и EDT CLI. Возвращает путь к
 /// `v8project.yaml`.
 pub fn write_project(dir: &Path, with_platform: bool) -> PathBuf {
+    fs::write(dir.join("quality.json"), r#"{"profile":"ci","steps":[{"id":"v","name":"version","group":"CI","required":true}],"actions":{"v":{"tool":"runner","args":["version"],"timeout_ms":5000}}}"#).expect("quality plan");
     let base_path = dir.join("project");
     let work_path = dir.join("work");
     let install_dir = dir.join("platform");
@@ -169,6 +170,12 @@ pub fn with_preview(dir: &Path) -> Vec<Previewed> {
     // базу, которой ещё нет.
     let new_base = format!("File={}", dir.join("new-ib").display());
     vec![
+        row(
+            &["quality", "run", "--plan", "quality.json", "--out", "gate"],
+            "quality run",
+            "quality run",
+            dir.join("gate"),
+        ),
         row(
             &["repo", "bind", "repo", "--login", "reader"],
             "repo bind",

@@ -55,6 +55,10 @@ const LEAVES_WITHOUT_THE_LOCK: &[(&str, &str)] = &[
     ("sessions terminate", "изменяет сеансы под замком памяти ИБ"),
     ("sessions deny", "меняет окно обслуживания под замком памяти ИБ"),
     ("sessions allow", "меняет окно обслуживания под замком памяти ИБ"),
+    ("quality run", "занимает отдельный каталог прогона, проект загружают дочерние команды"),
+    ("quality export", "работает с сохранёнными результатами без загрузки проекта"),
+    ("quality verify", "работает с сохранёнными результатами без загрузки проекта"),
+    ("quality report", "собирает отчёт из сохранённых результатов без загрузки проекта"),
     ("version", "печатает версию и ничего не запускает"),
     ("init", "пишет файл проекта, рабочего каталога не трогает"),
     ("config init", "синоним `init`"),
@@ -126,6 +130,11 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
         (
             "tools download yaxunit",
             vec!["tools", "download", "yaxunit"],
+            "tools download",
+        ),
+        (
+            "tools download project",
+            vec!["tools", "download", "project"],
             "tools download",
         ),
         (

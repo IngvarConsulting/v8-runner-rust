@@ -43,10 +43,45 @@ fn assert_names_the_leaf(arguments: &[&str], leaf: &str, reported: &str) {
 /// отказ обязан назвать.
 const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
     (&["version"], "version"),
+    (
+        &[
+            "quality",
+            "export",
+            "--report",
+            "r",
+            "--out",
+            "o",
+            "--attempt",
+            "1",
+            "--kind",
+            "site",
+        ],
+        "quality export",
+    ),
+    (
+        &[
+            "quality",
+            "verify",
+            "--package",
+            "p",
+            "--run-id",
+            "r",
+            "--revision",
+            "abc",
+            "--attempt",
+            "1",
+        ],
+        "quality verify",
+    ),
+    (
+        &["quality", "report", "--plan", "plan.json", "--out", "out"],
+        "quality report",
+    ),
     (&["init"], "init"),
     (&["config", "init"], "config init"),
     (&["tools", "download", "yaxunit"], "tools download yaxunit"),
     (&["tools", "download", "vanessa"], "tools download vanessa"),
+    (&["tools", "download", "project"], "tools download project"),
     (
         &["tools", "download", "client-mcp"],
         "tools download client-mcp",
@@ -94,6 +129,44 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
 const IGNORING_THE_BASE: &[(&[&str], &str)] = &[
     (&["cache", "clean"], "cache clean"),
     (&["version"], "version"),
+    (
+        &[
+            "quality",
+            "export",
+            "--report",
+            "r",
+            "--out",
+            "o",
+            "--attempt",
+            "1",
+            "--kind",
+            "site",
+        ],
+        "quality export",
+    ),
+    (
+        &[
+            "quality",
+            "verify",
+            "--package",
+            "p",
+            "--run-id",
+            "r",
+            "--revision",
+            "abc",
+            "--attempt",
+            "1",
+        ],
+        "quality verify",
+    ),
+    (
+        &["quality", "report", "--plan", "plan.json", "--out", "out"],
+        "quality report",
+    ),
+    (
+        &["quality", "run", "--plan", "plan.json", "--out", "out"],
+        "quality run",
+    ),
     (
         &[
             "repo",

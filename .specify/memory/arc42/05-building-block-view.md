@@ -9,6 +9,7 @@
 | Модуль | Чем владеет | С чего читать |
 | --- | --- | --- |
 | [`app`](../../../src/app.rs) | Старт процесса: разбор командной строки, прежние имена команд, отказ несовместимых глобальных ключей, загрузка конфигурации по виду команды. Сам исполняет и выводит `version`, `clone`, `init` | `run` |
+| [`cli::quality`](../../../src/cli/quality.rs) | [Исполнитель](../../../src/use_cases/quality/execution.rs) планирует зависимости и передаёт внешние команды адаптеру [quality_check](../../../src/platform/quality_check.rs). Сборщик отчёта работает без загрузки проекта. Адаптеры CLI и SARIF передают результаты в общую модель. Из неё формируются файлы и ответ команды | [Сохранённые результаты](../../../src/use_cases/quality/mod.rs), [расчёт](../../../src/use_cases/quality/model.rs), [экспорт и проверка](../../../src/use_cases/quality/package.rs), [вывод](../../../src/output/quality.rs) |
 | [`cli`](../../../src/cli/) | Дерево команд, перевод аргументов в запросы, замок `workPath` командной строки, текст и конверт ответа, Ctrl+C и SIGTERM как отмена | [`execute.rs`](../../../src/cli/execute.rs), [`global_flags.rs`](../../../src/cli/global_flags.rs) — у каких команд есть превью, [`synonyms.rs`](../../../src/cli/synonyms.rs) — прежние имена и их записи словаря |
 | [`use_cases`](../../../src/use_cases/) | Сценарии команд и их общие механизмы — 5.4 | [`context.rs`](../../../src/use_cases/context.rs), [`request.rs`](../../../src/use_cases/request.rs), [`result.rs`](../../../src/use_cases/result.rs) |
 | [`domain`](../../../src/domain/) | Результаты команд и часть запросов; грамматика исполнения `ExecutionOutcome<T>`, `StepResult`; матрица исполнителей | [`execution.rs`](../../../src/domain/execution.rs), [`capability.rs`](../../../src/domain/capability.rs) |
@@ -19,7 +20,7 @@
 | [`output`](../../../src/output/) | Вывод командной строки: `Presenter`, словарь текстовой ленты; поток событий хода `--events -` — единственный писатель stdout, пока он открыт, и конверт последней строкой | [`text.rs`](../../../src/output/text.rs), [`events.rs`](../../../src/output/events.rs) |
 | [`command_envelope`](../../../src/command_envelope.rs) | Конверт ответа `Envelope<T>`, закрытые наборы родов и кодов отказа | `Envelope` |
 | [`command_data`](../../../src/command_data.rs) | Таблица «команда → схема поля `data`». Программа её не вызывает, по ней тесты сверяют порождённые схемы | `command_data_forms!` |
-| [`support`](../../../src/support/) | Общая ошибка `AppError`; файловые примитивы — замки, атомарная замена, метаданные временных каталогов; журналы, [измерение этапов CLI](../../../src/support/timing.rs), пути, имя машины и живость её процессов; разбор адресов; нормализация ввода CLI | [`fs.rs`](../../../src/support/fs.rs), [`error.rs`](../../../src/support/error.rs) |
+| [`support`](../../../src/support/) | [Структура Allure Results и обход вложений](../../../src/support/allure.rs), общая ошибка `AppError`; файловые примитивы — замки, атомарная замена, метаданные временных каталогов; журналы, [измерение этапов CLI](../../../src/support/timing.rs), пути, имя машины и живость её процессов; разбор адресов; нормализация ввода CLI | [`fs.rs`](../../../src/support/fs.rs), [`error.rs`](../../../src/support/error.rs) |
 
 ### 5.2 Зависимости
 
@@ -116,3 +117,13 @@ flowchart TB
 | [`interactive.rs`](../../../src/platform/interactive.rs), [`edt_session.rs`](../../../src/platform/edt_session.rs) | Общая сессия EDT с процессом `1cedtcli` на время одной команды CLI — [8.9](08-cross-cutting-concepts.md) |
 | [`download.rs`](../../../src/platform/download.rs), [`browser.rs`](../../../src/platform/browser.rs) | Загрузка по HTTPS, открытие адреса браузером |
 | [`secrets.rs`](../../../src/platform/secrets.rs) | Маскирование секретов в показанных командах |
+
+### Зависимости инструментов
+
+[`pinned`](../../../src/use_cases/tools_download/pinned.rs) проверяет и публикует
+записи `pinned-v1` под блокировкой ключа. При поиске по сумме сначала занимает
+точный ключ, затем ключ тега. [`project`](../../../src/use_cases/tools_download/pinned/project.rs)
+устанавливает независимые файлы под блокировкой `workPath`. Перед заменой
+метка фиксирует идентификаторы и суммы обеих версий. После прерывания
+подходит только запись для фактического файла. `check_project_tool` читает
+опубликованные записи и установленный файл без создания каталогов и блокировок.

@@ -74,10 +74,15 @@ macro_rules! command_data_forms {
 }
 
 command_data_forms! {
+    "quality run", "quality-run" => crate::use_cases::quality::execution::Response;
+    "quality export", "quality-export" => crate::use_cases::quality::package::Response;
+    "quality verify", "quality-verify" => crate::use_cases::quality::package::Response;
+    "quality report", "quality-report" => crate::domain::quality::Summary;
     "version", "version" => crate::app::VersionInfo;
     "clone", "clone" => crate::domain::bootstrap::BootstrapResult;
     "init", "init" => crate::domain::config_init::ConfigInitResult;
     "tools download", "tools-download" => crate::domain::tools_download::ToolsDownloadResult;
+    "tools download", "tools-download-project" => crate::domain::tools_download::ProjectToolsResult;
     "tools download", "tools-download-cache-only" => crate::domain::tools_download::PinnedToolsDownloadResult;
     "infobase create", "infobase-create" => crate::domain::init::InitResult;
     "extensions", "extensions" => crate::domain::extensions::ExtensionsResult;
