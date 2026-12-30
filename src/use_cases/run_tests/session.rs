@@ -743,8 +743,7 @@ fn handler_failure_survives_missing_execution_log() {
         error: Some("handler failed".into()),
         ..Default::default()
     };
-    let dir = tempfile::tempdir().unwrap();
-    state.interrupted(&dir.path().join("missing.log"));
+    state.interrupted(Path::new(""));
     assert!(state.handler_failed());
     assert_eq!(state.error.as_deref(), Some("handler failed"));
     assert_eq!(state.files[0].status, "failed");
