@@ -296,6 +296,25 @@ fn rejected(dir: &Path, out: &str, error: Value, reason: &str) {
     assert_eq!(saved["results"][1]["status"], "unfinished");
 }
 
+#[test]
+fn malformed_fixture_and_missing_nested_attachment_prevent_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    platform_results(dir);
+    for (out, step) in [
+        ("malformed", json!(42)),
+        (
+            "absent",
+            json!({"name":"setup","attachments":[{"source":"absent.png"}]}),
+        ),
+    ] {
+        let container =
+            json!({"uuid":"f","children":["u0"],"befores":[{"name":"before","steps":[step]}]});
+        fs::write(dir.join("results/f-container.json"), container.to_string()).unwrap();
+        rejected(dir, out, run(dir, out, None, false), "results");
+    }
+}
+
 fn attempts(dir: &Path) {
     plan(dir, 2);
     let mut saved = read(dir.join("plan.json"));

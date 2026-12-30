@@ -12,6 +12,7 @@ use crate::domain::artifact::{
 };
 use crate::domain::runner::RunnerKind;
 use crate::domain::test::{TestCase, TestProblem, TestSuite};
+use crate::support::allure::{validate, Kind};
 use crate::support::path::{absolute_from_current_dir, nearest_existing_canonical_path};
 
 pub(super) fn combine(
@@ -129,6 +130,7 @@ impl Allure<'_> {
         for case in &suite.cases {
             let id = Uuid::new_v4().to_string();
             let result = self.result(suite, case, &id)?;
+            validate(&result, Kind::Result)?;
             write_new(
                 &self.dir.join(format!("{id}-result.json")),
                 &serde_json::to_vec(&result)?,
@@ -153,6 +155,7 @@ impl Allure<'_> {
                 .collect();
             let container =
                 json!({"uuid": id, "name": suite.name, "children": children, "befores": fixtures});
+            validate(&container, Kind::Container)?;
             write_new(
                 &self.dir.join(format!("{id}-container.json")),
                 &serde_json::to_vec(&container)?,

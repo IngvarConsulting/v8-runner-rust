@@ -4,7 +4,10 @@ use crate::{
     command_envelope::Envelope,
     output::presenter::Presenter,
     platform::process::{ProcessExecutor, ProcessRequest, ProcessRunner},
-    support::path::resolve_from,
+    support::{
+        allure::{self, Kind},
+        path::resolve_from,
+    },
     use_cases::{
         context::{CommandName, ExecutionContext, InterruptionSafetyClass},
         result::{UseCaseError, UseCaseErrorKind},
@@ -153,7 +156,7 @@ fn package_records(path: &Path, plan: &Value) -> Option<(PathBuf, BTreeSet<Strin
         .flatten()
         .filter_map(|f| f["path"].as_str())
         .filter_map(|p| p.strip_prefix("allure-results/"))
-        .filter(|p| p.ends_with("-result.json"))
+        .filter(|p| Kind::from_name(p) == Some(Kind::Result))
         .map(str::to_owned)
         .collect();
     Some((dir.join("allure-results"), records))
@@ -399,11 +402,11 @@ fn generate(
     Ok(missing)
 }
 
-fn copy_file(src: &Path, dest: &Path) -> Check<()> {
-    if !src.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return Err(RESULTS);
+fn copy_file(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if !src.symlink_metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    fs::copy(src, dest).map_err(|_| RESULTS)?;
+    fs::copy(src, dest)?;
     Ok(())
 }
 
@@ -419,10 +422,9 @@ fn copy_results(src: &Path, dest: &Path, expected: &mut Expected) -> Check<Batch
     for entry in fs::read_dir(src).map_err(|_| RESULTS)? {
         let entry = entry.map_err(|_| RESULTS)?;
         let name = entry.file_name().into_string().map_err(|_| RESULTS)?;
-        let case = name.ends_with("-result.json");
-        if !case && !name.ends_with("-container.json") {
+        let Some(kind) = Kind::from_name(&name) else {
             continue;
-        }
+        };
         let target = dest.join(&name);
         if !entry.file_type().map_err(|_| RESULTS)?.is_file() {
             return Err(RESULTS);
@@ -430,14 +432,13 @@ fn copy_results(src: &Path, dest: &Path, expected: &mut Expected) -> Check<Batch
         // Give Allure the exact bytes we validated, without reopening the staged file.
         let bytes = fs::read(entry.path()).map_err(|_| RESULTS)?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| RESULTS)?;
-        if !value.is_object() {
-            return Err(RESULTS);
-        }
+        allure::validate_structure(&value, kind).map_err(|_| RESULTS)?;
         fs::write(target, bytes).map_err(|_| RESULTS)?;
-        if case {
-            if value["name"].as_str().is_none_or(str::is_empty) {
-                return Err(RESULTS);
-            }
+        if kind == Kind::Result {
+            let name_in_report = value["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(RESULTS)?;
             if let Some(id) = value["historyId"].as_str().filter(|s| !s.trim().is_empty()) {
                 batch.expected_totals.insert(id.to_owned(), 1);
             } else {
@@ -451,7 +452,7 @@ fn copy_results(src: &Path, dest: &Path, expected: &mut Expected) -> Check<Batch
             // Each attempt can satisfy at most one declared case. Extra retries are allowed.
             if !expected.cases.is_empty() {
                 let key = (
-                    value["name"].as_str().ok_or(RESULTS)?.to_owned(),
+                    name_in_report.to_owned(),
                     value["status"].as_str().ok_or(RESULTS)?.to_owned(),
                 );
                 if let Some(n) = expected.cases.get_mut(&key) {
@@ -460,31 +461,13 @@ fn copy_results(src: &Path, dest: &Path, expected: &mut Expected) -> Check<Batch
             }
             batch.count += 1;
         }
-        attachments(&value, src, dest)?;
+        allure::visit_attachments(&value, &mut |name| {
+            if !allure::valid_source(name) {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            copy_file(&src.join(name), &dest.join(name))
+        })
+        .map_err(|_| RESULTS)?;
     }
     Ok(batch)
-}
-
-fn attachments(node: &Value, src: &Path, dest: &Path) -> Check<()> {
-    if let Some(items) = node.get("attachments") {
-        for item in items.as_array().ok_or(RESULTS)? {
-            let name = item["source"].as_str().ok_or(RESULTS)?;
-            if name.contains(['/', '\\', ':'])
-                || Path::new(name).file_name() != Some(name.as_ref())
-                || name.ends_with("-result.json")
-                || name.ends_with("-container.json")
-            {
-                return Err(RESULTS);
-            }
-            copy_file(&src.join(name), &dest.join(name))?;
-        }
-    }
-    for key in ["steps", "befores", "afters"] {
-        if let Some(items) = node.get(key) {
-            for item in items.as_array().ok_or(RESULTS)? {
-                attachments(item, src, dest)?;
-            }
-        }
-    }
-    Ok(())
 }

@@ -1,3 +1,4 @@
+pub mod allure;
 pub mod authority;
 pub mod edt_project;
 pub mod error;
