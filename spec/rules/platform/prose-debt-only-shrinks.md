@@ -39,6 +39,8 @@ check:
 
 Для CLI `infobase check` узкое исключение задаёт [CTR.WIRE.INFOBASE-CHECK-DATA](../wire/infobase-check-data.md).
 Точные измеренные сигнатуры приватного `/Out` разделяют причины уже установленного отказа.
+При [пакетной загрузке в кластер](../cli/apply-sessions-governs-foreign-sessions.md)
+тот же распознаватель определяет только блокировку Конфигуратора при входе.
 Страж закрепляет ровно эти строки в `INFOBASE_CHECK_OUT_SIGNATURES`.
 
 Для создания новой файловой ИБ из DT исключение задаёт [CTR.WIRE.INFOBASE-CREATE-DATA](../wire/infobase-create-data.md).

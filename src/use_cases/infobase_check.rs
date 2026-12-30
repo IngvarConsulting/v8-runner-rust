@@ -2,7 +2,10 @@ use std::io::ErrorKind;
 use std::time::Duration;
 
 use crate::config::model::AppConfig;
-use crate::platform::designer::DesignerDsl;
+use crate::platform::designer::{
+    login::{classify_login_failure, contains_session_details, LoginFailure},
+    DesignerDsl,
+};
 use crate::platform::file_base_hold::DATABASE_FILE;
 use crate::platform::locator::{PlatformVersion, UtilityType, UtilityVersion};
 use crate::platform::utilities::PlatformUtilities;
@@ -122,13 +125,13 @@ fn check_with_designer(
     };
     if let Err(code) = result.process.outcome() {
         match classify_login_failure(result.platform_log.as_deref()) {
-            UseCaseErrorKind::CredentialsRejected => {
+            Some(LoginFailure::CredentialsRejected) => {
                 return Err(UseCaseError::new(
                     UseCaseErrorKind::CredentialsRejected,
                     "the Designer rejected the infobase credentials",
                 ))
             }
-            UseCaseErrorKind::InfobaseDesignerBusy => {
+            Some(LoginFailure::DesignerBusy) => {
                 return Err(UseCaseError::new(
                     UseCaseErrorKind::InfobaseDesignerBusy,
                     "another Designer has the infobase open",
@@ -150,7 +153,7 @@ fn check_with_designer(
         let log = result
             .platform_log
             .as_deref()
-            .filter(|log| !probe_lines(log).any(|line| line == SESSIONS))
+            .filter(|log| !contains_session_details(log))
             .map(|log| crate::platform::secrets::mask_known_secrets(log, &secrets));
         let evidence = super::ibcmd_diagnostics::format_failure_evidence(
             format!("the Designer could not open the infobase (exit code {code})"),
@@ -174,90 +177,4 @@ fn check_with_designer(
     Ok(ConnectionChecked {
         platform_version: Some(version.to_string()),
     })
-}
-
-const CREDENTIALS: &str = "Пользователь ИБ не идентифицирован";
-const LOCK: &str = "Ошибка блокировки информационной базы для конфигурирования.";
-const DESIGNER: &str = "Возможно, информационная база уже открыта Конфигуратором.";
-const SESSIONS: &str = "С этой информационной базой уже работает конфигуратор:";
-
-fn probe_lines(log: &str) -> impl Iterator<Item = &str> {
-    log.trim_start_matches('\u{feff}')
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-}
-
-/// Только полные сигнатуры приватного /Out этой пробы (CTR.WIRE.INFOBASE-CHECK-DATA).
-fn classify_login_failure(log: Option<&str>) -> UseCaseErrorKind {
-    let lines: Vec<_> = probe_lines(log.unwrap_or_default()).collect();
-    match lines.as_slice() {
-        [CREDENTIALS] => UseCaseErrorKind::CredentialsRejected,
-        [LOCK, DESIGNER] => UseCaseErrorKind::InfobaseDesignerBusy,
-        [LOCK, DESIGNER, SESSIONS, session] if is_designer_session_row(session) => {
-            UseCaseErrorKind::InfobaseDesignerBusy
-        }
-        _ => UseCaseErrorKind::ConnectionFailed,
-    }
-}
-
-/// The observed clustered reply has exactly one row with these fields.
-fn is_designer_session_row(line: &str) -> bool {
-    const FIELDS: [&str; 5] = [
-        "компьютер:",
-        "пользователь:",
-        "сеанс:",
-        "начат:",
-        "приложение:",
-    ];
-    let row = line.to_lowercase();
-    let mut values = row.split(", ");
-    FIELDS.iter().all(|field| {
-        values
-            .next()
-            .and_then(|value| value.strip_prefix(field))
-            .is_some_and(|value| !value.trim().is_empty())
-    }) && values.next().is_none()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{classify_login_failure, UseCaseErrorKind};
-
-    #[test]
-    fn only_complete_unambiguous_probe_signatures_are_classified() {
-        let credentials = "Пользователь ИБ не идентифицирован";
-        let busy = "Ошибка блокировки информационной базы для конфигурирования.\r\nВозможно, информационная база уже открыта Конфигуратором.";
-        let heading = "С этой информационной базой уже работает конфигуратор:";
-        for (log, expected) in [
-            (format!("\u{feff}{credentials}\r\n"), "credentials_rejected"),
-            (format!("{busy}\r\n"), "infobase_designer_busy"),
-            (
-                format!("{busy}\n{heading}\nКомпьютер: test, Пользователь: test, Сеанс: 1, Начат: test, Приложение: test"),
-                "infobase_designer_busy",
-            ),
-            (format!("{busy}\n{heading}\n"), "connection_failed"),
-            (format!("{busy}\n{heading}\nОшибка лицензии"), "connection_failed"),
-            (
-                format!("Ошибка лицензии\n{credentials}"),
-                "connection_failed",
-            ),
-            (format!("{credentials}\n{busy}"), "connection_failed"),
-            (
-                format!("{busy}\n{heading}\n{credentials}"),
-                "connection_failed",
-            ),
-            (format!("prefix: {credentials}"), "connection_failed"),
-        ] {
-            assert_eq!(
-                classify_login_failure(Some(&log)).execution_step_code(),
-                expected,
-                "{log}"
-            );
-        }
-        assert_eq!(
-            classify_login_failure(None),
-            UseCaseErrorKind::ConnectionFailed
-        );
-    }
 }

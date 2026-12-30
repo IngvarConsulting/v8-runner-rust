@@ -268,7 +268,7 @@ DemoTrd различались цвета диаграмм в девяти фа�
 | `capability` | `capability_unavailable`, `subject` (предмет не тот, навсегда), `target` (не для этой цели), `soon` (пока не умеет) | 2 |
 | `environment` | `environment_unavailable`, `platform_release_missing` (при `tools.platform.version: sources` нет выпуска формата исходников), `debug_server_external_unavailable` (явный адрес не отвечает по RDBG), `debug_server_external_target_unverified` (привязка явно выбранного сервера к ИБ не подтверждена), `live_agent_job` (Job не позволяет запустить сторожа) | 2 |
 | `validation` | `invalid_argument`, `work_path_on_another_volume` (`pull`: каталог набора и `workPath` на разных томах) | 2 |
-| `workspace` | `workspace_busy`, `infobase_busy`, `infobase_sessions` (базу держат чужие сеансы), `infobase_designer_busy` (файловую базу держит чужой Конфигуратор) | 3 |
+| `workspace` | `workspace_busy`, `infobase_busy`, `infobase_sessions` (базу держат чужие сеансы), `infobase_designer_busy` (базу держит чужой Конфигуратор) | 3 |
 | `runtime` | `runtime_failure` | 3 |
 | `platform` | `platform_failure`, `agent_command_abandoned` (второй сигнал бросил ожидание команды чужого агента) | 4 |
 | `invalid_output` | `invalid_output` | 4 |
@@ -1551,8 +1551,11 @@ v8-runner apply [<SET>] [--sessions disable|force] [--sessions-message <TEXT>] [
   сеансов; `server_list` — улики исполнителя нет, а список сервера называет чужие живые сеансы:
   база занята, но причина отказа может быть другой, и `executor_error` несёт отказ исполнителя
   (у `executor` — `null`). `next` — тот же вызов, с `--sessions force`, если сеансы можно завершить.
-  Чужой Конфигуратор файловой базы — отдельный отказ `infobase_designer_busy` (`push`
+  Чужой Конфигуратор файловой базы или точное сообщение о блокировке при пакетной
+  загрузке в кластер — отдельный отказ `infobase_designer_busy` (`push`
   отказывает уже на загрузке; `list: null`, `terminable: false`, `next` — тот же вызов).
+  При подтверждённой блокировке на входе в кластер `push` сохраняет прежнее поколение
+  и отметку о неприменённых изменениях.
 - `--sessions force` готовит выбранную базу перед применением. Внешний и управляемый
   кластеры требуют администрирования через RAS. Раннер временно закрывает вход и
   фоновые задания, завершает активные рабочие сеансы по UUID и возвращает прежний

@@ -5,7 +5,7 @@ artifact: docs/schemas/command-data/infobase-check.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - src/support/temp.rs::private_directory_waits_for_a_transient_windows_delete_share_conflict
-  - src/use_cases/infobase_check.rs::only_complete_unambiguous_probe_signatures_are_classified
+  - src/platform/designer/login.rs::only_complete_unambiguous_probe_signatures_are_classified
   - tests/cli_infobase.rs::infobase_check_needs_native_login_evidence_and_leaves_no_files
 ---
 
@@ -22,7 +22,9 @@ check:
 Единственная точная строка «Пользователь ИБ не идентифицирован» даёт `credentials_rejected`.
 Точная пара строк ошибки блокировки конфигурирования и уже открытого Конфигуратора даёт
 `infobase_designer_busy` у файловой и клиент-серверной базы. Серверный вариант может
-содержать измеренный заголовок и сведения о сеансе. В ответ эти сведения не попадают.
+содержать измеренный заголовок и одну строку сеанса с полями компьютера, пользователя,
+номера сеанса, времени начала и приложения. Поле пользователя может отсутствовать.
+В ответ эти сведения не попадают.
 Неизвестная или неоднозначная причина, сбой лицензии и совпадение только в stdout или stderr
 оставляют `connection_failed`. Общий код выхода причину не определяет.
 Отмена, тайм-аут и неверный формат ответа имеют собственные коды CLI.

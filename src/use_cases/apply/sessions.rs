@@ -271,6 +271,26 @@ fn file_base_dir(config: &AppConfig) -> Option<std::path::PathBuf> {
     config.v8_connection().file_infobase_dir(&config.base_path)
 }
 
+/// При подтверждённой блокировке не включаем журнал с данными чужого сеанса в ответ.
+pub(crate) fn batch_designer_refusal(
+    context: &crate::use_cases::context::ExecutionContext,
+    config: &AppConfig,
+    failure: Option<crate::platform::designer::login::LoginFailure>,
+) -> Option<AppError> {
+    use crate::platform::designer::login::LoginFailure;
+    if failure != Some(LoginFailure::DesignerBusy) || config.target_kind() != TargetKind::Cluster {
+        return None;
+    }
+    let agents = crate::use_cases::infobase_lock::attached_live_agents_hint(config);
+    Some(refusal_naming(
+        context.sessions(),
+        config,
+        Holder::Designer,
+        None,
+        agents,
+    ))
+}
+
 /// Отказ загрузки процессом раннера, который уже вышел: если файловую базу держит чужой
 /// Конфигуратор, это `infobase_designer_busy` — загрузка отказывает раньше применения. Иначе
 /// отказ остаётся как был.
@@ -324,7 +344,7 @@ pub(crate) fn refusal(
     // Живой агент раннера, оставшийся подключённым к базе, — тоже её сеанс Конфигуратора (#644):
     // отказ называет его и выход `agent release`, не утверждая, что держит именно он.
     let agents = crate::use_cases::infobase_lock::attached_live_agents_hint(config);
-    refusal_naming(gate, config, holder, cause, agents)
+    refusal_naming(gate, config, holder, Some(cause), agents)
 }
 
 /// Отказ «базу держат» с подключёнными живыми агентами базы `agents`, если они есть.
@@ -332,7 +352,7 @@ fn refusal_naming(
     gate: &SessionsGate,
     config: &AppConfig,
     holder: Holder,
-    cause: &AppError,
+    cause: Option<&AppError>,
     agents: Option<String>,
 ) -> AppError {
     let (kind, list, terminable, evidence, headline) = match holder.sessions() {
@@ -372,14 +392,24 @@ fn refusal_naming(
             )
         }
     };
-    let executor_error = (evidence == SessionsEvidence::ServerList).then(|| cause.to_string());
+    let executor_error = cause
+        .filter(|_| evidence == SessionsEvidence::ServerList)
+        .map(ToString::to_string);
     let headline = match agents {
         Some(agents) => format!("{headline}; {agents}"),
         None => headline,
     };
-    let mut refusal = UseCaseError::new(kind, format!("{headline}; {cause}")).with_sessions(
-        infobase_sessions(config, list, terminable, evidence, executor_error),
-    );
+    let message = match cause {
+        Some(cause) => format!("{headline}; {cause}"),
+        None => headline,
+    };
+    let mut refusal = UseCaseError::new(kind, message).with_sessions(infobase_sessions(
+        config,
+        list,
+        terminable,
+        evidence,
+        executor_error,
+    ));
     if let Some(next) = gate.next(terminable) {
         refusal = refusal.with_next(next);
     }
@@ -470,7 +500,7 @@ mod tests {
             &SessionsGate::default(),
             &config,
             Holder::Designer,
-            &cause,
+            Some(&cause),
             agents,
         );
         let text = refused.to_string();
@@ -482,7 +512,7 @@ mod tests {
             &SessionsGate::default(),
             &config,
             Holder::Designer,
-            &cause,
+            Some(&cause),
             None,
         );
         assert!(!plain.to_string().contains("agent release"), "{plain}");
@@ -763,6 +793,29 @@ mod tests {
     fn a_machine_is_the_same_without_its_domain_and_case() {
         assert!(same_machine("W11P-IGOR", "w11p-igor.corp.local"));
         assert!(!same_machine("w11p-igor", "w11p-ivan"));
+    }
+
+    #[test]
+    fn clustered_batch_load_requires_a_complete_designer_lock_report() {
+        use crate::use_cases::context::{CommandName, ExecutionContext};
+        let dir = tempfile::tempdir().expect("dir");
+        let config = AppConfig {
+            infobase: crate::config::model::InfobaseConfig::file("Srvr=host;Ref=ib"),
+            ..file_config(dir.path())
+        };
+        let context = ExecutionContext::cli(CommandName::Build);
+        use crate::platform::designer::login::LoginFailure;
+        let classify = |failure| batch_designer_refusal(&context, &config, failure);
+        let refusal = crate::use_cases::result::UseCaseError::from(
+            classify(Some(LoginFailure::DesignerBusy)).expect("busy"),
+        );
+        assert_eq!(refusal.kind(), UseCaseErrorKind::InfobaseDesignerBusy);
+        assert!(!refusal.to_string().contains("runtime error"));
+        let sessions = refusal.sessions().expect("sessions");
+        assert_eq!(sessions.list, None);
+        assert!(!sessions.terminable);
+        assert!(classify(None).is_none());
+        assert!(classify(Some(LoginFailure::CredentialsRejected)).is_none());
     }
 
     fn file_config(dir: &std::path::Path) -> AppConfig {
