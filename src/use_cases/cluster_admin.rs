@@ -48,6 +48,16 @@ impl ClusterAdmin {
         runner: &dyn ProcessRunner,
     ) -> Result<Self, AppError> {
         check_cancelled(context)?;
+        if let Some(key) = cluster_key(config) {
+            if context.command() != super::context::CommandName::SessionsList {
+                return Err(unsupported_key());
+            }
+            if !Path::new(key).is_file() {
+                return Err(AppError::environment(
+                    "cluster administrator level: infobase.cluster.key does not point to a file",
+                ));
+            }
+        }
         let connection = config.v8_connection();
         if let Some(address) = config
             .infobase
@@ -95,9 +105,10 @@ impl ClusterAdmin {
         reference: &str,
     ) -> Result<Option<uuid::Uuid>, AppError> {
         let auth = cluster_auth(config);
-        let command = rac::with_cluster_auth(
+        let command = rac::with_cluster_read_auth(
             rac::infobase_list(self.rac(), self.address(), self.cluster()),
             auth,
+            cluster_key(config),
         );
         let policy = context.process_policy(
             InterruptionSafetyClass::GracefulThenKill,
@@ -109,7 +120,9 @@ impl ClusterAdmin {
                 "rac infobase summary list exited with code {}",
                 output.exit_code
             );
-            return Err(if auth.user.is_none() {
+            return Err(if cluster_key(config).is_some() {
+                AppError::Platform(format!("cluster administrator level: {operation}"))
+            } else if auth.user.is_none() {
                 AppError::environment(format!(
                     "{operation}; if this server requires authentication, {CLUSTER_CREDENTIALS}"
                 ))
@@ -143,6 +156,17 @@ impl ClusterAdmin {
 
 pub(crate) const CLUSTER_CREDENTIALS: &str =
     "cluster administrator level: declare infobase.cluster.user and infobase.cluster.password";
+
+pub(crate) fn cluster_key(config: &AppConfig) -> Option<&str> {
+    config.infobase.cluster.as_ref()?.key.as_deref()
+}
+
+pub(crate) const UNSUPPORTED_KEY: &str =
+    "cluster administrator level: infobase.cluster.key is supported only by sessions list";
+
+pub(crate) fn unsupported_key() -> AppError {
+    AppError::Validation(UNSUPPORTED_KEY.to_owned())
+}
 
 pub(crate) fn cluster_auth(config: &AppConfig) -> rac::Credentials<'_> {
     let cluster = config.infobase.cluster.as_ref();

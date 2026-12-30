@@ -59,9 +59,16 @@ impl Credentials {
         user: String,
         password: String,
         unlock_code: Option<String>,
+        uses_cluster_key: bool,
         salt_dir: &Path,
     ) -> std::io::Result<Self> {
-        let digest = credentials_digest(salt_dir, &user, &password, unlock_code.as_deref())?;
+        let digest = credentials_digest(
+            salt_dir,
+            &user,
+            &password,
+            unlock_code.as_deref(),
+            uses_cluster_key,
+        )?;
         Ok(Self {
             user,
             password,

@@ -774,6 +774,9 @@ pub(crate) fn live_target(
         .map_err(|error| AppError::Runtime(format!("cannot key the live agent: {error}")))?;
     let host_key = declared_launch_host_key(agent.host_key.clone())?;
     let managed_sessions = config.infobase.cluster.as_ref().and_then(|cluster| {
+        if cluster.key.is_some() {
+            return None; // No implicit cluster login for agent cleanup.
+        }
         let managed = cluster.managed.as_ref()?;
         let name = config.infobase_name.as_ref()?;
         config.infobase.connection_projected.then(|| {
@@ -816,6 +819,7 @@ fn live_credentials(
         connection.user.unwrap_or_default(),
         connection.password.unwrap_or_default(),
         connection.unlock_code,
+        super::cluster_admin::cluster_key(config).is_some(),
         &crate::platform::agent_keeper::salt_dir(&config.local_path),
     )
     .map_err(|error| AppError::Runtime(format!("cannot key the live agent: {error}")))

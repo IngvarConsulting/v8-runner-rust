@@ -273,6 +273,13 @@ impl DebugServer<'_> {
         if dry_run {
             return Ok(Receipt::Planned);
         }
+        // Both routes verify the registration with RAC. An owned server does not.
+        if matches!(
+            &route,
+            Route::ManagedCluster | Route::External { file: false, .. }
+        ) {
+            cluster::require_supported_login(self.config)?;
+        }
         self.prepare_safe_point()?;
         match route {
             Route::ManagedCluster => {

@@ -1,6 +1,7 @@
 ---
 id: INV.PLATFORM.A-LIVE-AGENT-IS-TAKEN-ONLY-BY-ITS-KEY
 check:
+  - src/use_cases/managed_stand/cluster.rs::a_kept_agent_cannot_reuse_cluster_login_after_switching_to_a_key
   - tests/cli_live_agent_portable.rs::the_unlock_code_reaches_only_the_agent_launch_and_changes_require_a_stop
   - src/platform/live_registry.rs::a_full_socket_queue_still_reserves_the_channel
   - tests/cli_live_agent_portable.rs::a_different_workspace_or_user_cannot_take_the_base_before_agent_stop
@@ -26,8 +27,9 @@ check:
 совпали все части ключа. Ключ — это HMAC с солью рабочей копии, а соль лежит в
 `localPath/agent`, в каталоге, доступном только учётной записи. В открытом виде ключ не
 хранится, потому что в строке подключения бывает пароль. Пароль базы и локальный код разрешения в ключ не входят.
-Сторож проверяет отпечаток учётных данных, включая `unlock-code`. При несовпадении он отказывает в работе,
-подключении и удержании, сохраняя процесс и действующую сессию. При смене пароля, добавлении, замене или удалении кода
+Сторож проверяет отпечаток учётных данных, включая `unlock-code` и наличие
+`cluster.key`. Путь к ключу и его содержимое в отпечаток не входят. При несовпадении он отказывает в работе,
+подключении и удержании, сохраняя процесс и действующую сессию. При добавлении или удалении `cluster.key`, смене пароля, добавлении, замене или удалении кода
 владелец выполняет `v8-runner agent stop`.
 
 На одной машине в пределах учётной записи ОС база может принадлежать только одному

@@ -224,11 +224,18 @@ pub fn credentials_digest(
     user: &str,
     password: &str,
     unlock_code: Option<&str>,
+    uses_cluster_key: bool,
 ) -> std::io::Result<String> {
     use crate::support::machine::account::account_key;
+    // The keeper retains its initial RAC login for connection recovery.
+    let domain = if uses_cluster_key {
+        "agent-credentials-cluster-key"
+    } else {
+        "agent-credentials"
+    };
     match unlock_code {
-        Some(code) => account_key(salt_dir, &["agent-credentials", user, password, code]),
-        None => account_key(salt_dir, &["agent-credentials", user, password]),
+        Some(code) => account_key(salt_dir, &[domain, user, password, code]),
+        None => account_key(salt_dir, &[domain, user, password]),
     }
 }
 

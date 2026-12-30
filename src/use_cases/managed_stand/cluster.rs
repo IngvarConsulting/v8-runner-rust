@@ -1004,6 +1004,9 @@ impl Cluster<'_> {
                 }
                 _ => false,
             };
+        if existed {
+            require_supported_login(self.config)?;
+        }
         let database = match (&declared, existed) {
             (Some(database), _) => Some(database),
             (None, true) => {
@@ -1769,6 +1772,14 @@ pub(crate) enum ClusterBase {
     AlreadyRegistered(String),
 }
 
+pub(super) fn require_supported_login(config: &AppConfig) -> Result<(), UseCaseError> {
+    use crate::use_cases::cluster_admin::{cluster_key, UNSUPPORTED_KEY};
+    if cluster_key(config).is_some() {
+        return Err(validation(UNSUPPORTED_KEY));
+    }
+    Ok(())
+}
+
 /// Цель `infobase create` в кластере раннера: кластер работает, база в СУБД, у PostgreSQL раннера
 /// БД ещё нет. Память цели остаётся прежней: меняются только адрес и доступ к СУБД.
 pub(super) fn cluster_base(
@@ -1778,6 +1789,7 @@ pub(super) fn cluster_base(
     runner: &dyn ProcessRunner,
     host: &dyn ServiceHost,
 ) -> Result<ClusterBase, UseCaseError> {
+    require_supported_login(config)?;
     super::refuse_a_stand_of_another_project(config)?;
     let no_locate = || Err(validation("a running cluster names its own utilities"));
     let cluster = cluster(config, context, runner, host, &no_locate)?;
@@ -1935,6 +1947,7 @@ fn registration(
     runner: &dyn ProcessRunner,
     host: &dyn ServiceHost,
 ) -> Result<Registered, UseCaseError> {
+    require_supported_login(config)?;
     let no_locate = || Err(validation("a running cluster names its own utilities"));
     let cluster = cluster(config, context, runner, host, &no_locate)?;
     let not_running = || {
@@ -2757,6 +2770,39 @@ pub(super) mod tests {
         pub(crate) config: AppConfig,
     }
 
+    #[test]
+    fn a_kept_agent_cannot_reuse_cluster_login_after_switching_to_a_key() {
+        use crate::use_cases::agent_session::live_target;
+        let mut setup = setup();
+        let config = &mut setup.config;
+        config.infobase.connection = "Srvr=localhost;Ref=demo".into();
+        config.infobase.connection_projected = true;
+        let v8 = config.base_path.join("1cv8");
+        let target = |config: &AppConfig| live_target(config, &v8, None).unwrap();
+        config.infobase.cluster.as_mut().unwrap().user = Some("admin".into());
+        config.infobase.cluster.as_mut().unwrap().password = Some("old-password".into());
+        let before = target(config);
+        assert!(before.launch.managed_sessions.is_some());
+        let cluster = config.infobase.cluster.as_mut().unwrap();
+        cluster.password = None;
+        cluster.key = Some(config.base_path.join("one.pem").display().to_string());
+        let after = target(config);
+        assert!(after.launch.managed_sessions.is_none());
+        assert_eq!(before.key, after.key);
+        assert!(before.credentials.digest != after.credentials.digest);
+        config.infobase.cluster.as_mut().unwrap().key =
+            Some(config.base_path.join("two.pem").display().to_string());
+        assert!(after.credentials.digest == target(config).credentials.digest);
+        // A direct profile can address the same database and keeper.
+        config.infobase.connection_projected = false;
+        config.infobase.cluster.as_mut().unwrap().managed = None;
+        let direct = target(config);
+        assert_eq!(before.key, direct.key);
+        assert!(after.credentials.digest == direct.credentials.digest);
+        config.infobase.cluster.as_mut().unwrap().key = None;
+        assert!(before.credentials.digest == target(config).credentials.digest);
+    }
+
     /// Кластер над PostgreSQL раннера.
     pub(crate) fn setup() -> Setup {
         let root = tempfile::tempdir().unwrap();
@@ -3418,6 +3464,27 @@ pub(super) mod tests {
         ));
         assert_eq!(host.spawned.borrow().len(), before_spawned);
         assert!(!external.work_path.exists());
+
+        for mut keyed in [setup.config.clone(), external.clone()] {
+            let cluster = keyed.infobase.cluster.as_mut().unwrap();
+            cluster.user = Some("admin".into());
+            cluster.key = Some(keyed.base_path.join("key.pem").display().to_string());
+            let calls = host.ran.borrow().len();
+            let refused = super::super::debug_server::DebugServer {
+                context: &context,
+                config: &keyed,
+                runner: &runner,
+                host: &host,
+                locate_client: &locate,
+            }
+            .start(43210, false)
+            .expect_err("cluster.key cannot authenticate debug registration");
+            assert!(
+                refused.to_string().contains("only by sessions list"),
+                "{refused}"
+            );
+            assert_eq!(host.ran.borrow().len(), calls);
+        }
 
         let mut bad = external.clone();
         let connection = &external.infobase.connection;
@@ -4923,6 +4990,24 @@ pub(super) mod tests {
             })
             .expect("the old database is renamed back");
         assert!(dropped < renamed, "{statements:?}");
+    }
+
+    #[test]
+    fn recreate_never_uses_anonymous_registration_with_a_cluster_key() {
+        let host = Host::default();
+        let mut setup = recreate_setup(&host);
+        let cluster = setup.config.infobase.cluster.as_mut().unwrap();
+        cluster.user = Some("admin".into());
+        cluster.key = Some("admin.pem".into());
+        let error = super::registration_for_recreate(
+            &recreate_context(),
+            &setup.config,
+            &Runner { host: &host },
+            &host,
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("only by sessions list"));
     }
 
     /// Сеансы базы в кластере — отказ `infobase_sessions` с их перечнем до любых изменений.
