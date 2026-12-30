@@ -858,6 +858,85 @@ mod tests {
     }
 
     #[test]
+    fn va_private_allure_checks_decoded_json_and_attachments() {
+        let dir = tempdir().unwrap();
+        let cfg = config(dir.path());
+        for (name, data) in [
+            (
+                "a-result.json",
+                br#"{"steps":[{"name":"fixture\u002dsecret"}]}"#.to_vec(),
+            ),
+            (
+                "b-container.json",
+                br#"{"name":"with password \"other\""}"#.to_vec(),
+            ),
+            (
+                "duplicate-result.json",
+                br#"{"name":"fixture\u002dsecret","name":"ok"}"#.to_vec(),
+            ),
+            ("bad-result.json", b"{".to_vec()),
+            (
+                "f-attachment.json",
+                "\u{feff}{\"name\":\"fixture\\u002dsecret\"}"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            ),
+            ("c-attachment.txt", b"log: fixture-secret".to_vec()),
+            ("d-attachment.bin", b"\xff\0fixture-secret\0".to_vec()),
+            (
+                "e-attachment.txt",
+                "\u{feff}fixture-secret"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            ),
+        ] {
+            let mut a = super::create_artifacts(&cfg, "private", true).unwrap();
+            a.privacy
+                .protect(&a.run_dir, &serde_json::json!({}), &cfg)
+                .unwrap();
+            a.privacy.remember("fixture-secret");
+            let native = a.run_dir.join("allure");
+            std::fs::create_dir(&native).unwrap();
+            std::fs::write(native.join(name), data).unwrap();
+            std::fs::write(native.join("safe.txt"), "ok").unwrap();
+            std::fs::write(&a.junit_xml, "<testsuites/>").unwrap();
+            super::va_privacy::finish(&mut a).unwrap();
+            assert!(a.sensitive_report, "{name}");
+            super::va_privacy::discard_sensitive(&mut a).unwrap();
+            assert!(!native.exists());
+            assert!(a.junit_xml.exists());
+        }
+    }
+
+    #[test]
+    fn va_private_allure_keeps_safe_files_until_abort_and_refuses_links() {
+        let dir = tempdir().unwrap();
+        let cfg = config(dir.path());
+        let mut a = super::create_artifacts(&cfg, "private", true).unwrap();
+        a.privacy
+            .protect(&a.run_dir, &serde_json::json!({}), &cfg)
+            .unwrap();
+        let native = a.run_dir.join("allure");
+        std::fs::create_dir(&native).unwrap();
+        let result = native.join("ok-result.json");
+        std::fs::write(&result, r#"{"name":"ok"}"#).unwrap();
+        super::va_privacy::finish(&mut a).unwrap();
+        assert!(!a.sensitive_report && result.is_file());
+        super::va_privacy::discard_sensitive(&mut a).unwrap();
+        assert!(!native.exists());
+        let other = dir.path().join("unrelated");
+        std::fs::write(&other, "keep").unwrap();
+        std::fs::create_dir(&native).unwrap();
+        std::fs::hard_link(&other, native.join("attachment")).unwrap();
+        super::va_privacy::finish(&mut a).unwrap();
+        assert!(a.sensitive_report);
+        super::va_privacy::discard_sensitive(&mut a).unwrap();
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "keep");
+    }
+
+    #[test]
     fn va_manager_removes_sensitive_artifacts_and_preserves_safe_logs() {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());

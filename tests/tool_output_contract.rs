@@ -77,6 +77,22 @@ const IBCMD_SESSION_INPUT_MARKERS: &[(&str, &str)] = &[
     ("src/platform/ibsrv.rs", "Имя пользователя: Пароль:"),
 ];
 
+/// #22: exact Event and Comment markers in exported registration log records
+/// for БП 3.0 and УТ 11.5. These are not ibcmd console diagnostics.
+/// A version prefix alone never confirms a successful update.
+const VA_JOURNAL: &str = "src/use_cases/run_tests/session/journal.rs";
+const VA_JOURNAL_MARKERS: &[(&str, &str)] = &[
+    (VA_JOURNAL, "Обновление информационной базы"),
+    (VA_JOURNAL, "Обновление информационной базы на версию"),
+    (VA_JOURNAL, "При вызове обработчика обновления:"),
+    (VA_JOURNAL, "\nотложенного обработчика обновления\n"),
+    (
+        VA_JOURNAL,
+        "Невозможно выполнить обновление информационной базы:",
+    ),
+    (VA_JOURNAL, "Невозможно установить монопольный режим"),
+];
+
 /// Only authorise terminal input for the already confirmed delete operation.
 /// These strings never determine whether the platform completed the operation.
 const IBCMD_DELETE_INPUT_MARKERS: &[(&str, &str)] = &[
@@ -92,22 +108,6 @@ const IBCMD_DELETE_INPUT_MARKERS: &[(&str, &str)] = &[
         "src/platform/process/terminal.rs",
         "Өзгерістерді қабылдап, жаңартуды жалғастыру [y/n]",
     ),
-];
-
-/// #22: exact Event and Comment markers in exported registration log records
-/// for БП 3.0 and УТ 11.5. These are not ibcmd console diagnostics.
-/// A version prefix alone never confirms a successful update.
-const VA_JOURNAL: &str = "src/use_cases/run_tests/session/journal.rs";
-const VA_JOURNAL_MARKERS: &[(&str, &str)] = &[
-    (VA_JOURNAL, "Обновление информационной базы"),
-    (VA_JOURNAL, "Обновление информационной базы на версию"),
-    (VA_JOURNAL, "При вызове обработчика обновления:"),
-    (VA_JOURNAL, "\nотложенного обработчика обновления\n"),
-    (
-        VA_JOURNAL,
-        "Невозможно выполнить обновление информационной базы:",
-    ),
-    (VA_JOURNAL, "Невозможно установить монопольный режим"),
 ];
 
 /// Measured refusal signatures in the private /Out of an unsuccessful CLI infobase check.

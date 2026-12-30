@@ -175,6 +175,47 @@ impl Privacy {
         }
     }
 
+    // Inspect raw attachments as well as JSON strings after unescaping.
+    pub(super) fn unsafe_allure(&self, name: &str, bytes: &[u8]) -> bool {
+        if !self.protected {
+            return false;
+        }
+        if self.unsafe_text(name) {
+            return true;
+        }
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let text = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+            let le = bytes[0] == 0xff;
+            let words = bytes[2..].as_chunks::<2>().0.iter().map(|pair| {
+                if le {
+                    u16::from_le_bytes(*pair)
+                } else {
+                    u16::from_be_bytes(*pair)
+                }
+            });
+            std::borrow::Cow::Owned(String::from_utf16_lossy(&words.collect::<Vec<_>>()))
+        } else {
+            String::from_utf8_lossy(bytes)
+        };
+        if self.unsafe_text(&text) {
+            return true;
+        }
+        if name.to_ascii_lowercase().ends_with(".json")
+            && serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err()
+        {
+            return true;
+        }
+        // Inspect each escaped string in the original bytes. Materializing a
+        // JSON object would silently discard earlier values of duplicate keys.
+        static STRING: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).unwrap());
+        text.contains('\\')
+            && STRING.find_iter(&text).any(|token| {
+                token.as_str().contains('\\')
+                    && serde_json::from_str::<String>(token.as_str())
+                        .is_ok_and(|value| self.unsafe_text(&value))
+            })
+    }
     pub(super) fn unsafe_text(&self, s: &str) -> bool {
         static PASSWORD_STEP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
             Regex::new(r#"(?i)(?:с\s+паролем|with\s+password)\s+["'\x60]"#).unwrap()
@@ -218,17 +259,67 @@ fn junit_metric(tag: &[u8], key: &[u8], value: &str) -> bool {
 }
 
 pub(super) fn discard_sensitive(artifacts: &mut RunArtifacts) -> io::Result<()> {
-    if artifacts.privacy.reports.is_empty() {
-        return Ok(());
-    }
     check_run_dir(artifacts)?;
-    let mut result = Ok(());
+    let mut result = discard_allure(artifacts);
     for path in artifacts.privacy.reports.drain(..) {
         let removal = require_path_in_run(&path, &artifacts.canonical_run_dir)
             .and_then(|_| fs::remove_file(path));
         result = result.and(removal);
     }
     result
+}
+
+// Never follow a report's attachment source. Allure files belong to this
+// flat directory only, including orphan attachments from an aborted run.
+fn allure_dir(artifacts: &RunArtifacts) -> io::Result<Option<PathBuf>> {
+    check_run_dir(artifacts)?;
+    let dir = artifacts.canonical_run_dir.join("allure");
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.is_dir() && dir.canonicalize()? == dir => Ok(Some(dir)),
+        _ => Err(io::Error::other("invalid private Allure directory")),
+    }
+}
+
+pub(super) fn discard_allure(artifacts: &RunArtifacts) -> io::Result<()> {
+    if let Some(dir) = allure_dir(artifacts)? {
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+fn sensitive_allure(artifacts: &RunArtifacts) -> io::Result<bool> {
+    use crate::support::path::single_link;
+    use std::io::Read;
+    let Some(dir) = allure_dir(artifacts)? else {
+        return Ok(false);
+    };
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file() || path.canonicalize()? != path {
+            return Ok(true);
+        }
+        let expected = filesystem_object_identity(&path)?;
+        let mut file = fs::File::open(&path)?;
+        if !expected.reliable()
+            || !single_link(&file)?
+            || open_file_identity(&file)? != expected
+            || path.canonicalize()? != path
+            || filesystem_object_identity(&path)? != expected
+        {
+            return Ok(true);
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        if artifacts
+            .privacy
+            .unsafe_allure(&entry.file_name().to_string_lossy(), &bytes)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn finish(artifacts: &mut RunArtifacts) -> io::Result<()> {
@@ -240,15 +331,25 @@ pub(super) fn finish(artifacts: &mut RunArtifacts) -> io::Result<()> {
             io::Error::other(format!("cannot clean private Vanessa BAT files: {error}"))
         }));
     }
+    match sensitive_allure(artifacts) {
+        Ok(false) => {}
+        Ok(true) => artifacts.sensitive_report = true,
+        Err(_) => {
+            artifacts.sensitive_report = true;
+            result = result.and(Err(io::Error::other(
+                "cannot verify private Allure results",
+            )));
+        }
+    }
     // A locked file must not prevent cleanup of independent logs or reports.
     // An arbitrary XML in TEMP is not a Vanessa test report.
     let files = walkdir::WalkDir::new(&artifacts.run_dir)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
-            !(isolated.is_some()
-                && entry.depth() == 1
-                && entry.file_name().eq_ignore_ascii_case("va-tmp"))
+            entry.depth() != 1
+                || !(entry.file_name().eq_ignore_ascii_case("allure")
+                    || (isolated.is_some() && entry.file_name().eq_ignore_ascii_case("va-tmp")))
         });
     for entry in files {
         let checked = match entry {
