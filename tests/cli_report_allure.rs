@@ -182,9 +182,13 @@ fn platform_results(dir: &Path) {
         .into_iter()
         .enumerate()
     {
-        let row = json!({"uuid":format!("u{i}"),"name":"Покупка","fullName":"Suite.Покупка",
+        let mut row = json!({"uuid":format!("u{i}"),"name":"Покупка","fullName":"Suite.Покупка",
             "testCaseId":"case","historyId":format!("version-{version}"),
             "status":status,"start":1000+i*1000,"stop":1500+i*1000});
+        if status == "passed" {
+            // YaXUnit 25.12 writes null diagnostics for a successful test.
+            row["statusDetails"] = json!({"message":null,"trace":null});
+        }
         fs::write(
             dir.join(format!("results/{i}-result.json")),
             row.to_string(),
