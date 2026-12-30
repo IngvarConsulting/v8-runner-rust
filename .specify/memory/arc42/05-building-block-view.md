@@ -107,6 +107,7 @@ flowchart TB
 | Файл | Что в нём |
 | --- | --- |
 | [`utilities.rs`](../../../src/platform/utilities.rs), [`locator.rs`](../../../src/platform/locator.rs) | Вход для сценариев; поиск утилит по маске версии — [правило](../../../spec/rules/platform/platform-tools-are-found-by-version-mask.md) |
+| [`epf_dialog.rs`](../../../src/platform/epf_dialog.rs) | Наблюдение за окнами тонкого клиента по PID в Windows. Повторно проверяет типы и состояние элементов того же диалога и путь EPF. Передаёт причину остановки в цикл ожидания процесса |
 | [`process.rs`](../../../src/platform/process.rs) | Процесс в своей группе, класс прерывания, снятие группы; клиент `launch` без ожидания — отсоединённым; отметка работы команды (`WorkGiven`), которую ставит запуск процесса; исход утилиты по коду выхода (`ProcessResult::outcome`) — [правило](../../../spec/rules/platform/exit-codes-are-read-in-the-platform-layer.md) |
 | [`backup_removal.rs`](../../../src/platform/backup_removal.rs) | Скрытая подкоманда `remove-backup`: прежний каталог полной выгрузки удаляется отделённым процессом раннера после ответа ([правило](../../../spec/rules/use-cases/a-replaced-tree-is-removed-in-the-background.md)) |
 | [`connection.rs`](../../../src/platform/connection.rs) | Строка подключения выбранной базы и аргументы подключения утилит |

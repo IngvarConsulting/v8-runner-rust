@@ -169,11 +169,13 @@ impl ManagedSpawnResult {
         error
     }
 
-    /// Waits for a managed client and guarantees process-group cleanup at timeout.
-    pub fn wait_for_exit(
+    /// Poll only non-blocking evidence. The managed owner still performs all cleanup.
+    pub(crate) fn wait_for_exit<T>(
         mut self,
         policy: &ProcessExecutionPolicy,
-    ) -> Result<ManagedProcessOutcome, ProcessError> {
+        mut stop: impl FnMut() -> Option<T>,
+    ) -> Result<std::ops::ControlFlow<T, ManagedProcessOutcome>, ProcessError> {
+        use std::ops::ControlFlow::{Break, Continue};
         let mut spawned = self
             .child
             .take()
@@ -195,10 +197,10 @@ impl ManagedSpawnResult {
                         source,
                     })?
             {
-                return Ok(ManagedProcessOutcome {
+                return Ok(Continue(ManagedProcessOutcome {
                     exit_code: Some(status.code().unwrap_or(-1)),
                     timed_out: false,
-                });
+                }));
             }
             if policy.cancellation.is_cancelled() {
                 terminate_child_group_gracefully(&mut spawned, policy.graceful_shutdown_timeout);
@@ -214,10 +216,15 @@ impl ManagedSpawnResult {
             {
                 terminate_child_group_gracefully(&mut spawned, policy.graceful_shutdown_timeout);
                 confirm_interrupted_exit(&mut spawned, &self.rendered_command)?;
-                return Ok(ManagedProcessOutcome {
+                return Ok(Continue(ManagedProcessOutcome {
                     exit_code: None,
                     timed_out: true,
-                });
+                }));
+            }
+            if let Some(reason) = stop() {
+                terminate_child_group(&mut spawned);
+                confirm_interrupted_exit(&mut spawned, &self.rendered_command)?;
+                return Ok(Break(reason));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -2872,7 +2879,7 @@ mod tests {
             let policy = ProcessExecutionPolicy::default();
             policy.cancellation.cancel();
 
-            let outcome = managed.wait_for_exit(&policy);
+            let outcome = managed.wait_for_exit(&policy, || None::<()>);
 
             assert!(
                 matches!(

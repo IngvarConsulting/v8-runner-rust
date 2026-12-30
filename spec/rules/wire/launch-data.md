@@ -1,8 +1,14 @@
 ---
 id: CTR.WIRE.LAUNCH-DATA
-version: 9
+version: 10
 artifact: docs/schemas/command-data/launch.schema.json
 check:
+  - src/use_cases/launch_app.rs::epf_wait_failure_is_distinct_from_cancellation
+  - src/platform/epf_dialog.rs::security_warning_requires_the_requested_file_and_both_choices
+  - src/platform/epf_dialog.rs::generic_denial_needs_matching_evidence
+  - src/platform/epf_dialog.rs::stale_observations_never_stop_a_wait
+  - tests/cli_launch.rs::thin_external_epf_wait_returns_structured_exit_and_artifacts
+  - tests/cli_launch.rs::thin_external_epf_wait_timeout_terminates_client_group
   - src/use_cases/launch_app.rs::direct_managed_cluster_debug_reports_the_registered_ref
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_launch_debug.rs::a_debug_launch_preview_attaches_the_client_to_the_debug_server
@@ -72,6 +78,19 @@ NUL отклоняется до запуска. Сочетание `--c` и `--e
 
 При прямом запуске клиента с `--debug` на управляемый кластер `debug.infobase_alias`
 равен зарегистрированному имени базы из `Ref`.
+
+**Что изменила версия 10.** Для EPF после старта обязательны `launch_status: "started"`
+и `wait_status` (`exited`, `timed_out`, `cancelled`, `rejected`, `confirmation_required`, `wait_failed`).
+Если ошибка наблюдения помешала подтвердить завершение клиента, раннер возвращает
+`wait_failed` с `diagnostic.source: "process"` и `diagnostic.event: "wait_failed"`.
+Статус `cancelled` требует подтверждённой отмены.
+Старые ответы по-прежнему читаются. Старт и выход клиента не подтверждают результат EPF.
+При подтверждённом отказе или запросе подтверждения Windows завершает группу до таймаута
+без нажатия кнопок и изменения защиты. Ответ содержит `ok: false`, `provider_dispatched: true`,
+`exit_code: null`, `timed_out: false` и `diagnostic` с источником, событием и причиной.
+Диалог должен принадлежать клиенту, предупреждение должно называть запрошенный файл.
+Общее сообщение об ошибке не доказывает отказ. События ЖР без привязки к PID игнорируются. При сомнениях,
+включая чужие предупреждения и отсутствие отчёта, ожидание продолжается.
 
 ## Пример
 

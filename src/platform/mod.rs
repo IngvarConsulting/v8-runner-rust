@@ -18,6 +18,7 @@ pub mod dump_format;
 pub mod edt;
 pub mod edt_session;
 pub mod enterprise;
+pub(crate) mod epf_dialog;
 pub mod extension_inventory;
 /// Кто держит файловую базу: сеансы, Конфигуратор, блокировка начала сеансов.
 pub mod file_base_hold;

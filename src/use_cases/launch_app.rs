@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use crate::config::model::AppConfig;
 use crate::domain::launch::{
-    ClientWaitResult, ExternalEpfWaitResult, LaunchMode, LaunchPlan, LaunchResult, LaunchVia,
+    ClientWaitResult, EpfDiagnostic, EpfLaunchStatus, EpfWaitStatus, ExternalEpfWaitResult,
+    LaunchMode, LaunchPlan, LaunchResult, LaunchVia,
 };
 use crate::domain::next_step::NextStep;
 use crate::domain::progress::ProgressPhase;
@@ -45,6 +46,21 @@ pub fn execute(
 ) -> UseCaseResult<LaunchResult> {
     stamp_dispatch(run_launch(context, config, args), context.work())
 }
+
+fn epf_wait_error(error: &AppError) -> (EpfWaitStatus, Option<EpfDiagnostic>) {
+    if error.cancellation().is_some() {
+        return (EpfWaitStatus::Cancelled, None);
+    }
+    (
+        EpfWaitStatus::WaitFailed,
+        Some(EpfDiagnostic {
+            source: "process".into(),
+            event: "wait_failed".into(),
+            message: "Ошибка при ожидании завершения клиента.".into(),
+        }),
+    )
+}
+
 fn run_launch(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -265,6 +281,9 @@ fn run_launch(
     let runner = utilities.runner_for(utility);
 
     if let Some(plan) = client_wait {
+        use crate::platform::epf_dialog::{Block, Observer};
+        use std::ops::ControlFlow::{Break, Continue};
+        let observer = plan.execute_path.as_deref().map(Observer::prepare);
         let managed = runner
             .spawn_managed(
                 &process_request,
@@ -279,13 +298,19 @@ fn run_launch(
             Exited(Option<i32>),
             TimedOut(Option<i32>),
             Interrupted(AppError),
+            Blocked(Block),
         }
-        let end = match managed.wait_for_exit(&context.process_policy(
-            InterruptionSafetyClass::GracefulThenKill,
-            Some(Duration::from_millis(plan.timeout_ms)),
-        )) {
-            Ok(outcome) if outcome.timed_out => WaitEnd::TimedOut(outcome.exit_code),
-            Ok(outcome) => WaitEnd::Exited(outcome.exit_code),
+        let monitor = observer.and_then(|observer| observer.start(pid));
+        let end = match managed.wait_for_exit(
+            &context.process_policy(
+                InterruptionSafetyClass::GracefulThenKill,
+                Some(Duration::from_millis(plan.timeout_ms)),
+            ),
+            || monitor.as_ref()?.poll(),
+        ) {
+            Ok(Break(block)) => WaitEnd::Blocked(block),
+            Ok(Continue(outcome)) if outcome.timed_out => WaitEnd::TimedOut(outcome.exit_code),
+            Ok(Continue(outcome)) => WaitEnd::Exited(outcome.exit_code),
             Err(error) => WaitEnd::Interrupted(AppError::from(error)),
         };
         let (message, exit_code, timed_out) = match &end {
@@ -302,6 +327,7 @@ fn run_launch(
                 *exit_code,
                 true,
             ),
+            WaitEnd::Blocked(block) => (block.message().to_owned(), None, false),
             WaitEnd::Interrupted(error) => (
                 format!("Thin client wait ended before the client exited on its own: {error}"),
                 None,
@@ -315,9 +341,25 @@ fn run_launch(
             output_path: plan.output_path,
             stderr_path: plan.stderr_path.display().to_string(),
         };
-        // Select the wire projection once for every terminal outcome.
         let (external_epf_wait, client_wait) = match plan.execute_path {
-            Some(execute_path) => (Some(ExternalEpfWaitResult { execute_path, wait }), None),
+            Some(execute_path) => {
+                let (status, diagnostic) = match &end {
+                    WaitEnd::Exited(_) => (EpfWaitStatus::Exited, None),
+                    WaitEnd::TimedOut(_) => (EpfWaitStatus::TimedOut, None),
+                    WaitEnd::Interrupted(error) => epf_wait_error(error),
+                    WaitEnd::Blocked(block) => (block.status(), Some(block.diagnostic())),
+                };
+                (
+                    Some(Box::new(ExternalEpfWaitResult {
+                        execute_path,
+                        wait,
+                        launch_status: Some(EpfLaunchStatus::Started),
+                        wait_status: Some(status),
+                        diagnostic,
+                    })),
+                    None,
+                )
+            }
             None => (None, Some(Box::new(wait))),
         };
         let result = LaunchResult {
@@ -338,7 +380,7 @@ fn run_launch(
         };
         return match end {
             WaitEnd::Exited(_) => Ok(result),
-            WaitEnd::TimedOut(_) => Err(UseCaseFailure::with_payload(
+            WaitEnd::Blocked(_) | WaitEnd::TimedOut(_) => Err(UseCaseFailure::with_payload(
                 AppError::Runtime(message),
                 result,
             )),
@@ -991,6 +1033,29 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
     use tempfile::tempdir;
+
+    #[test]
+    fn epf_wait_failure_is_distinct_from_cancellation() {
+        use super::{epf_wait_error, AppError, EpfWaitStatus};
+        use crate::support::error::CancelledAt;
+
+        let error = crate::platform::process::ProcessError::InterruptedEndUnconfirmed {
+            cmd: "client".into(),
+            source: std::io::Error::other("wait"),
+        };
+        let (status, diagnostic) = epf_wait_error(&AppError::from(error));
+        assert_eq!(serde_json::to_value(status).unwrap(), "wait_failed");
+        let diagnostic = diagnostic.unwrap();
+        assert_eq!(diagnostic.source, "process");
+        assert_eq!(diagnostic.event, "wait_failed");
+
+        let (status, diagnostic) = epf_wait_error(&AppError::Cancelled {
+            message: "cancel".into(),
+            at: CancelledAt::Work,
+        });
+        assert_eq!(status, EpfWaitStatus::Cancelled);
+        assert!(diagnostic.is_none());
+    }
 
     /// Both a detached and an awaited client keep the `/C` value verbatim.
     #[test]

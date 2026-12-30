@@ -61,6 +61,26 @@ const TEXT_PREDICATES: &[&str] = &[
 /// separated what was left — the labels below — from verdicts.
 const PROSE_DEBT: &[(&str, &str)] = &[];
 
+/// #985, INV.PLATFORM.PROSE-DEBT-ONLY-SHRINKS. The modal must belong to
+/// the launched PID and identify the requested file. No marker establishes success.
+const EPF_WAIT_MARKERS: &[(&str, &str)] = &[
+    ("src/platform/epf_dialog/windows.rs", "1С:Предприятие"),
+    ("src/platform/epf_dialog.rs", "Предупреждение безопасности"),
+    ("src/platform/epf_dialog.rs", "Открывается "),
+    (
+        "src/platform/epf_dialog.rs",
+        "Разрешить открывать данный файл?",
+    ),
+    (
+        "src/platform/epf_dialog.rs",
+        "Неверный формат хранилища данных",
+    ),
+    (
+        "src/platform/epf_dialog.rs",
+        "ИнтерактивноеОткрытиеВнешнихОбработок",
+    ),
+];
+
 /// Exact authentication dialogue markers for ibcmd session list/terminate. They gate
 /// credential input and frame the structured output after exit, leaving the verdict
 /// to the exit code and output structure. See INV.PLATFORM.PROSE-DEBT-ONLY-SHRINKS.
@@ -462,6 +482,7 @@ fn tool_prose_never_decides_and_the_declared_debt_only_shrinks() {
         .chain(IBCMD_DELETE_INPUT_MARKERS)
         .chain(INFOBASE_CHECK_OUT_SIGNATURES)
         .chain(FILE_DT_CREATE_OUT_SIGNATURES)
+        .chain(EPF_WAIT_MARKERS)
         .map(|(file, literal)| ((*file).to_owned(), (*literal).to_owned()))
         .collect::<BTreeSet<_>>();
 

@@ -47,7 +47,7 @@ pub struct LaunchResult {
     pub mcp_readiness: Option<McpReadinessResult>,
     /// Direct external EPF wait outcome when explicitly requested.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_epf_wait: Option<ExternalEpfWaitResult>,
+    pub external_epf_wait: Option<Box<ExternalEpfWaitResult>>,
     /// Bounded thin-client wait without an external EPF.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_wait: Option<Box<ClientWaitResult>>,
@@ -207,10 +207,43 @@ pub struct LaunchPlan {
     pub args: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpfLaunchStatus {
+    Started,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpfWaitStatus {
+    Exited,
+    TimedOut,
+    Cancelled,
+    Rejected,
+    ConfirmationRequired,
+    WaitFailed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EpfDiagnostic {
+    pub source: String,
+    pub event: String,
+    pub message: String,
+}
+
 /// Legacy EPF wire projection; execute_path remains required and non-null.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExternalEpfWaitResult {
     pub execute_path: String,
+    // Older wire responses do not contain these observations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(required, with = "EpfLaunchStatus")]
+    pub launch_status: Option<EpfLaunchStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(required, with = "EpfWaitStatus")]
+    pub wait_status: Option<EpfWaitStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<EpfDiagnostic>,
     #[serde(flatten)]
     pub wait: ClientWaitResult,
 }
@@ -309,7 +342,14 @@ mod tests {
             .unwrap()
             .contains(&json!("execute_path")));
         assert_eq!(schema["properties"]["execute_path"]["type"], "string");
-        for field in ["pid", "timed_out", "output_path", "stderr_path"] {
+        for field in [
+            "pid",
+            "timed_out",
+            "output_path",
+            "stderr_path",
+            "launch_status",
+            "wait_status",
+        ] {
             assert!(
                 schema["required"]
                     .as_array()
