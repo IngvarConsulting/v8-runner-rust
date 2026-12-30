@@ -1633,6 +1633,42 @@ fn test_export_distinguishes_empty_selection_and_timeout() {
 }
 
 #[test]
+fn test_export_rejects_incomplete_native_batches_before_publication() {
+    for engine in ["va", "yaxunit"] {
+        for suite_error in [false, true] {
+            let dir = tempdir().unwrap();
+            let root = dir.path();
+            let config = test_engines_config(root, "8.5.4.2028");
+            let input = root.join("native");
+            fs::create_dir(&input).unwrap();
+            let mut result = serde_json::json!({"name":"pass","uuid":"original","status":"passed"});
+            let xml = if suite_error {
+                r#"<testsuite name="Suite"><error message="setup"/><testcase name="pass"/></testsuite>"#
+            } else {
+                result["steps"] = serde_json::json!([{"attachments":{}}]);
+                PASSED_XML
+            };
+            fs::write(input.join("n-result.json"), result.to_string()).unwrap();
+            let data =
+                run_report_fixture(&config, Some(xml), 0, &[engine, "--allure-dir", "results"]);
+            assert_eq!(data["allure_source"], "generated", "{data}");
+            assert_eq!(data["error_kind"].is_string(), suite_error, "{data}");
+            let mut fixtures = 0;
+            for file in fs::read_dir(root.join("results")).unwrap() {
+                let item: Value =
+                    serde_json::from_slice(&fs::read(file.unwrap().path()).unwrap()).unwrap();
+                assert_ne!(item["uuid"], "original");
+                if item["children"].is_array() {
+                    assert_eq!(item["befores"][0]["status"], "broken");
+                    fixtures += 1;
+                }
+            }
+            assert_eq!(fixtures, usize::from(suite_error));
+        }
+    }
+}
+
+#[test]
 fn test_export_native_allure_for_both_engines() {
     let dir = tempdir().unwrap();
     let root = dir.path();

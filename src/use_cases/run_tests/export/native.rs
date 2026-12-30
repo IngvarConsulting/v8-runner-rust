@@ -8,7 +8,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::super::{check_run_dir, RunArtifacts};
-use super::{status, write_new, TestReport};
+use super::{status, write_new, write_stream, RunnerKind, TestReport};
+use crate::support::allure::{self, Kind};
 use crate::support::path::{filesystem_object_identity, open_file_identity, single_link};
 
 pub(super) struct Batch<'a> {
@@ -19,7 +20,7 @@ pub(super) struct Batch<'a> {
 
 // Both engines write flat Allure 2 directories. Never resolve an attachment
 // against the workspace or follow a link into another run.
-fn read(run: &RunArtifacts, name: &str) -> io::Result<Vec<u8>> {
+fn open(run: &RunArtifacts, name: &str) -> io::Result<fs::File> {
     let invalid = || io::Error::other("invalid native Allure file");
     if name.is_empty() || name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
         return Err(invalid());
@@ -30,7 +31,7 @@ fn read(run: &RunArtifacts, name: &str) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     let expected = filesystem_object_identity(&path)?;
-    let mut file = fs::File::open(&path)?;
+    let file = fs::File::open(&path)?;
     if !expected.reliable()
         || open_file_identity(&file)? != expected
         || !single_link(&file)?
@@ -39,12 +40,19 @@ fn read(run: &RunArtifacts, name: &str) -> io::Result<Vec<u8>> {
     {
         return Err(invalid());
     }
-    let mut bytes = Vec::new();
-    io::Read::read_to_end(&mut file, &mut bytes)?;
-    Ok(bytes)
+    Ok(file)
 }
 
-pub(super) fn load<'a>(run: &'a RunArtifacts, report: &TestReport) -> io::Result<Batch<'a>> {
+pub(super) fn load<'a>(
+    run: &'a RunArtifacts,
+    report: &TestReport,
+    engine: &RunnerKind,
+) -> io::Result<Batch<'a>> {
+    if report.suites.iter().any(|suite| !suite.problems.is_empty()) {
+        return Err(io::Error::other(
+            "JUnit suite problems require generated fixtures",
+        ));
+    }
     check_run_dir(run)?;
     let dir = run.canonical_run_dir.join("allure");
     if dir.canonicalize().ok().as_ref() != Some(&dir) {
@@ -56,17 +64,21 @@ pub(super) fn load<'a>(run: &'a RunArtifacts, report: &TestReport) -> io::Result
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
-        let items = if name.ends_with("-result.json") {
-            &mut results
-        } else if name.ends_with("-container.json") {
-            &mut containers
-        } else {
+        let Some(kind) = Kind::from_name(&name) else {
             continue;
         };
-        let bytes = read(run, &name)?;
+        let items = match kind {
+            Kind::Result => &mut results,
+            Kind::Container => &mut containers,
+        };
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut open(run, &name)?, &mut bytes)?;
         let item: Value =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .map_err(|_| io::Error::other("malformed native JSON"))?;
+        allure::validate_structure(&item, kind)?;
+        // The export drops unavailable links individually after checking the entire tree.
+        allure::visit_attachments(&item, &mut |_| Ok(()))?;
         let id = item["uuid"].as_str().unwrap_or_default();
         if id.is_empty() || !ids.insert(id.to_owned()) {
             return Err(io::Error::other("missing or duplicate Allure uuid"));
@@ -97,7 +109,7 @@ pub(super) fn load<'a>(run: &'a RunArtifacts, report: &TestReport) -> io::Result
             }
         }
     }
-    reconcile(&mut results, report)?;
+    reconcile(&mut results, report, engine)?;
     Ok(Batch {
         run,
         results,
@@ -122,7 +134,7 @@ struct Identity<'a> {
     context: Option<&'a str>,
 }
 
-fn reconcile(results: &mut [Value], report: &TestReport) -> io::Result<()> {
+fn reconcile(results: &mut [Value], report: &TestReport, engine: &RunnerKind) -> io::Result<()> {
     // JUnit lists attempts in execution order. Allure filenames are random.
     results.sort_by_key(|item| item["start"].as_i64());
     let mut cases = HashMap::new();
@@ -165,22 +177,24 @@ fn reconcile(results: &mut [Value], report: &TestReport) -> io::Result<()> {
             .strip_suffix(']')
             .and_then(|s| s.rsplit_once(" ["))
             .map_or((full, None), |(method, mode)| (method, Some(mode)));
-        let class = label("testClass").unwrap_or(method);
-        // YaXUnit writes Class.Method [mode] in fullName and separates
-        // classname and context in JUnit.
-        if mode.is_some()
-            && matches
-                .iter()
-                .any(|(id, _)| id.class == Some(method) && id.context.is_some())
-        {
-            matches.retain(|(id, _)| id.class == Some(method) && id.context == mode);
+        // Only YaXUnit records the JUnit method and context in fullName.
+        // Vanessa may instead supply a feature path or a custom grouping.
+        if *engine == RunnerKind::YaXUnit {
+            if let Some(mode) = mode {
+                matches.retain(|(id, _)| {
+                    id.class.is_none_or(|class| class == method)
+                        && id.context.is_none_or(|context| context == mode)
+                });
+            }
         }
         let mut narrow = |agrees: &dyn Fn(&Identity) -> bool| {
             if matches.len() > 1 && matches.iter().any(|(id, _)| agrees(id)) {
                 matches.retain(|(id, _)| agrees(id));
             }
         };
-        narrow(&|id| id.class == Some(class));
+        if *engine == RunnerKind::YaXUnit {
+            narrow(&|id| id.class == Some(label("testClass").unwrap_or(method)));
+        }
         narrow(&|id| Some(id.suite) == label("subSuite"));
         narrow(&|id| {
             Some(id.suite) == label("suite")
@@ -233,7 +247,10 @@ fn attachments(
         let mut valid = Vec::new();
         for mut entry in list.drain(..) {
             let source = entry["source"].as_str().unwrap_or_default();
-            let Ok(bytes) = read(run, source) else {
+            let Some(mut input) = allure::valid_source(source)
+                .then(|| open(run, source).ok())
+                .flatten()
+            else {
                 warnings
                     .push("Native Allure attachment unavailable or outside this run".to_owned());
                 continue;
@@ -244,7 +261,7 @@ fn attachments(
                 .filter(|s| s.bytes().all(|b| b.is_ascii_alphanumeric()))
                 .unwrap_or("bin");
             let file = format!("{}-attachment.{extension}", Uuid::new_v4());
-            write_new(&dir.join(&file), &bytes)?;
+            write_stream(&dir.join(&file), &mut input)?;
             entry["source"] = Value::String(file);
             valid.push(entry);
         }
@@ -262,7 +279,7 @@ fn attachments(
 
 #[cfg(test)]
 mod tests {
-    use super::reconcile;
+    use super::{reconcile, RunnerKind};
     use crate::parsers::junit;
     use serde_json::json;
 
@@ -277,9 +294,17 @@ mod tests {
             json!({"name":"Проверка","fullName":"features/second.feature_проверка","status":"failed","labels":[{"name":"suite","value":"Набор Б"}]}),
             json!({"name":"Проверка","fullName":"features/check.feature_проверка","status":"passed","labels":[{"name":"suite","value":"Набор А"}]}),
         ];
-        reconcile(&mut results, &report).unwrap();
+        reconcile(&mut results, &report, &RunnerKind::Vanessa).unwrap();
         results[0]["labels"] = json!([]);
-        assert!(reconcile(&mut results, &report).is_err());
+        assert!(reconcile(&mut results, &report, &RunnerKind::Vanessa).is_err());
+    }
+
+    #[test]
+    fn unique_yaxunit_name_does_not_override_a_different_method() {
+        let report = junit::parse(br#"<testsuite name="S"><testcase classname="A.t" context="Client" name="t"/></testsuite>"#.as_slice()).unwrap();
+        let mut items = [json!({"name":"t","fullName":"B.t [Client]","status":"passed"})];
+        assert!(reconcile(&mut items, &report, &RunnerKind::YaXUnit).is_err());
+        reconcile(&mut items, &report, &RunnerKind::Vanessa).unwrap();
     }
 
     #[test]
@@ -290,9 +315,9 @@ mod tests {
             json!({"name":"t","fullName":"A [Server]","status":"broken"}),
             json!({"name":"t","fullName":"A [Client]","status":"passed"}),
         ];
-        reconcile(&mut results, &report).unwrap();
+        reconcile(&mut results, &report, &RunnerKind::YaXUnit).unwrap();
         results[0]["fullName"] = json!("A [Client]");
-        assert!(reconcile(&mut results, &report).is_err());
+        assert!(reconcile(&mut results, &report, &RunnerKind::YaXUnit).is_err());
     }
 
     #[test]
@@ -304,10 +329,10 @@ mod tests {
             json!({"name":"t","fullName":"B [Client]","status":"broken","start":1,"labels":[{"name":"suite","value":"S"}]}),
             json!({"name":"t","fullName":"A [Client]","status":"failed","start":1}),
         ];
-        reconcile(&mut results, &report).unwrap();
+        reconcile(&mut results, &report, &RunnerKind::YaXUnit).unwrap();
         results[2]["start"] = json!(1);
-        assert!(reconcile(&mut results, &report).is_err());
+        assert!(reconcile(&mut results, &report, &RunnerKind::YaXUnit).is_err());
         results[2]["start"] = json!(null);
-        assert!(reconcile(&mut results, &report).is_err());
+        assert!(reconcile(&mut results, &report, &RunnerKind::YaXUnit).is_err());
     }
 }

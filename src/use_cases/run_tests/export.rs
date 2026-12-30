@@ -1,5 +1,5 @@
 //! Export only results from the JUnit report already accepted for this run.
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -77,7 +77,7 @@ pub(super) fn publish(
             version: version.unwrap_or("unknown"),
             dir: &dir,
         };
-        let source = match native::load(artifacts, report) {
+        let source = match native::load(artifacts, report, &args.execution.profile.kind) {
             Ok(batch) => {
                 batch.publish(&dir, warnings)?;
                 AllureSource::Native
@@ -99,12 +99,16 @@ pub(super) fn publish(
 }
 
 // CI can collect a directory while other processes are still adding results.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_new(path: &Path, mut bytes: &[u8]) -> io::Result<()> {
+    write_stream(path, &mut bytes)
+}
+
+fn write_stream(path: &Path, input: &mut impl io::Read) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(
         path.parent()
             .ok_or_else(|| io::Error::other("missing report directory"))?,
     )?;
-    temp.write_all(bytes)?;
+    io::copy(input, temp.as_file_mut())?;
     temp.persist_noclobber(path)?;
     Ok(())
 }

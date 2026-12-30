@@ -9,6 +9,7 @@ check:
   - tests/cli_infobase_cross_platform.rs::test_export_rejects_invalid_reports_and_preserves_existing_files
   - tests/cli_infobase_cross_platform.rs::test_export_parallel_platforms_and_retries
   - tests/cli_infobase_cross_platform.rs::test_export_native_allure_for_both_engines
+  - tests/cli_infobase_cross_platform.rs::test_export_rejects_incomplete_native_batches_before_publication
   - tests/cli_infobase_cross_platform.rs::test_export_distinguishes_empty_selection_and_timeout
   - src/use_cases/run_tests.rs::junit_rejects_a_different_run_at_the_original_path
   - src/use_cases/run_tests.rs::junit_rechecks_the_parsed_report_before_retention
@@ -37,7 +38,7 @@ check:
 Сохраняются наборы, шаги, история и доступные вложения. Если вложение
 недоступно, его ссылку исключают с предупреждением. При отсутствии,
 повреждении или расхождении нативных результатов раннер формирует Allure
-из JUnit (`generated`). Причины попадают в `warnings` и `diagnostics` и не меняют
+из JUnit (`generated`). Ошибки уровня набора сохраняются в фикстурах сгенерированного отчёта. Причины попадают в `warnings` и `diagnostics` и не меняют
 код завершения. Без выгрузки Allure поле отсутствует.
 
 После уборки успешного запуска в `retained_paths` остаются только запрошенные
