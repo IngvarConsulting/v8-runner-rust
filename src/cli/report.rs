@@ -424,8 +424,16 @@ fn copy_results(src: &Path, dest: &Path, expected: &mut Expected) -> Check<Batch
             continue;
         }
         let target = dest.join(&name);
-        copy_file(&entry.path(), &target)?;
-        let value = read_json(&target).filter(Value::is_object).ok_or(RESULTS)?;
+        if !entry.file_type().map_err(|_| RESULTS)?.is_file() {
+            return Err(RESULTS);
+        }
+        // Give Allure the exact bytes we validated, without reopening the staged file.
+        let bytes = fs::read(entry.path()).map_err(|_| RESULTS)?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| RESULTS)?;
+        if !value.is_object() {
+            return Err(RESULTS);
+        }
+        fs::write(target, bytes).map_err(|_| RESULTS)?;
         if case {
             if value["name"].as_str().is_none_or(str::is_empty) {
                 return Err(RESULTS);
