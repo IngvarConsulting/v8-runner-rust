@@ -5,7 +5,7 @@ artifact: docs/schemas/command-data/infobase-check.schema.json
 check:
   - src/command_data.rs::generated_command_data_schemas_are_current
   - src/support/temp.rs::private_directory_waits_for_a_transient_windows_delete_share_conflict
-  - src/use_cases/infobase_check.rs::only_complete_unambiguous_probe_signatures_are_classified
+  - src/platform/designer/login.rs::only_complete_unambiguous_probe_signatures_are_classified
   - tests/cli_infobase.rs::infobase_check_needs_native_login_evidence_and_leaves_no_files
 ---
 

@@ -803,49 +803,8 @@ fn execute_source_set_step(
                 TimelineStageStatus::Running,
             );
         }
-        if let Some(paths) = partial_paths {
-            let list_file = partial_list_file(&config.work_path).map_err(|error| {
-                AppError::Runtime(format!("failed to create partial list file: {error}"))
-            })?;
-            let list_file = write_partial_load_list_or_preserve(paths, inputs.root(), list_file)?;
-            // Список частичной загрузки переживает её отказ: по нему видно, что грузилось.
-            let loaded = build_designer_dsl(
-                context,
-                config,
-                binary,
-                runner,
-                &source_set.name,
-                step_index,
-                "load",
-                InterruptionSafetyClass::CriticalNonAbortable,
-            )
-            .and_then(|designer_dsl| {
-                *attempted = true;
-                designer_dsl
-                    .load_config_from_files_partial(
-                        inputs.root(),
-                        &list_file,
-                        extension_name(context, config, source_set)?.as_deref(),
-                    )
-                    .map_err(AppError::from)
-            })
-            .and_then(|result| {
-                deferrals.note_result("load", &result);
-                ensure_platform_success("load", source_set, &result).map_err(|error| {
-                    crate::use_cases::apply::sessions::batch_designer_load_error(
-                        context,
-                        config,
-                        error,
-                        result.platform_log.as_deref(),
-                    )
-                })
-            });
-            if let Err(error) = loaded {
-                let partial_list = preserve_partial_load_list(list_file);
-                return Err(attach_partial_load_list_path(error, partial_list));
-            }
-        } else {
-            let designer_dsl = build_designer_dsl(
+        let mut load = |list: Option<&Path>| -> Result<(), AppError> {
+            let designer = build_designer_dsl(
                 context,
                 config,
                 binary,
@@ -855,22 +814,35 @@ fn execute_source_set_step(
                 "load",
                 InterruptionSafetyClass::CriticalNonAbortable,
             )?;
+            let extension = extension_name(context, config, source_set)?;
             *attempted = true;
-            let result = designer_dsl
-                .load_config_from_files_full(
-                    inputs.root(),
-                    extension_name(context, config, source_set)?.as_deref(),
-                )
-                .map_err(AppError::from)?;
-            deferrals.note_result("load", &result);
-            ensure_platform_success("load", source_set, &result).map_err(|error| {
-                crate::use_cases::apply::sessions::batch_designer_load_error(
-                    context,
-                    config,
-                    error,
-                    result.platform_log.as_deref(),
-                )
+            let reply =
+                designer.load_config_from_files(inputs.root(), list, extension.as_deref())?;
+            deferrals.note_result("load", &reply.command);
+            if let Some(refusal) = crate::use_cases::apply::sessions::batch_designer_refusal(
+                context,
+                config,
+                reply.login_failure,
+            ) {
+                // Отказ при входе исключает запись. Сохраняем прежнее поколение.
+                *attempted = false;
+                return Err(refusal);
+            }
+            ensure_platform_success("load", source_set, &reply.command).map_err(|error| {
+                crate::use_cases::apply::sessions::designer_busy_at_load(context, config, error)
+            })
+        };
+        if let Some(paths) = partial_paths {
+            let list_file = partial_list_file(&config.work_path).map_err(|error| {
+                AppError::Runtime(format!("failed to create partial list file: {error}"))
             })?;
+            let list_file = write_partial_load_list_or_preserve(paths, inputs.root(), list_file)?;
+            if let Err(error) = load(Some(&list_file)) {
+                let partial_list = preserve_partial_load_list(list_file);
+                return Err(attach_partial_load_list_path(error, partial_list));
+            }
+        } else {
+            load(None)?;
         }
 
         let apply = settle_apply(
@@ -1311,6 +1283,151 @@ mod tests {
         let generations = error.generations().expect("both tokens");
         assert_eq!(generations.local, "1".repeat(40));
         assert_eq!(generations.base, "2".repeat(40));
+    }
+
+    #[test]
+    fn designer_login_refusal_preserves_pending_generation_for_full_and_partial_loads() {
+        use crate::domain::{capability::Provider, status::GenerationAfter};
+        use crate::platform::process::{
+            ProcessError, ProcessExecutionPolicy, ProcessRequest, ProcessResult, ProcessRunner,
+            SpawnResult, WorkGiven,
+        };
+        use crate::use_cases::agent_session::{ApplyMark, GenerationLedger, Recorded};
+        use crate::use_cases::result::UseCaseError;
+
+        struct RejectLoad(&'static str, bool);
+        impl ProcessRunner for RejectLoad {
+            fn run_with_policy(
+                &self,
+                request: &ProcessRequest,
+                policy: &ProcessExecutionPolicy,
+            ) -> Result<ProcessResult, ProcessError> {
+                assert!(request.args.iter().any(|arg| arg == "/LoadConfigFromFiles"));
+                for key in ["-partial", "-listFile"] {
+                    assert_eq!(request.args.iter().any(|arg| arg == key), self.1);
+                }
+                policy.mark_started_for_test();
+                let log = request
+                    .args
+                    .windows(2)
+                    .find(|args| args[0] == "/Out")
+                    .expect("log");
+                fs::write(&log[1], self.0).expect("write log");
+                Ok(ProcessResult {
+                    exit_code: 1,
+                    stdout: self.0.into(),
+                    stderr: self.0.into(),
+                    interruption: None,
+                })
+            }
+
+            fn spawn(
+                &self,
+                _: &ProcessRequest,
+                _: &WorkGiven,
+            ) -> Result<SpawnResult, ProcessError> {
+                panic!("unexpected background command")
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let base = dir.path().join("base");
+
+        let binary = dir.path().join("1cv8");
+        let mut config = build_config(
+            &base,
+            &dir.path().join("work"),
+            &binary,
+            SourceFormat::Designer,
+            Default::default(),
+        );
+        config.infobase = crate::config::model::InfobaseConfig::file("Srvr=host;Ref=ib");
+        config.infobase.unlock_code = Some("Конфигуратор".to_owned());
+        config.infobase.password = Some("блокировки".to_owned());
+        let set = &SourceSetsService::new(&config).designer_contexts()[0];
+        let ledger = GenerationLedger::of(set).expect("ledger");
+        let context = ExecutionContext::cli(CommandName::Build);
+        let gate = crate::use_cases::exchange_guard::GenerationGate::new(
+            &context,
+            &config,
+            PushMode::Force,
+        );
+        ledger
+            .record_as(
+                Provider::Designer,
+                &"1".repeat(40),
+                GenerationAfter::Build,
+                ApplyMark::Unapplied,
+            )
+            .expect("record");
+        let pending = ledger.read();
+        let root = set.path();
+        let module = root.join("CommonModules/Tools/Ext/Module.bsl");
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
+        fs::write(root.join("Configuration.xml"), "<MetaDataObject><Configuration><ChildObjects><CommonModule>Tools</CommonModule></ChildObjects></Configuration></MetaDataObject>").unwrap();
+        fs::write(root.join("CommonModules/Tools.xml"), "owner").unwrap();
+        fs::write(&module, "A0").unwrap();
+        crate::change_detection::analyzer::rescan_and_commit_full(set, &config.work_path).unwrap();
+        fs::write(&module, "A1").unwrap();
+        crate::use_cases::source_changes::analyze(
+            &context,
+            std::slice::from_ref(set),
+            &config.work_path,
+            None,
+            true,
+        )
+        .unwrap();
+        let paths = [module];
+        let load = |reply, partial: Option<&[PathBuf]>| {
+            let failure = super::coordinator::guarded_load(
+                &gate,
+                set,
+                Provider::Designer,
+                || Ok(None),
+                |attempted| {
+                    super::execute_source_set_step(
+                        &context,
+                        &config,
+                        &binary,
+                        &RejectLoad(reply, partial.is_some()),
+                        &config.source_sets[0],
+                        set,
+                        set,
+                        0,
+                        partial,
+                        &super::StepCommit::Selected,
+                        super::ApplyPolicy::Defer,
+                        attempted,
+                    )
+                },
+                || panic!("unexpected commit"),
+            );
+            UseCaseError::from(failure.err().expect("refused"))
+        };
+        let busy = "Ошибка блокировки информационной базы для конфигурирования.\nВозможно, информационная база уже открыта Конфигуратором.\nС этой информационной базой уже работает конфигуратор:\nкомпьютер: private-host, сеанс: 1, начат: test, приложение: Конфигуратор";
+        for partial in [None, Some(paths.as_slice())] {
+            let failure = load(busy, partial);
+            assert_eq!(
+                failure.kind(),
+                UseCaseErrorKind::InfobaseDesignerBusy,
+                "{failure:?}"
+            );
+            assert!(!failure.message().contains("private-host"));
+            assert_eq!(
+                failure.message().contains("partial load list path"),
+                partial.is_some()
+            );
+            assert_eq!(ledger.read(), pending);
+            assert!(gate.failed_load_note().is_empty());
+        }
+        let other = load("Ошибка загрузки Конфигуратор блокировки", None);
+        assert_ne!(other.kind(), UseCaseErrorKind::InfobaseDesignerBusy);
+        assert!(other.message().contains("Ошибка загрузки"));
+        assert!(!other.message().contains("Конфигуратор"));
+        assert!(!other.message().contains("блокировки"));
+        assert!(
+            matches!(ledger.read(), Recorded::Ours(record) if record.after == GenerationAfter::FailedBuild)
+        );
     }
 
     #[test]

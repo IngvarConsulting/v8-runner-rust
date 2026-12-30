@@ -271,27 +271,24 @@ fn file_base_dir(config: &AppConfig) -> Option<std::path::PathBuf> {
     config.v8_connection().file_infobase_dir(&config.base_path)
 }
 
-/// У пакетного Конфигуратора есть журнал именно этой попытки загрузки.
-pub(crate) fn batch_designer_load_error(
+/// При подтверждённой блокировке не включаем журнал с данными чужого сеанса в ответ.
+pub(crate) fn batch_designer_refusal(
     context: &crate::use_cases::context::ExecutionContext,
     config: &AppConfig,
-    error: AppError,
-    log: Option<&str>,
-) -> AppError {
-    if config.target_kind() == TargetKind::Cluster
-        && error.cancellation().is_none()
-        && crate::use_cases::infobase_check::classify_login_failure(log)
-            == UseCaseErrorKind::InfobaseDesignerBusy
-    {
-        // Исходная ошибка содержит имена компьютера и пользователя чужого сеанса.
-        return refusal(
-            context.sessions(),
-            config,
-            Holder::Designer,
-            &AppError::Runtime("Designer configuration lock during load".to_owned()),
-        );
+    failure: Option<crate::platform::designer::login::LoginFailure>,
+) -> Option<AppError> {
+    use crate::platform::designer::login::LoginFailure;
+    if failure != Some(LoginFailure::DesignerBusy) || config.target_kind() != TargetKind::Cluster {
+        return None;
     }
-    designer_busy_at_load(context, config, error)
+    let agents = crate::use_cases::infobase_lock::attached_live_agents_hint(config);
+    Some(refusal_naming(
+        context.sessions(),
+        config,
+        Holder::Designer,
+        None,
+        agents,
+    ))
 }
 
 /// Отказ загрузки процессом раннера, который уже вышел: если файловую базу держит чужой
@@ -347,7 +344,7 @@ pub(crate) fn refusal(
     // Живой агент раннера, оставшийся подключённым к базе, — тоже её сеанс Конфигуратора (#644):
     // отказ называет его и выход `agent release`, не утверждая, что держит именно он.
     let agents = crate::use_cases::infobase_lock::attached_live_agents_hint(config);
-    refusal_naming(gate, config, holder, cause, agents)
+    refusal_naming(gate, config, holder, Some(cause), agents)
 }
 
 /// Отказ «базу держат» с подключёнными живыми агентами базы `agents`, если они есть.
@@ -355,7 +352,7 @@ fn refusal_naming(
     gate: &SessionsGate,
     config: &AppConfig,
     holder: Holder,
-    cause: &AppError,
+    cause: Option<&AppError>,
     agents: Option<String>,
 ) -> AppError {
     let (kind, list, terminable, evidence, headline) = match holder.sessions() {
@@ -395,14 +392,24 @@ fn refusal_naming(
             )
         }
     };
-    let executor_error = (evidence == SessionsEvidence::ServerList).then(|| cause.to_string());
+    let executor_error = cause
+        .filter(|_| evidence == SessionsEvidence::ServerList)
+        .map(ToString::to_string);
     let headline = match agents {
         Some(agents) => format!("{headline}; {agents}"),
         None => headline,
     };
-    let mut refusal = UseCaseError::new(kind, format!("{headline}; {cause}")).with_sessions(
-        infobase_sessions(config, list, terminable, evidence, executor_error),
-    );
+    let message = match cause {
+        Some(cause) => format!("{headline}; {cause}"),
+        None => headline,
+    };
+    let mut refusal = UseCaseError::new(kind, message).with_sessions(infobase_sessions(
+        config,
+        list,
+        terminable,
+        evidence,
+        executor_error,
+    ));
     if let Some(next) = gate.next(terminable) {
         refusal = refusal.with_next(next);
     }
@@ -493,7 +500,7 @@ mod tests {
             &SessionsGate::default(),
             &config,
             Holder::Designer,
-            &cause,
+            Some(&cause),
             agents,
         );
         let text = refused.to_string();
@@ -505,7 +512,7 @@ mod tests {
             &SessionsGate::default(),
             &config,
             Holder::Designer,
-            &cause,
+            Some(&cause),
             None,
         );
         assert!(!plain.to_string().contains("agent release"), "{plain}");
@@ -797,28 +804,18 @@ mod tests {
             ..file_config(dir.path())
         };
         let context = ExecutionContext::cli(CommandName::Build);
-        let classify = |log| {
-            batch_designer_load_error(
-                &context,
-                &config,
-                AppError::Runtime("private details".to_owned()),
-                log,
-            )
-        };
-        let lock = "Ошибка блокировки информационной базы для конфигурирования.\nВозможно, информационная база уже открыта Конфигуратором.\nС этой информационной базой уже работает конфигуратор:\nкомпьютер: test, сеанс: 1, начат: test, приложение: Конфигуратор";
-        let refusal = crate::use_cases::result::UseCaseError::from(classify(Some(lock)));
+        use crate::platform::designer::login::LoginFailure;
+        let classify = |failure| batch_designer_refusal(&context, &config, failure);
+        let refusal = crate::use_cases::result::UseCaseError::from(
+            classify(Some(LoginFailure::DesignerBusy)).expect("busy"),
+        );
         assert_eq!(refusal.kind(), UseCaseErrorKind::InfobaseDesignerBusy);
-        assert!(!refusal.to_string().contains("private details"));
+        assert!(!refusal.to_string().contains("runtime error"));
         let sessions = refusal.sessions().expect("sessions");
         assert_eq!(sessions.list, None);
         assert!(!sessions.terminable);
-        for log in [
-            None,
-            Some("Пользователь ИБ не идентифицирован"),
-            Some("Сервер 1С не обнаружен"),
-        ] {
-            assert!(matches!(classify(log), AppError::Runtime(text) if text == "private details"));
-        }
+        assert!(classify(None).is_none());
+        assert!(classify(Some(LoginFailure::CredentialsRejected)).is_none());
     }
 
     fn file_config(dir: &std::path::Path) -> AppConfig {

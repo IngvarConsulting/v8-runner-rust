@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.APPLY-SESSIONS-GOVERNS-FOREIGN-SESSIONS
 check:
+  - src/use_cases/build_project.rs::designer_login_refusal_preserves_pending_generation_for_full_and_partial_loads
   - src/use_cases/apply/sessions.rs::clustered_batch_load_requires_a_complete_designer_lock_report
   - src/platform/connection.rs::unlock_code_is_specific_to_designer_and_yields_to_a_maintenance_window
   - tests/cli_web.rs::web_and_forced_file_updates_share_the_stand_lock
@@ -118,7 +119,8 @@ SSH-шлюза автономного сервера, который отказ�
 **Отказ `infobase_designer_busy`** (род `workspace`, выход 3). При загрузке `push`
 распознаёт чужой Конфигуратор по блокировке файловой базы, а на кластере — по
 [точному ответу](../wire/infobase-check-data.md) пакетного Конфигуратора в журнале
-текущей полной или частичной загрузки. Неоднозначный отказ сохраняется.
+текущей полной или частичной загрузки до маскирования кода разблокировки и пароля.
+Неоднозначный отказ сохраняется.
 Сведения чужого сеанса из журнала в JSON не попадают. Поле `sessions` содержит
 `list: null`, `terminable: false`. Поле `next` предлагает тот же вызов без ключей.
 Раннер не закрывает Конфигуратор, поскольку там могут быть несохранённые правки.

@@ -14,6 +14,13 @@ use crate::platform::result::PlatformCommandResult;
 use crate::platform::secrets::{mask_known_secrets, mask_text};
 use crate::platform::session_list::SessionTerminate;
 
+pub(crate) mod login;
+
+pub(crate) struct DesignerReply {
+    pub command: PlatformCommandResult,
+    pub login_failure: Option<login::LoginFailure>,
+}
+
 #[derive(Debug, Error)]
 pub enum DesignerError {
     /// Строка подключения не той формы, что нужна команде: `CREATEINFOBASE` файловой базы
@@ -101,14 +108,9 @@ impl<'a> DesignerDsl<'a> {
         source_dir: &Path,
         extension: Option<&str>,
     ) -> Result<PlatformCommandResult, DesignerError> {
-        let mut args = self.base_args();
-        args.push("/LoadConfigFromFiles".to_owned());
-        args.push(source_dir.display().to_string());
-        if let Some(extension) = extension {
-            args.push("-Extension".to_owned());
-            args.push(extension.to_owned());
-        }
-        self.run(&args)
+        Ok(self
+            .load_config_from_files(source_dir, None, extension)?
+            .command)
     }
 
     /// `/LoadConfigFromFiles <dir> -partial -listFile <list_file> [-Extension <name>]`, тоже
@@ -119,17 +121,30 @@ impl<'a> DesignerDsl<'a> {
         list_file: &Path,
         extension: Option<&str>,
     ) -> Result<PlatformCommandResult, DesignerError> {
+        Ok(self
+            .load_config_from_files(source_dir, Some(list_file), extension)?
+            .command)
+    }
+
+    pub(crate) fn load_config_from_files(
+        &self,
+        source_dir: &Path,
+        list_file: Option<&Path>,
+        extension: Option<&str>,
+    ) -> Result<DesignerReply, DesignerError> {
         let mut args = self.base_args();
         args.push("/LoadConfigFromFiles".to_owned());
         args.push(source_dir.display().to_string());
-        args.push("-partial".to_owned());
-        args.push("-listFile".to_owned());
-        args.push(list_file.display().to_string());
+        if let Some(list) = list_file {
+            args.push("-partial".to_owned());
+            args.push("-listFile".to_owned());
+            args.push(list.display().to_string());
+        }
         if let Some(extension) = extension {
             args.push("-Extension".to_owned());
             args.push(extension.to_owned());
         }
-        self.run(&args)
+        self.run_classified(&args)
     }
 
     /// `/UpdateDBCfg [-Extension <name>] -Dynamic-`: динамическое обновление запрещено
@@ -533,7 +548,7 @@ impl<'a> DesignerDsl<'a> {
             args.push("-Extension".to_owned());
             args.push(extension.to_owned());
         }
-        self.run_once(&args, log, policy, workdir)
+        Ok(self.run_once(&args, log, policy, workdir)?.command)
     }
 
     /// Only the exit code is evidence for a repository operation. No /Out file
@@ -597,7 +612,9 @@ impl<'a> DesignerDsl<'a> {
             args.extend(["-comment".into(), (*comment).to_owned()]);
         }
         self.ensure_direct_gate()?;
-        Ok(self.run_once(&args, None, &self.execution_policy, None)?)
+        Ok(self
+            .run_once(&args, None, &self.execution_policy, None)?
+            .command)
     }
 
     /// One invocation produces either a full distribution or an update for all prior releases.
@@ -766,7 +783,14 @@ impl<'a> DesignerDsl<'a> {
 
     /// Preserve machine replies and mask failed runs before their diagnostics leave the adapter.
     fn run(&self, args: &[String]) -> Result<PlatformCommandResult, DesignerError> {
-        let mut result = self.run_raw(args)?;
+        Ok(self.run_classified(args)?.command)
+    }
+
+    fn run_classified(&self, args: &[String]) -> Result<DesignerReply, DesignerError> {
+        self.ensure_direct_gate()?;
+        let mut reply =
+            self.run_once(args, self.log_file.as_deref(), &self.execution_policy, None)?;
+        let result = &mut reply.command;
         if let Some(password) = self
             .connection
             .password
@@ -780,12 +804,14 @@ impl<'a> DesignerDsl<'a> {
                 *log = mask_text(log, secrets);
             }
         }
-        Ok(result)
+        Ok(reply)
     }
 
     fn run_raw(&self, args: &[String]) -> Result<PlatformCommandResult, DesignerError> {
         self.ensure_direct_gate()?;
-        self.run_once(args, self.log_file.as_deref(), &self.execution_policy, None)
+        Ok(self
+            .run_once(args, self.log_file.as_deref(), &self.execution_policy, None)?
+            .command)
     }
 
     fn ensure_direct_gate(&self) -> Result<(), DesignerError> {
@@ -853,7 +879,7 @@ impl<'a> DesignerDsl<'a> {
         log_file: Option<&Path>,
         policy: &ProcessExecutionPolicy,
         workdir: Option<&Path>,
-    ) -> Result<PlatformCommandResult, DesignerError> {
+    ) -> Result<DesignerReply, DesignerError> {
         if let Some(log_file) = log_file {
             match std::fs::remove_file(log_file) {
                 Ok(()) => {}
@@ -926,6 +952,16 @@ impl<'a> DesignerDsl<'a> {
                 process.stderr = format!("{hint}\n{}", process.stderr);
             }
         }
+        // Короткий /UC или пароль могут совпасть с частью сигнатуры. Сохраняем только причину.
+        let login_failure = if failed
+            && operation()
+                .first()
+                .is_some_and(|v| v == "/LoadConfigFromFiles")
+        {
+            login::classify_login_failure(platform_log.as_deref())
+        } else {
+            None
+        };
         if let Some(code) = code {
             process.stdout = mask_text(&process.stdout, &[code]);
             process.stderr = mask_text(&process.stderr, &[code]);
@@ -939,11 +975,14 @@ impl<'a> DesignerDsl<'a> {
                 }
             }
         }
-        Ok(PlatformCommandResult {
-            process,
-            platform_log_path,
-            platform_log,
-            platform_log_read_error,
+        Ok(DesignerReply {
+            login_failure,
+            command: PlatformCommandResult {
+                process,
+                platform_log_path,
+                platform_log,
+                platform_log_read_error,
+            },
         })
     }
 }
