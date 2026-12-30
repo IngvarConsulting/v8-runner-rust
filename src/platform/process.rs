@@ -3708,8 +3708,10 @@ mod tests {
         let mut request = failed_detached_fixture_request(dir.path());
         request.args[1] = format!("trap '' TERM; {}", request.args[1]);
         request.startup_probe = None;
-        let mut spawned =
-            super::spawn_command(&request, ProcessIoMode::Detached, "fixture").unwrap();
+        let mut managed = ProcessExecutor
+            .spawn_managed(&request, ManagedSpawnMode::Detached, None)
+            .unwrap();
+        let mut spawned = managed.child.take().unwrap();
         let mut peer = accept_detached_fixture(&listener);
         let pid = spawned.child.id();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
