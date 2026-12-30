@@ -94,27 +94,27 @@ const IBCMD_DELETE_INPUT_MARKERS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Measured refusal signatures in the private /Out of an unsuccessful CLI infobase check.
+/// Exact login signatures shared by infobase check and clustered Designer loads.
 const INFOBASE_CHECK_OUT_SIGNATURES: &[(&str, &str)] = &[
-    ("src/use_cases/infobase_check.rs", "компьютер:"),
-    ("src/use_cases/infobase_check.rs", "пользователь:"),
-    ("src/use_cases/infobase_check.rs", "сеанс:"),
-    ("src/use_cases/infobase_check.rs", "начат:"),
-    ("src/use_cases/infobase_check.rs", "приложение:"),
+    ("src/platform/designer/login.rs", "компьютер:"),
+    ("src/platform/designer/login.rs", "пользователь:"),
+    ("src/platform/designer/login.rs", "сеанс:"),
+    ("src/platform/designer/login.rs", "начат:"),
+    ("src/platform/designer/login.rs", "приложение:"),
     (
-        "src/use_cases/infobase_check.rs",
+        "src/platform/designer/login.rs",
         "Пользователь ИБ не идентифицирован",
     ),
     (
-        "src/use_cases/infobase_check.rs",
+        "src/platform/designer/login.rs",
         "Ошибка блокировки информационной базы для конфигурирования.",
     ),
     (
-        "src/use_cases/infobase_check.rs",
+        "src/platform/designer/login.rs",
         "Возможно, информационная база уже открыта Конфигуратором.",
     ),
     (
-        "src/use_cases/infobase_check.rs",
+        "src/platform/designer/login.rs",
         "С этой информационной базой уже работает конфигуратор:",
     ),
 ];

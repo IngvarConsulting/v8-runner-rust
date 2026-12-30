@@ -25,7 +25,7 @@ pub(crate) fn classify_login_failure(log: Option<&str>) -> Option<LoginFailure> 
     let mut lines = probe_lines(log?);
     match lines.next()? {
         CREDENTIALS if lines.next().is_none() => Some(LoginFailure::CredentialsRejected),
-        LOCK if lines.next() == Some(DESIGNER) => match lines.next() {
+        LOCK if lines.next()? == DESIGNER => match lines.next() {
             None => Some(LoginFailure::DesignerBusy),
             Some(SESSIONS) => {
                 let row = lines.next()?;
