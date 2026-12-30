@@ -1049,7 +1049,10 @@ fn push_confirms_the_infobase_only_after_a_successful_import() {
     let baseline = project.snapshot(".local/infobases/origin");
     project.generation = "2".repeat(40);
     let refused = project.exchange(&["push", "main"], 1, false, edit_event);
-    assert_eq!(refused["result"]["error"]["code"], "non_fast_forward");
+    assert_eq!(
+        refused["result"]["error"]["code"], "non_fast_forward",
+        "{refused}"
+    );
     assert!(!fs::read_to_string(&calls).unwrap().contains("\"import\""));
     assert!(project.snapshot(".local/infobases/origin") == baseline);
 

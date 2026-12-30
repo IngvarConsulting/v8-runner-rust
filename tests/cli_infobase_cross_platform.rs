@@ -1715,15 +1715,17 @@ fn test_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
         &["yaxunit", "--junit-dir", reports.to_str().unwrap()],
         &["va"],
     ];
+    // A concurrent fork can retain a lock until exec. Avoid releasing and
+    // reacquiring the same files between checks that need them held.
+    let _workspace = support::hold_workspace_lock(&work);
+    let memory_lock = fs::File::create(memory.join(".lock")).unwrap();
+    memory_lock.try_lock().unwrap();
     for connection in ["Srvr=test;Ref=sample", "File=./ib"] {
         fs::write(
             root.join("v8project.local.yaml"),
             format!("infobases:\n  dev:\n    connection: '{connection}'\n"),
         )
         .unwrap();
-        let _workspace = support::hold_workspace_lock(&work);
-        let lock = fs::File::create(memory.join(".lock")).unwrap();
-        lock.try_lock().unwrap();
         for args in cases {
             let result = run(args);
             assert_eq!(result["ok"], true, "{connection} {args:?}: {result}");
@@ -1731,7 +1733,7 @@ fn test_skips_workspace_and_memory_but_keeps_the_file_base_lock() {
         }
     }
 
-    let _work = support::hold_workspace_lock(&work);
+    drop(memory_lock);
     let base = fs::File::create(root.join(".ib.v8-runner.infobase.lock")).unwrap();
     base.try_lock().unwrap();
     for args in cases {

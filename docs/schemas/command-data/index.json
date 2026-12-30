@@ -129,6 +129,9 @@
     "repo unlock": [
       "repo-unlock"
     ],
+    "report allure": [
+      "report-allure"
+    ],
     "reset": [
       "reset"
     ],

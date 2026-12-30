@@ -16,6 +16,7 @@
 const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
     "version",
     "init",
+    "report allure",
     "config init",
     "tools download yaxunit",
     "tools download vanessa",
@@ -110,6 +111,7 @@ const LEAVES_IGNORING_THE_BASE: &[&str] = &[
     "version",
     "clone",
     "cache clean",
+    "report allure",
     "repo locks",
     "make",
     "convert",

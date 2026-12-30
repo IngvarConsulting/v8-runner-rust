@@ -136,6 +136,16 @@ jobs:
         run: |
           V8_RUNNER_CI_SCOPE=contract bash scripts/test/ci-rust.sh
 
+      - name: Verify report allure with Allure 2
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          archive="$RUNNER_TEMP/allure-2.34.0.tgz"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/allure-framework/allure2/releases/download/2.34.0/allure-2.34.0.tgz
+          echo "d51e31f0b8d4bf86505df15e2751e41e6977b112e16f5b5157752a029544a3b5  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/allure-2.34.0/bin:$PATH"
+          cargo test --locked --test cli_report_allure -- --ignored
+
   # Имя джобы входит в список обязательных проверок ветки master — не переименовывать.
   happy-path:
     name: Happy Path (${{ matrix.os }})

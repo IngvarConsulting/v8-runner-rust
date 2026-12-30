@@ -19,7 +19,7 @@
 | [`output`](../../../src/output/) | Вывод командной строки: `Presenter`, словарь текстовой ленты; поток событий хода `--events -` — единственный писатель stdout, пока он открыт, и конверт последней строкой | [`text.rs`](../../../src/output/text.rs), [`events.rs`](../../../src/output/events.rs) |
 | [`command_envelope`](../../../src/command_envelope.rs) | Конверт ответа `Envelope<T>`, закрытые наборы родов и кодов отказа | `Envelope` |
 | [`command_data`](../../../src/command_data.rs) | Таблица «команда → схема поля `data`». Программа её не вызывает, по ней тесты сверяют порождённые схемы | `command_data_forms!` |
-| [`support`](../../../src/support/) | Общая ошибка `AppError`; файловые примитивы — замки, атомарная замена, метаданные временных каталогов; журналы, [измерение этапов CLI](../../../src/support/timing.rs), пути, имя машины и живость её процессов; разбор адресов; нормализация ввода CLI | [`fs.rs`](../../../src/support/fs.rs), [`error.rs`](../../../src/support/error.rs) |
+| [`support`](../../../src/support/) | [Структура Allure Results и обход вложений](../../../src/support/allure.rs), общая ошибка `AppError`; файловые примитивы — замки, атомарная замена, метаданные временных каталогов; журналы, [измерение этапов CLI](../../../src/support/timing.rs), пути, имя машины и живость её процессов; разбор адресов; нормализация ввода CLI | [`fs.rs`](../../../src/support/fs.rs), [`error.rs`](../../../src/support/error.rs) |
 
 ### 5.2 Зависимости
 
@@ -64,6 +64,8 @@ flowchart TB
 `tools_download`, `status`, `diff`, `apply`, `reset`; `dbms`, `standalone`, `cluster`, `web` — `managed_stand`.
 
 Для пяти команд изменения хранилища [repo_operations](../../../src/use_cases/repo_operations.rs) передаёт [действие](../../../src/domain/repository.rs) Конфигуратору. Адаптер Конфигуратора формирует ключи и XML выбранных объектов.
+
+[`report allure`](../../../src/cli/report.rs) запускает Allure 2 через `ProcessExecutor` без загрузки проекта. Команда передаёт сводному отчёту копию плана.
 
 [`cache clean`](../../../src/use_cases/cache.rs) находит кеши профиля Windows и выполняет один и тот же обход для превью и удаления. Команда не загружает проект и не проверяет базы или сеансы.
 
