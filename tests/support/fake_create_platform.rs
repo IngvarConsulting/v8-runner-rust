@@ -3,6 +3,8 @@
 //! `1Cv8.1CD` с текстом `partial` и код выхода 1. `/UseTemplate` и `/RestoreIB` копируют
 //! байты входного файла в `1Cv8.1CD`. Остальные вызовы отвечают нулём.
 
+mod command_file;
+
 use std::path::PathBuf;
 
 fn restore_companions(dir: &std::path::Path) {
@@ -21,7 +23,10 @@ fn restore_companions(dir: &std::path::Path) {
 }
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<String> = command_file::read()
+        .into_iter()
+        .map(|arg| arg.into_string().expect("UTF-8 fixture argument"))
+        .collect();
     if let Some(calls) = std::env::var_os("V8_RUNNER_FAKE_PLATFORM_CALLS") {
         use std::io::Write as _;
         let mut calls = std::fs::OpenOptions::new()

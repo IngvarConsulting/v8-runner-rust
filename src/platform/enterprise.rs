@@ -80,7 +80,9 @@ impl<'a> EnterpriseDsl<'a> {
             .runner
             .run_with_policy(
                 &self.build_command(launch).into_request(self.binary.clone()),
-                &self.execution_policy,
+                &self
+                    .execution_policy
+                    .for_platform(&self.connection.command_work_path),
             )
             .map_err(EnterpriseError::Spawn)?;
 

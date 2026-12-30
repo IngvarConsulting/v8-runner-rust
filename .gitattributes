@@ -1,6 +1,7 @@
 README.md text eol=lf
 LICENSE text eol=lf
 FORK_NOTICE.md text eol=lf
+tests/support/command_file.sh text eol=lf
 
 # Правила читаются побайтно: `tests/arch_rules.rs` ищет блок полей по `"---\n"`. В клоне
 # на Windows с `core.autocrlf=true` записи пришли бы с CRLF, блока полей гейт не нашёл бы

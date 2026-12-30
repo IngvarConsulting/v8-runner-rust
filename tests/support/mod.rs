@@ -154,11 +154,17 @@ pub fn make_executable(path: &Path) {
 }
 
 #[cfg(unix)]
+fn script(body: &str) -> String {
+    let prelude = include_str!("command_file.sh");
+    format!("#!/bin/sh\n{prelude}\n{body}\n")
+}
+
+#[cfg(unix)]
 pub fn write_shell_script(path: &Path, body: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("parent");
     }
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    fs::write(path, script(body)).expect("write script");
     make_executable(path);
 }
 
@@ -198,7 +204,7 @@ pub fn write_shell_script_atomically(path: &Path, body: &str) {
         fs::create_dir_all(parent).expect("parent");
     }
     let staged = path.with_extension("tmp");
-    fs::write(&staged, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    fs::write(&staged, script(body)).expect("write script");
     make_executable(&staged);
     fs::rename(&staged, path).expect("rename script");
 }

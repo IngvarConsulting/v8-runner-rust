@@ -12,6 +12,7 @@ use tracing::{debug, warn};
 use crate::platform::secrets::render_masked_command;
 
 mod capture;
+pub(crate) mod command_file;
 mod terminal;
 
 const EXECUTABLE_BUSY_MAX_RETRIES: usize = 5;
@@ -287,23 +288,35 @@ impl ProcessInterruption {
 /// несёт вовсе: носитель держит `Option<WorkGiven>`, и `None` у него значит «не работа
 /// команды». `Default` нет нарочно: отметка, созданная мимо команды, молча теряла бы работу.
 #[derive(Debug, Clone)]
-pub struct WorkGiven(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub struct WorkGiven {
+    given: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    command_work_path: Option<PathBuf>,
+}
 
 impl WorkGiven {
+    /// Opt into 1C command files for this launch only, preserving the shared work mark.
+    pub(crate) fn for_platform(&self, work: &std::path::Path) -> Self {
+        Self {
+            command_work_path: Some(work.to_owned()),
+            ..self.clone()
+        }
+    }
+
     /// Отметка одной команды: её заводит контекст команды.
     pub(crate) fn for_command() -> Self {
-        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            false,
-        )))
+        Self {
+            given: Default::default(),
+            command_work_path: None,
+        }
     }
 
     /// Работа передана исполнителю.
     pub(crate) fn mark_work_given(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+        self.given.store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub(crate) fn given(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.given.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -357,6 +370,7 @@ pub struct ProcessExecutionPolicy {
     pub(in crate::platform) stops_a_repeated_question: bool,
     /// Пробы прямого шлюза, пройденные командой.
     pub(in crate::platform) gate_probes: GateProbes,
+    pub(in crate::platform) command_work_path: Option<PathBuf>,
 }
 
 /// Только для тестов: в работе политику строит контекст команды, и отметка работы у неё
@@ -374,6 +388,14 @@ impl Default for ProcessExecutionPolicy {
 }
 
 impl ProcessExecutionPolicy {
+    /// Opt into 1C command files for this launch only, preserving the shared work mark.
+    pub(crate) fn for_platform(&self, work: &std::path::Path) -> Self {
+        Self {
+            command_work_path: Some(work.to_owned()),
+            ..self.clone()
+        }
+    }
+
     /// Политика шага команды: запуск процесса под ней — работа команды.
     pub fn new(
         timeout: Option<Duration>,
@@ -389,6 +411,7 @@ impl ProcessExecutionPolicy {
             work: Some(work),
             stops_a_repeated_question: false,
             gate_probes: GateProbes::for_command(),
+            command_work_path: None,
         }
     }
 
@@ -415,6 +438,7 @@ impl ProcessExecutionPolicy {
             work: None,
             stops_a_repeated_question: false,
             gate_probes: GateProbes::for_command(),
+            command_work_path: None,
         }
     }
 
@@ -677,7 +701,12 @@ impl ProcessRunner for ProcessExecutor {
     ) -> Result<SpawnResult, ProcessError> {
         let rendered_command = render_command(request);
         debug!(command = rendered_command.as_str(), "spawning process");
-        let spawned = spawn_checked_child(request, ProcessIoMode::Detached, &rendered_command)?;
+        let spawned = spawn_checked_child(
+            request,
+            IoKind::Detached,
+            work.command_work_path.as_deref(),
+            &rendered_command,
+        )?;
         work.mark_work_given();
         let pid = spawned.child.id();
 
@@ -700,18 +729,23 @@ impl ProcessRunner for ProcessExecutor {
             "spawning managed process"
         );
         let io_mode = match mode {
-            ManagedSpawnMode::Detached => ProcessIoMode::ManagedDetached,
-            ManagedSpawnMode::Wait => ProcessIoMode::ManagedWait,
+            ManagedSpawnMode::Detached => IoKind::ManagedDetached,
+            ManagedSpawnMode::Wait => IoKind::ManagedWait,
             ManagedSpawnMode::Tied => {
                 #[cfg(windows)]
                 children_die_with_this_process().map_err(|source| ProcessError::SpawnFailed {
                     cmd: rendered_command.clone(),
                     source,
                 })?;
-                ProcessIoMode::ManagedTied
+                IoKind::ManagedTied
             }
         };
-        let spawned = spawn_checked_child(request, io_mode, &rendered_command)?;
+        let spawned = spawn_checked_child(
+            request,
+            io_mode,
+            work.and_then(|w| w.command_work_path.as_deref()),
+            &rendered_command,
+        )?;
         if let Some(work) = work {
             work.mark_work_given();
         }
@@ -759,10 +793,15 @@ impl ProcessExecutor {
                 timeout_ms: 0,
             });
         }
-        let io_mode = if input.is_some() {
+        use IoKind as ProcessIoMode;
+        let kind = if input.is_some() {
             ProcessIoMode::CapturedWithInput
         } else {
             ProcessIoMode::Captured
+        }; // The input pipe stays independent of the 1C command file.
+        let io_mode = self::ProcessIoMode {
+            kind,
+            work_path: policy.command_work_path.as_deref(),
         };
         let spawned = spawn_command(request, io_mode, &rendered_command)?;
         if let Some(work) = &policy.work {
@@ -855,7 +894,7 @@ fn decode_legacy_output(bytes: &[u8]) -> String {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum ProcessIoMode {
+pub(super) enum IoKind {
     Detached,
     #[cfg(any(unix, windows))]
     UnicaOwnedDetached,
@@ -867,7 +906,7 @@ pub(super) enum ProcessIoMode {
     CapturedWithInput,
 }
 
-impl ProcessIoMode {
+impl IoKind {
     const fn requires_standard_handle_isolation(self) -> bool {
         match self {
             Self::Detached | Self::ManagedDetached => true,
@@ -938,8 +977,10 @@ impl ProcessIoMode {
 }
 
 struct SpawnedChild {
+    #[cfg(windows)]
+    _command_file: Option<Box<command_file::CommandFile>>,
     child: ChildHandle,
-    io_mode: ProcessIoMode,
+    io_mode: IoKind,
 }
 
 pub(super) enum ChildHandle {
@@ -1027,10 +1068,18 @@ impl ChildHandle {
 
 fn spawn_checked_child(
     request: &ProcessRequest,
-    io_mode: ProcessIoMode,
+    io_mode: IoKind,
+    work_path: Option<&std::path::Path>,
     rendered_command: &str,
 ) -> Result<SpawnedChild, ProcessError> {
-    let mut spawned = spawn_command(request, io_mode, rendered_command)?;
+    let mut spawned = spawn_command(
+        request,
+        ProcessIoMode {
+            kind: io_mode,
+            work_path,
+        },
+        rendered_command,
+    )?;
 
     if let Some(startup_probe) = request.startup_probe {
         std::thread::sleep(startup_probe);
@@ -1050,9 +1099,7 @@ fn spawn_checked_child(
             #[cfg(not(unix))]
             if matches!(
                 spawned.io_mode,
-                ProcessIoMode::ManagedDetached
-                    | ProcessIoMode::ManagedWait
-                    | ProcessIoMode::ManagedTied
+                IoKind::ManagedDetached | IoKind::ManagedWait | IoKind::ManagedTied
             ) {
                 terminate_child_group_gracefully(&mut spawned, Duration::from_millis(250));
                 let _ = spawned.child.wait();
@@ -1071,7 +1118,7 @@ fn spawn_checked_child(
 fn startup_probe_status(
     spawned: &mut SpawnedChild,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {
-    if matches!(spawned.io_mode, ProcessIoMode::UnicaOwnedDetached) {
+    if matches!(spawned.io_mode, IoKind::UnicaOwnedDetached) {
         // This child shares the host-owned runner group. Unica retains and
         // cleans that group on failure; the child PID is not a process-group ID.
         return spawned.child.try_wait();
@@ -1124,6 +1171,21 @@ fn startup_probe_status(
     spawned.child.try_wait()
 }
 
+#[derive(Clone, Copy)]
+struct ProcessIoMode<'a> {
+    kind: IoKind,
+    work_path: Option<&'a std::path::Path>,
+}
+
+impl ProcessIoMode<'_> {
+    fn with_client_owner(self) -> std::io::Result<Self> {
+        Ok(Self {
+            kind: self.kind.with_client_owner()?,
+            ..self
+        })
+    }
+}
+
 fn spawn_command(
     request: &ProcessRequest,
     io_mode: ProcessIoMode,
@@ -1136,7 +1198,7 @@ fn spawn_command(
             source,
         })?;
     for attempt in 0..=EXECUTABLE_BUSY_MAX_RETRIES {
-        if io_mode.requires_standard_handle_isolation() {
+        if io_mode.kind.requires_standard_handle_isolation() {
             isolate_inherited_standard_handles().map_err(|source| ProcessError::SpawnFailed {
                 cmd: rendered_command.to_owned(),
                 source,
@@ -1144,7 +1206,7 @@ fn spawn_command(
         }
         let cmd = build_command(request, io_mode, rendered_command)?;
         match spawn_child(cmd, io_mode) {
-            Ok(child) => return Ok(SpawnedChild { child, io_mode }),
+            Ok(child) => return Ok(child),
             Err(source) if is_executable_busy(&source) && attempt < EXECUTABLE_BUSY_MAX_RETRIES => {
                 warn!(
                     command = rendered_command,
@@ -1221,17 +1283,36 @@ fn isolate_inherited_standard_handles() -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) fn spawn_child(
-    mut cmd: Command,
-    io_mode: ProcessIoMode,
-) -> std::io::Result<ChildHandle> {
+fn spawn_child(prepared: PreparedCommand, options: ProcessIoMode) -> std::io::Result<SpawnedChild> {
+    let io_mode = options.kind;
+    let PreparedCommand { cmd, command_file } = prepared;
+    let child = spawn_native(cmd, io_mode)?;
+    #[cfg(unix)]
+    drop(command_file);
+    let spawned = SpawnedChild {
+        child,
+        io_mode,
+        #[cfg(windows)]
+        _command_file: command_file.map(Box::new),
+    };
+    #[cfg(windows)]
+    let mut spawned = spawned;
+    #[cfg(windows)]
+    if let Some(file) = &mut spawned._command_file {
+        if let Err(error) = file.watch(spawned.child.id()) {
+            let _ = spawned.child.start_kill();
+            let _ = spawned.child.wait();
+            return Err(error);
+        }
+    }
+    Ok(spawned)
+}
+fn spawn_native(mut cmd: Command, io_mode: IoKind) -> std::io::Result<ChildHandle> {
     #[cfg(windows)]
     {
         if matches!(
             io_mode,
-            ProcessIoMode::ManagedDetached
-                | ProcessIoMode::ManagedWait
-                | ProcessIoMode::ManagedTied
+            IoKind::ManagedDetached | IoKind::ManagedWait | IoKind::ManagedTied
         ) {
             use process_wrap::std::{CommandWrap, JobObject};
 
@@ -1316,11 +1397,30 @@ fn append_args(cmd: &mut Command, args: &[Cow<'_, str>], _raw: &[usize]) {
     cmd.args(args.iter().map(AsRef::<str>::as_ref));
 }
 
+/// Keep the transport alive for as long as the command can be spawned.
+struct PreparedCommand {
+    cmd: Command,
+    command_file: Option<command_file::CommandFile>,
+}
+impl std::ops::Deref for PreparedCommand {
+    type Target = Command;
+    fn deref(&self) -> &Command {
+        &self.cmd
+    }
+}
+impl std::ops::DerefMut for PreparedCommand {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.cmd
+    }
+}
+
 fn build_command(
     request: &ProcessRequest,
-    io_mode: ProcessIoMode,
+    options: ProcessIoMode,
     rendered_command: &str,
-) -> Result<Command, ProcessError> {
+) -> Result<PreparedCommand, ProcessError> {
+    use IoKind as ProcessIoMode;
+    let io_mode = options.kind;
     // Процесс получает пути без приставки `\\?\`
     // (`INV.PLATFORM.A-PROCESS-ARGUMENT-NAMES-A-PATH-WITHOUT-THE-VERBATIM-PREFIX`).
     let line = crate::support::path::child_line(&request.args, request.workdir.as_deref())
@@ -1333,7 +1433,7 @@ fn build_command(
     cmd.env_remove(crate::platform::secrets::REPOSITORY_PASSWORD_ENV);
     // This private host/runner protocol must never become a child's launch policy.
     cmd.env_remove("V8_RUNNER_CLIENT_OWNER");
-    append_args(&mut cmd, &line.args, &request.windows_verbatim_args);
+
     if let Some(workdir) = &line.workdir {
         cmd.current_dir(workdir);
     }
@@ -1393,8 +1493,28 @@ fn build_command(
             set_child_process_group(&mut cmd);
         }
     }
-    let _ = rendered_command;
-    Ok(cmd)
+    let command_file = if let Some(work) = options
+        .work_path
+        .filter(|_| super::secrets::has_credentials(&request.args))
+    {
+        Some(
+            command_file::prepare(
+                work,
+                &mut cmd,
+                &line.args,
+                &request.windows_verbatim_args,
+                io_mode,
+            )
+            .map_err(|source| ProcessError::SpawnFailed {
+                cmd: rendered_command.to_owned(),
+                source,
+            })?,
+        )
+    } else {
+        append_args(&mut cmd, &line.args, &request.windows_verbatim_args);
+        None
+    };
+    Ok(PreparedCommand { cmd, command_file })
 }
 
 /// Потомок раннера получает свою группу процессов: сигнал или событие консоли, посланные
@@ -1444,6 +1564,17 @@ const OWN_PROCESS_GROUP: u32 = windows_sys::Win32::System::Threading::CREATE_NEW
 pub(in crate::platform) fn outside_the_runner_process_group(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(OWN_PROCESS_GROUP);
+}
+
+/// Помощник очистки переживает выход раннера и не открывает окно консоли.
+#[cfg(windows)]
+fn command_file_helper() -> std::io::Result<Command> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let mut command = Command::new(std::env::current_exe()?);
+    command.creation_flags(OWN_PROCESS_GROUP | CREATE_NO_WINDOW);
+    Ok(command)
 }
 
 /// Своя группа процессов для потомка в job-объекте `process_wrap`. `JobObject::pre_spawn`
@@ -2274,10 +2405,10 @@ mod tests {
     }
 
     use super::{
-        is_invalid_standard_handle_error, render_command, CapturedInput, ManagedSpawnMode,
+        is_invalid_standard_handle_error, render_command, CapturedInput, IoKind, ManagedSpawnMode,
         ProcessError, ProcessExecutionPolicy, ProcessExecutor, ProcessInterruptionAction,
-        ProcessInterruptionReason, ProcessInterruptionSafety, ProcessIoMode, ProcessRequest,
-        ProcessResult, ProcessRunner, WorkGiven, WINDOWS_ERROR_INVALID_HANDLE,
+        ProcessInterruptionReason, ProcessInterruptionSafety, ProcessRequest, ProcessResult,
+        ProcessRunner, WorkGiven, WINDOWS_ERROR_INVALID_HANDLE,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -2316,9 +2447,9 @@ mod tests {
 
     #[test]
     fn detached_modes_require_standard_handle_isolation() {
-        assert!(ProcessIoMode::Detached.requires_standard_handle_isolation());
-        assert!(ProcessIoMode::ManagedDetached.requires_standard_handle_isolation());
-        assert!(!ProcessIoMode::Captured.requires_standard_handle_isolation());
+        assert!(IoKind::Detached.requires_standard_handle_isolation());
+        assert!(IoKind::ManagedDetached.requires_standard_handle_isolation());
+        assert!(!IoKind::Captured.requires_standard_handle_isolation());
     }
 
     #[cfg(unix)]
@@ -2375,8 +2506,10 @@ mod tests {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = command.spawn().unwrap();
         let spawned = SpawnedChild {
+            #[cfg(windows)]
+            _command_file: None,
             child: ChildHandle::Standard(child),
-            io_mode: ProcessIoMode::Captured,
+            io_mode: IoKind::Captured,
         };
         let start = std::time::Instant::now();
         let captured = wait_for_output(spawned, name, &ProcessExecutionPolicy::default(), None);
@@ -2436,8 +2569,10 @@ mod tests {
                 .spawn()
                 .unwrap();
             let spawned = SpawnedChild {
+                #[cfg(windows)]
+                _command_file: None,
                 child: ChildHandle::Standard(child),
-                io_mode: ProcessIoMode::CapturedWithInput,
+                io_mode: IoKind::CapturedWithInput,
             };
             let policy = ProcessExecutionPolicy {
                 timeout: Some(Duration::from_secs(4)),
@@ -2548,9 +2683,24 @@ mod tests {
     #[test]
     fn only_a_parent_tied_process_may_omit_its_stderr_log() {
         let request = plain_request(PathBuf::from("fixture"));
-        assert!(super::build_command(&request, ProcessIoMode::ManagedTied, "fixture").is_ok());
+        assert!(super::build_command(
+            &request,
+            super::ProcessIoMode {
+                kind: IoKind::ManagedTied,
+                work_path: None
+            },
+            "fixture"
+        )
+        .is_ok());
         assert!(matches!(
-            super::build_command(&request, ProcessIoMode::ManagedWait, "fixture"),
+            super::build_command(
+                &request,
+                super::ProcessIoMode {
+                    kind: IoKind::ManagedWait,
+                    work_path: None
+                },
+                "fixture"
+            ),
             Err(ProcessError::StderrLogIo { .. })
         ));
     }
@@ -2602,18 +2752,32 @@ mod tests {
             r"\\?\C:\Каталог\конфигурация.cf".into(),
             r"File=\\?\UNC\srv\share\ib".into(),
         ];
-        let output = super::build_command(&request, super::ProcessIoMode::Captured, "")
-            .expect("command")
-            .output()
-            .expect("cmd runs");
+        let output = super::build_command(
+            &request,
+            super::ProcessIoMode {
+                kind: super::IoKind::Captured,
+                work_path: None,
+            },
+            "",
+        )
+        .expect("command")
+        .output()
+        .expect("cmd runs");
         let printed = String::from_utf8_lossy(&output.stdout);
         assert!(!printed.contains(r"\\?\"), "{printed}");
         assert!(printed.contains(r"File=\\srv\share\ib"), "{printed}");
 
         request.args = vec![r"\\?\Volume{0b2c1f4e-1111-2222-3333-444455556666}\x.cf".into()];
-        let refused = super::build_command(&request, super::ProcessIoMode::Captured, "cmd")
-            .err()
-            .expect("a volume path is refused before the start");
+        let refused = super::build_command(
+            &request,
+            super::ProcessIoMode {
+                kind: super::IoKind::Captured,
+                work_path: None,
+            },
+            "cmd",
+        )
+        .err()
+        .expect("a volume path is refused before the start");
         assert!(
             matches!(&refused, ProcessError::UnexpressiblePath { source, .. }
                 if source.path.contains("Volume{")),
@@ -2630,17 +2794,31 @@ mod tests {
         let mut request = plain_request(PathBuf::from("cmd.exe"));
         request.args = vec!["/d".into(), "/c".into(), "echo".into(), encoded.into()];
         request.windows_verbatim_args = vec![3];
-        let output = super::build_command(&request, super::ProcessIoMode::Captured, "")
-            .expect("command")
-            .output()
-            .expect("cmd runs");
+        let output = super::build_command(
+            &request,
+            super::ProcessIoMode {
+                kind: super::IoKind::Captured,
+                work_path: None,
+            },
+            "",
+        )
+        .expect("command")
+        .output()
+        .expect("cmd runs");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), encoded);
 
         request.windows_verbatim_args.clear();
-        let output = super::build_command(&request, super::ProcessIoMode::Captured, "")
-            .expect("command")
-            .output()
-            .expect("cmd runs");
+        let output = super::build_command(
+            &request,
+            super::ProcessIoMode {
+                kind: super::IoKind::Captured,
+                work_path: None,
+            },
+            "",
+        )
+        .expect("command")
+        .output()
+        .expect("cmd runs");
         assert_ne!(
             String::from_utf8_lossy(&output.stdout).trim_end(),
             encoded,
@@ -3660,8 +3838,15 @@ mod tests {
             .unwrap();
         let listener = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
         let request = failed_detached_fixture_request(dir.path());
-        let mut spawned = super::spawn_command(&request, ProcessIoMode::Detached, "fixture")
-            .expect("spawn process whose ownership will be lost");
+        let mut spawned = super::spawn_command(
+            &request,
+            super::ProcessIoMode {
+                kind: IoKind::Detached,
+                work_path: None,
+            },
+            "fixture",
+        )
+        .expect("spawn process whose ownership will be lost");
         let mut peer = accept_detached_fixture(&listener);
         assert_eq!(spawned.child.wait().unwrap().code(), Some(7));
         // Deliberately reap first: this is real lost wait authority, without an injection seam.
@@ -3698,8 +3883,15 @@ mod tests {
             // Игнорируемый сигнал наследуется через exec: потомок переживает мягкое снятие.
             request.args[1] = format!("trap '' TERM; {}", request.args[1]);
             request.startup_probe = None;
-            let mut spawned = super::spawn_command(&request, ProcessIoMode::Detached, "fixture")
-                .expect("spawn the leader of a group its descendant holds");
+            let mut spawned = super::spawn_command(
+                &request,
+                super::ProcessIoMode {
+                    kind: IoKind::Detached,
+                    work_path: None,
+                },
+                "fixture",
+            )
+            .expect("spawn the leader of a group its descendant holds");
             let mut peer = accept_detached_fixture(&listener);
             let pid = spawned.child.id() as libc::pid_t;
             let mut status = 0;

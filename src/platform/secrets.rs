@@ -81,6 +81,17 @@ enum Input {
     Prose,
 }
 
+/// Inspect the same structural keys as the renderer, even for a literal mask.
+pub(super) fn has_credentials(args: &[String]) -> bool {
+    let hidden = Hidden::SecretsAndIdentities;
+    args.iter().enumerate().any(|(i, arg)| {
+        arg.split_whitespace()
+            .any(|word| flag_value_start(word, hidden).is_some())
+            || !connection_ranges(arg, hidden, Input::Argument).is_empty()
+            || (i > 0 && is_client_address_key(&args[i - 1]) && has_url_userinfo(arg))
+    })
+}
+
 /// Маскирует секреты в аргументах превью, оставляя имя пользователя читаемым.
 ///
 /// `secrets` несёт значения, о которых известно, что они конфиденциальны: они

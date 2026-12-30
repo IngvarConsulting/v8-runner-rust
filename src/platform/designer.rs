@@ -884,7 +884,7 @@ impl<'a> DesignerDsl<'a> {
                     startup_probe: None,
                     windows_verbatim_args: Vec::new(),
                 },
-                policy,
+                &policy.for_platform(&self.connection.command_work_path),
             )
             .map_err(DesignerError::Spawn);
         drop(timing);
@@ -1741,12 +1741,14 @@ infobase: { connection: 'Srvr=server:1541;Ref=demo', user: Admin, password: stub
         write_script(
             &script,
             &format!(
-                "printf '%s\\n' \"$@\" >> \"{}\"\nexit 0",
+                "{}\nprintf '%s\\n' \"$@\" >> \"{}\"\nexit 0",
+                include_str!("../../tests/support/command_file.sh"),
                 args_log.display()
             ),
         );
         let runner = ProcessExecutor;
         let mut connection = V8Connection::from_connection_string("File=/tmp/ib");
+        connection.command_work_path = dir.path().to_owned();
         connection.user = Some("Admin".to_owned());
         connection.password = Some("secret".to_owned());
         let dsl = DesignerDsl::new(
