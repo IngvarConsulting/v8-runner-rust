@@ -179,6 +179,7 @@ fn descriptor(path: &Path) -> Option<Uuid> {
 
 pub(super) struct Sources {
     pub root: PathBuf,
+    canonical_root: Option<PathBuf>,
     pub project_base: Option<PathBuf>,
     modes: Option<Map>,
     locked: bool,
@@ -215,6 +216,7 @@ impl Sources {
                 || descriptor(&root.join(descriptor_path)).is_some_and(|id| map.contains_key(&id))
         });
         Ok(Self {
+            canonical_root: root.canonicalize().ok(),
             root,
             project_base: None,
             modes,
@@ -253,7 +255,9 @@ impl Sources {
         let mode = if let Some(mode) = self.cache.get(&path) {
             *mode
         } else {
-            if !path.is_file() {
+            // A link in the module path can leave the set despite the lexical prefix.
+            let physical = path.canonicalize().ok()?;
+            if !physical.starts_with(self.canonical_root.as_ref()?) || !physical.is_file() {
                 return None;
             }
             let mode = self

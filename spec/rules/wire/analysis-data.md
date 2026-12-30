@@ -3,6 +3,8 @@ id: CTR.WIRE.ANALYSIS-DATA
 version: 2
 artifact: docs/schemas/command-data/analysis.schema.json
 check:
+  - tests/cli_analysis.rs::strict_input_failure_targets_requested_set_and_preserves_independent_runs
+  - tests/cli_analysis.rs::support_does_not_hide_a_module_linked_outside_the_set
   - tests/cli_analysis.rs::late_error_restores_audit_and_allows_the_next_report
   - tests/cli_analysis.rs::conflicting_check_result_scope_prevents_both_exclusions
   - tests/cli_analysis.rs::explicit_input_does_not_assign_unscoped_check_findings_to_a_project_rule
@@ -33,8 +35,11 @@ check:
 
 У `check` противоречивый или неизвестный `properties.source_set` замечания
 также запрещает исключение. При ошибке разбора входного файла откатываются
-все его запуски, счётчики и аудит. Пары из прочитанных заголовков остаются
-в `error_targets` для связи ошибки с планом. У принятых запусков `run` и
+все его запуски, счётчики и аудит. Поле `error_targets` связывает ошибку с планом
+по известным анализаторам и наборам. При отклонении `SET=FILE` ошибка
+относится к запрошенному набору. При несовпадении `error` называет оба набора.
+Путь через ссылку за пределы набора не даёт основания для исключения по поддержке.
+У принятых запусков `run` и
 `filtered_run` связывают исходный и итоговый SARIF со счётчиками и аудитом.
 Явный сбой выполнения сохраняется даже при нулевом остатке.
 

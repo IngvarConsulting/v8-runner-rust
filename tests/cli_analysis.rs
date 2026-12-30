@@ -727,3 +727,103 @@ fn conflicting_check_result_scope_prevents_both_exclusions() {
     assert_eq!(summary["sets"]["main"]["unresolved"], 2);
     assert_eq!(summary["reports"][0]["runs"][0]["remaining"], 2);
 }
+
+#[test]
+fn strict_input_failure_targets_requested_set_and_preserves_independent_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    project(root, "[]");
+    for name in ["main", "ext"] {
+        let run =
+            json!({"tool":{"driver":{"name":"X"}},"properties":{"v8SourceSet":name},"results":[]});
+        fs::write(
+            root.join(format!("{name}.sarif")),
+            json!({"version":"2.1.0","runs":[run]}).to_string(),
+        )
+        .unwrap();
+    }
+    let mut broken = read(root, "ext.sarif");
+    broken["runs"][0].as_object_mut().unwrap().remove("results");
+    fs::write(root.join("broken.sarif"), broken.to_string()).unwrap();
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "main=main.sarif",
+            "--input",
+            "main=ext.sarif",
+            "--input",
+            "ext=ext.sarif",
+            "--input",
+            "main=broken.sarif",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .code(3);
+    let summary = read(root, "out/summary.json");
+    assert_eq!(summary["failed"], true);
+    let reports = &summary["reports"];
+    for index in [1, 3] {
+        assert_eq!(
+            reports[index]["error_targets"],
+            json!([{"analyzer":"X","source_set":"main"}])
+        );
+        let error = reports[index]["error"].as_str().unwrap();
+        assert!(error.contains("main") && error.contains("ext"), "{error}");
+        assert_eq!(reports[index]["runs"], json!([]));
+    }
+    assert!(reports[3]["error"]
+        .as_str()
+        .unwrap()
+        .contains("missing results"));
+    for (index, name) in [(0, "main"), (2, "ext")] {
+        assert!(reports[index]["error"].is_null());
+        assert_eq!(reports[index]["runs"][0]["source_set"], name);
+        assert_eq!(reports[index]["runs"][0]["filtered_run"], index / 2);
+    }
+    let filtered = read(root, "out/filtered.sarif");
+    assert_eq!(filtered["runs"].as_array().unwrap().len(), 2);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn support_does_not_hide_a_module_linked_outside_the_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    fs::write(root.join("v8project.yaml"),"workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\ntools:\n  analysis: {exclude-locked: true}\n").unwrap();
+    let uri = "main/CommonModules/Locked/Ext/Module.bsl";
+    let path = root.join(uri);
+    let external = root.join("ext/CommonModules/Locked/Ext/Module.bsl");
+    fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&external, &path).unwrap();
+    #[cfg(windows)]
+    {
+        let dir = path.parent().unwrap();
+        fs::remove_dir(dir).unwrap();
+        junction::create(external.parent().unwrap(), dir).unwrap();
+    }
+    let doc = json!({"version":"2.1.0","runs":[check_run(Some("main"),uri)]});
+    fs::write(root.join("link.sarif"), doc.to_string()).unwrap();
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "link.sarif",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .success();
+    assert_eq!(read(root, "out/filtered.sarif"), doc);
+    let summary = read(root, "out/summary.json");
+    assert_eq!(summary["sets"]["main"]["unresolved"], 1);
+    assert_eq!(summary["sets"]["main"]["support_excluded"], 0);
+}

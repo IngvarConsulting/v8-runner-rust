@@ -289,7 +289,21 @@ pub fn execute(
         runs.check()?;
         if let Err(err) = attempt {
             runs.rollback(position)?;
-            entry.error = Some(format!("{err:#}"));
+            let mut message = format!("{err:#}");
+            // A rejected strict input failed the requested step. A conflicting header
+            // must not mark an independent source set as failed.
+            if let Some(expected) = name {
+                for target in &mut entry.error_targets {
+                    if let Some(actual) = target.source_set.replace(expected.to_owned()) {
+                        if actual != expected {
+                            message.push_str(&format!(
+                                " (expected {expected:?}, declared {actual:?})"
+                            ));
+                        }
+                    }
+                }
+            }
+            entry.error = Some(message);
             failed = true;
         } else {
             // Commit counters and audit only once all runs in the file have been accepted.
