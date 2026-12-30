@@ -84,11 +84,92 @@ pub(crate) fn execute(
     super::checked_directory(&directory, true)?;
     let expected = DownloadPath::observe(&directory)?;
     let mut tools = Vec::new();
-    for dep in dependencies {
-        let req = request(dep, root, offline);
-        let result = install(context, dep, &req, config_path, &expected, Some(update))
-            .map_err(|e| e.with_context(format!("{} {}", req.tool.as_str(), dep.tag)))?;
-        tools.push(result);
+    // Only independent releases can be prepared ahead. A local input may
+    // itself be the previous result; repeated pins must preserve source order.
+    const WIDTH: usize = 4;
+    let mut pending = dependencies.as_slice();
+    while !pending.is_empty() {
+        check_cancellation(context, SafePoint::Command)?;
+        let mut count = 1;
+        if !offline && pending[0].path.is_none() {
+            while count < WIDTH && count < pending.len() {
+                let next = &pending[count];
+                if next.path.is_some()
+                    || pending[..count].iter().any(|d| {
+                        super::PinnedTool::from(d.tool).as_str()
+                            == super::PinnedTool::from(next.tool).as_str()
+                            && d.tag == next.tag
+                    })
+                {
+                    break;
+                }
+                count += 1;
+            }
+        }
+        let (batch, rest) = pending.split_at(count);
+        pending = rest;
+        let failure = |dep: &ToolDependency, e: AppError| {
+            e.with_context(format!(
+                "{} {}",
+                super::PinnedTool::from(dep.tool).as_str(),
+                dep.tag
+            ))
+        };
+        if count == 1 {
+            let dep = &batch[0];
+            tools.push(
+                install(
+                    context,
+                    dep,
+                    &request(dep, root, offline),
+                    config_path,
+                    &expected,
+                    Some(update),
+                )
+                .map_err(|e| failure(dep, e))?,
+            );
+            continue;
+        }
+        let token = context.cancellation().child_token();
+        let worker = context.clone().with_cancellation(token.clone());
+        let worker = &worker;
+        let dir = &expected;
+        std::thread::scope(|scope| -> Result<(), AppError> {
+            let mut jobs = Vec::new();
+            for dep in batch {
+                let job = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        prepare(
+                            worker,
+                            dep,
+                            &request(dep, root, false),
+                            config_path,
+                            dir,
+                            Some(update),
+                        )
+                    })
+                    .map_err(|e| {
+                        token.cancel();
+                        io(e)
+                    })?;
+                jobs.push((dep, job));
+            }
+            for (dep, job) in jobs {
+                let result = job
+                    .join()
+                    .map_err(|_| AppError::Runtime("tool preparation failed".into()))
+                    .and_then(|r| r)
+                    .and_then(|ready| publish(context, dep, dir, ready));
+                match result {
+                    Ok(tool) => tools.push(tool),
+                    Err(e) => {
+                        token.cancel();
+                        return Err(failure(dep, e));
+                    }
+                }
+            }
+            Ok(())
+        })?;
     }
     Ok(ProjectToolsResult { tools })
 }
@@ -158,6 +239,27 @@ fn install(
     directory: &DownloadPath<'_>,
     update: Option<bool>,
 ) -> Result<InstalledTool, AppError> {
+    let ready = prepare(context, dep, req, config_path, directory, update)?;
+    publish(context, dep, directory, ready)
+}
+
+struct Prepared {
+    expected: crate::support::path::PublicationTarget,
+    stage: Option<Stage>,
+    exists: bool,
+    sha256: String,
+    source: ToolSource,
+    asset: Option<crate::domain::tools_download::PinnedToolAsset>,
+}
+
+fn prepare(
+    context: &ExecutionContext,
+    dep: &ToolDependency,
+    req: &PinnedToolRequest<'_>,
+    config_path: &Path,
+    directory: &DownloadPath<'_>,
+    update: Option<bool>,
+) -> Result<Prepared, AppError> {
     check_cancellation(context, SafePoint::Command)?;
     directory.check()?;
     let path = directory.path.join(&dep.name);
@@ -200,6 +302,37 @@ fn install(
         })
     };
     let (sha256, source, asset) = resolved?;
+    Ok(Prepared {
+        expected: target.expected,
+        stage,
+        exists,
+        sha256,
+        source,
+        asset,
+    })
+}
+
+fn publish(
+    context: &ExecutionContext,
+    dep: &ToolDependency,
+    directory: &DownloadPath<'_>,
+    ready: Prepared,
+) -> Result<InstalledTool, AppError> {
+    check_cancellation(context, SafePoint::Command)?;
+    let Prepared {
+        expected,
+        stage,
+        exists,
+        sha256,
+        source,
+        asset,
+    } = ready;
+    let path = directory.path.join(&dep.name);
+    let target = DownloadPath {
+        path: &path,
+        expected,
+    };
+    let kind = super::PinnedTool::from(dep.tool);
     directory.check()?;
     target.check()?;
     let current = exists
@@ -229,12 +362,12 @@ fn install(
         if (!old_missing && old.is_empty())
             || old
                 .iter()
-                .any(|o| o.name != dep.name || o.tool != req.tool.as_str())
+                .any(|o| o.name != dep.name || o.tool != kind.as_str())
             || old.len() > 2
         {
             return Err(refuse());
         }
-        let tool = req.tool.as_str();
+        let tool = kind.as_str();
         let mut owners = vec![Owner {
             name: dep.name.clone(),
             tool: tool.into(),
@@ -251,7 +384,7 @@ fn install(
             owners.push(previous);
         }
         #[cfg(unix)]
-        if matches!(req.tool, super::PinnedTool::BslAnalyzer) {
+        if matches!(kind, super::PinnedTool::BslAnalyzer) {
             use std::os::unix::fs::PermissionsExt;
             stage
                 .file()

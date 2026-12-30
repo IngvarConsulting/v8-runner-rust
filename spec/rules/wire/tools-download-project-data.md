@@ -11,6 +11,8 @@ check:
   - tests/cli_tools_download.rs::project_shares_a_release_but_not_working_files
   - tests/cli_tools_download.rs::project_updates_only_the_unchanged_owned_file_offline
   - tests/cli_tools_download.rs::project_detects_in_place_edits_during_download
+  - tests/cli_tools_download.rs::project_publishes_in_order_and_resumes_after_a_bad_third_pin
+  - tests/cli_tools_download.rs::project_does_not_fetch_repeated_dependencies_twice
 ---
 
 # `data` команды `tools download project`
@@ -34,6 +36,11 @@ ZIP и соответствие EPF. Ошибка и отмена сохраня
 Метка должна подтверждать имя, идентификатор и SHA-256 прежнего файла.
 При сбое замены остаётся доступна прежняя копия. Автономная проверка
 выбранной зависимости не создаёт файлы и не запускает установку.
+
+Раннер готовит параллельно до четырёх разных релизов. Рабочие копии
+публикуются строго в порядке списка. Первая ошибка по порядку списка
+останавливает публикацию. При ошибке и отмене полностью проверенные
+записи сохраняются в кеше, в том числе для последующих зависимостей.
 
 ## Пример
 

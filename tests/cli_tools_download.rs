@@ -2527,3 +2527,94 @@ fn project_detects_in_place_edits_during_download() {
     assert_eq!(project_tools(root, port, false)["ok"], false);
     assert_eq!(fs::read(target).unwrap(), b"edit");
 }
+
+#[test]
+fn project_publishes_in_order_and_resumes_after_a_bad_third_pin() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let base = fs::read_to_string(&config).unwrap();
+    let (server, port) = FixtureServer::start(root);
+    fs::create_dir_all(root.join("assets")).unwrap();
+    for id in 1..=4 {
+        let tag = format!("v{id}");
+        let name = format!("YAxUnit-{tag}.cfe");
+        fs::write(root.join("assets").join(&name), tag.as_bytes()).unwrap();
+        write_pinned_release(
+            root,
+            port,
+            "bia-technologies/yaxunit",
+            &tag,
+            &name,
+            id,
+            &pinned_sha256(tag.as_bytes()),
+        );
+    }
+    let set = |broken: bool| {
+        let mut yaml = format!("{base}  dependencies:\n");
+        for id in 1..=5 {
+            let tag = if id == 5 { 1 } else { id };
+            let pin = if id == 3 && broken {
+                format!(", sha256: '{}'", pinned_sha256(b"wrong"))
+            } else {
+                String::new()
+            };
+            yaml.push_str(&format!(
+                "    - {{tool: yaxunit, tag: v{tag}, name: file{id}.cfe{pin}}}\n"
+            ));
+        }
+        fs::write(&config, yaml).unwrap();
+    };
+    set(true);
+    let result = project_tools(root, port, false);
+    assert_eq!(result["ok"], false, "{result}");
+    assert!(
+        result["error"].to_string().contains("yaxunit v3"),
+        "{result}"
+    );
+    let folder = root.join("work/tools");
+    for id in 1..=5 {
+        assert_eq!(folder.join(format!("file{id}.cfe")).exists(), id < 3);
+    }
+    set(false);
+    let resumed = project_tools(root, port, false);
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    let requests = server.connections.load(Ordering::SeqCst);
+    let offline = project_tools(root, port, true);
+    assert_eq!(offline["ok"], true);
+    for result in [&resumed, &offline] {
+        let tools = result["data"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 5);
+        for (i, item) in tools.iter().enumerate() {
+            let file = format!("file{}.cfe", i + 1);
+            assert!(item["artifact"]["path"].as_str().unwrap().ends_with(&file));
+            assert_eq!(item["tag"], format!("v{}", 1 + i % 4));
+        }
+        assert_eq!(tools[4]["source"], "cache");
+    }
+    assert_eq!(server.connections.load(Ordering::SeqCst), requests);
+}
+
+#[test]
+fn project_does_not_fetch_repeated_dependencies_twice() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    let config = write_minimal_config(root);
+    let (server, port) = FixtureServer::start(root);
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets/YAxUnit-v1.cfe"), "one").unwrap();
+    write_pinned_release(
+        root,
+        port,
+        "bia-technologies/yaxunit",
+        "v1",
+        "YAxUnit-v1.cfe",
+        1,
+        &pinned_sha256(b"one"),
+    );
+    fs::write(&config,format!("{}  dependencies:\n    - {{tool: yaxunit, tag: v1, name: a}}\n    - {{tool: yaxunit, tag: v1, name: b}}\n",fs::read_to_string(&config).unwrap())).unwrap();
+    let result = project_tools(root, port, false);
+    assert_eq!(result["data"]["tools"][0]["source"], "release", "{result}");
+    assert_eq!(result["data"]["tools"][1]["source"], "cache");
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+}
