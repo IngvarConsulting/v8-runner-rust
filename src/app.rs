@@ -330,9 +330,20 @@ pub fn run() -> i32 {
             return error.exit_code();
         }
     };
-    if let Some(result) = execute::run_file_snapshot(&cli.command, &config, &presenter, cli.dry_run)
-    {
-        return result.map_or_else(|error| error.exit_code(), |()| 0);
+    if matches!(
+        &cli.command,
+        Command::Infobase(InfobaseArgs {
+            command: InfobaseCommand::Snapshot { .. }
+        })
+    ) {
+        return execute::execute_command(
+            &config,
+            &cli.command,
+            &command_line_target(&cli, None, &config),
+            &presenter,
+            cli.dry_run,
+        )
+        .map_or_else(|error| error.exit_code(), |()| 0);
     }
     if checking_infobase {
         return execute::execute_infobase_check(&config, &presenter)

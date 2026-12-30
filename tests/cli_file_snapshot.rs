@@ -108,3 +108,46 @@ fn an_open_database_prevents_capture() {
     assert_eq!(fs::read(file).unwrap(), b"abc");
     assert!(!root.join("image").exists());
 }
+
+#[test]
+fn snapshot_creation_respects_unfinished_recreation() {
+    let dir = project();
+    let root = dir.path();
+    assert!(run(root, "base", CAPTURE).status.success());
+    let aside = root.join(".copy.v8-runner.recreate");
+    fs::create_dir(&aside).unwrap();
+    fs::write(aside.join("1Cv8.1CD"), b"old").unwrap();
+    for args in [
+        &["create", "--from-snapshot", "image", "--dry-run"][..],
+        CREATE,
+    ] {
+        let result = run(root, "copy", args);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains(".copy.v8-runner.recreate"),
+            "{result:?}"
+        );
+        assert!(!root.join("copy").exists());
+        assert_eq!(fs::read(aside.join("1Cv8.1CD")).unwrap(), b"old");
+    }
+}
+
+#[test]
+fn truncated_image_is_rejected_even_during_preview() {
+    let dir = project();
+    let root = dir.path();
+    assert!(run(root, "base", CAPTURE).status.success());
+    fs::write(root.join("image/database.bin"), b"ab").unwrap();
+    for args in [
+        &["create", "--from-snapshot", "image", "--dry-run"][..],
+        CREATE,
+    ] {
+        let result = run(root, "copy", args);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("size"),
+            "{result:?}"
+        );
+        assert!(!root.join("copy").exists());
+    }
+}

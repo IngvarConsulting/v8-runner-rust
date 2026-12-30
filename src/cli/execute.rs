@@ -1299,9 +1299,12 @@ fn execute_init(
 
     let context = cli_context(config, CommandName::Init, cancellation);
     let file_creation = if args.seeds_a_new_file_base() {
-        let creation =
-            init_project::file_seed::FileCreation::prepare(config, args.input.as_deref())
-                .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Init, error))?;
+        let creation = init_project::file_seed::FileCreation::prepare(
+            config,
+            args.input.as_deref(),
+            args.from_snapshot.as_deref(),
+        )
+        .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Init, error))?;
         Some(creation)
     } else {
         None
@@ -1316,7 +1319,7 @@ fn execute_init(
             ),
         ));
     }
-    let access = if args.source_set.is_some() {
+    let access = if args.source_set.is_some() || args.from_snapshot.is_some() {
         BaseAccess::CreatesNewFile
     } else {
         BaseAccess::Writes
@@ -3248,76 +3251,6 @@ pub struct PreparedInfobaseCliCommand {
     _signal_guard: CliSignalGuard,
 }
 
-pub(crate) fn run_file_snapshot(
-    command: &Command,
-    config: &AppConfig,
-    presenter: &Presenter,
-    dry_run: bool,
-) -> Option<Result<(), UseCaseError>> {
-    let (name, access, operation) = match command {
-        Command::Infobase(InfobaseArgs {
-            command: InfobaseCommand::Snapshot { output },
-        }) => (
-            CommandName::InfobaseSnapshot,
-            BaseAccess::FileLockOnly,
-            init_project::snapshot::Operation::Capture(output),
-        ),
-        Command::Init(args) => (
-            CommandName::Init,
-            BaseAccess::CreatesNewFile,
-            init_project::snapshot::Operation::Create(args.from_snapshot.as_deref()?),
-        ),
-        _ => return None,
-    };
-    let cancellation = CancellationToken::new();
-    let _guard = CliSignalGuard::install(cancellation.clone());
-    let start = std::time::Instant::now();
-    Some(with_cli_workspace_lock(
-        config,
-        presenter,
-        name,
-        access,
-        dry_run,
-        || {
-            let (result, warning) = operation
-                .run(config, dry_run, &cli_context(config, name, cancellation))
-                .map_err(|error| render_pre_dispatch_error(presenter, name, error))?;
-            if name == CommandName::Init {
-                if let Some(warning) = warning {
-                    presenter.note_leading_warning(
-                        name.as_str(),
-                        &crate::domain::warning::Warning::Plain(warning),
-                    );
-                }
-                let result = result.creation(start);
-                if presenter.is_json() {
-                    presenter.print_envelope(&Envelope::ok(
-                        name.as_str(),
-                        result.duration_ms,
-                        result,
-                    ));
-                } else {
-                    render_init_text(&result, presenter);
-                }
-            } else if presenter.is_json() {
-                presenter.print_envelope(&Envelope::ok(
-                    name.as_str(),
-                    start.elapsed().as_millis() as u64,
-                    result,
-                ));
-            } else {
-                presenter.print_bare(&format!(
-                    "{}{}: {}",
-                    if dry_run { "preview " } else { "" },
-                    name.as_str(),
-                    result.output.display()
-                ));
-            }
-            Ok(())
-        },
-    ))
-}
-
 pub fn validate_infobase_request(args: &InfobaseArgs) -> Result<(), AppError> {
     match &args.command {
         InfobaseCommand::Check | InfobaseCommand::Snapshot { .. } => Ok(()),
@@ -3663,6 +3596,36 @@ fn execute_infobase(
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     let context = cli_context(config, infobase_command_name(args), cancellation);
+    if let InfobaseCommand::Snapshot { output } = &args.command {
+        let name = CommandName::InfobaseSnapshot;
+        let start = std::time::Instant::now();
+        return with_cli_workspace_lock(
+            config,
+            presenter,
+            name,
+            BaseAccess::FileLockOnly,
+            dry_run,
+            || {
+                let result = init_project::snapshot::capture(config, output, dry_run, &context)
+                    .map_err(|error| render_pre_dispatch_error(presenter, name, error))?;
+                if presenter.is_json() {
+                    presenter.print_envelope(&Envelope::ok(
+                        name.as_str(),
+                        start.elapsed().as_millis() as u64,
+                        result,
+                    ));
+                } else {
+                    presenter.print_bare(&format!(
+                        "{}{}: {}",
+                        if dry_run { "preview " } else { "" },
+                        name.as_str(),
+                        output.display()
+                    ));
+                }
+                Ok(())
+            },
+        );
+    }
     let prepared = prepare_infobase_command(config, args, presenter, &context, dry_run)?;
     execute_prepared_infobase(config, prepared, &context, presenter)
 }

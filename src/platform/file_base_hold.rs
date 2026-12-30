@@ -13,7 +13,6 @@
 //! Проба на Windows на миг сама открывает `1Cv8.1CD` монопольно; её зовут только после отказа
 //! исполнителя, когда раннер уже ничего в базе не делает.
 
-#[cfg(unix)]
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -43,6 +42,45 @@ impl Hold {
     pub const fn is_held(self) -> bool {
         matches!(self, Self::Held { .. })
     }
+}
+
+/// Hold the database file for the entire read. A probe alone would race a new session.
+/// A conflicting session maps to WouldBlock on both platforms.
+pub(crate) fn open_exclusive(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    #[cfg(unix)]
+    options.write(true);
+    let file = options.open(path).map_err(|error| {
+        if is_sharing_violation(&error) {
+            io::Error::from(io::ErrorKind::WouldBlock)
+        } else {
+            error
+        }
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: zero start and length cover the entire file. The descriptor
+        // stays open through the copy, holding the same record locks 1C uses.
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        // SAFETY: lock is initialized and lives through this nonblocking call.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) } == -1 {
+            let error = io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                Some(libc::EACCES | libc::EAGAIN) => io::Error::from(io::ErrorKind::WouldBlock),
+                _ => error,
+            });
+        }
+    }
+    Ok(file)
 }
 
 /// Держит ли базу хоть один сеанс.
