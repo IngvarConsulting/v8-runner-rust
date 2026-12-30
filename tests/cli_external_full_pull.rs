@@ -2697,7 +2697,13 @@ fn a_push_keeps_its_load_unapplied_when_the_generation_changes_before_apply() {
             .output()
             .unwrap();
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(3), "{provider}: {result}");
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "{provider}: {result}\nplatform calls: {:#?}\nstderr: {}",
+            fs::read_to_string(&project.calls),
+            String::from_utf8_lossy(&output.stderr),
+        );
         assert_push_calls(&project, &["read", "load", "read", "read"]);
         let step = &result["data"]["steps"][0];
         assert_eq!(step["ok"], false, "{result}");

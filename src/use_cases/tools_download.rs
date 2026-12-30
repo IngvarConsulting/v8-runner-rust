@@ -26,10 +26,13 @@ use crate::support::path::{
     filesystem_object_identity, is_indirect_entry, open_file_identity, PublicationTarget,
 };
 use crate::use_cases::context::ExecutionContext;
-use crate::use_cases::request::ToolsDownloadRequest;
+use crate::use_cases::request::{SingleToolRequest, ToolsDownloadRequest};
 use crate::use_cases::result::UseCaseError;
 
 pub(crate) mod pinned;
+// Entry point for the quality plan adapter.
+#[allow(unused_imports)]
+pub(crate) use pinned::project::check_project_tool;
 
 const LOCAL_CONFIG_SCHEMA_MODEL_LINE: &str = "# yaml-language-server: $schema=https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/v8project.local.schema.json";
 
@@ -41,10 +44,38 @@ const YAXUNIT_SOURCE_PREFIX: &str = "exts/yaxunit/";
 const CLIENT_MCP_SOURCE_PREFIX: &str = "exts/client-mcp/";
 const DOWNLOAD_MARKER_FILE: &str = ".v8-runner-tools-download.json";
 
+pub enum DownloadResult {
+    Single(ToolsDownloadResult),
+    Project(crate::domain::tools_download::ProjectToolsResult),
+}
+
 pub fn execute(
     context: &ExecutionContext,
     config: &AppConfig,
     request: &ToolsDownloadRequest,
+) -> (Result<DownloadResult, UseCaseError>, Vec<String>) {
+    match request {
+        ToolsDownloadRequest::Project {
+            config_path,
+            offline,
+            update,
+        } => (
+            pinned::project::execute(context, config, config_path, *offline, *update)
+                .map(DownloadResult::Project)
+                .map_err(UseCaseError::from),
+            Vec::new(),
+        ),
+        ToolsDownloadRequest::Single(request) => {
+            let (result, warnings) = download_single(context, config, request);
+            (result.map(DownloadResult::Single), warnings)
+        }
+    }
+}
+
+fn download_single(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    request: &SingleToolRequest,
 ) -> (Result<ToolsDownloadResult, UseCaseError>, Vec<String>) {
     let mut install = Installation {
         context,
@@ -208,7 +239,7 @@ impl<'a> DownloadPath<'a> {
 fn tools_download(
     install: &mut Installation<'_>,
     config: &AppConfig,
-    request: &ToolsDownloadRequest,
+    request: &SingleToolRequest,
 ) -> Result<ToolsDownloadResult, AppError> {
     let started = Instant::now();
     let config_path = request.config_path.clone();
@@ -1325,6 +1356,10 @@ fn verify_asset_digest(
     let Some(digest) = digest else {
         return Ok(DigestVerdict::NotPublished);
     };
+    verify_asset_sha256(name, digest, &sha256(bytes))
+}
+
+fn verify_asset_sha256(name: &str, digest: &str, actual: &str) -> Result<DigestVerdict, AppError> {
     let algorithm_len = "sha256:".len();
     let expected = digest
         .get(..algorithm_len)
@@ -1335,7 +1370,6 @@ fn verify_asset_digest(
             "asset '{name}' carries a digest in an unsupported form: {digest}"
         )));
     };
-    let actual = sha256(bytes);
     if actual.eq_ignore_ascii_case(expected.trim()) {
         Ok(DigestVerdict::Matched)
     } else {

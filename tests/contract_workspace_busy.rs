@@ -129,6 +129,11 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             "tools download",
         ),
         (
+            "tools download project",
+            vec!["tools", "download", "project"],
+            "tools download",
+        ),
+        (
             "tools download vanessa",
             vec!["tools", "download", "vanessa"],
             "tools download",
