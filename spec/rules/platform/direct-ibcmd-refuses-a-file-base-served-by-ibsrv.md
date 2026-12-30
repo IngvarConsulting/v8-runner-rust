@@ -3,7 +3,7 @@ id: INV.PLATFORM.DIRECT-IBCMD-REFUSES-A-FILE-BASE-SERVED-BY-IBSRV
 check:
   - src/platform/ibcmd.rs::unavailable_ibsrv_inspection_never_dispatches_ibcmd
   - src/platform/service.rs::unreadable_ibsrv_image_is_not_an_empty_process_list
-  - src/platform/service.rs::a_reaped_process_is_distinct_from_an_inaccessible_one
+  - src/platform/service.rs::a_reaped_pid_is_not_an_inventory_failure
   - src/platform/service.rs::inaccessible_process_inventory_is_not_an_empty_process_list
   - src/platform/service.rs::restricted_procfs_is_not_an_empty_process_list
   - tests/cli_ibcmd_server_guard.rs::a_running_ibsrv_blocks_direct_download_and_extension_inventory
