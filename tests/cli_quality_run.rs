@@ -300,6 +300,12 @@ fn cache_receipt_checks_bytes_without_downloading() {
     fs::write(root.join("saved.json"), receipt.to_string()).unwrap();
     write(root, &p);
     invoke(&mut command(root, "out"), 0);
+    let mut wrong = receipt.clone();
+    wrong["command"] = json!("version");
+    fs::write(root.join("saved.json"), wrong.to_string()).unwrap();
+    let rejected = report(&invoke(&mut command(root, "out"), 4));
+    assert_eq!(row(&rejected, "run")["status"], "blocked");
+    fs::write(root.join("saved.json"), receipt.to_string()).unwrap();
     fs::write(root.join("engine"), "changed").unwrap();
     let r = report(&invoke(&mut command(root, "out"), 4));
     assert_eq!(row(&r, "run")["status"], "blocked");

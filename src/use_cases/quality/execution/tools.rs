@@ -1,6 +1,7 @@
 use super::{workspace::digest, Action, Input};
 use super::{Duration, ExecutionContext, InterruptionSafetyClass};
 use crate::platform::quality_check::{execute, Exit};
+use crate::use_cases::context::CommandName;
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
@@ -61,7 +62,7 @@ impl Tool {
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok())
                     .ok_or("invalid tools download receipt")?;
-                if !receipt.ok || receipt.command != "tools download" {
+                if !receipt.ok || receipt.command != CommandName::ToolsDownload.as_str() {
                     return Err("invalid download result".into());
                 }
                 if receipt.data.tag != self.version {
