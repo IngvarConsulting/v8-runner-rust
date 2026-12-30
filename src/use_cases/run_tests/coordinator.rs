@@ -95,6 +95,13 @@ pub(super) fn run_tests(
         .client_mode
         .unwrap_or(LaunchClientModeRequest::Thin);
     let retain_junit = yaxunit && args.execution.policy.retain_artifacts_on_success;
+    let ordered = !yaxunit
+        && config
+            .tests
+            .va
+            .profiles
+            .get(&args.execution.profile.id)
+            .is_some_and(|p| p.session.is_some());
     let preflight = (|| -> Result<_, AppError> {
         if retain_junit {
             validate_retained_run_root(config, runner_id)?;
@@ -110,14 +117,7 @@ pub(super) fn run_tests(
                 client_mode == LaunchClientModeRequest::Thin,
             )?
         };
-        if !yaxunit
-            && config
-                .tests
-                .va
-                .profiles
-                .get(&args.execution.profile.id)
-                .is_some_and(|p| p.session.is_some())
-        {
+        if ordered {
             session::validate_session_client(config)?;
         }
         if let Some(m) = manager.as_ref() {
@@ -127,7 +127,7 @@ pub(super) fn run_tests(
             manager.as_ref().unwrap_or(config),
             client_mode.into(),
         )?;
-        let path = if manager.is_some() {
+        let path = if manager.is_some() || (ordered && cfg!(windows)) {
             vanessa::manager::child_path()?
         } else {
             None
@@ -155,6 +155,7 @@ pub(super) fn run_tests(
         }
     };
 
+    let private = manager.is_some() || ordered;
     if let Err(error) = validate_prepared_infobase(config) {
         let message = error.to_string();
         steps.push(
@@ -192,7 +193,7 @@ pub(super) fn run_tests(
         if retain_junit {
             validate_retained_run_root(config, runner_id).map_err(std::io::Error::other)?;
         }
-        create_artifacts(config, runner_id, manager.is_some())
+        create_artifacts(config, runner_id, private)
     })();
     let mut artifacts = match artifacts {
         Ok(artifacts) => artifacts,
@@ -387,15 +388,17 @@ pub(super) fn run_tests(
     } else {
         state.check_port(&artifacts.runner_log);
     }
-    if !state.cleanup(context) {
-        warnings.push("Could not confirm TestClient termination".into());
+    let client_cleanup_error =
+        (!state.cleanup(context)).then(|| "Could not confirm TestClient termination".to_owned());
+    if let Some(message) = &client_cleanup_error {
+        warnings.push(message.clone());
     }
     let mut cleanup_failed = state.remove_stage().is_err();
     if cleanup_failed {
         warnings.push("VA staged feature cleanup failed".into());
     }
-    if let Some(m) = &manager {
-        if let Some(p) = &m.infobase.password {
+    if private {
+        if let Some(p) = manager.as_ref().and_then(|m| m.infobase.password.as_ref()) {
             artifacts.privacy.remember(p);
         }
         if let Err(e) = va_privacy::finish(&mut artifacts) {
@@ -409,7 +412,7 @@ pub(super) fn run_tests(
     }
     let platform_result = match execution {
         Ok(mut result) => {
-            if manager.is_some() {
+            if private {
                 artifacts.privacy.filter(&mut result.process.stderr);
                 artifacts.privacy.filter(&mut result.process.stdout);
                 if let Some(t) = result.platform_log.as_mut() {
@@ -528,7 +531,7 @@ pub(super) fn run_tests(
     };
 
     let parse_junit_started = Instant::now();
-    let mut xml = (args.junit_dir.is_some() || manager.is_some()).then(Vec::new);
+    let mut xml = (args.junit_dir.is_some() || private).then(Vec::new);
     let mut junit_parse = match report_path {
         Ok(()) => parse_junit_report(&mut artifacts, xml.as_mut()),
         Err(error) => {
@@ -541,7 +544,7 @@ pub(super) fn run_tests(
     if let Some(report) = junit_parse.payload.as_ref() {
         state.collect(report);
     }
-    if manager.is_some() {
+    if private {
         if let Some(bytes) = xml.as_ref() {
             if artifacts.privacy.unsafe_xml(bytes) {
                 artifacts.sensitive_report = true;
@@ -603,8 +606,6 @@ pub(super) fn run_tests(
             for detail in &mut error.details {
                 *detail = sanitize_text_full(detail, config);
             }
-            let kind =
-                TestErrorKind::from_code(&error.code).unwrap_or(TestErrorKind::JunitMalformed);
             let message = error.message.clone();
             steps.push(
                 failed_step(
@@ -616,6 +617,16 @@ pub(super) fn run_tests(
                 .with_target(parse_target.display().to_string())
                 .with_errors(vec![error.clone()]),
             );
+            state.reconcile_first_run();
+            if state.handler_failed() {
+                error = test_execution_error(
+                    TestErrorKind::TestFailures,
+                    "VA first-run: InitializationFailed".to_owned(),
+                );
+            }
+            let kind =
+                TestErrorKind::from_code(&error.code).unwrap_or(TestErrorKind::JunitMalformed);
+            let message = error.message.clone();
             artifacts.parsed_report = None;
             let retained_paths = Some(retain_run_artifacts(&artifacts));
             let diagnostics = collect_diagnostics(&platform_result, vec![message.clone()], config);
@@ -723,7 +734,9 @@ pub(super) fn run_tests(
             "JUnit reported no selected tests".to_owned(),
         ))
     } else {
-        export_error.map(|message| (TestErrorKind::TestSetupFailed, message))
+        export_error
+            .or(client_cleanup_error)
+            .map(|message| (TestErrorKind::TestSetupFailed, message))
     };
     if let Some((kind, message)) = failed {
         debug!(
