@@ -1,11 +1,15 @@
 ---
 id: CTR.WIRE.CHECK-DATA
-version: 9
+version: 10
 artifact: docs/schemas/command-data/check.schema.json
 check:
   - src/use_cases/check_syntax.rs::check_groups_module_messages_by_location_and_counts_each_context
   - src/use_cases/check_syntax.rs::check_keeps_ambiguous_findings_and_groups_before_masking
   - src/use_cases/check_syntax.rs::edt_groups_only_complete_locations_with_the_same_rule_and_severity
+  - src/use_cases/check_syntax/bsp.rs::bsp_preserves_fields_and_does_not_invent_locations
+  - src/use_cases/check_syntax/bsp.rs::empty_bsp_check_has_no_sarif_results
+  - src/use_cases/check_syntax/bsp.rs::malformed_bsp_reports_are_never_clean
+  - tests/cli_infobase_cross_platform.rs::bsp_requires_a_prepared_base_and_never_replaces_sarif
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/contract_command_data.rs::every_previewable_command_answers_in_the_form_declared_for_it
   - tests/cli_syntax.rs::a_preview_that_cannot_find_the_platform_still_reports_no_dispatch
@@ -16,6 +20,14 @@ check:
 замечания есть `kind`, и он определяет остальные поля: у модульного — путь, строка и
 колонка, у объектного — имя объекта, у EDT — ещё и код проверки. Сводка отделена от
 списка, чтобы вызывающий мог решить по числам, не разбирая замечания.
+
+В версии 10 команда `check bsp` проверяет внедрение БСП только в готовой файловой
+базе без изменения конфигурации. Серверный адрес и дополнительные ключи запуска
+отклоняются до запуска платформы. Каждой записи отчёта соответствует одно объектное
+замечание с полями `check` и `subsystem`. При `clean` и `issues_found` поле `bsp`
+содержит пути `xml` и `sarif`, при выборе объявленного набора также `source_set`.
+Существующий файл SARIF сохраняется без изменений. При отсутствии подтверждения
+выполнения или повреждении XML статус равен `tool_failed`. Превью БСП не поддерживается.
 
 Состав полей замечания закрыт у каждого вида: тело варианта лежит в той же ветке, что
 и его `kind`, поэтому поле, не названное здесь, форму валит. До версии 3 состав полей
@@ -44,7 +56,7 @@ check:
 выполнено — команду платформы с режимами и найденную утилиту.
 
 Поле `check_name` называет, чем платформа выполнила проверку, и набор его значений
-закрыт: `designer-config` или `edt`. Прежнее `designer-modules` исчезло вместе с отдельным
+закрыт: `designer-config`, `edt` или `bsp`. Прежнее `designer-modules` исчезло вместе с отдельным
 путём `/CheckModules` — режимы проверки модулей выполняет `/CheckConfig`, и вызов прежнего
 имени отвечает под новым. Это же значение попадает в имя файла журнала платформы, поэтому у проверки модулей он
 теперь `syntax_designer-config_*.log`; у ветки EDT в имя входит ещё и набор исходников —

@@ -21,6 +21,7 @@ pub enum SyntaxCheckStatus {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum CheckName {
+    Bsp,
     /// `/CheckConfig` Конфигуратора.
     DesignerConfig,
     /// Проверка проекта средствами EDT CLI.
@@ -33,6 +34,7 @@ impl CheckName {
         match self {
             Self::DesignerConfig => "designer-config",
             Self::Edt => "edt",
+            Self::Bsp => "bsp",
         }
     }
 }
@@ -54,6 +56,8 @@ pub struct SyntaxIssueSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SyntaxCheckResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bsp: Option<BspArtifacts>,
     /// Квитанция о выборе исполнителя; `None`, пока выбор не начинался.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<crate::domain::capability::ProviderReceipt>,
@@ -80,4 +84,12 @@ pub struct SyntaxCheckResult {
     /// Фраза о предмете. Превью называет ею, что было бы выполнено.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct BspArtifacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_set: Option<String>,
+    pub xml: PathBuf,
+    pub sarif: PathBuf,
 }

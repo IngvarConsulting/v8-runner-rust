@@ -105,6 +105,8 @@ fn parse_object_issue(line: &str) -> Option<Issue> {
     };
 
     Some(Issue::Object(ObjectIssue {
+        check: None,
+        subsystem: None,
         occurrences: vec![Occurrence {
             context: None,
             count: 1,
@@ -319,6 +321,8 @@ mod tests {
                 r#"ОбщаяКоманда.ОбщаяКоманда1.МодульКоманды Пустой обработчик: "ОбработкаКоманды""#
             ),
             vec![Issue::Object(ObjectIssue {
+                check: None,
+                subsystem: None,
                 occurrences: vec![Occurrence {
                     context: None,
                     count: 1
@@ -348,6 +352,8 @@ YAXUNIT Обработка.ЮТПомощникДляСозданияТесто�
             parse(log),
             vec![
                 Issue::Object(ObjectIssue {
+                    check: None,
+                    subsystem: None,
                     occurrences: vec![Occurrence {
                         context: None,
                         count: 1
@@ -357,6 +363,8 @@ YAXUNIT Обработка.ЮТПомощникДляСозданияТесто�
                     severity: IssueSeverity::Error,
                 }),
                 Issue::Object(ObjectIssue {
+                    check: None,
+                    subsystem: None,
                     occurrences: vec![Occurrence {
                         context: None,
                         count: 1

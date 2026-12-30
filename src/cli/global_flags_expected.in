@@ -25,6 +25,7 @@ const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
     "test yaxunit module",
     "test yaxunit procedure",
     "test yaxunit rerun",
+    "check bsp",
     "test va",
     "platforms",
     "status",

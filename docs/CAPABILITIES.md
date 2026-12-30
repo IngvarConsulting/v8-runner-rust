@@ -1829,7 +1829,7 @@ v8-runner check [MODE FLAGS] [--dry-run]
 v8-runner check --project <PROJECT>... [--dry-run]
 ```
 
-Команда одна, ветку выбирает `format` проекта.
+Без подкоманды ветку выбирает `format` проекта. Для проверки внедрения БСП используйте [`check bsp`](BSP.md).
 
 В JSON `data.summary.raw_messages` показывает, сколько сообщений разобрано,
 `unique_issues` — сколько замечаний осталось после группировки. В `data.issues`

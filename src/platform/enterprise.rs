@@ -11,6 +11,11 @@ use crate::platform::process::{
 };
 use crate::platform::result::PlatformCommandResult;
 
+/// A bounded wait confirms successful completion only for a normal zero exit.
+pub(crate) fn client_succeeded(wait: &crate::domain::launch::ClientWaitResult) -> bool {
+    !wait.timed_out && wait.exit_code == Some(0)
+}
+
 #[derive(Debug, Error)]
 pub enum EnterpriseError {
     #[error("failed to execute enterprise process: {0}")]
@@ -358,6 +363,25 @@ fn reserved_launch_key(arg: &str) -> Option<(bool, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_normal_zero_exit_confirms_client_success() {
+        let mut wait = crate::domain::launch::ClientWaitResult {
+            pid: 1,
+            exit_code: Some(0),
+            timed_out: false,
+            output_path: String::new(),
+            stderr_path: String::new(),
+        };
+        assert!(super::client_succeeded(&wait));
+        wait.timed_out = true;
+        assert!(!super::client_succeeded(&wait));
+        wait.timed_out = false;
+        for code in [Some(1), None] {
+            wait.exit_code = code;
+            assert!(!super::client_succeeded(&wait));
+        }
+    }
+
     use super::{
         build_launch_args, build_launch_command, encode_launch_parameter,
         normalize_launch_payload_path, ClientAddress, EnterpriseDsl, LaunchClientMode,

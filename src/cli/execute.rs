@@ -5269,6 +5269,17 @@ fn map_syntax_request(
         return Err(UseCaseError::new(UseCaseErrorKind::Validation, message));
     }
     let target = match &args.target {
+        Some(SyntaxTarget::Bsp {
+            report,
+            sources,
+            source_set,
+            sarif,
+        }) => SyntaxTargetRequest::Bsp(crate::use_cases::request::BspRequest {
+            report: report.clone(),
+            sources: sources.clone(),
+            source_set: source_set.clone(),
+            sarif: sarif.clone(),
+        }),
         Some(SyntaxTarget::DesignerConfig(modes)) => {
             SyntaxTargetRequest::DesignerConfig(map_designer_config_request(modes)?)
         }
@@ -6770,6 +6781,10 @@ fn render_syntax_text(result: &SyntaxCheckResult, presenter: &Presenter, request
             .as_deref()
             .map(|message| bracketed_detail("status", message)),
     );
+    if let Some(bsp) = &result.bsp {
+        details.push(format!("[artifact] XML -> {}", bsp.xml.display()));
+        details.push(format!("[artifact] SARIF -> {}", bsp.sarif.display()));
+    }
     if !result.provider_dispatched {
         details.push("provider dispatched: false".to_owned());
     }
@@ -6974,7 +6989,11 @@ fn render_issue(issue: &Issue) -> String {
             "{} {} {}",
             render_severity(&issue.severity),
             issue.object,
-            issue.message
+            if issue.message.trim().is_empty() {
+                issue.check.as_deref().unwrap_or(&issue.message)
+            } else {
+                &issue.message
+            }
         ),
         Issue::Edt(issue) => {
             let location = match (issue.line, issue.column) {

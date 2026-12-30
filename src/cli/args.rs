@@ -1390,7 +1390,7 @@ pub struct ArtifactsArgs {
     pub full: bool,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default, PartialEq)]
 #[command(
     after_help = "Ветку выбирает format проекта: DESIGNER — /CheckConfig, EDT — проверка проекта.\nБез единого ключа режима выполняется профиль по умолчанию: --thin-client --server\n--unreference-procedures --handlers-existence --empty-handlers --extended-modules-check."
 )]
@@ -1401,22 +1401,47 @@ pub struct SyntaxArgs {
     /// EDT project names
     #[arg(long = "project", help_heading = "Command options")]
     pub projects: Vec<String>,
-    /// Прежние имена: приняты один цикл, в справке их нет.
+    /// Проверка БСП и прежние имена проверок.
     #[command(subcommand)]
     pub target: Option<SyntaxTarget>,
 }
 
 impl SyntaxArgs {
-    /// Ключи самой команды рядом с прежним именем не исполняются, поэтому отвергаются.
+    /// Подкоманда принимает только собственные ключи. Учитываем и новые ключи check.
     pub fn keys_next_to_a_previous_name(&self) -> Option<&'static str> {
-        (self.target.is_some()
-            && (self.modes != DesignerConfigSyntaxArgs::default() || !self.projects.is_empty()))
-        .then_some("check keys cannot be combined with a subcommand; place the keys after its name")
+        let target = self.target.as_ref()?;
+        (self
+            != &Self {
+                target: Some(target.clone()),
+                ..Self::default()
+            })
+            .then_some(
+                "check keys cannot be combined with a subcommand; place the keys after its name",
+            )
     }
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum SyntaxTarget {
+    /// Check BSP integration on a prepared file infobase without applying corrections
+    Bsp {
+        /// Trusted ПроверкаВнедренияБСП.erf
+        #[arg(long)]
+        report: std::path::PathBuf,
+        /// Designer configuration directory with Configuration.xml
+        #[arg(
+            long,
+            required_unless_present = "source_set",
+            conflicts_with = "source_set"
+        )]
+        sources: Option<std::path::PathBuf>,
+        /// Declared Designer configuration source set
+        #[arg(long)]
+        source_set: Option<String>,
+        /// New SARIF 2.1.0 file
+        #[arg(long)]
+        sarif: std::path::PathBuf,
+    },
     /// Check configuration via Designer CheckConfig
     #[command(hide = true)]
     DesignerConfig(DesignerConfigSyntaxArgs),
@@ -1572,7 +1597,7 @@ pub struct DesignerConfigSyntaxArgs {
     pub all_extensions: bool,
 }
 
-#[derive(Args, Debug, Clone)]
+#[derive(Args, Debug, Clone, PartialEq)]
 #[command(next_help_heading = "Command options")]
 pub struct DesignerModulesSyntaxArgs {
     #[arg(long)]

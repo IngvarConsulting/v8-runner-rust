@@ -83,7 +83,7 @@ pub(super) fn publish(
 }
 
 // CI can collect a directory while other processes are still adding results.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(in crate::use_cases) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(
         path.parent()
             .ok_or_else(|| io::Error::other("missing report directory"))?,

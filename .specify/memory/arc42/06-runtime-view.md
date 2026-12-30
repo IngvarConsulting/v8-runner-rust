@@ -266,6 +266,14 @@
 [неизменившееся поколение не выгружается](../../../spec/rules/use-cases/an-unchanged-generation-is-not-dumped.md),
 [токен сравнивается внутри своего инструмента](../../../spec/rules/use-cases/a-generation-token-is-compared-within-its-own-tool.md).
 
+### Проверка внедрения БСП
+
+[`check bsp`](../../../src/use_cases/check_syntax/bsp.rs) использует блокировку файловой
+базы команды `check`. Конфигуратор собирает служебную EPF, `launch_app` ждёт тонкий
+клиент. После подтверждения от EPF раннер сохраняет XML и преобразует замечания
+в объектные диагностики `check` и SARIF. Политика исключений и пороги качества
+применяются при последующей обработке отчёта.
+
 ### 6.5 `test`
 
 [`run_tests.rs`](../../../src/use_cases/run_tests.rs), [`run_tests/`](../../../src/use_cases/run_tests/):
