@@ -1,4 +1,5 @@
 //! Static analysis of project sources. Reports remain independent of the infobase.
+mod exclusions;
 mod support;
 mod wire;
 use super::context::{ExecutionContext, InterruptionSafetyClass};
@@ -28,6 +29,28 @@ struct Report {
     original: Option<PathBuf>,
     version: Option<String>,
     error: Option<String>,
+    runs: Vec<RunSummary>,
+    error_targets: Vec<ErrorTarget>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct ErrorTarget {
+    analyzer: String,
+    source_set: Option<String>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct RunSummary {
+    run: usize,
+    filtered_run: usize,
+    analyzer: String,
+    source_set: Option<String>,
+    execution_successful: bool,
+    original: usize,
+    project_excluded: usize,
+    support_excluded: usize,
+    remaining: usize,
+    unresolved: usize,
 }
 
 impl Summary {
@@ -179,7 +202,8 @@ pub fn execute(
             prepare(&mut sets, name)?;
         }
     }
-    let mut unassigned = 0;
+    let mut totals = BTreeMap::<String, support::Stats>::new();
+    let mut accepted = 0;
     let out = std::path::absolute(out)?;
     fs::create_dir(&out)
         .with_context(|| format!("new output directory required: {}", out.display()))?;
@@ -192,9 +216,7 @@ pub fn execute(
         builder.permissions(fs::Permissions::from_mode(0o666));
     }
     let mut output = builder.tempfile_in(&out)?;
-    let mut writer = BufWriter::new(output.as_file_mut());
-    let mut serializer = wire::serializer(&mut writer)?;
-    let mut runs = wire::start(&mut serializer)?;
+    let mut runs = wire::Runs::new(output.as_file_mut())?;
     for (index, (name, label, tool, path)) in jobs.into_iter().enumerate() {
         let mut entry = Report {
             set: name.unwrap_or_default().into(),
@@ -202,7 +224,11 @@ pub fn execute(
             original: path.clone(),
             version: None,
             error: None,
+            runs: vec![],
+            error_targets: vec![],
         };
+        let position = runs.checkpoint()?;
+        let mut pending = Vec::new();
         let attempt = (|| -> Result<()> {
             let path = match tool {
                 Some(t) => {
@@ -218,82 +244,82 @@ pub fn execute(
                 fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
             let mut doc: wire::Document<'_> =
                 serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+            // Capture the input identities before consuming any run, even on a late error.
+            entry.error_targets = doc
+                .runs
+                .iter()
+                .filter_map(|run| {
+                    let declared = run["properties"]["v8SourceSet"].as_str();
+                    Some(ErrorTarget {
+                        analyzer: run["tool"]["driver"]["name"].as_str()?.to_owned(),
+                        source_set: if is_check(run) {
+                            declared
+                        } else {
+                            declared.or(name)
+                        }
+                        .map(str::to_owned),
+                    })
+                })
+                .collect();
             ensure!(doc.version == "2.1.0", "expected SARIF 2.1.0");
-            let batch = &mut doc.runs;
-            ensure!(!batch.is_empty(), "empty runs");
-            let single = batch.len() == 1;
-            for run in batch.iter_mut() {
-                ensure!(
-                    run.pointer("/tool/driver/name")
-                        .and_then(Value::as_str)
-                        .is_some(),
-                    "missing driver"
-                );
-                run.validate_results(single)?;
-                ensure!(
-                    run["properties"].is_null() || run["properties"].is_object(),
-                    "invalid run properties"
-                );
-                let declared = &run["properties"]["v8SourceSet"];
-                if let Some(expected) = name {
-                    ensure!(
-                        declared.is_null() || declared == expected,
-                        "source set mismatch"
-                    );
-                } else if let Some(actual) = declared.as_str() {
-                    prepare(&mut sets, actual)?;
-                } else {
-                    ensure!(
-                        declared.is_null() && is_check(run),
-                        "missing v8SourceSet: use SET=SARIF"
-                    );
-                }
-            }
-            for run in batch {
-                if run["invocations"]
+            ensure!(!doc.runs.is_empty(), "empty runs");
+            for (run_index, run) in doc.runs.iter_mut().enumerate() {
+                let run = run.materialize(name, |actual| prepare(&mut sets, actual))?;
+                let successful = !run["invocations"]
                     .as_array()
-                    .is_some_and(|items| items.iter().any(|i| i["executionSuccessful"] == false))
-                {
-                    failed = true;
-                    entry.error = Some("unsuccessful SARIF invocation".into());
-                }
-                let run = run.materialize()?;
-                // A check run without a set can carry object diagnostics or a failed invocation.
-                // Keep it verbatim instead of assigning it to an unrelated configuration.
-                let declared = run["properties"]["v8SourceSet"].as_str();
-                let selected = if is_check(run) {
-                    declared
+                    .is_some_and(|items| items.iter().any(|i| i["executionSuccessful"] == false));
+                let target = &entry.error_targets[run_index];
+                let stats = if let Some(name) = &target.source_set {
+                    let set = sets.get_mut(name).context("missing source set")?;
+                    set.project_base = is_check(run)
+                        .then(|| std::path::absolute(&config.base_path))
+                        .transpose()?;
+                    run["properties"]["v8SourceSet"] = json!(name);
+                    set.filter(run, index, run_index, &policy.exclusions)
                 } else {
-                    name.or(declared)
+                    support::Stats::unassigned(
+                        run["results"].as_array().context("missing results")?.len(),
+                    )
                 };
-                let Some(name) = selected else {
-                    unassigned += run["results"].as_array().context("missing results")?.len();
-                    runs.push(run.take());
-                    continue;
-                };
-                let set = sets.get_mut(name).context("missing source set")?;
-                set.project_base = is_check(run)
-                    .then(|| std::path::absolute(&config.base_path))
-                    .transpose()?;
-                run["properties"]["v8SourceSet"] = json!(name);
-                set.filter(run, index);
+                pending.push((successful, stats));
                 runs.push(run.take());
             }
             Ok(())
         })();
         runs.check()?;
         if let Err(err) = attempt {
+            runs.rollback(position)?;
             entry.error = Some(format!("{err:#}"));
             failed = true;
+        } else {
+            // Commit counters and audit only once all runs in the file have been accepted.
+            let targets = std::mem::take(&mut entry.error_targets);
+            for (run, (target, (successful, stats))) in targets.into_iter().zip(pending).enumerate()
+            {
+                if !successful {
+                    failed = true;
+                    entry.error = Some("unsuccessful SARIF invocation".into());
+                }
+                let key = target.source_set.clone().unwrap_or_default();
+                entry.runs.push(RunSummary {
+                    run,
+                    filtered_run: accepted,
+                    analyzer: target.analyzer,
+                    source_set: target.source_set,
+                    execution_successful: successful,
+                    original: stats.original,
+                    project_excluded: stats.project_excluded,
+                    support_excluded: stats.support_excluded,
+                    remaining: stats.remaining,
+                    unresolved: stats.unresolved,
+                });
+                accepted += 1;
+                if !key.is_empty() || stats.original > 0 {
+                    totals.entry(key).or_default().append(stats);
+                }
+            }
         }
         reports.push(entry);
-    }
-    let mut totals: BTreeMap<_, _> = sets
-        .into_iter()
-        .map(|(name, set)| (name, set.stats))
-        .collect();
-    if unassigned > 0 {
-        totals.insert(String::new(), support::Stats::unassigned(unassigned));
     }
     let summary = Summary {
         failed,
@@ -302,9 +328,6 @@ pub fn execute(
         output: out.clone(),
     };
     runs.finish()?;
-    writer.write_all(b",\n  \"version\": \"2.1.0\"\n}")?;
-    writer.flush()?;
-    drop(writer);
     output.persist(out.join("filtered.sarif"))?;
     let mut summary_file = BufWriter::new(fs::File::create(out.join("summary.json"))?);
     serde_json::to_writer_pretty(&mut summary_file, &summary)?;

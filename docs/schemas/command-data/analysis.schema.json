@@ -1,8 +1,32 @@
 {
   "$defs": {
+    "ErrorTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "analyzer": {
+          "type": "string"
+        },
+        "source_set": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "analyzer"
+      ],
+      "type": "object"
+    },
     "Exclusion": {
       "additionalProperties": false,
       "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "index": {
           "format": "uint",
           "minimum": 0,
@@ -22,15 +46,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "result": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "rule": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "run": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "report",
+        "run",
+        "result",
         "index",
         "reason",
         "modules"
@@ -72,11 +108,23 @@
             "null"
           ]
         },
+        "error_targets": {
+          "items": {
+            "$ref": "#/$defs/ErrorTarget"
+          },
+          "type": "array"
+        },
         "original": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/RunSummary"
+          },
+          "type": "array"
         },
         "set": {
           "type": "string"
@@ -93,7 +141,73 @@
       },
       "required": [
         "set",
-        "tool"
+        "tool",
+        "runs",
+        "error_targets"
+      ],
+      "type": "object"
+    },
+    "RunSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "analyzer": {
+          "type": "string"
+        },
+        "execution_successful": {
+          "type": "boolean"
+        },
+        "filtered_run": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "original": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project_excluded": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_set": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "support_excluded": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unresolved": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run",
+        "filtered_run",
+        "analyzer",
+        "execution_successful",
+        "original",
+        "project_excluded",
+        "support_excluded",
+        "remaining",
+        "unresolved"
       ],
       "type": "object"
     },
@@ -116,6 +230,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "project_excluded": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "reasons": {
           "additionalProperties": {
             "format": "uint",
@@ -129,6 +248,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "support_excluded": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "unresolved": {
           "format": "uint",
           "minimum": 0,
@@ -138,6 +262,8 @@
       "required": [
         "original",
         "excluded",
+        "project_excluded",
+        "support_excluded",
         "remaining",
         "unresolved",
         "reasons",

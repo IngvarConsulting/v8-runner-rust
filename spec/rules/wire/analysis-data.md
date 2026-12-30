@@ -1,8 +1,13 @@
 ---
 id: CTR.WIRE.ANALYSIS-DATA
-version: 1
+version: 2
 artifact: docs/schemas/command-data/analysis.schema.json
 check:
+  - tests/cli_analysis.rs::late_error_restores_audit_and_allows_the_next_report
+  - tests/cli_analysis.rs::conflicting_check_result_scope_prevents_both_exclusions
+  - tests/cli_analysis.rs::explicit_input_does_not_assign_unscoped_check_findings_to_a_project_rule
+  - tests/cli_analysis.rs::project_exclusions_match_exactly_and_replay_originals
+  - tests/cli_analysis.rs::invalid_project_exclusions_fail_before_output
   - tests/cli_analysis.rs::analysis_filters_only_unambiguous_modules_in_the_selected_set
   - tests/cli_analysis.rs::analysis_retains_success_when_another_input_fails
   - tests/cli_analysis.rs::check_report_routes_each_run_without_losing_unassigned_findings
@@ -13,13 +18,25 @@ check:
 
 `analysis run` и `analysis filter` возвращают сводку по наборам.
 Исходное число равно сумме исключённых и оставшихся замечаний.
-Неоднозначные места входят в остаток. Если один источник отказал,
+Сумма project_excluded и support_excluded равна excluded.
+Сначала применяются точные исключения проекта по анализатору, коду, тексту
+и набору. Для них аудит указывает id и обоснование. Неоднозначная связь
+со строкой кода не даёт основания для исключения. При несовпадении набора
+замечания с набором входа оба фильтра сохраняют запись. Если один источник отказал,
 команда сообщает об ошибке и сохраняет результаты остальных источников.
 
 При `--input FILE` фильтр выбирает набор отдельно для каждого запуска SARIF
 по `properties.v8SourceSet`. У `check` относительный URI начинается от корня
 проекта. Замечания без набора в таком отчёте остаются в нём и входят в
-`sets[""].unresolved`. При `--input SET=FILE` другой набор в отчёте означает ошибку.
+`sets[""].unresolved` даже при явном указании набора во входе.
+При `--input SET=FILE` другой набор в отчёте означает ошибку.
+
+У `check` противоречивый или неизвестный `properties.source_set` замечания
+также запрещает исключение. При ошибке разбора входного файла откатываются
+все его запуски, счётчики и аудит. Пары из прочитанных заголовков остаются
+в `error_targets` для связи ошибки с планом. У принятых запусков `run` и
+`filtered_run` связывают исходный и итоговый SARIF со счётчиками и аудитом.
+Явный сбой выполнения сохраняется даже при нулевом остатке.
 
 ## Пример
 
@@ -27,9 +44,13 @@ check:
 {
   "failed": false,
   "output": "/project/reviewed",
-  "reports": [{"set":"main","tool":"sarif","original":"check.sarif","version":null,"error":null}],
+  "reports": [{
+    "set":"main","tool":"sarif","original":"check.sarif","version":null,
+    "error":null,"error_targets":[],
+    "runs":[{"run":0,"filtered_run":0,"analyzer":"v8-runner check","source_set":"main","execution_successful":true,"original":1,"project_excluded":0,"support_excluded":0,"remaining":1,"unresolved":1}]
+  }],
   "sets": {
-    "main": {"original":1,"remaining":1,"excluded":0,"unresolved":1,"reasons":{},"audit":[]}
+    "main": {"original":1,"remaining":1,"excluded":0,"project_excluded":0,"support_excluded":0,"unresolved":1,"reasons":{},"audit":[]}
   }
 }
 ```

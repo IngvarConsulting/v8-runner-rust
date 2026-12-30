@@ -30,7 +30,10 @@ fn streaming_keeps_complete_inputs_only_and_preserves_the_wire_format() {
     let mut broken = valid.clone();
     broken["runs"][1]["results"] = json!([{"message":false}]);
     fs::write(root.join("broken.sarif"), broken.to_string()).unwrap();
+    broken["runs"][1].as_object_mut().unwrap().remove("results");
+    fs::write(root.join("missing.sarif"), broken.to_string()).unwrap();
     for (out, files) in [
+        ("missing", vec!["missing.sarif"]),
         ("mixed", vec!["valid.sarif", "broken.sarif"]),
         ("empty", vec!["broken.sarif"]),
     ] {
@@ -45,7 +48,18 @@ fn streaming_keeps_complete_inputs_only_and_preserves_the_wire_format() {
         let summary = read(&dir, "summary.json");
         assert_eq!(summary["failed"], true);
         let mixed = out == "mixed";
-        assert_eq!(summary["sets"]["main"]["original"], usize::from(mixed));
+        let rejected = summary["reports"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            rejected["error_targets"],
+            json!([
+                {"analyzer":"v8-runner check","source_set":"main"},
+                {"analyzer":"v8-runner check","source_set":null}
+            ])
+        );
+        assert_eq!(summary["sets"].get("main").is_some(), mixed);
+        if mixed {
+            assert_eq!(summary["sets"]["main"]["original"], 1);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -62,6 +76,76 @@ fn streaming_keeps_complete_inputs_only_and_preserves_the_wire_format() {
             );
         }
     }
+}
+
+#[test]
+fn late_error_restores_audit_and_allows_the_next_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    fs::write(root.join("v8project.yaml"),"workPath: work\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n  - {name: ext, type: EXTENSION, path: ext}\ntools:\n  analysis:\n    exclude-locked: true\n    exclusions: [{id: exact, analyzer: 'v8-runner check', code: designer-config, text: exact, source-set: main, reason: accepted}]\n").unwrap();
+    let mut locked = check_run(Some("main"), "main/CommonModules/Locked/Ext/Module.bsl");
+    let mut exact = locked["results"][0].clone();
+    exact["message"]["text"] = json!("exact");
+    locked["results"].as_array_mut().unwrap().push(exact);
+    let valid = json!({"version":"2.1.0","runs":[locked]});
+    fs::write(root.join("valid.sarif"), valid.to_string()).unwrap();
+    let mut large = check_run(None, "");
+    large["results"][0]["message"]["text"] = json!("x".repeat(65536));
+    let broken = json!({"version":"2.1.0","runs":[
+        locked, large, check_run(Some("ext"),"ext/missing.bsl"), locked,
+        {"tool":{"driver":{"name":"broken"}},"results":[{"message":false}]}
+    ]});
+    fs::write(root.join("broken.sarif"), broken.to_string()).unwrap();
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "valid.sarif",
+            "--input",
+            "broken.sarif",
+            "--input",
+            "valid.sarif",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .failure();
+    let mut kept = locked;
+    kept["results"] = json!([]);
+    let expected = json!({"version":"2.1.0","runs":[kept,kept]});
+    assert_eq!(
+        fs::read(root.join("out/filtered.sarif")).unwrap(),
+        serde_json::to_vec_pretty(&expected).unwrap()
+    );
+    let summary = read(root, "out/summary.json");
+    assert_eq!(summary["reports"][1]["error"], "invalid results");
+    let reports = &summary["reports"];
+    assert_eq!(reports[1]["runs"], json!([]));
+    assert_eq!(
+        reports[1]["error_targets"][2],
+        json!({"analyzer":"v8-runner check","source_set":"ext"})
+    );
+    assert_eq!(
+        reports[2]["runs"],
+        json!([{"analyzer":"v8-runner check","source_set":"main","execution_successful":true,"run":0,"filtered_run":1,"original":2,"remaining":0,"unresolved":0,"project_excluded":1,"support_excluded":1}])
+    );
+    let sets = &summary["sets"];
+    assert!(sets.get("").is_none());
+    assert!(sets.get("ext").is_none());
+    let main = &sets["main"];
+    assert_eq!(main["original"], 4);
+    assert_eq!(main["project_excluded"], 2);
+    assert_eq!(main["support_excluded"], 2);
+    assert_eq!(main["reasons"]["locked"], 2);
+    assert_eq!(main["audit"][3]["id"], "exact");
+    assert_eq!(main["excluded"], 4);
+    assert_eq!(main["audit"].as_array().unwrap().len(), 4);
+    assert_eq!(main["audit"][0]["report"], 0);
+    assert_eq!(main["audit"][2]["report"], 2);
+    assert_eq!(main["audit"][3]["index"], 3);
 }
 
 fn write_source_sets(root: &Path) {
@@ -251,6 +335,7 @@ fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
         .push(json!({"message":{"text":"mixed"},"locations":[place("Locked"),place("Editable")]}));
     results.push(json!({"message":{"text":"BSP"},"relatedLocations":[place("Locked")]}));
     results.push(json!({"message":{"text":"unknown"},"locations":[place("Locked")],"relatedLocations":[place("Absent")]}));
+    results.push(json!({"ruleId":"R","message":{"text":"Locked"},"locations":[place("Locked")],"properties":{"v8SourceSet":"unknown"}}));
     report(root, json!(results));
     let original = fs::read(root.join("raw.sarif")).unwrap();
     for out in ["first", "again", "both"] {
@@ -277,11 +362,11 @@ fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
             .success();
         let summary = read(root, &format!("{out}/summary.json"));
         let main = &summary["sets"]["main"];
-        assert_eq!(main["original"], 9);
+        assert_eq!(main["original"], 10);
         assert_eq!(main["excluded"], if out == "both" { 3 } else { 1 });
-        assert_eq!(main["remaining"], if out == "both" { 6 } else { 8 });
-        assert_eq!(main["unresolved"], 3);
-        assert_eq!(summary["sets"]["ext"]["remaining"], 9);
+        assert_eq!(main["remaining"], if out == "both" { 7 } else { 9 });
+        assert_eq!(main["unresolved"], 4);
+        assert_eq!(summary["sets"]["ext"]["remaining"], 10);
         assert_eq!(main["audit"][0]["reason"], "locked");
         assert_eq!(
             read(root, &format!("{out}/filtered.sarif"))["runs"][1]["properties"]["v8SourceSet"],
@@ -293,6 +378,26 @@ fn analysis_filters_only_unambiguous_modules_in_the_selected_set() {
         read(root, "again/filtered.sarif")
     );
     assert_eq!(original, fs::read(root.join("raw.sarif")).unwrap());
+    fs::write(root.join("v8project.yaml"),format!("{config}    exclusions: [{{id: a, analyzer: check, code: R, text: Locked, source-set: main, reason: why}}]\n")).unwrap();
+    let mut doc = read(root, "raw.sarif");
+    doc["runs"][0]["results"][0]["ruleId"] = json!("R");
+    fs::write(root.join("other.sarif"), doc.to_string()).unwrap();
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "main=other.sarif",
+            "--out",
+            "project",
+        ])
+        .assert()
+        .success();
+    let stats = &read(root, "project/summary.json")["sets"]["main"];
+    assert_eq!(stats["project_excluded"], 1);
+    assert_eq!(stats["support_excluded"], 0);
+    assert_eq!(stats["remaining"], 9);
 }
 
 #[test]
@@ -378,4 +483,247 @@ fn edt_support_requires_the_configuration_uuid_and_preserves_failed_invocations(
         assert_eq!(summary["failed"], true);
         assert_eq!(summary["sets"]["main"]["remaining"], remaining);
     }
+}
+
+fn project(root: &Path, rules: &str) {
+    fs::write(root.join("v8project.yaml"), format!("workPath: work\nformat: DESIGNER\nsource-set:\n  - {{name: main, type: CONFIGURATION, path: main}}\n  - {{name: ext, type: EXTENSION, path: ext}}\ntools:\n  analysis:\n    exclusions: {rules}\n")).unwrap();
+}
+
+#[test]
+fn explicit_input_does_not_assign_unscoped_check_findings_to_a_project_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    project(root, "[{id: main-only, analyzer: 'v8-runner check', code: designer-config, text: Ошибка, source-set: main, reason: accepted}]");
+    let path = "main/CommonModules/Locked/Ext/Module.bsl";
+    let unknown = check_run(None, path);
+    let known = check_run(Some("main"), path);
+    let doc = json!({"version":"2.1.0","runs":[unknown, known]});
+    fs::write(root.join("check.sarif"), doc.to_string()).unwrap();
+
+    for (input, out) in [
+        ("main=check.sarif", "first"),
+        ("first/filtered.sarif", "again"),
+    ] {
+        v8_runner_command()
+            .current_dir(root)
+            .args(["analysis", "filter", "--input", input, "--out", out])
+            .assert()
+            .success();
+        let runs = &read(root, &format!("{out}/filtered.sarif"))["runs"];
+        assert_eq!(runs[0], unknown);
+        assert_eq!(runs[1]["results"], json!([]));
+        let sets = &read(root, &format!("{out}/summary.json"))["sets"];
+        assert_eq!(sets[""]["remaining"], 1);
+        assert_eq!(sets[""]["unresolved"], 1);
+        assert_eq!(sets[""]["excluded"], 0);
+        assert_eq!(sets[""]["audit"], json!([]));
+        if out == "first" {
+            assert_eq!(sets["main"]["project_excluded"], 1);
+            assert_eq!(sets["main"]["audit"][0]["run"], 1);
+        }
+    }
+    assert_eq!(read(root, "check.sarif"), doc);
+}
+
+#[test]
+fn project_exclusions_match_exactly_and_replay_originals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["main", "ext"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    let guid = "00000000-0000-4000-8000-000000000001";
+    let mut runs = vec![];
+    let mut rules = vec![];
+    for driver in [
+        "BSL Language Server",
+        "BSL Analyzer",
+        "ПроверкаВнедренияБСП",
+        "CheckConfig",
+    ] {
+        rules.push(json!({"id":driver,"source-set":"main","analyzer":driver,"code":"R","text":"Текст","reason":"Принято"}));
+        let mut finding = json!({"message":{"text":"Текст"},"ruleId":"R"});
+        if driver == "ПроверкаВнедренияБСП" {
+            finding = json!({"message":{"text":"Текст"},"properties":{"check":"R"}});
+        }
+        runs.push(json!({"tool":{"driver":{"name":driver}},"results":[finding]}));
+    }
+    runs[3]["results"][0]["guid"] = json!(guid);
+    let line = json!({"message":{"text":"X();"},"properties":{"v8CodeFor":guid}});
+    runs[3]["results"].as_array_mut().unwrap().extend([
+        line.clone(),
+        json!({"message":{"text":"X();"}}),
+        json!({"ruleId":"R","message":{"text":"Текст "}}),
+        json!({"ruleId":"Z","message":{"text":"Текст"}}),
+        json!({"ruleId":"R","message":{"text":"Текст"},"properties":{"v8SourceSet":"unknown"}}),
+        json!({"message":{"text":"Текст"}}),
+        json!({"message":{"text":"Текст"},"properties":{"check":"R"}}),
+    ]);
+    runs.push(json!({"tool":{"driver":{"name":"Other"}},"results":[{"ruleId":"R","message":{"text":"Текст"}}]}));
+    runs.push(json!({"tool":{"driver":{"name":"CheckConfig"}},"results":[line,{"guid":guid,"ruleId":"R","message":{"text":"Текст"}},{"guid":guid,"message":{"text":"other"}}]}));
+    let original = json!({"version":"2.1.0","runs":runs}).to_string();
+    fs::write(root.join("raw.sarif"), &original).unwrap();
+    for (out, policy) in [("filtered", json!(rules)), ("again", json!([]))] {
+        project(root, &policy.to_string());
+        v8_runner_command()
+            .current_dir(root)
+            .args([
+                "analysis",
+                "filter",
+                "--input",
+                "main=raw.sarif",
+                "--input",
+                "ext=raw.sarif",
+                "--out",
+                out,
+            ])
+            .assert()
+            .success();
+    }
+    let summary = read(root, "filtered/summary.json");
+    let main = &summary["sets"]["main"];
+    assert_eq!(main["original"], 15);
+    assert_eq!(main["project_excluded"], 6);
+    assert_eq!(main["support_excluded"], 0);
+    assert_eq!(main["remaining"], 9);
+    assert_eq!(main["audit"][4]["id"], "CheckConfig");
+    assert_eq!(main["audit"][4]["reason"], "Принято");
+    assert_eq!(main["audit"][4]["run"], 3);
+    assert_eq!(main["audit"][4]["result"], 1);
+    assert_eq!(summary["sets"]["ext"]["remaining"], 15);
+    let filtered = read(root, "filtered/filtered.sarif");
+    assert_eq!(
+        filtered["runs"][3]["results"],
+        json!(&runs[3]["results"].as_array().unwrap()[2..])
+    );
+    assert_eq!(filtered["runs"][5]["results"][0], line);
+    assert_eq!(
+        read(root, "again/summary.json")["sets"]["main"]["remaining"],
+        15
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("raw.sarif")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn invalid_project_exclusions_fail_before_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["main", "ext"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    report(root, json!([]));
+    let rule = "{id: a, analyzer: check, code: R, text: x, source-set: main, reason: why}";
+    for (rules, detail) in [
+        (format!("{rule}, {rule}"), "duplicate id"),
+        (rule.replace("code: R, ", ""), "code"),
+        (rule.replace("why", "''"), "reason"),
+        (rule.replace("why", "why, extra: true"), "extra"),
+        (rule.replace("main", "missing"), "unknown source-set"),
+    ] {
+        project(root, &format!("[{rules}]"));
+        let output = v8_runner_command()
+            .current_dir(root)
+            .args([
+                "analysis",
+                "filter",
+                "--input",
+                "main=raw.sarif",
+                "--out",
+                "out",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout)
+            )
+            .contains(detail),
+            "{output:?}"
+        );
+        assert!(!root.join("out").exists());
+    }
+}
+
+#[test]
+fn project_exclusions_cannot_hide_failed_invocations_or_malformed_reports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["main", "ext"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    project(
+        root,
+        "[{id: a, analyzer: check, code: R, text: x, source-set: main, reason: why}]",
+    );
+    report(root, json!([{"ruleId":"R","message":{"text":"x"}}]));
+    let mut doc = read(root, "raw.sarif");
+    doc["runs"][0]["invocations"] = json!([{"executionSuccessful":false}]);
+    fs::write(root.join("failed.sarif"), doc.to_string()).unwrap();
+    fs::write(root.join("broken.sarif"), "{").unwrap();
+    for (out, inputs) in [
+        ("invocation", vec!["main=failed.sarif"]),
+        ("parse", vec!["main=raw.sarif", "main=broken.sarif"]),
+    ] {
+        let mut command = v8_runner_command();
+        command
+            .current_dir(root)
+            .args(["analysis", "filter", "--out", out]);
+        for input in inputs {
+            command.args(["--input", input]);
+        }
+        command.assert().code(3);
+        let summary = read(root, &format!("{out}/summary.json"));
+        assert_eq!(summary["failed"], true);
+        assert_eq!(summary["sets"]["main"]["project_excluded"], 1);
+        assert_eq!(summary["sets"]["main"]["remaining"], 0);
+        assert!(summary["reports"].as_array().unwrap().last().unwrap()["error"].is_string());
+        assert_eq!(
+            read(root, &format!("{out}/filtered.sarif"))["runs"][0]["results"],
+            json!([])
+        );
+    }
+}
+
+#[test]
+fn conflicting_check_result_scope_prevents_both_exclusions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    project(root, "[{id: exact, analyzer: 'v8-runner check', code: designer-config, text: Ошибка, source-set: main, reason: accepted}]");
+    let config = root.join("v8project.yaml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap() + "    exclude-locked: true\n",
+    )
+    .unwrap();
+    let mut run = check_run(Some("main"), "main/CommonModules/Locked/Ext/Module.bsl");
+    run["results"][0]["properties"]["source_set"] = json!("ext");
+    let mut other = run["results"][0].clone();
+    other["properties"]["source_set"] = Value::Null;
+    run["results"].as_array_mut().unwrap().push(other);
+    let doc = json!({"version":"2.1.0","runs":[run]});
+    fs::write(root.join("check.sarif"), doc.to_string()).unwrap();
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "check.sarif",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .success();
+    assert_eq!(read(root, "out/filtered.sarif"), doc);
+    let summary = read(root, "out/summary.json");
+    assert_eq!(summary["sets"]["main"]["unresolved"], 2);
+    assert_eq!(summary["reports"][0]["runs"][0]["remaining"], 2);
 }

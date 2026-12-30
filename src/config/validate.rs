@@ -756,7 +756,40 @@ pub fn validate_with_declared_source_sets(
 
 pub(super) fn validate_analysis(config: &AppConfig) -> Result<(), ConfigValidationError> {
     validate_base_path(&config.base_path)?;
-    validate_source_sets(config, Pending::NONE)
+    validate_source_sets(config, Pending::NONE)?;
+    if let Some(policy) = &config.tools.analysis {
+        let mut ids = HashSet::new();
+        for (i, rule) in policy.exclusions.iter().enumerate() {
+            let invalid = |detail: String| {
+                ConfigValidationError::InvalidYamlRoot(format!(
+                    "tools.analysis.exclusions[{i}]: {detail}"
+                ))
+            };
+            for (field, value) in [
+                ("id", &rule.id),
+                ("analyzer", &rule.analyzer),
+                ("code", &rule.code),
+                ("text", &rule.text),
+                ("source-set", &rule.source_set),
+                ("reason", &rule.reason),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(invalid(format!("{field} must not be blank")));
+                }
+            }
+            if !ids.insert(&rule.id) {
+                return Err(invalid(format!("duplicate id {}", rule.id)));
+            }
+            if !config
+                .source_sets
+                .iter()
+                .any(|set| set.name == rule.source_set)
+            {
+                return Err(invalid(format!("unknown source-set {}", rule.source_set)));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Наборы, которые команда объявляет и ещё не выгрузила.

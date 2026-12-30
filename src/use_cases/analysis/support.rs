@@ -16,10 +16,12 @@ use uuid::Uuid;
 
 #[derive(Serialize, Default, schemars::JsonSchema)]
 pub(super) struct Stats {
-    original: usize,
+    pub original: usize,
     excluded: usize,
-    remaining: usize,
-    unresolved: usize,
+    pub project_excluded: usize,
+    pub support_excluded: usize,
+    pub remaining: usize,
+    pub unresolved: usize,
     reasons: std::collections::BTreeMap<String, usize>,
     audit: Vec<Exclusion>,
 }
@@ -27,14 +29,22 @@ impl std::fmt::Display for Stats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} original, {} excluded, {} remaining ({} unresolved)",
-            self.original, self.excluded, self.remaining, self.unresolved
+            "{} original, {} excluded ({} project, {} support), {} remaining ({} unresolved)",
+            self.original,
+            self.excluded,
+            self.project_excluded,
+            self.support_excluded,
+            self.remaining,
+            self.unresolved
         )
     }
 }
 #[derive(Serialize, schemars::JsonSchema)]
 struct Exclusion {
     report: usize,
+    run: usize,
+    result: usize,
+    id: Option<String>,
     index: usize,
     rule: Option<String>,
     reason: String,
@@ -54,6 +64,28 @@ enum Mode {
     Removed,
     Unknown,
 }
+impl Stats {
+    pub fn append(&mut self, mut next: Self) {
+        for item in &mut next.audit {
+            item.index += self.original;
+        }
+        self.original += next.original;
+        self.excluded += next.excluded;
+        self.project_excluded += next.project_excluded;
+        self.support_excluded += next.support_excluded;
+        self.remaining += next.remaining;
+        self.unresolved += next.unresolved;
+        for (reason, count) in next.reasons {
+            *self.reasons.entry(reason).or_default() += count;
+        }
+        if self.audit.is_empty() {
+            self.audit = next.audit;
+        } else {
+            self.audit.append(&mut next.audit);
+        }
+    }
+}
+
 type Map = HashMap<Uuid, Mode>;
 fn insert(map: &mut Map, id: Uuid, mode: Mode) {
     map.entry(id)
@@ -148,7 +180,6 @@ fn descriptor(path: &Path) -> Option<Uuid> {
 pub(super) struct Sources {
     pub root: PathBuf,
     pub project_base: Option<PathBuf>,
-    pub stats: Stats,
     modes: Option<Map>,
     locked: bool,
     editable: bool,
@@ -186,7 +217,6 @@ impl Sources {
         Ok(Self {
             root,
             project_base: None,
-            stats: Stats::default(),
             modes,
             locked: p.exclude_locked,
             editable: p.exclude_editable,
@@ -216,22 +246,28 @@ impl Sources {
         if relative
             .components()
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            || !path.is_file()
             || path.extension()? != "bsl"
         {
             return None;
         }
-        let mode = *self.cache.entry(path.clone()).or_insert_with(|| {
-            let Some(modes) = &self.modes else {
-                return Mode::Unknown;
-            };
-            let Some(owner) = owner_descriptor(&self.root, &path) else {
-                return Mode::Unknown;
-            };
-            descriptor(&owner)
-                .map(|id| modes.get(&id).copied().unwrap_or(Mode::Own))
-                .unwrap_or(Mode::Unknown)
-        });
+        let mode = if let Some(mode) = self.cache.get(&path) {
+            *mode
+        } else {
+            if !path.is_file() {
+                return None;
+            }
+            let mode = self
+                .modes
+                .as_ref()
+                .and_then(|modes| {
+                    let owner = owner_descriptor(&self.root, &path)?;
+                    let id = descriptor(&owner)?;
+                    Some(modes.get(&id).copied().unwrap_or(Mode::Own))
+                })
+                .unwrap_or(Mode::Unknown);
+            self.cache.insert(path.clone(), mode);
+            mode
+        };
         let mut parts = relative.iter().filter_map(|s| s.to_str());
         let common = parts
             .find(|part| part.eq_ignore_ascii_case("CommonModules"))
@@ -246,16 +282,57 @@ impl Sources {
         Some((relative.to_owned(), mode, hide))
     }
 
-    pub fn filter(&mut self, run: &mut Value, report: usize) {
+    pub fn filter(
+        &mut self,
+        run: &mut Value,
+        report: usize,
+        run_index: usize,
+        rules: &[crate::config::model::AnalysisExclusion],
+    ) -> Stats {
+        let mut stats = Stats::default();
+        let check = super::is_check(run);
+        let matches = super::exclusions::matches(run, rules);
+        let set = run["properties"]["v8SourceSet"].clone();
         let Some(results) = run["results"].as_array_mut() else {
-            return;
+            return stats;
         };
-        results.retain(|finding| self.keep_finding(finding, report));
+        results.retain(|finding| {
+            let index = stats.original;
+            stats.original += 1;
+            let result = index;
+            if let Some(rule) = matches.get(&result) {
+                stats.excluded += 1;
+                stats.project_excluded += 1;
+                stats.audit.push(Exclusion {
+                    report,
+                    run: run_index,
+                    result,
+                    index,
+                    id: Some(rule.id.clone()),
+                    rule: Some(rule.code.clone()),
+                    reason: rule.reason.clone(),
+                    modules: vec![],
+                });
+                return false;
+            }
+            if super::exclusions::other_set(finding, &set, check) {
+                stats.unresolved += 1;
+                stats.remaining += 1;
+                return true;
+            }
+            self.keep_finding(finding, report, run_index, result, &mut stats)
+        });
+        stats
     }
 
-    fn keep_finding(&mut self, finding: &Value, report: usize) -> bool {
-        let index = self.stats.original;
-        self.stats.original += 1;
+    fn keep_finding(
+        &mut self,
+        finding: &Value,
+        report: usize,
+        run: usize,
+        result: usize,
+        stats: &mut Stats,
+    ) -> bool {
         let places = ["locations", "relatedLocations"]
             .iter()
             .flat_map(|key| finding[key].as_array().into_iter().flatten())
@@ -271,7 +348,7 @@ impl Sources {
             || places.is_empty()
             || places.iter().any(|(_, mode, _)| *mode == Mode::Unknown)
         {
-            self.stats.unresolved += 1;
+            stats.unresolved += 1;
         } else if places.iter().all(|(_, _, hide)| *hide) {
             let reason = if places.iter().all(|(_, m, _)| *m == Mode::Locked) {
                 "locked"
@@ -280,22 +357,26 @@ impl Sources {
             } else {
                 "mixed"
             };
-            self.stats.excluded += 1;
-            *self.stats.reasons.entry(reason.into()).or_default() += 1;
+            stats.excluded += 1;
+            stats.support_excluded += 1;
+            *stats.reasons.entry(reason.into()).or_default() += 1;
             let modules = places
                 .into_iter()
                 .map(|(module, state, _)| Module { module, state })
                 .collect();
-            self.stats.audit.push(Exclusion {
+            stats.audit.push(Exclusion {
                 report,
-                index,
+                run,
+                result,
+                id: None,
+                index: result,
                 rule: finding["ruleId"].as_str().map(str::to_owned),
                 reason: reason.into(),
                 modules,
             });
             return false;
         }
-        self.stats.remaining += 1;
+        stats.remaining += 1;
         true
     }
 }
