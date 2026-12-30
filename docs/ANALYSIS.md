@@ -126,6 +126,23 @@ tools:
 проверяйте код завершения анализа отдельно. Один SARIF не содержит сведений
 об отклонённых файлах и исключённых записях.
 
+В сборке с поддержкой импорта сводки положите оба файла в один каталог.
+Укажите путь к одному и тому же `filtered.sarif` для каждого шага плана.
+Например, у прогона `r1` четыре шага с идентификаторами от `filter0` до
+`filter3`. Каждый шаг задаёт пару `analyzer` и `source_set` из сводки.
+
+```sh
+v8-runner quality report --plan plan.json --out report \
+  --sarif r1/filter0=input/filtered.sarif \
+  --sarif r1/filter1=input/filtered.sarif \
+  --sarif r1/filter2=input/filtered.sarif \
+  --sarif r1/filter3=input/filtered.sarif
+```
+
+Для замечаний без набора добавьте одну привязку к отдельному шагу
+без `analyzer` и `source_set`. При переносе результатов сохраните имена
+файлов. Сборщик ищет `summary.json` рядом с `filtered.sarif`.
+
 В `reports[].runs[]` поле `run` указывает индекс запуска во входном файле,
 `filtered_run` — в итоговом SARIF. Нумерация начинается с нуля.
 `analyzer` содержит имя драйвера, `source_set` — набор или `null`.
