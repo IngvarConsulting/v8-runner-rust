@@ -1,31 +1,13 @@
 //! Shared input for Quality Gate, portable results and deferred reports.
+pub(crate) mod execution;
+pub(crate) mod import;
 pub(crate) mod model;
 pub(crate) mod package;
 mod privacy;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-pub(crate) struct Summary {
-    pub(crate) run_id: String,
-    pub(crate) decision: String,
-    pub(crate) duration_ms: u64,
-    pub(crate) statuses: BTreeMap<String, usize>,
-    pub(crate) tests: u64,
-    pub(crate) findings: u64,
-    pub(crate) unavailable: usize,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) enum Registration {
-    Ready {
-        directory: String,
-        files: BTreeMap<String, String>,
-    },
-    Incomplete,
-}
-
+pub(crate) use crate::domain::quality::{Registration, Summary};
 // The same typed plan feeds the initial rendering and later export. Registrations
 // are local receipts and never become executable arguments or portable paths.
 #[derive(Serialize, Deserialize)]
@@ -50,13 +32,24 @@ impl Saved {
                 && m.object.to_lowercase().ends_with(".bsl")
         });
         privacy::prepare(&mut plan)?;
-        let report = model::collect(plan.clone())?;
-        for r in &mut plan.results {
-            r.attachments.clear();
-        }
+        // Source text can dominate the run. Share it until both files are written.
+        let results = std::mem::take(&mut plan.results);
+        let report = model::collect(model::Plan {
+            results,
+            ..plan.clone()
+        })?;
+        plan.results = report
+            .steps
+            .iter()
+            .map(|row| {
+                let mut result = row.result.clone();
+                result.attachments.clear();
+                result
+            })
+            .collect();
         plan.allure = false;
         let saved = Self {
-            schema_version: 1,
+            schema_version: report.format_version(),
             plan,
             summary: report.summary.clone(),
             allure,
@@ -65,7 +58,10 @@ impl Saved {
     }
     pub(crate) fn write(&self, dir: &Path) -> io::Result<()> {
         let file = fs::File::create_new(dir.join("results.json"))?;
-        serde_json::to_writer(file, self)?;
+        use std::io::Write;
+        let mut writer = std::io::BufWriter::with_capacity(65536, file);
+        serde_json::to_writer(&mut writer, self)?;
+        writer.flush()?;
         Ok(())
     }
 }

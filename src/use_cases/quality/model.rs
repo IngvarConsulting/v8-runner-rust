@@ -1,164 +1,6 @@
-//! One row per planned step. Analyzer totals are projections, never extra steps.
-use super::Summary;
-use serde::{Deserialize, Serialize};
+//! Shared gate semantics for offline reports and plan execution.
+pub(crate) use crate::domain::quality::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Plan {
-    pub run_id: String,
-    pub revision: Option<String>,
-    pub profile: String,
-    pub started_at: chrono::DateTime<chrono::FixedOffset>,
-    pub duration_ms: u64,
-    pub steps: Vec<Step>,
-    #[serde(default, serialize_with = "serialize_results")]
-    pub results: Vec<Outcome>,
-    #[serde(default)]
-    pub modules: Vec<Module>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub allure: bool,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Module {
-    pub revision: String,
-    pub object: String,
-    pub source_set: String,
-    pub text: String,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Step {
-    pub id: String,
-    pub name: String,
-    pub group: String,
-    pub required: bool,
-    pub analyzer: Option<String>,
-    pub source_set: Option<String>,
-    #[serde(default)]
-    pub limits: BTreeMap<String, u64>,
-}
-
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
-    Completed,
-    Failed,
-    Skipped,
-    Blocked,
-    Cancelled,
-    Unfinished,
-}
-
-impl Status {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Skipped => "skipped",
-            Self::Blocked => "blocked",
-            Self::Cancelled => "cancelled",
-            Self::Unfinished => "unfinished",
-        }
-    }
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Finding {
-    pub object: String,
-    pub rule: String,
-    pub message: String,
-    pub severity: String,
-    pub line: Option<u64>,
-    pub column: Option<u64>,
-    pub excluded: Option<String>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Case {
-    pub name: String,
-    pub status: String,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Outcome {
-    #[serde(skip_serializing)]
-    pub run_id: String,
-    #[serde(skip_serializing)]
-    pub step_id: String,
-    pub status: Status,
-    pub duration_ms: u64,
-    pub reason: Option<String>,
-    pub dependency: Option<String>,
-    #[serde(default)]
-    pub metrics: BTreeMap<String, u64>,
-    pub findings: Option<Vec<Finding>>,
-    #[serde(default)]
-    pub cases: Vec<Case>,
-    #[serde(default)]
-    pub attachments: Vec<String>,
-    #[serde(skip)]
-    pub(crate) allure_batch: Option<super::Registration>,
-}
-
-impl Outcome {
-    pub fn missing(run: &str, step: &str, reason: &str) -> Self {
-        Self {
-            run_id: run.into(),
-            step_id: step.into(),
-            status: Status::Unfinished,
-            duration_ms: 0,
-            reason: Some(reason.into()),
-            dependency: None,
-            metrics: BTreeMap::new(),
-            findings: None,
-            cases: vec![],
-            attachments: vec![],
-            allure_batch: None,
-        }
-    }
-}
-
-#[derive(Serialize)]
-pub(crate) struct Row {
-    #[serde(flatten)]
-    pub step: Step,
-    #[serde(flatten)]
-    pub result: Outcome,
-    pub quality: &'static str,
-    pub violations: Vec<String>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct Report {
-    pub schema_version: u8,
-    #[serde(flatten)]
-    pub summary: Summary,
-    pub profile: String,
-    pub revision: Option<String>,
-    pub started_at: chrono::DateTime<chrono::FixedOffset>,
-    pub steps: Vec<Row>,
-    pub modules: Vec<Module>,
-    pub analyzers: Vec<Analyzer>,
-    pub allure: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct Analyzer {
-    pub name: String,
-    pub source_set: String,
-    pub group: String,
-    pub duration_ms: u64,
-    pub findings: Option<u64>,
-    pub steps: Vec<usize>,
-}
-
 pub(crate) fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
@@ -181,6 +23,31 @@ pub(crate) fn evaluate(
     result: &mut Outcome,
     final_steps: &HashSet<String>,
 ) -> Vec<String> {
+    if (result.status == Status::Completed || result.command.is_some())
+        && step.expected_command.is_some()
+        && step.expected_command != result.command
+    {
+        let duration = result.duration_ms;
+        let batch = result.allure_batch.take();
+        let reason = result.reason.take().unwrap_or_default();
+        *result = Outcome::missing(
+            &result.run_id,
+            &step.id,
+            "Ответ не соответствует ожидаемой команде",
+        );
+        result.duration_ms = duration;
+        if !reason.is_empty() {
+            result.reason = Some(format!(
+                "Ответ не соответствует ожидаемой команде. {reason}"
+            ));
+        }
+        if batch.is_some() {
+            result.allure_batch = Some(Registration::Incomplete);
+        }
+    }
+    if result.test_failed {
+        result.metrics.insert("test_failure".into(), 1);
+    }
     if let Some(items) = &result.findings {
         let count = items.iter().filter(|f| f.excluded.is_none()).count() as u64;
         result.metrics.insert("findings".into(), count);
@@ -199,11 +66,19 @@ pub(crate) fn evaluate(
         result.reason = Some("Нет итогового числа замечаний".into());
     }
     let mut violations = vec![];
-    if result.metrics.get("test_failure") == Some(&1) {
-        violations.push("test_failure = 1 > 0".into());
-    }
     if result.status == Status::Completed {
+        // Native failures cannot be waived by changing a user metric.
+        if result.test_failed {
+            violations.push("test_failure = 1 > 0".into());
+        } else if !step.limits.contains_key("test_failure") {
+            if let Some(n @ 1..) = result.metrics.get("test_failure").copied() {
+                violations.push(format!("test_failure = {n} > 0"));
+            }
+        }
         for (metric, limit) in &step.limits {
+            if metric == "test_failure" && result.test_failed {
+                continue;
+            }
             let actual = result.metrics[metric];
             if actual > *limit {
                 violations.push(format!("{metric} = {actual} > {limit}"))
@@ -223,7 +98,10 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
         return Err("expected a run and unique step IDs");
     }
     let mut results = HashMap::new();
-    for r in plan.results {
+    for mut r in plan.results {
+        if r.status != Status::Blocked {
+            r.dependency = None;
+        }
         if r.run_id != plan.run_id || !ids.contains(&r.step_id) || results.contains_key(&r.step_id)
         {
             return Err("unknown, duplicate or foreign result");
@@ -263,6 +141,10 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
             .keys()
             .chain(result.metrics.keys())
             .any(|k| !identifier(k))
+            || step
+                .expected_command
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty())
             || step.name.trim().is_empty()
             || step.group.trim().is_empty()
             || step
@@ -330,6 +212,7 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
             result,
             quality,
             violations,
+            visible_findings: Vec::new(),
         });
     }
     for a in &mut analyzers {
@@ -344,13 +227,30 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
                 .copied();
         }
     }
-    summary.findings = steps
+    // Only the final, successful analyzer result contributes to the tree and the total.
+    let active: HashSet<_> = analyzers
         .iter()
-        .filter(|r| r.step.analyzer.is_none() && r.result.status == Status::Completed)
-        .filter_map(|r| r.result.metrics.get("findings").copied())
-        .chain(analyzers.iter().filter_map(|a| a.findings))
-        .try_fold(0u64, u64::checked_add)
-        .ok_or("finding count overflow")?;
+        .filter(|a| a.findings.is_some())
+        .filter_map(|a| a.steps.last().copied())
+        .collect();
+    for (index, row) in steps.iter_mut().enumerate() {
+        if row.result.status != Status::Completed
+            || (row.step.analyzer.is_some() && !active.contains(&index))
+        {
+            continue;
+        }
+        if let Some(items) = &row.result.findings {
+            row.visible_findings = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| f.excluded.is_none().then_some(i))
+                .collect();
+        }
+        summary.findings = summary
+            .findings
+            .checked_add(row.result.metrics.get("findings").copied().unwrap_or(0))
+            .ok_or("finding count overflow")?;
+    }
     let modules = plan
         .modules
         .into_iter()
@@ -371,23 +271,4 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
         analyzers,
         allure: plan.allure.then(|| "../allure/index.html".into()),
     })
-}
-
-// Report rows flatten the step and result. Saved results also carry their own binding.
-fn serialize_results<S: serde::Serializer>(
-    rows: &[Outcome],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    #[derive(Serialize)]
-    struct Bound<'a> {
-        run_id: &'a str,
-        step_id: &'a str,
-        #[serde(flatten)]
-        result: &'a Outcome,
-    }
-    serializer.collect_seq(rows.iter().map(|r| Bound {
-        run_id: &r.run_id,
-        step_id: &r.step_id,
-        result: r,
-    }))
 }

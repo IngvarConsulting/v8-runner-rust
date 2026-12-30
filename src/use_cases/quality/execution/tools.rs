@@ -84,6 +84,22 @@ impl Tool {
             return Err("missing version".into());
         }
         let (path, expected) = self.resolve(root)?;
+        self.validate(
+            path,
+            expected,
+            root,
+            executable || self.path.is_some() || self.version_args.is_some(),
+            context,
+        )
+    }
+    fn validate(
+        &self,
+        path: PathBuf,
+        expected: Option<String>,
+        root: &Path,
+        probe: bool,
+        context: &ExecutionContext,
+    ) -> Result<Ready, String> {
         let hash = digest(&path, None, context).map_err(|_| "file unavailable")?;
         if let Some(expected) = expected {
             let actual: String = hash.iter().map(|b| format!("{b:02x}")).collect();
@@ -91,7 +107,7 @@ impl Tool {
                 return Err("artifact checksum mismatch".into());
             }
         }
-        if executable || self.path.is_some() || self.version_args.is_some() {
+        if probe {
             let args = self
                 .version_args
                 .clone()
@@ -127,16 +143,31 @@ impl Tool {
     }
 }
 
+pub(super) fn id(name: &str) -> String {
+    if super::model::identifier(name) && !name.starts_with("encoded-") {
+        return format!("tool.{name}");
+    }
+    use std::fmt::Write;
+    let mut key = String::from("tool.encoded-");
+    for byte in name.bytes() {
+        write!(&mut key, "{byte:02x}").expect("string write");
+    }
+    key
+}
+
 pub(super) fn check(
     input: &Input,
     name: &str,
     root: &Path,
+    config_path: Option<&Path>,
     context: &ExecutionContext,
 ) -> Result<Ready, String> {
-    let tool = input
-        .tools
-        .get(name)
-        .ok_or_else(|| format!("{name}: missing definition, configure tools.{name}"))?;
+    let Some(tool) = input.tools.get(name) else {
+        return project(input, name, root, config_path, context);
+    };
+    if tool.path.is_none() && tool.receipt.is_none() {
+        return project(input, name, root, config_path, context);
+    }
     let source = tool
         .path
         .as_ref()
@@ -148,5 +179,55 @@ pub(super) fn check(
     tool.probe(root,executable,context).map_err(|why|{
         let version=&tool.version;
         format!("{name}: expected {version} ({source}), {why}. Check the local path or refresh tools download.")
+    })
+}
+
+// Read one installed dependency. Only the explicit tools command may install or repair it.
+fn project(
+    input: &Input,
+    name: &str,
+    root: &Path,
+    config_path: Option<&Path>,
+    context: &ExecutionContext,
+) -> Result<Ready, String> {
+    use crate::config::{loader::load_config_for_vanessa_download, model::InfobaseSelector};
+    use crate::use_cases::tools_download::check_project_tool;
+    let path = root.join(config_path.unwrap_or_else(|| Path::new("v8project.yaml")));
+    let loaded =
+        load_config_for_vanessa_download(path.to_str(), None, &InfobaseSelector::from_flag(None))
+            .map_err(|_| format!("{name}: check tools.dependencies in the project configuration"))?;
+    let config = loaded.config;
+    let dep = config
+        .tools
+        .dependencies
+        .iter()
+        .find(|dep| dep.name == name)
+        .ok_or_else(|| format!("{name}: not configured in tools.dependencies"))?;
+    let version = &dep.tag;
+    let installed=check_project_tool(context,&config,&path,name).map_err(|_|format!("{name}: expected {version} from tools.dependencies; check the pin and run tools download project"))?;
+    let default = Tool {
+        version: installed.tag.clone(),
+        path: None,
+        receipt: None,
+        version_args: None,
+    };
+    let tool = input.tools.get(name).unwrap_or(&default);
+    let source = format!("{:?}", installed.source);
+    if tool.version != installed.tag {
+        return Err(format!(
+            "{name}: expected {}, found {} ({source}); check tools.dependencies",
+            tool.version, installed.tag
+        ));
+    }
+    let probe = input.actions.values().any(|a| a.tool == name) || tool.version_args.is_some();
+    tool.validate(
+        installed.artifact.path,
+        Some(installed.artifact.sha256),
+        root,
+        probe,
+        context,
+    )
+    .map_err(|why| {
+        format!("{name}: expected {version} ({source}), {why}. Check tools.dependencies")
     })
 }

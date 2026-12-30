@@ -676,6 +676,15 @@ pub struct ToolsDownloadArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ToolsDownloadCommand {
+    /// Restore tools.dependencies into workPath/tools
+    Project {
+        /// Use only cached releases and pinned local files
+        #[arg(long)]
+        offline: bool,
+        /// Replace only unchanged files installed by this project command
+        #[arg(long)]
+        update: bool,
+    },
     /// Download YAxUnit extension assets or sources
     Yaxunit(ToolsDownloadExtensionArgs),
     /// Download Vanessa Automation Single external processor

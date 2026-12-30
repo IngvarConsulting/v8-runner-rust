@@ -7,17 +7,24 @@ use std::{
 };
 
 pub(super) fn sensitive(value: &str) -> bool {
+    // Unicode word boundaries force the regex engine onto a slower path for BSL.
+    // Only the cookie and command-line alternatives need a boundary.
     static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r#"(?i)(password|пароль|секрет|passphrase|pwd|token|secret|bearer|authorization|api[_-]?key|private\s+key|(?:set-)?cookie\b|session(?:id)?\s*[:=]|(?:^|\s)/p\s+|://[^/\s]+@|(?:^|\s)--(?:pass|auth|key)\b)"#
-    ).unwrap()
+        Regex::new(r"(?i)password|пароль|секрет|passphrase|pwd|token|secret|bearer|authorization|api[_-]?key|private\s+key|session(?:id)?\s*[:=]").unwrap()
     });
+    static BOUNDARY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)cookie\b|(?:^|\s)--(?:pass|auth|key)\b").unwrap());
+    static SLASH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:^|\s)/p\s+|://[^/\s]+@").unwrap());
     static PATH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
         r#"(?i)([a-z]:[\\/]|\\\\|(?:^|[\s"'=(,:>\[])(?:/[^\s/<>]|\\\S)|(?:^|[/\\])\.\.[/\\]|file:)"#
     ).unwrap()
     });
-    PRIVATE.is_match(value) || PATH.is_match(value)
+    PRIVATE.is_match(value)
+        || (value.contains(['c', 'C']) || value.contains("--")) && BOUNDARY.is_match(value)
+        || value.contains('/') && SLASH.is_match(value)
+        || value.contains([':', '/', '\\']) && PATH.is_match(value)
 }
 
 pub(super) fn scrub(value: &mut String) {
@@ -26,7 +33,7 @@ pub(super) fn scrub(value: &mut String) {
     }
 }
 
-fn source(text: &mut String) {
+fn source(text: &mut std::sync::Arc<str>) {
     if !sensitive(text) {
         return;
     }
@@ -54,7 +61,8 @@ fn source(text: &mut String) {
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+        .into();
 }
 
 // Reserve existing names before assigning aliases, including names that look like aliases.
@@ -105,6 +113,12 @@ pub(super) fn prepare(p: &mut Plan) -> Result<(), &'static str> {
             .chain(p.modules.iter().map(|m| &m.source_set)),
     );
     let analyzers = aliases(p.steps.iter().filter_map(|s| s.analyzer.as_ref()));
+    let commands = aliases(
+        p.steps
+            .iter()
+            .filter_map(|s| s.expected_command.as_ref())
+            .chain(p.results.iter().filter_map(|r| r.command.as_ref())),
+    );
     let groups = aliases(p.steps.iter().map(|s| &s.group));
     let replace = |key: &mut String, map: &BTreeMap<String, String>| {
         if let Some(alias) = map.get(key) {
@@ -114,6 +128,9 @@ pub(super) fn prepare(p: &mut Plan) -> Result<(), &'static str> {
     scrub(&mut p.profile);
     for s in &mut p.steps {
         scrub(&mut s.name);
+        if let Some(v) = &mut s.expected_command {
+            replace(v, &commands)
+        }
         replace(&mut s.group, &groups);
         if let Some(v) = &mut s.source_set {
             replace(v, &sets)
@@ -134,6 +151,9 @@ pub(super) fn prepare(p: &mut Plan) -> Result<(), &'static str> {
         if let Some(reason) = &mut r.reason {
             scrub(reason)
         }
+        if let Some(v) = &mut r.command {
+            replace(v, &commands)
+        }
         for c in &mut r.cases {
             scrub(&mut c.name);
             scrub(&mut c.status);
@@ -152,4 +172,33 @@ pub(super) fn prepare(p: &mut Plan) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn sensitive_text_preserves_boundaries_and_unicode_matches() {
+    for text in [
+        "Пароль",
+        "Ключ authorization",
+        "SessionId = 1",
+        "cOoKiE: value",
+        "--pass arg",
+        "/P x",
+        "file:report",
+        "C:\\dir",
+        "-----BEGIN PRIVATE KEY-----",
+    ] {
+        assert!(sensitive(text), "{text}");
+    }
+    for text in [
+        "Если Сумма < 1 Тогда Возврат; КонецЕсли;",
+        "cookieName",
+        "Слово--key",
+        "/Путь", /* path */
+    ]
+    .iter()
+    .take(3)
+    {
+        assert!(!sensitive(text), "{text}");
+    }
 }

@@ -213,6 +213,12 @@ fn fixture(root: &Path) -> PathBuf {
     fn main(){
         let args:Vec<_>=std::env::args().collect();
         match args[1].as_str(){
+            "DESIGNER" if args.iter().any(|s|s=="/RestoreIB")=>{
+                let input=std::path::Path::new(&args[args.iter().position(|a|a=="/RestoreIB").unwrap()+1]);
+                std::fs::write(input.with_file_name("started"),"").unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(3000));
+                std::fs::write(input.with_file_name("finished"),"").unwrap();
+            }
             "ENTERPRISE" => {
                 let output = &args[args.iter().position(|a|a=="/Out").unwrap()+1];
                 let marker=std::path::Path::new(output).with_file_name("prepare.txt");
@@ -563,4 +569,146 @@ fn incomplete_allure_does_not_replace_a_step_verdict() {
             assert_eq!(root.join(out).exists(), kind == "diagnostics");
         }
     }
+}
+
+#[test]
+fn unused_snapshot_is_not_created_and_native_results_have_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut input = plan(json!({"first":native(),"second":native()}));
+    input["sources"] = json!("unavailable");
+    input["steps"][1]["expected_command"] = json!("test");
+    write(root, &input);
+    let response = invoke(&mut command(root, "gate"), 4);
+    let r = report(&response);
+    assert_eq!(row(&r, "first")["command"], "version");
+    assert_eq!(row(&r, "second")["status"], "unfinished");
+    let dir = Path::new(response["data"]["report"].as_str().unwrap())
+        .parent()
+        .unwrap();
+    assert!(!dir.join("snapshot").exists());
+}
+
+#[test]
+fn deadline_waits_for_critical_restore_and_preserves_success() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let bin = root.join("platform/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        fixture(root),
+        bin.join(format!("1cv8{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    fs::create_dir(root.join("ib")).unwrap();
+    fs::write(root.join("ib/1Cv8.1CD"), "test").unwrap();
+    fs::write(root.join("input.dt"), "test").unwrap();
+    fs::write(root.join("v8project.yaml"),format!(
+        "workPath: work\nformat: DESIGNER\nproviders:\n  infobase.restore: designer\ninfobase:\n  connection: 'File=ib'\nsource-set: []\ntools:\n  platform:\n    path: '{}'\n",
+        root.join("platform").display())).unwrap();
+    let mut p = plan(
+        json!({"restore":{"tool":"runner","args":["infobase","restore","--input",root.join("input.dt"),"--replace"],"timeout_ms":2000},"next":native(),"finish":native()}),
+    );
+    p["actions"]["next"]["needs"] = json!(["restore"]);
+    p["actions"]["finish"]["needs"] = json!(["restore"]);
+    p["actions"]["finish"]["when"] = json!("always");
+    write(root, &p);
+    let r = report(&invoke(&mut command(root, "out"), 0));
+    assert!(root.join("started").exists(), "{r}");
+    assert!(root.join("finished").exists(), "{r}");
+    assert_eq!(row(&r, "restore")["status"], "completed");
+    assert!(row(&r, "restore")["reason"]
+        .as_str()
+        .unwrap()
+        .contains("отложена"));
+    assert_eq!(row(&r, "next")["status"], "completed");
+    assert_eq!(row(&r, "finish")["status"], "completed");
+}
+
+#[test]
+fn nested_refusal_does_not_print_a_second_envelope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        &plan(
+            json!({"missing":{"tool":"runner","args":["quality","report","--plan","absent","--out","never"],"timeout_ms":5000}}),
+        ),
+    );
+    let r = report(&invoke(&mut command(root, "gate"), 4));
+    assert_eq!(row(&r, "missing")["status"], "failed");
+}
+
+#[test]
+fn runner_rejects_interactive_protocols_before_claiming_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        json!(["pull", "--force", "--source-history-stdio"]),
+        json!(["extensions", "delete", "--name", "x"]),
+    ] {
+        let mut a = native();
+        a["args"] = args;
+        write(tmp.path(), &plan(json!({"step":a})));
+        invoke(command(tmp.path(), "gate").arg("--dry-run"), 2);
+        assert!(!tmp.path().join("gate").exists());
+    }
+}
+
+#[test]
+fn project_dependency_is_verified_without_installing_or_repairing() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("input"), "fixture").unwrap();
+    fs::write(root.join("custom.yaml"),format!("workPath: work\nformat: DESIGNER\nsource-set: []\ntools:\n  dependencies:\n    - {{tool: yaxunit, tag: v1, name: Test suite.cfe, path: input, sha256: '{}'}}\n",format_args!("{:x}",Sha256::digest(b"fixture")))).unwrap();
+    let mut p = plan(json!({"unit":native(),"independent":native()}));
+    p["actions"]["unit"]["requires"] = json!(["Test suite.cfe"]);
+    write(root, &p);
+    let path = root.join("work/tools/Test suite.cfe");
+    let first = report(&invoke(
+        command(root, "gate").args(["--config", "custom.yaml"]),
+        4,
+    ));
+    assert!(!path.exists());
+    assert_eq!(row(&first, "unit")["status"], "blocked");
+    assert_eq!(row(&first, "independent")["status"], "completed");
+    let install = v8_runner_command()
+        .current_dir(root)
+        .args([
+            "--config",
+            "custom.yaml",
+            "tools",
+            "download",
+            "project",
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+    invoke(command(root, "gate").args(["--config", "custom.yaml"]), 0);
+    fs::write(&path, "changed").unwrap();
+    invoke(command(root, "gate").args(["--config", "custom.yaml"]), 4);
+    assert_eq!(fs::read(&path).unwrap(), b"changed");
+}
+
+#[test]
+fn native_init_respects_plan_directory_and_ignores_config_env() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("Configuration.xml"), "<Configuration/>").unwrap();
+    write(
+        &project,
+        &plan(json!({"init":{"tool":"runner","args":["config","init"],"timeout_ms":10000}})),
+    );
+    invoke(
+        command(root, "gate")
+            .args(["--workdir", "project"])
+            .env("V8TR_CONFIG", root.join("foreign.yaml")),
+        0,
+    );
+    assert!(project.join("v8project.yaml").is_file());
+    assert!(!root.join("foreign.yaml").exists());
+    assert!(!root.join("v8project.yaml").exists());
 }

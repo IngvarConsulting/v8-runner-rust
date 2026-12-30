@@ -59,26 +59,55 @@ type Tree = BTreeMap<PathBuf, Option<[u8; 32]>>;
 
 fn scan(root: &Path, copy: Option<&Path>, context: &ExecutionContext) -> io::Result<Tree> {
     let mut tree = Tree::new();
+    let mut files = Vec::new();
     for entry in walkdir::WalkDir::new(root).follow_root_links(false) {
         let entry = entry?;
         let path = entry.path();
-        let meta = fs::symlink_metadata(path)?;
+        // On Windows directory enumeration already returned the reparse attributes.
+        let meta = entry.metadata()?;
         if !is_plain_filesystem_entry(&meta) || interruption_pending(context) {
             return Err(io::Error::other("link or cancellation"));
         }
         let name = path.strip_prefix(root).map_err(io::Error::other)?;
-        let dest = copy.map(|d| d.join(name));
         let hash = if meta.is_dir() {
-            if let Some(to) = dest {
-                fs::create_dir(to)?
+            if let Some(to) = copy {
+                fs::create_dir(to.join(name))?
             }
             None
         } else if meta.is_file() && !name.as_os_str().is_empty() {
-            Some(digest(path, dest.as_deref(), context)?)
+            files.push(name.to_owned());
+            continue;
         } else {
             return Err(io::Error::other("expected regular source tree"));
         };
         tree.insert(name.to_owned(), hash);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    if !files.is_empty() {
+        std::thread::scope(|scope| -> io::Result<()> {
+            let mut jobs = Vec::new();
+            for chunk in files.chunks(files.len().div_ceil(workers)) {
+                jobs.push(scope.spawn(move || -> io::Result<Vec<_>> {
+                    chunk
+                        .iter()
+                        .map(|name| {
+                            let dest = copy.map(|d| d.join(name));
+                            let hash = digest(&root.join(name), dest.as_deref(), context)?;
+                            Ok((name.clone(), Some(hash)))
+                        })
+                        .collect()
+                }));
+            }
+            for job in jobs {
+                tree.extend(
+                    job.join()
+                        .map_err(|_| io::Error::other("snapshot worker failed"))??,
+                );
+            }
+            Ok(())
+        })?;
     }
     Ok(tree)
 }
@@ -121,7 +150,7 @@ mod tests {
         let src = dir.join("src");
         fs::create_dir(&src).unwrap();
         fs::write(src.join("a"), "one").unwrap();
-        let c = ExecutionContext::cli(super::super::CommandName::QualityRun);
+        let c = ExecutionContext::cli(crate::use_cases::context::CommandName::QualityRun);
         let s = Snapshot::capture(&src, dir, &c).unwrap();
         s.materialize(&dir.join("a"), &c).unwrap();
         fs::write(dir.join("a/a"), "new").unwrap();

@@ -649,8 +649,8 @@ pub(crate) fn run_merge_baseline(
                 "working merge baseline checks and acceptance require a live generation read",
             ));
         }
-        let cancellation = CancellationToken::new();
-        let _signals = super::signal::CliSignalGuard::install(cancellation.clone());
+        let (cancellation, _signals) =
+            super::signal::CliSignalGuard::for_command(presenter.step.as_ref());
         let loaded = crate::app::load_cli_config(cli)
             .map_err(|error| UseCaseError::from(AppError::from(error)))?;
         let config = loaded.config;

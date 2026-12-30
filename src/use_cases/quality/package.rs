@@ -153,10 +153,13 @@ fn core(mut plan: model::Plan, sources: bool) -> io::Result<(model::Report, File
     let finals: BTreeSet<_> = report
         .analyzers
         .iter()
+        .filter(|a| a.findings.is_some())
         .filter_map(|a| a.steps.last().copied())
         .collect();
     for (i, row) in report.steps.iter().enumerate() {
-        if row.step.analyzer.is_some() && !finals.contains(&i) {
+        if row.result.status != model::Status::Completed
+            || (row.step.analyzer.is_some() && !finals.contains(&i))
+        {
             continue;
         }
         let Some(items) = &row.result.findings else {
@@ -220,10 +223,14 @@ pub(crate) fn export(
     )
     .map_err(|_| invalid("invalid saved results"))?;
     require(
-        saved.schema_version == 1,
+        matches!(saved.schema_version, 1 | 2),
         "unsupported saved results version",
     )?;
     let (report, files) = core(saved.plan, sources)?;
+    require(
+        saved.schema_version == report.format_version(),
+        "saved result version does not match plan",
+    )?;
     require(
         report.summary == saved.summary,
         "quality summary changed during export",
@@ -263,7 +270,7 @@ pub(crate) fn export(
     }
     inventory.sort_by(|a, b| a.path.cmp(&b.path));
     let manifest = Manifest {
-        schema_version: 1,
+        schema_version: saved.schema_version,
         run_id: report.summary.run_id,
         revision: report.revision.unwrap(),
         attempt,
@@ -309,7 +316,10 @@ pub(crate) fn verify(
     )?;
     let m: Manifest = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid manifest"))?;
     require(
-        m.schema_version == 1 && m.run_id == run && m.revision == revision && m.attempt == attempt,
+        matches!(m.schema_version, 1 | 2)
+            && m.run_id == run
+            && m.revision == revision
+            && m.attempt == attempt,
         "unexpected version, run, revision or attempt",
     )?;
     // Enumerate actual entries. Never open a path supplied by the manifest.
@@ -328,9 +338,11 @@ pub(crate) fn verify(
         }
     }
     let plan = read(&root.join("plan.json"))?;
-    let (report, files) = core(
-        serde_json::from_slice(&plan).map_err(|_| invalid("invalid plan"))?,
-        m.include_sources,
+    let input: model::Plan = serde_json::from_slice(&plan).map_err(|_| invalid("invalid plan"))?;
+    let (report, files) = core(input, m.include_sources)?;
+    require(
+        m.schema_version == report.format_version(),
+        "package version does not match plan",
     )?;
     require(
         report.summary.run_id == run

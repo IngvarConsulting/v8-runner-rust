@@ -3,6 +3,11 @@ id: CTR.WIRE.QUALITY-RUN-DATA
 version: 1
 artifact: docs/schemas/command-data/quality-run.schema.json
 check:
+  - tests/cli_quality_run.rs::project_dependency_is_verified_without_installing_or_repairing
+  - tests/cli_quality_run.rs::nested_refusal_does_not_print_a_second_envelope
+  - tests/cli_quality_run.rs::unused_snapshot_is_not_created_and_native_results_have_identity
+  - tests/cli_quality_run.rs::runner_rejects_interactive_protocols_before_claiming_workspace
+  - tests/cli_quality_run.rs::deadline_waits_for_critical_restore_and_preserves_success
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_quality_run.rs::preview_validates_the_whole_graph_without_writes
   - tests/cli_quality_run.rs::unavailable_dependencies_only_block_their_branches

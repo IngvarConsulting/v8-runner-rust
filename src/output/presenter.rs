@@ -23,6 +23,8 @@ pub enum ColorMode {
 }
 
 pub struct Presenter {
+    pub(crate) step: Option<tokio_util::sync::CancellationToken>,
+    pub(crate) result: RefCell<Option<serde_json::Value>>,
     format: String,
     text: TextPresenter,
     json: JsonPresenter,
@@ -42,6 +44,8 @@ impl Presenter {
             format,
             text: TextPresenter { no_color },
             json: JsonPresenter,
+            step: None,
+            result: RefCell::default(),
             history: None,
             leading_warnings: RefCell::default(),
         }
@@ -144,6 +148,10 @@ impl Presenter {
     }
 
     fn emit<T: Serialize>(&self, envelope: &Envelope<T>) {
+        if self.step.is_some() {
+            self.result.replace(serde_json::to_value(envelope).ok());
+            return;
+        }
         let Some(history) = &self.history else {
             return self.json.print(envelope);
         };

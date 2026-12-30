@@ -3,6 +3,7 @@ id: CTR.WIRE.QUALITY-EXPORT-DATA
 version: 1
 artifact: docs/schemas/command-data/quality-export.schema.json
 check:
+  - tests/cli_quality.rs::rendering_failure_keeps_exportable_native_results
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_quality.rs::portable_partial_plan_rebuilds_and_rejects_tampering
   - tests/cli_quality_run.rs::site_exports_only_registered_allure_and_detects_changes
@@ -31,3 +32,8 @@ check:
   "manifest_sha256": "4a6bbd048c20f7939aa30bd51819b5e137d9b1ac645b31445c66110d5a2a72f3"
 }
 ```
+
+Если сформировать представления не удалось, для экспорта остаётся `results.json`.
+Формат 2 сохраняет принадлежность результата команде и встроенный сбой тестов.
+Без этих полей используется формат 1. Незавершённая проверка не публикует
+частичные замечания как итоговый SARIF.

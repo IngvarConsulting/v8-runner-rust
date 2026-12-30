@@ -160,6 +160,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "tools download project",
+        preview: Preview::Absent("it installs the declared tools"),
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "tools download vanessa",
         preview: Preview::Absent("its preview is not written yet"),
         base: Base::Resolves,

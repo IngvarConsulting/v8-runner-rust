@@ -81,6 +81,7 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
     (&["config", "init"], "config init"),
     (&["tools", "download", "yaxunit"], "tools download yaxunit"),
     (&["tools", "download", "vanessa"], "tools download vanessa"),
+    (&["tools", "download", "project"], "tools download project"),
     (
         &["tools", "download", "client-mcp"],
         "tools download client-mcp",

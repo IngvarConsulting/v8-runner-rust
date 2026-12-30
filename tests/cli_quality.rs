@@ -208,6 +208,7 @@ fn native_test_failures_are_quality_failures_and_links_require_a_site() {
     let root = tmp.path();
     let mut p = plan(vec![step("unit")], vec![]);
     p["allure"] = json!(true);
+    p["steps"][0]["limits"] = json!({"test_failure":0});
     let args = ["--cli", "r1/unit=test.json"];
     let native = json!({"command":"test","duration_ms":11,"ok":false,"steps":[],"warnings":[],
         "data":{"error_kind":"test_failures","report":{
@@ -216,7 +217,29 @@ fn native_test_failures_are_quality_failures_and_links_require_a_site() {
     fs::write(root.join("test.json"), native.to_string()).unwrap();
     run(root, &p, "red", &args, 1);
     let data = verify(root, "red", "fail");
+    let mut green = native.clone();
+    green["ok"] = json!(true);
+    green["data"]["error_kind"] = Value::Null;
+    green["data"]["report"]["summary"]["failed"] = json!(0);
+    green["data"]["report"]["summary"]["passed"] = json!(1);
+    green["data"]["report"]["suites"][0]["cases"][0]["status"] = json!("PASSED");
+    fs::write(root.join("test.json"), green.to_string()).unwrap();
+    run(root, &p, "green", &args, 0);
+    assert_eq!(
+        verify(root, "green", "pass")["steps"][0]["metrics"]["test_failure"],
+        0
+    );
+    let mut mismatch = p.clone();
+    mismatch["steps"][0]["expected_command"] = json!("check");
+    run(root, &mismatch, "wrong", &args, 4);
+    let rejected = verify(root, "wrong", "incomplete");
+    assert_eq!(rejected["tests"], 0);
+    assert_eq!(rejected["steps"][0]["cases"], json!([]));
     assert_eq!(data["tests"], 1);
+    assert_eq!(
+        data["steps"][0]["violations"],
+        json!(["test_failure = 1 > 0"])
+    );
     assert_eq!(data["steps"][0]["cases"][0]["name"], "Итог");
     assert!(!data.to_string().contains("sensitive-trace"));
     assert!(data["allure"].is_null());
@@ -303,6 +326,10 @@ fn portable_partial_plan_rebuilds_and_rejects_tampering() {
     assert!(read(root, "allowed/plan.json").contains("module content"));
     let packet = root.join("packet");
     assert!(packet.join("final-0.sarif").exists());
+    let portable: Value =
+        serde_json::from_slice(&fs::read(packet.join("plan.json")).unwrap()).unwrap();
+    assert!(portable.get("allure").is_none());
+    assert_eq!(portable["results"][2]["status"], "unfinished");
     for path in fs::read_dir(&packet).unwrap() {
         let text = fs::read_to_string(path.unwrap().path()).unwrap();
         for hidden in ["module content", "private", "token=invalid"] {
@@ -457,4 +484,182 @@ fn saved_plan_preserves_analyzer_identity_and_source_lines() {
     local["schema_version"] = json!(999);
     fs::write(root.join("gate/results.json"), local.to_string()).unwrap();
     assert!(!export("unknown").status.success());
+}
+
+#[test]
+fn shared_sarif_isolates_failed_invocations_and_empty_exclusions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(vec![step("A"), step("B")], vec![]);
+    for s in p["steps"].as_array_mut().unwrap() {
+        s["analyzer"] = s["id"].clone();
+        s["source_set"] = json!("main");
+        s["limits"] = json!({"findings":0});
+    }
+    let batch = |name: &str, ok: bool, items: Value| {
+        json!({"tool":{"driver":{"name":name}},
+        "invocations":[{"executionSuccessful":ok}],"properties":{"v8SourceSet":"main"},"results":items})
+    };
+    let excluded =
+        json!({"message":{"text":"old"},"suppressions":[{"status":"accepted","justification":""}]});
+    let batches = json!({"version":"2.1.0","runs":[batch("A",false,json!([])),batch("A",true,json!([{"message":{"text":"partial"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"CommonModules/%D0%90.bsl"}}}]}])),batch("B",true,json!([excluded]))]});
+    fs::write(root.join("all.sarif"), batches.to_string()).unwrap();
+    run(
+        root,
+        &p,
+        "gate",
+        &["--sarif", "r1/B=all.sarif", "--sarif", "r1/A=./all.sarif"],
+        4,
+    );
+    let data = verify(root, "gate", "incomplete");
+    let saved: Value = serde_json::from_str(&read(root, "gate/results.json")).unwrap();
+    assert_eq!(saved["schema_version"], 2);
+    assert_eq!(data["steps"][0]["status"], "failed");
+    assert!(data["analyzers"][0]["findings"].is_null());
+    assert_eq!(data["steps"][0]["visible_findings"], json!([]));
+    assert_eq!(
+        data["steps"][0]["findings"][0]["object"],
+        "CommonModules/А.bsl"
+    );
+    assert_eq!(data["steps"][1]["quality"], "pass");
+    assert_eq!(data["steps"][1]["visible_findings"], json!([]));
+    assert_eq!(data["findings"], 0);
+}
+
+#[test]
+fn report_checks_command_identity_and_external_metrics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(
+        vec![step("unit"), step("external"), step("partial")],
+        vec![result("external"), result("partial")],
+    );
+    p["steps"][0]["expected_command"] = json!("test");
+    p["results"][0]["metrics"] = json!({"test_failure":2});
+    p["results"][1]["status"] = json!("failed");
+    p["results"][1]["reason"] = json!("interrupted");
+    p["results"][1]["dependency"] = json!("password=hidden");
+    p["results"][1]["findings"] =
+        json!([{"rule":"r","object":"obj","severity":"error","message":"partial"}]);
+    let reply = v8_runner_command()
+        .args(["version", "--json-message"])
+        .output()
+        .unwrap();
+    fs::write(root.join("version.json"), reply.stdout).unwrap();
+    run(root, &p, "gate", &["--cli", "r1/unit=version.json"], 4);
+    let data = verify(root, "gate", "incomplete");
+    assert_eq!(data["steps"][0]["status"], "unfinished");
+    assert_eq!(
+        data["steps"][1]["violations"],
+        json!(["test_failure = 2 > 0"])
+    );
+    assert_eq!(data["steps"][2]["visible_findings"], json!([]));
+    assert!(!data.to_string().contains("password=hidden"));
+    assert_eq!(data["findings"], 0);
+}
+
+#[test]
+fn rendering_failure_keeps_exportable_native_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(vec![step("test")], vec![result("test")]);
+    p["steps"][0]["expected_command"] = json!("test");
+    p["results"][0]["command"] = json!("test");
+    p["results"][0]["test_failed"] = json!(true);
+    run(root, &p, "failed", &["--markdown-bytes", "1"], 2);
+    assert!(!root.join("failed/index.html").exists());
+    let saved: Value = serde_json::from_str(&read(root, "failed/results.json")).unwrap();
+    assert_eq!(saved["schema_version"], 2);
+    assert_eq!(saved["summary"]["decision"], "fail");
+    let cli = |args: &[&str]| {
+        v8_runner_command()
+            .current_dir(root)
+            .arg("quality")
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(cli(&[
+        "export",
+        "--report",
+        "failed",
+        "--out",
+        "transfer",
+        "--attempt",
+        "3",
+        "--kind",
+        "diagnostics"
+    ]));
+    assert!(cli(&[
+        "verify",
+        "--package",
+        "transfer",
+        "--run-id",
+        "r1",
+        "--revision",
+        "abc",
+        "--attempt",
+        "3"
+    ]));
+    let input: Value = serde_json::from_str(&read(root, "transfer/plan.json")).unwrap();
+    run(root, &input, "rebuilt", &[], 1);
+    let report = verify(root, "rebuilt", "fail");
+    assert_eq!(
+        report["steps"][0]["violations"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn analysis_rollback_never_reuses_a_filtered_index_or_a_foreign_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = plan(vec![step("a"), step("b"), step("unknown")], vec![]);
+    for i in [0, 1] {
+        p["steps"][i]["analyzer"] = json!("lint");
+        p["steps"][i]["source_set"] = json!(["main", "ext"][i]);
+    }
+    let batch = |set: Value, items: Value| json!({"tool":{"driver":{"name":"lint"}},"properties":{"v8SourceSet":set},"results":items});
+    let sarif = json!({"version":"2.1.0","runs":[batch(json!("main"),json!([])),batch(json!("ext"),json!([])),batch(Value::Null,json!([{"message":{"text":"orphan"}}]))]});
+    let info = |i: usize, set: Value, n: usize| json!({"filtered_run":i,"run":i,"source_set":set,"analyzer":"lint","execution_successful":true,"remaining":n});
+    let mut summary = json!({"reports":[{"error":"missing","tool":"sarif","set":"main","runs":[],"error_targets":[]},{"runs":[info(0,json!("main"),0),info(1,json!("ext"),0),info(2,Value::Null,1)]}],"sets":{"ext":{"audit":[{"report":1,"run":1,"result":0,"rule":"x","reason":"disabled"}]}}});
+    fs::write(root.join("filtered.sarif"), sarif.to_string()).unwrap();
+    let args = [
+        "--sarif",
+        "r1/a=filtered.sarif",
+        "--sarif",
+        "r1/b=filtered.sarif",
+        "--sarif",
+        "r1/unknown=filtered.sarif",
+    ];
+    fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+    run(root, &p, "gate", &args, 4);
+    let r = verify(root, "gate", "incomplete");
+    assert_eq!(r["steps"][0]["status"], "failed");
+    assert_eq!(r["steps"][1]["quality"], "pass");
+    assert_eq!(r["steps"][1]["findings"][0]["excluded"], "disabled");
+    assert_eq!(r["findings"], 1);
+    summary["reports"][1]["runs"][1]["filtered_run"] = json!(0);
+    fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+    run(root, &p, "corrupt", &args, 4);
+    assert_eq!(
+        verify(root, "corrupt", "incomplete")["statuses"]["failed"],
+        3
+    );
+}
+
+#[test]
+fn masked_command_names_remain_distinct_in_saved_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = plan(vec![step("x"), step("lost")], vec![result("x")]);
+    p["steps"][0]["expected_command"] = json!("token-a");
+    p["results"][0]["command"] = json!("token-b");
+    run(tmp.path(), &p, "gate", &[], 4);
+    let saved: Value = serde_json::from_str(&read(tmp.path(), "gate/results.json")).unwrap();
+    let results = saved["plan"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|r| r["status"] == "unfinished"));
+    assert!(!saved.to_string().contains("token-"));
 }

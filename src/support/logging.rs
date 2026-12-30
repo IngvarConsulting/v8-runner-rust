@@ -51,7 +51,15 @@ pub fn init_action_logging(
     } else {
         FileOpening::Now
     };
-    init_action_logging_impl(level, output_format, color_enabled, work_path, opening)
+    init_action_logging_impl(
+        level,
+        output_format,
+        color_enabled,
+        work_path,
+        opening,
+        false,
+    )
+    .map(|v| v.0)
 }
 
 pub fn init_action_logging_deferred(
@@ -66,16 +74,44 @@ pub fn init_action_logging_deferred(
     } else {
         FileOpening::OnFirstWrite
     };
-    init_action_logging_impl(level, output_format, color_enabled, work_path, opening)
+    init_action_logging_impl(
+        level,
+        output_format,
+        color_enabled,
+        work_path,
+        opening,
+        false,
+    )
+    .map(|v| v.0)
 }
 
+type LogScope = (Option<PathBuf>, Option<tracing::dispatcher::DefaultGuard>);
+pub(crate) fn step_logging(
+    level: &str,
+    work_path: &Path,
+    deferred: bool,
+) -> Result<LogScope, LoggingInitError> {
+    init_action_logging_impl(
+        level,
+        "json",
+        false,
+        work_path,
+        if deferred {
+            FileOpening::OnFirstWrite
+        } else {
+            FileOpening::Now
+        },
+        true,
+    )
+}
 fn init_action_logging_impl(
     level: &str,
     output_format: &str,
     color_enabled: bool,
     work_path: &Path,
     opening: FileOpening,
-) -> Result<Option<PathBuf>, LoggingInitError> {
+    scoped: bool,
+) -> Result<LogScope, LoggingInitError> {
     let defer_file_open = matches!(opening, FileOpening::OnFirstWrite);
     let dry_run = matches!(opening, FileOpening::Never);
     let log_path = resolve_action_log_path(output_format, work_path, dry_run);
@@ -114,7 +150,7 @@ fn init_action_logging_impl(
     } else {
         use tracing_subscriber::layer::SubscriberExt as _;
         use tracing_subscriber::util::SubscriberInitExt as _;
-        tracing_subscriber::registry()
+        let subscriber = tracing_subscriber::registry()
             .with(env_filter)
             .with(
                 tracing_subscriber::fmt::layer()
@@ -123,12 +159,16 @@ fn init_action_logging_impl(
                     .with_ansi(false)
                     .with_target(false),
             )
-            .with(ProgressEventsLayer)
+            .with(ProgressEventsLayer);
+        if scoped {
+            return Ok((log_path, Some(tracing::subscriber::set_default(subscriber))));
+        }
+        subscriber
             .try_init()
             .map_err(|error| LoggingInitError::Install(error.to_string()))?;
     }
 
-    Ok(log_path)
+    Ok((log_path, None))
 }
 
 fn env_filter_with_live_progress(level: &str) -> EnvFilter {

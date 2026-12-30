@@ -123,10 +123,81 @@ pub fn run() -> i32 {
     // Путь листа читается до нормализации имён: `clap` уже свёл синонимы к каноническому
     // имени, а `canonical_command` ниже схлопывает разные листья в один вариант.
     let leaf = global_flags::leaf_command_path(&matches);
-    let mut cli = match Cli::from_arg_matches_mut(&mut matches) {
+    let cli = match Cli::from_arg_matches_mut(&mut matches) {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    dispatch(cli, leaf, None)
+}
+
+pub(crate) fn validate_step(child: &Cli) -> Result<(), &'static str> {
+    use crate::cli::args::{AgentArgs, AgentCommand, ExtensionsCommand, QualityCommand};
+    if child.json_message
+        || child.dry_run
+        || child.events.is_some()
+        || source_history_requested(&child.command)
+        || matches!(
+            child.command,
+            Command::Quality(QualityCommand::Run { .. })
+                | Command::RemoveBackup(_)
+                | Command::Agent(AgentArgs {
+                    command: AgentCommand::Keeper(_)
+                })
+        )
+        || matches!(&child.command,Command::Dump(d) if d.publication_stdio.is_some())
+        || matches!(&child.command,Command::Extensions(e) if matches!(e.command,Some(ExtensionsCommand::Delete(_))))
+    {
+        return Err("expected a non-interactive runner command without output flags or preview");
+    }
+    Ok(())
+}
+
+pub(crate) fn run_step(
+    args: Vec<String>,
+    root: &std::path::Path,
+    token: tokio_util::sync::CancellationToken,
+) -> Result<serde_json::Value, String> {
+    let mut matches = Cli::command()
+        .try_get_matches_from(std::iter::once("v8-runner".to_owned()).chain(args))
+        .map_err(|_| "invalid step arguments")?;
+    let leaf = global_flags::leaf_command_path(&matches);
+    let explicit_config =
+        matches.value_source("config") == Some(clap::parser::ValueSource::CommandLine);
+    let mut cli = Cli::from_arg_matches_mut(&mut matches).map_err(|_| "invalid runner step")?;
+    if !explicit_config
+        && matches!(
+            cli.command,
+            Command::Config(_) | Command::ConfigInit(_) | Command::Bootstrap(_)
+        )
+    {
+        cli.config = None;
+    }
+    validate_step(&cli)?;
+    cli.json_message = true;
+    // Native commands resolve relative paths as if invoked from the plan root.
+    // The plan is sequential. All snapshot workers have joined before dispatch.
+    let previous = std::env::current_dir().map_err(|_| "no working directory")?;
+    if root != previous {
+        std::env::set_current_dir(root).map_err(|_| "invalid plan root")?;
+    }
+    let mut presenter =
+        Presenter::new("json".into(), crate::output::presenter::ColorMode::Disabled);
+    presenter.step = Some(token);
+    let code = dispatch(cli, leaf, Some(&presenter));
+    if root != previous {
+        std::env::set_current_dir(previous).map_err(|_| "cannot restore working directory")?;
+    }
+    let value = presenter
+        .result
+        .into_inner()
+        .ok_or("missing runner response")?;
+    if code != 0 && value["ok"] == true {
+        return Err("runner exit status mismatch".into());
+    }
+    Ok(value)
+}
+
+fn dispatch(mut cli: Cli, leaf: String, step: Option<&Presenter>) -> i32 {
     cli.command = canonical_command(cli.command);
     let _timer = (cli.verbose && command_name(&cli.command) != "agent keeper")
         .then(|| crate::support::timing::start(command_name(&cli.command)));
@@ -185,11 +256,28 @@ pub fn run() -> i32 {
         }
     }
     if let Some(error) = startup_refusal {
+        if let Some(presenter) = step {
+            print_command_error(
+                presenter,
+                command_name(&cli.command),
+                &error,
+                &error.to_string(),
+            );
+            return error.exit_code();
+        }
         return render_startup_refusal(&cli.command, cli.no_color, output_format, error);
     }
 
+    let default_presenter;
+    let presenter = if let Some(p) = step {
+        p
+    } else {
+        default_presenter = Presenter::new(output_format.to_owned(), color_mode(cli.no_color))
+            .with_source_history(source_history);
+        &default_presenter
+    };
     if let Command::Version = &cli.command {
-        return run_version_command(output_format);
+        return run_version_command(presenter);
     }
 
     if let Command::Agent(crate::cli::args::AgentArgs {
@@ -203,41 +291,49 @@ pub fn run() -> i32 {
         return crate::platform::backup_removal::run(&args.path);
     }
 
-    let color_mode = color_mode(cli.no_color);
-    let presenter =
-        Presenter::new(output_format.to_owned(), color_mode).with_source_history(source_history);
-
     if let Command::Tools(crate::cli::args::ToolsArgs {
         command: ToolsCommand::Download(args),
     }) = &cli.command
     {
-        if let Some(result) = execute::execute_pinned_tools_download(&cli, args, &presenter) {
+        if let Some(result) = execute::execute_pinned_tools_download(&cli, args, presenter) {
             return result.map_or_else(|error| error.exit_code(), |()| 0);
         }
     }
 
     if let Command::Dump(args) = &cli.command {
         if let Some(id) = args.check_merge_baseline.or(args.accept_merge_baseline) {
-            return crate::cli::external_pull::run_merge_baseline(&cli, args, id, &presenter);
+            return crate::cli::external_pull::run_merge_baseline(&cli, args, id, presenter);
         }
     }
 
     if let Command::Quality(args) = &cli.command {
-        return crate::cli::quality::run(args, &presenter, cli.workdir.as_deref(), cli.dry_run)
-            .unwrap_or_else(|error| {
-                render_startup_refusal(&cli.command, cli.no_color, output_format, error)
-            });
+        return crate::cli::quality::run(
+            args,
+            presenter,
+            cli.workdir.as_deref(),
+            cli.config.as_deref(),
+            cli.dry_run,
+        )
+        .unwrap_or_else(|error| {
+            print_command_error(
+                presenter,
+                command_name(&cli.command),
+                &error,
+                &error.to_string(),
+            );
+            error.exit_code()
+        });
     }
 
     if let Command::Config(args) = &cli.command {
-        return run_config_command(args, &cli, &presenter);
+        return run_config_command(args, &cli, presenter);
     }
 
     // `agent stop --all` и `agent status --all` — область учётной записи ОС: проект им не
     // нужен, и его отсутствие не отказ.
     if let Command::Agent(crate::cli::args::AgentArgs { command }) = &cli.command {
         if execute::agent_needs_no_project(command) {
-            return match execute::execute_agent_account(command, &presenter) {
+            return match execute::execute_agent_account(command, presenter) {
                 Ok(()) => 0,
                 Err(error) => error.exit_code(),
             };
@@ -245,21 +341,21 @@ pub fn run() -> i32 {
     }
 
     if let Command::Cache(command) = &cli.command {
-        return match execute::execute_cache(command, &presenter) {
+        return match execute::execute_cache(command, presenter) {
             Ok(()) => 0,
             Err(error) => error.exit_code(),
         };
     }
 
     if let Command::Repo(command @ crate::cli::args::RepoCommand::Locks { .. }) = &cli.command {
-        return match execute::execute_repo(command, cli.dry_run, &presenter) {
+        return match execute::execute_repo(command, cli.dry_run, presenter) {
             Ok(()) => 0,
             Err(error) => error.exit_code(),
         };
     }
 
     if let Command::Bootstrap(args) = &cli.command {
-        return run_bootstrap(args, &cli, &presenter);
+        return run_bootstrap(args, &cli, presenter);
     }
 
     if let Command::Platforms {
@@ -268,17 +364,17 @@ pub fn run() -> i32 {
     {
         if cli.config.is_some() {
             return platform_inventory_refusal(
-                &presenter,
+                presenter,
                 "--platform-path cannot be combined with --config or V8TR_CONFIG",
             );
         }
-        return run_platform_inventory(&cli, Some(path), &presenter);
+        return run_platform_inventory(&cli, Some(path), presenter);
     }
 
     if let Command::Infobase(args) = &cli.command {
         if let Err(error) = execute::validate_infobase_request(args) {
             let error =
-                execute::render_invalid_infobase_request(args, &presenter, error, cli.dry_run);
+                execute::render_invalid_infobase_request(args, presenter, error, cli.dry_run);
             return error.exit_code();
         }
     }
@@ -286,7 +382,7 @@ pub fn run() -> i32 {
     if let Command::Extensions(args) = &cli.command {
         if let Err(message) = args.validate_property_options() {
             let error = UseCaseError::new(UseCaseErrorKind::Validation, message);
-            print_command_error(&presenter, command_name(&cli.command), &error, message);
+            print_command_error(presenter, command_name(&cli.command), &error, message);
             return error.exit_code();
         }
     }
@@ -313,7 +409,7 @@ pub fn run() -> i32 {
         Err(ConfigLoadError::NotFound(_))
             if matches!(&cli.command, Command::Platforms { .. }) && cli.config.is_none() =>
         {
-            return run_platform_inventory(&cli, None, &presenter);
+            return run_platform_inventory(&cli, None, presenter);
         }
         Err(e) => {
             let message = e.to_string();
@@ -325,7 +421,7 @@ pub fn run() -> i32 {
             if let Command::Infobase(args) = &cli.command {
                 let error = execute::render_infobase_pre_dispatch_failure(
                     args,
-                    &presenter,
+                    presenter,
                     error,
                     "provider selection was not attempted because configuration loading failed",
                     crate::domain::infobase_export::InfobaseTransferPhase::ConfigurationLoad,
@@ -333,12 +429,12 @@ pub fn run() -> i32 {
                 );
                 return error.exit_code();
             }
-            print_command_error(&presenter, command_name(&cli.command), &error, &message);
+            print_command_error(presenter, command_name(&cli.command), &error, &message);
             return error.exit_code();
         }
     };
     if checking_infobase {
-        return execute::execute_infobase_check(&config, &presenter)
+        return execute::execute_infobase_check(&config, presenter)
             .map_or_else(|error| error.exit_code(), |()| 0);
     }
     // `download` без набора обходит пакеты проекта и отвечает своей формой: его ведёт общий
@@ -350,7 +446,7 @@ pub fn run() -> i32 {
     let downloads_all = download_all.is_some();
     let mut prepared_infobase = match &cli.command {
         Command::Infobase(args) if !downloads_all => {
-            match execute::prepare_infobase_cli_command(&config, args, &presenter, cli.dry_run) {
+            match execute::prepare_infobase_cli_command(&config, args, presenter, cli.dry_run) {
                 Ok(prepared) => Some(prepared),
                 Err(error) => return error.exit_code(),
             }
@@ -364,7 +460,7 @@ pub fn run() -> i32 {
                 prepared_infobase
                     .take()
                     .expect("infobase command was prepared before preview"),
-                &presenter,
+                presenter,
             ) {
                 Ok(()) => 0,
                 Err(error) => error.exit_code(),
@@ -376,14 +472,22 @@ pub fn run() -> i32 {
         Err(e) => {
             let message = e.to_string();
             let error = UseCaseError::from(AppError::from(e));
-            print_command_error(&presenter, command_name(&cli.command), &error, &message);
+            print_command_error(presenter, command_name(&cli.command), &error, &message);
             return error.exit_code();
         }
     };
 
     let level = cli.log_level.as_deref().unwrap_or("info");
     let is_infobase_command = matches!(&cli.command, Command::Infobase(_)) && !downloads_all;
-    let logging_result = if is_infobase_command {
+    let mut _step_log = None;
+    let logging_result = if step.is_some() {
+        crate::support::logging::step_logging(level, &config.work_path, is_infobase_command).map(
+            |(path, guard)| {
+                _step_log = guard;
+                path
+            },
+        )
+    } else if is_infobase_command {
         crate::support::logging::init_action_logging_deferred(
             level,
             output_format,
@@ -405,7 +509,7 @@ pub fn run() -> i32 {
         Err(e) => {
             let message = e.to_string();
             let error = UseCaseError::new(UseCaseErrorKind::Runtime, message.clone());
-            print_command_error(&presenter, command_name(&cli.command), &error, &message);
+            print_command_error(presenter, command_name(&cli.command), &error, &message);
             return error.exit_code();
         }
     };
@@ -461,19 +565,19 @@ pub fn run() -> i32 {
             &config,
             &cli.command,
             &command_line_target(&cli, Some(primary_config_path), &config),
-            &presenter,
+            presenter,
             cli.dry_run,
         ),
         Command::Infobase(_) => match download_all {
             Some(export) => {
-                execute::execute_download_all_command(&config, export, &presenter, cli.dry_run)
+                execute::execute_download_all_command(&config, export, presenter, cli.dry_run)
             }
             None => execute::execute_prepared_infobase_command(
                 &config,
                 prepared_infobase
                     .take()
                     .expect("infobase command was prepared before action logging"),
-                &presenter,
+                presenter,
             ),
         },
         Command::RemoveBackup(_) => {
@@ -529,7 +633,7 @@ pub(crate) fn load_cli_config(
     }) = &cli.command
     {
         match &download.command {
-            ToolsDownloadCommand::Vanessa(_) => {
+            ToolsDownloadCommand::Project { .. } | ToolsDownloadCommand::Vanessa(_) => {
                 load_config_for_vanessa_download(config_path, workdir, &selector)
             }
             ToolsDownloadCommand::Yaxunit(_) | ToolsDownloadCommand::ClientMcp(_) => {
@@ -652,16 +756,12 @@ pub(crate) struct VersionInfo {
     pub version: &'static str,
 }
 
-fn run_version_command(output_format: &str) -> i32 {
+fn run_version_command(presenter: &Presenter) -> i32 {
     let info = VersionInfo {
         name: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),
     };
 
-    let presenter = Presenter::new(
-        output_format.to_owned(),
-        crate::output::presenter::ColorMode::Disabled,
-    );
     if presenter.is_json() {
         presenter.print_envelope(&Envelope::ok(VERSION_COMMAND, 0, info));
     } else {
@@ -682,7 +782,7 @@ fn run_config_command(
 }
 
 fn run_bootstrap(args: &BootstrapArgs, cli: &Cli, presenter: &Presenter) -> i32 {
-    if config_flag_was_explicitly_set() {
+    if config_flag_was_explicitly_set(cli, presenter) {
         let message =
             "global --config flag is not supported for `clone`; use `clone --project-dir <DIR>` to choose where the generated project is written";
         let error = UseCaseError::new(UseCaseErrorKind::Validation, message);
@@ -701,13 +801,22 @@ fn run_bootstrap(args: &BootstrapArgs, cli: &Cli, presenter: &Presenter) -> i32 
     };
     let work_path = project_dir.join(crate::config::model::DEFAULT_WORK_PATH);
     let level = cli.log_level.as_deref().unwrap_or("info");
-    if let Err(error) = crate::support::logging::init_action_logging(
-        level,
-        if presenter.is_json() { "json" } else { "text" },
-        color_enabled(cli.no_color),
-        &work_path,
-        cli.dry_run,
-    ) {
+    let mut _log = None;
+    let logging = if presenter.step.is_some() {
+        crate::support::logging::step_logging(level, &work_path, false).map(|(path, guard)| {
+            _log = guard;
+            path
+        })
+    } else {
+        crate::support::logging::init_action_logging(
+            level,
+            if presenter.is_json() { "json" } else { "text" },
+            color_enabled(cli.no_color),
+            &work_path,
+            cli.dry_run,
+        )
+    };
+    if let Err(error) = logging {
         let message = error.to_string();
         let error = UseCaseError::new(UseCaseErrorKind::Runtime, message.clone());
         print_command_error(presenter, BOOTSTRAP_COMMAND, &error, &message);
@@ -727,8 +836,8 @@ fn run_bootstrap(args: &BootstrapArgs, cli: &Cli, presenter: &Presenter) -> i32 
     };
     // Ctrl+C и SIGTERM — отмена, как у остальных команд: по умолчанию сигнал убил бы
     // раннер под замком, и файл владельца замка пережил бы его.
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let _signal_guard = crate::cli::signal::CliSignalGuard::install(cancellation.clone());
+    let (cancellation, _signal_guard) =
+        crate::cli::signal::CliSignalGuard::for_command(presenter.step.as_ref());
     let context = crate::use_cases::context::ExecutionContext::cli(CommandName::Bootstrap)
         .with_cancellation(cancellation);
     let plan = match crate::use_cases::bootstrap_project::plan(request) {
@@ -833,7 +942,7 @@ fn resolve_bootstrap_project_dir(
 }
 
 fn run_config_init(args: &ConfigInitArgs, cli: &Cli, presenter: &Presenter) -> i32 {
-    if config_flag_was_explicitly_set() {
+    if config_flag_was_explicitly_set(cli, presenter) {
         let message =
             "global --config flag is not supported for `init`; use `init --output <FILE>` to choose where the generated config is written";
         let error = UseCaseError::new(UseCaseErrorKind::Validation, message);
@@ -1129,7 +1238,10 @@ fn cli_output_format(json_message: bool) -> &'static str {
     }
 }
 
-fn config_flag_was_explicitly_set() -> bool {
+fn config_flag_was_explicitly_set(cli: &Cli, presenter: &Presenter) -> bool {
+    if presenter.step.is_some() {
+        return cli.config.is_some();
+    }
     std::env::args_os().skip(1).any(|arg| {
         let value = arg.to_string_lossy();
         value == "--config" || value.starts_with("--config=")

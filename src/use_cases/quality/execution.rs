@@ -11,13 +11,9 @@ use super::{
 use crate::use_cases::interruption::{SafePoint, SafePointCancel};
 
 use crate::{
-    cli::signal::CliSignalGuard,
-    command_envelope::Envelope,
-    output::presenter::Presenter,
     platform::quality_check::{execute, Exit},
-    support::path::normalize_windows_verbatim_path,
     use_cases::{
-        context::{CommandName, ExecutionContext, InterruptionSafetyClass},
+        context::{ExecutionContext, InterruptionSafetyClass},
         result::{UseCaseError, UseCaseErrorKind},
     },
 };
@@ -82,9 +78,9 @@ fn zero() -> Vec<i32> {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct Response {
-    levels: Vec<Vec<String>>,
-    report: Option<PathBuf>,
-    summary: Option<Summary>,
+    pub(crate) levels: Vec<Vec<String>>,
+    pub(crate) report: Option<PathBuf>,
+    pub(crate) summary: Option<Summary>,
 }
 
 fn invalid(message: &str) -> UseCaseError {
@@ -95,7 +91,7 @@ fn invalid(message: &str) -> UseCaseError {
 }
 
 impl Input {
-    fn levels(&self) -> Result<Vec<Vec<String>>, UseCaseError> {
+    fn levels(&self, runner: &Runner) -> Result<Vec<Vec<String>>, UseCaseError> {
         if self.steps.is_empty()
             || self.profile.trim().is_empty()
             || self.steps.len() != self.actions.len()
@@ -123,30 +119,7 @@ impl Input {
                 ));
             }
             let launches_epf = if a.tool == "runner" {
-                use crate::cli::args::{Cli, Command, QualityCommand};
-                use clap::Parser;
-                let child = Cli::try_parse_from(
-                    std::iter::once("v8-runner").chain(a.args.iter().map(String::as_str)),
-                )
-                .map_err(|_| invalid(&format!("invalid runner arguments for {id}")))?;
-                if child.json_message
-                    || child.dry_run
-                    || child.events.is_some()
-                    || matches!(child.command, Command::Quality(QualityCommand::Run { .. }))
-                {
-                    return Err(invalid(
-                        "expected a single runner command without output flags or preview",
-                    ));
-                }
-                match child.command {
-                    Command::Launch(args) => {
-                        if !args.launch.wait_for_exit {
-                            return Err(invalid("launch requires --wait-for-exit in a plan"));
-                        }
-                        args.launch.common.execute.is_some()
-                    }
-                    _ => false,
-                }
+                (runner.validate)(&a.args).map_err(|why| invalid(&format!("{id}: {why}")))?
             } else {
                 false
             };
@@ -222,10 +195,11 @@ impl Input {
         let mut steps: Vec<_> = names
             .iter()
             .map(|name| Step {
-                id: format!("tool.{name}"),
+                id: tools::id(name),
                 name: name.to_string(),
                 group: "Инструменты".into(),
                 required: false,
+                expected_command: None,
                 analyzer: None,
                 source_set: None,
                 limits: BTreeMap::new(),
@@ -252,18 +226,26 @@ impl Input {
     }
 }
 
-pub(super) fn run(
+/// CLI-specific argument parsing and dispatch stay outside the plan scheduler.
+pub(crate) struct Runner {
+    pub config: Option<PathBuf>,
+    pub validate: fn(&[String]) -> Result<bool, &'static str>,
+    pub execute: fn(Vec<String>, &Path, CancellationToken) -> Result<serde_json::Value, String>,
+}
+pub(crate) fn run(
     root: &Path,
     path: &Path,
     out: &Path,
-    presenter: &Presenter,
+    runner: &Runner,
+    context: ExecutionContext,
+    publish: impl FnOnce(Plan, &Path) -> Result<Summary, UseCaseError>,
     dry: bool,
-) -> Result<i32, UseCaseError> {
+) -> Result<Response, UseCaseError> {
     let root = std::path::absolute(root).map_err(|_| invalid("invalid working directory"))?;
     let raw = fs::read(root.join(path)).map_err(|_| invalid("cannot read plan"))?;
     let input: Input = serde_json::from_slice(&raw)
         .map_err(|e| invalid(&format!("invalid plan at {}:{}", e.line(), e.column())))?;
-    let levels = input.levels()?;
+    let levels = input.levels(runner)?;
     let names: BTreeSet<_> = input
         .actions
         .values()
@@ -275,12 +257,8 @@ pub(super) fn run(
         report: None,
         summary: None,
     };
-    let mut code = 0;
-    let mut duration = 0;
     if !dry {
         let start = Instant::now();
-        let cancel = CancellationToken::new();
-        let _signals = CliSignalGuard::install(cancel.clone());
         let mut plan = input.manifest(&names);
         let workspace = Workspace::claim(&root.join(out), &plan.run_id).map_err(|e| {
             UseCaseError::new(
@@ -292,40 +270,22 @@ pub(super) fn run(
                 },
             )
         })?;
-        let ctx = Context::prepare(&root, &workspace.dir, &input, &mut plan, names, &cancel);
+        let ctx = Context::prepare(
+            &root,
+            &workspace.dir,
+            &input,
+            &mut plan,
+            names,
+            context,
+            runner,
+        );
         ctx.schedule(&input, &response.levels, &mut plan);
-        duration = start.elapsed().as_millis() as u64;
-        plan.duration_ms = duration;
+        plan.duration_ms = start.elapsed().as_millis() as u64;
         let output = workspace.dir.join("report");
-        let (summary, _) = super::build(plan, &output, 65536)?;
-        code = match summary.decision.as_str() {
-            "pass" => 0,
-            "fail" => 1,
-            _ => 4,
-        };
-        if !presenter.is_json() {
-            presenter.print_bare(&format!(
-                "Quality Gate {} · {}",
-                summary.decision,
-                output.display()
-            ));
-        }
+        response.summary = Some(publish(plan, &output)?);
         response.report = Some(output);
-        response.summary = Some(summary);
-    } else if !presenter.is_json() {
-        for (i, row) in response.levels.iter().enumerate() {
-            presenter.print_bare(&format!("{}  {}", i + 1, row.join(" | ")))
-        }
     }
-    if presenter.is_json() {
-        let make = if code == 0 {
-            Envelope::ok
-        } else {
-            Envelope::err
-        };
-        presenter.print_envelope(&make("quality run", duration, response));
-    }
-    Ok(code)
+    Ok(response)
 }
 
 fn check_client_exit(data: &serde_json::Value) -> Result<(), String> {
@@ -356,6 +316,7 @@ fn preparation_requires_a_successful_client_exit() {
 }
 
 struct Context<'a> {
+    runner: &'a Runner,
     root: &'a Path,
     dir: &'a Path,
     context: ExecutionContext,
@@ -370,19 +331,17 @@ impl<'a> Context<'a> {
         input: &Input,
         plan: &mut Plan,
         names: BTreeSet<&str>,
-        cancel: &'a CancellationToken,
+        context: ExecutionContext,
+        runner: &'a Runner,
     ) -> Self {
-        let context =
-            ExecutionContext::cli(CommandName::QualityRun).with_cancellation(cancel.clone());
-
         let mut ready = BTreeMap::new();
         for name in names {
             let start = Instant::now();
-            let mut result = Outcome::missing(&plan.run_id, &format!("tool.{name}"), "cancelled");
+            let mut result = Outcome::missing(&plan.run_id, &tools::id(name), "cancelled");
             if interruption_pending(&context) {
                 result.status = Status::Cancelled
             } else {
-                match tools::check(input, name, root, &context) {
+                match tools::check(input, name, root, runner.config.as_deref(), &context) {
                     Ok(tool) => {
                         ready.insert(name.to_owned(), tool);
                         result.status = Status::Completed;
@@ -404,10 +363,19 @@ impl<'a> Context<'a> {
         let snapshot = input
             .sources
             .as_ref()
+            .filter(|_| {
+                input.actions.values().any(|a| {
+                    a.args.iter().any(|arg| arg.contains("{sources}"))
+                        && tools::dependencies(a)
+                            .iter()
+                            .all(|name| ready.contains_key(*name))
+                })
+            })
             .map(|p| Snapshot::capture(&root.join(p), dir, &context))
             .transpose()
             .map_err(|e| format!("cannot capture snapshot: {e}"));
         Self {
+            runner,
             root,
             dir,
             context,
@@ -428,7 +396,7 @@ impl<'a> Context<'a> {
             let blocked = tools::dependencies(a)
                 .into_iter()
                 .find(|n| !self.ready.contains_key(*n))
-                .map(|n| format!("tool.{n}"))
+                .map(tools::id)
                 .or_else(|| {
                     a.needs
                         .iter()
@@ -458,6 +426,53 @@ impl<'a> Context<'a> {
         }
     }
 
+    fn run_native(
+        &self,
+        args: Vec<String>,
+        timeout: Duration,
+        row: &mut Outcome,
+    ) -> Result<(), String> {
+        // A deadline asks the command to stop at its own safe point. Always join it.
+        let token = self.context.cancellation().child_token();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (value, expired) = std::thread::scope(|scope| {
+            let timer_token = token.clone();
+            let timer = scope.spawn(move || {
+                if matches!(
+                    rx.recv_timeout(timeout),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    timer_token.cancel();
+                    true
+                } else {
+                    false
+                }
+            });
+            let result = (self.runner.execute)(args, self.root, token.clone());
+            drop(tx);
+            (result, timer.join().expect("step timer"))
+        });
+        let value = value?;
+        import::envelope(&value, row).ok_or("invalid runner response")?;
+        let deferred = value["data"]["execution"]["interruptions"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|i| i["deferred"] == true));
+        if deferred {
+            let reason = row.reason.take().unwrap_or_default();
+            row.reason = Some(format!(
+                "Отмена отложена до завершения критической операции. {reason}"
+            ));
+        } else if expired {
+            return Err("runner step timed out".into());
+        } else if interruption_pending(&self.context) {
+            return Err("cancelled".into());
+        }
+        if row.status == Status::Completed && value["command"] == "launch" {
+            check_client_exit(&value["data"])?;
+        }
+        Ok(())
+    }
+
     fn perform(
         &self,
         a: &Action,
@@ -481,14 +496,7 @@ impl<'a> Context<'a> {
             }
         }
         let native = a.tool == "runner";
-        let program = if native {
-            normalize_windows_verbatim_path(
-                &std::env::current_exe().map_err(|_| "runner unavailable")?,
-            )
-        } else {
-            self.ready[&a.tool].path.clone()
-        };
-        let mut args: Vec<_> = a
+        let args: Vec<_> = a
             .args
             .iter()
             .map(|arg| {
@@ -500,16 +508,13 @@ impl<'a> Context<'a> {
                 }
             })
             .collect();
-        if native {
-            args.push("--json-message".into())
-        }
-        let success: &[i32] = if native { &[0, 1, 2, 3, 4] } else { &a.success };
         if let Some(path) = &a.sarif {
-            if self
-                .dir
-                .join(path)
-                .try_exists()
-                .map_err(|_| "cannot inspect SARIF")?
+            let unused = |p: PathBuf| {
+                fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            };
+            if !unused(self.dir.join(path))
+                || (path.file_name().is_some_and(|s| s == "filtered.sarif")
+                    && !unused(self.dir.join(path).with_file_name("summary.json")))
             {
                 return Err("SARIF must be produced by this step".into());
             }
@@ -524,40 +529,36 @@ impl<'a> Context<'a> {
                 return Err("Allure directory must be new".into());
             }
         }
-        let result = execute(
-            &program,
-            args,
-            self.root,
-            &self.context.process_policy(
-                InterruptionSafetyClass::GracefulThenKill,
-                Some(Duration::from_millis(a.timeout_ms)),
-            ),
-            success,
-            &a.findings,
-        );
-        if let Some(name) = &a.allure_dir {
-            // Registration is independent of the process exit and the native test verdict.
-            row.allure_batch = Some(super::package::capture(self.dir, name));
-        }
-        match result {
-            Exit::Cancelled => row.status = Status::Cancelled,
-            Exit::Failure(message) => return Err(message),
-            Exit::Success(text) if native => {
-                let value = serde_json::from_str(&text).map_err(|_| "invalid runner response")?;
-                import::envelope(&value, row).ok_or("invalid runner response")?;
-                if row.status == Status::Completed && value["command"] == "launch" {
-                    check_client_exit(&value["data"])?;
+        let timeout = Duration::from_millis(a.timeout_ms);
+        let result = if native {
+            self.run_native(args, timeout, row)
+        } else {
+            let exit = execute(
+                &self.ready[&a.tool].path,
+                args,
+                self.root,
+                &self
+                    .context
+                    .process_policy(InterruptionSafetyClass::GracefulThenKill, Some(timeout)),
+                &a.success,
+                &a.findings,
+            );
+            match exit {
+                Exit::Cancelled => Err("cancelled".into()),
+                Exit::Failure(message) => Err(message),
+                Exit::Success(_) | Exit::Findings => {
+                    row.status = Status::Completed;
+                    row.reason = None;
+                    row.metrics
+                        .insert("findings".into(), u64::from(matches!(exit, Exit::Findings)));
+                    Ok(())
                 }
             }
-            Exit::Success(_) | Exit::Findings => {
-                row.status = Status::Completed;
-                row.reason = None;
-                row.metrics.insert(
-                    "findings".into(),
-                    u64::from(matches!(result, Exit::Findings)),
-                );
-            }
+        };
+        if let Some(name) = &a.allure_dir {
+            row.allure_batch = Some(super::package::capture(self.dir, name));
         }
+        result?;
         if row.status == Status::Completed {
             if let Some(result) = &a.epf_result {
                 result.verify(self.dir)?;
@@ -572,10 +573,11 @@ impl<'a> Context<'a> {
                 ) {
                     return Err("SARIF outside run".into());
                 }
+                if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+                    return Err("expected regular SARIF".into());
+                }
                 let bytes = fs::read(canonical).map_err(|_| "cannot read SARIF")?;
-                let value = serde_json::from_slice(&bytes).map_err(|_| "invalid SARIF")?;
-                row.findings =
-                    Some(import::sarif(&value, step).ok_or("invalid SARIF or no matching run")?);
+                import::load_sarif(&file, &bytes, step, row)?;
             }
         }
         Ok(())

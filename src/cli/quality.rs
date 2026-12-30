@@ -1,11 +1,11 @@
 use super::args::QualityCommand;
+use crate::domain::quality::Plan;
 use crate::output::presenter::Presenter;
+use crate::output::quality as render;
 pub(crate) use crate::use_cases::quality::Summary;
+use crate::use_cases::quality::{execution, import};
 use crate::use_cases::quality::{model, package, Saved};
 use crate::use_cases::result::UseCaseError;
-pub(crate) mod execution;
-mod import;
-mod render;
 
 use crate::command_envelope::Envelope;
 use crate::use_cases::result::UseCaseErrorKind;
@@ -28,6 +28,7 @@ pub fn run(
     args: &QualityCommand,
     presenter: &Presenter,
     workdir: Option<&str>,
+    config: Option<&str>,
     dry_run: bool,
 ) -> Result<i32, UseCaseError> {
     let root = Path::new(workdir.unwrap_or("."));
@@ -73,7 +74,47 @@ pub fn run(
             )
         }
         QualityCommand::Run { plan, out } => {
-            return execution::run(root, plan, out, presenter, dry_run)
+            let runner = execution::Runner {
+                config: config.map(Into::into),
+                validate: validate_native,
+                execute: crate::app::run_step,
+            };
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let _signals =
+                (!dry_run).then(|| super::signal::CliSignalGuard::install(cancel.clone()));
+            let response = execution::run(
+                root,
+                plan,
+                out,
+                &runner,
+                crate::use_cases::context::ExecutionContext::cli(
+                    crate::use_cases::context::CommandName::QualityRun,
+                )
+                .with_cancellation(cancel),
+                |plan, dir| build(plan, dir, 65536).map(|v| v.0),
+                dry_run,
+            )?;
+            let code = response.summary.as_ref().map_or(0, Summary::exit_code);
+            if presenter.is_json() {
+                let duration = response.summary.as_ref().map_or(0, |s| s.duration_ms);
+                let make = if code == 0 {
+                    Envelope::ok
+                } else {
+                    Envelope::err
+                };
+                presenter.print_envelope(&make("quality run", duration, response));
+            } else if let (Some(output), Some(summary)) = (response.report, response.summary) {
+                presenter.print_bare(&format!(
+                    "Quality Gate {} · {}",
+                    summary.decision,
+                    output.display()
+                ));
+            } else {
+                for (i, row) in response.levels.iter().enumerate() {
+                    presenter.print_bare(&format!("{}  {}", i + 1, row.join(" | ")))
+                }
+            }
+            return Ok(code);
         }
         QualityCommand::Report {
             plan,
@@ -86,16 +127,12 @@ pub fn run(
     };
     let output = root.join(out);
     let bytes = fs::read(root.join(plan)).map_err(|_| invalid("cannot read plan"))?;
-    let mut input: model::Plan = serde_json::from_slice(&bytes)
+    let mut input: Plan = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(&format!("invalid plan at {}:{}", e.line(), e.column())))?;
-    import::bind(&mut input, root, cli, false).map_err(invalid)?;
-    import::bind(&mut input, root, sarif, true).map_err(invalid)?;
+    drop(bytes);
+    import::bind(&mut input, root, cli, sarif).map_err(invalid)?;
     let (summary, md) = build(input, &output, *markdown_bytes)?;
-    let code = match summary.decision.as_str() {
-        "pass" => 0,
-        "fail" => 1,
-        _ => 4,
-    };
+    let code = summary.exit_code();
     if presenter.is_json() {
         let make = if code == 0 {
             Envelope::ok
@@ -153,14 +190,27 @@ pub(crate) fn build(
     fs::create_dir_all(parent).map_err(publish_error)?;
     let stage = tempfile::tempdir_in(parent).map_err(publish_error)?;
     saved.write(stage.path()).map_err(publish_error)?;
-    let md = render::write(&mut report, stage.path(), limit).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::InvalidInput {
-            invalid("Markdown budget too small")
-        } else {
-            publish_error(e)
+    let views = tempfile::tempdir_in(parent).map_err(publish_error)?;
+    let md = match render::write(&mut report, views.path(), limit) {
+        Ok(md) => md,
+        Err(e) => {
+            // Keep only the canonical result. A partial HTML must never look published.
+            fs::rename(stage.path(), output).map_err(publish_error)?;
+            if e.kind() == std::io::ErrorKind::InvalidInput {
+                return Err(invalid("Markdown budget too small; results.json saved"));
+            }
+            return Err(UseCaseError::new(
+                UseCaseErrorKind::Runtime,
+                "quality report: cannot render views; results.json saved",
+            ));
         }
-    })?;
-    fs::rename(stage.path(), output).map_err(publish_error)?;
+    };
+    fs::rename(
+        stage.path().join("results.json"),
+        views.path().join("results.json"),
+    )
+    .map_err(publish_error)?;
+    fs::rename(views.path(), output).map_err(publish_error)?;
     let summary = report.summary;
     Ok((summary, md))
 }
@@ -196,4 +246,22 @@ fn present(
         ));
     }
     Ok(0)
+}
+
+fn validate_native(args: &[String]) -> Result<bool, &'static str> {
+    use crate::cli::args::{Cli, Command};
+    use clap::Parser;
+    let child =
+        Cli::try_parse_from(std::iter::once("v8-runner").chain(args.iter().map(String::as_str)))
+            .map_err(|_| "invalid runner arguments")?;
+    crate::app::validate_step(&child)?;
+    Ok(match child.command {
+        Command::Launch(args) => {
+            if !args.launch.wait_for_exit {
+                return Err("launch requires --wait-for-exit in a plan");
+            }
+            args.launch.common.execute.is_some()
+        }
+        _ => false,
+    })
 }

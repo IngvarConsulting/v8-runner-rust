@@ -1,7 +1,10 @@
-use super::model::Report;
-use std::{fs, io, path::Path};
-
-pub(super) fn write(report: &mut Report, dir: &Path, limit: usize) -> io::Result<String> {
+use crate::domain::quality::Report;
+use std::{
+    fs,
+    io::{self, BufWriter, Write},
+    path::Path,
+};
+pub(crate) fn write(report: &mut Report, dir: &Path, limit: usize) -> io::Result<String> {
     for (i, row) in report.steps.iter_mut().enumerate() {
         let r = &mut row.result;
         for (j, txt) in r.attachments.iter_mut().enumerate() {
@@ -10,11 +13,24 @@ pub(super) fn write(report: &mut Report, dir: &Path, limit: usize) -> io::Result
             *txt = name;
         }
     }
+
     let md = markdown(report, limit)?;
     let json = serde_json::to_string(report)?;
-    let html = include_str!("report.html").replace("@@REPORT@@", &json.replace('<', "\\u003c"));
+    let (head, tail) = include_str!("quality.html")
+        .split_once("@@REPORT@@")
+        .expect("report data slot");
+    let mut html = BufWriter::with_capacity(65536, fs::File::create(dir.join("index.html"))?);
+    html.write_all(head.as_bytes())?;
+    // Write directly from the serialized report. Never put a literal '<' in the data script.
+    let mut sections = json.split('<');
+    html.write_all(sections.next().unwrap_or_default().as_bytes())?;
+    for part in sections {
+        html.write_all(b"\\u003c")?;
+        html.write_all(part.as_bytes())?;
+    }
+    html.write_all(tail.as_bytes())?;
+    html.flush()?;
     fs::write(dir.join("report.json"), json)?;
-    fs::write(dir.join("index.html"), html)?;
     fs::write(dir.join("summary.md"), &md)?;
     Ok(md)
 }

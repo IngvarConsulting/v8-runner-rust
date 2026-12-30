@@ -9,7 +9,7 @@
 | Модуль | Чем владеет | С чего читать |
 | --- | --- | --- |
 | [`app`](../../../src/app.rs) | Старт процесса: разбор командной строки, прежние имена команд, отказ несовместимых глобальных ключей, загрузка конфигурации по виду команды. Сам исполняет и выводит `version`, `clone`, `init` | `run` |
-| [`cli::quality`](../../../src/cli/quality.rs) | [Исполнитель](../../../src/cli/quality/execution.rs) планирует зависимости и передаёт команды адаптеру [quality_check](../../../src/platform/quality_check.rs). Сборщик отчёта работает без загрузки проекта. Адаптеры CLI и SARIF передают результаты в общую модель. Из неё формируются файлы и ответ команды | [Сохранённые результаты](../../../src/use_cases/quality/mod.rs), [расчёт](../../../src/use_cases/quality/model.rs), [экспорт и проверка](../../../src/use_cases/quality/package.rs), [вывод](../../../src/cli/quality/render.rs) |
+| [`cli::quality`](../../../src/cli/quality.rs) | [Исполнитель](../../../src/use_cases/quality/execution.rs) планирует зависимости и передаёт внешние команды адаптеру [quality_check](../../../src/platform/quality_check.rs). Сборщик отчёта работает без загрузки проекта. Адаптеры CLI и SARIF передают результаты в общую модель. Из неё формируются файлы и ответ команды | [Сохранённые результаты](../../../src/use_cases/quality/mod.rs), [расчёт](../../../src/use_cases/quality/model.rs), [экспорт и проверка](../../../src/use_cases/quality/package.rs), [вывод](../../../src/output/quality.rs) |
 | [`cli`](../../../src/cli/) | Дерево команд, перевод аргументов в запросы, замок `workPath` командной строки, текст и конверт ответа, Ctrl+C и SIGTERM как отмена | [`execute.rs`](../../../src/cli/execute.rs), [`global_flags.rs`](../../../src/cli/global_flags.rs) — у каких команд есть превью, [`synonyms.rs`](../../../src/cli/synonyms.rs) — прежние имена и их записи словаря |
 | [`use_cases`](../../../src/use_cases/) | Сценарии команд и их общие механизмы — 5.4 | [`context.rs`](../../../src/use_cases/context.rs), [`request.rs`](../../../src/use_cases/request.rs), [`result.rs`](../../../src/use_cases/result.rs) |
 | [`domain`](../../../src/domain/) | Результаты команд и часть запросов; грамматика исполнения `ExecutionOutcome<T>`, `StepResult`; матрица исполнителей | [`execution.rs`](../../../src/domain/execution.rs), [`capability.rs`](../../../src/domain/capability.rs) |
@@ -117,3 +117,13 @@ flowchart TB
 | [`interactive.rs`](../../../src/platform/interactive.rs), [`edt_session.rs`](../../../src/platform/edt_session.rs) | Общая сессия EDT с процессом `1cedtcli` на время одной команды CLI — [8.9](08-cross-cutting-concepts.md) |
 | [`download.rs`](../../../src/platform/download.rs), [`browser.rs`](../../../src/platform/browser.rs) | Загрузка по HTTPS, открытие адреса браузером |
 | [`secrets.rs`](../../../src/platform/secrets.rs) | Маскирование секретов в показанных командах |
+
+### Зависимости инструментов
+
+[`pinned`](../../../src/use_cases/tools_download/pinned.rs) проверяет и публикует
+записи `pinned-v1` под блокировкой ключа. При поиске по сумме сначала занимает
+точный ключ, затем ключ тега. [`project`](../../../src/use_cases/tools_download/pinned/project.rs)
+устанавливает независимые файлы под блокировкой `workPath`. Перед заменой
+метка фиксирует идентификаторы и суммы обеих версий. После прерывания
+подходит только запись для фактического файла. `check_project_tool` читает
+опубликованные записи и установленный файл без создания каталогов и блокировок.

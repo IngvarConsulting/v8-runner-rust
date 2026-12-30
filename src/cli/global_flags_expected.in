@@ -21,6 +21,7 @@ const LEAVES_WITHOUT_PREVIEW: &[&str] = &[
     "init",
     "config init",
     "tools download yaxunit",
+    "tools download project",
     "tools download vanessa",
     "tools download client-mcp",
     "test yaxunit",
