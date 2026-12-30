@@ -1,6 +1,8 @@
 ---
 id: INV.USE-CASES.VANESSA-SMOKE-GENERATION
 check:
+  - src/use_cases/run_tests/generate.rs::empty_selection_exclusion_and_skip_have_distinct_results
+  - tests/cli_infobase_cross_platform.rs::va_smoke_skips_are_not_passes_or_an_empty_report
   - src/use_cases/run_tests/generate.rs::smoke_table_resets_unselected_defaults
   - src/use_cases/run_tests/generate.rs::smoke_rules_are_independent_and_order_is_stable
 ---

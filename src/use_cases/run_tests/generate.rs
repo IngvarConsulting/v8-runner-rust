@@ -378,6 +378,50 @@ mod tests {
     }
 
     #[test]
+    fn empty_selection_exclusion_and_skip_have_distinct_results() {
+        let root = tempfile::tempdir().unwrap();
+        let raw = root.path().join("features");
+        let output = root.path().join("output");
+        let mut profile = Profile::parse(PROFILE).unwrap();
+
+        // A missing output directory is not an empty selection.
+        assert!(profile.publish(&raw, &output).is_err());
+        assert!(!output.exists());
+        fs::create_dir(&raw).unwrap();
+        let empty = profile.publish(&raw, &output).unwrap();
+        assert!(empty.files.is_empty() && empty.matches.is_empty());
+        assert_eq!((empty.scenarios, empty.skipped, empty.excluded), (0, 0, 0));
+        assert_eq!(empty.unmatched, ["groups", "save", "old"]);
+
+        fs::write(
+            raw.join("013_Справочники_Запись.feature"),
+            format!("{HEADER}{GROUP}"),
+        )
+        .unwrap();
+        profile.mode = Mode::Exclude;
+        let excluded = profile.publish(&raw, &output).unwrap();
+        assert_eq!(
+            (excluded.scenarios, excluded.skipped, excluded.excluded),
+            (0, 0, 1)
+        );
+        assert!(excluded.files.is_empty());
+        assert!(fs::read_dir(&output).unwrap().next().is_none());
+
+        profile.mode = Mode::Skipped;
+        let skipped = profile.publish(&raw, &output).unwrap();
+        assert_eq!(
+            (skipped.scenarios, skipped.skipped, skipped.excluded),
+            (1, 1, 0)
+        );
+        assert_eq!(skipped.matches, excluded.matches);
+        assert_eq!(skipped.unmatched, ["old"]);
+        assert_eq!(skipped.files.len(), 1);
+        let feature = fs::read_to_string(&skipped.files[0]).unwrap();
+        assert!(feature.contains("Тогда я останавливаю выполнение сценария \"Skipped\""));
+        assert!(!feature.contains("И запись группы"));
+    }
+
+    #[test]
     fn smoke_table_resets_unselected_defaults() {
         let profile = Profile::parse(PROFILE).unwrap();
         let table = profile.table();

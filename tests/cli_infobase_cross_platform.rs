@@ -1570,6 +1570,38 @@ fn test_exports_full_reports_in_one_run_for_both_engines() {
     assert_eq!(fs::read_to_string(exported).unwrap(), PASSED_XML);
 }
 
+#[test]
+fn va_smoke_skips_are_not_passes_or_an_empty_report() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = test_engines_config(root, "8.5.4.2028");
+    let xml = r#"<testsuites><testsuite name="Smoke" tests="2" skipped="2"><testcase name="folder"><skipped/></testcase><testcase name="item"><skipped/></testcase></testsuite></testsuites>"#;
+    let data = run_report_fixture(
+        &config,
+        Some(xml),
+        0,
+        &["va", "--junit-dir", "xml", "--allure-dir", "allure"],
+    );
+    assert_eq!(data["ok"], true, "{data}");
+    let summary = &data["report"]["summary"];
+    assert_eq!(summary["total"], 2);
+    assert_eq!(summary["skipped"], 2);
+    assert_eq!(summary["passed"], 0);
+    let junit = root.join(data["retained_paths"]["junit_xml"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(junit).unwrap(), xml);
+    let mut names = Vec::new();
+    for entry in fs::read_dir(root.join("allure")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with("-result.json") {
+            let case: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(case["status"], "skipped", "{case}");
+            names.push(case["name"].as_str().unwrap().to_owned());
+        }
+    }
+    names.sort();
+    assert_eq!(names, ["folder", "item"]);
+}
+
 fn assert_allure_cases(dir: &Path, failures: usize) {
     let results: Vec<Value> = fs::read_dir(dir)
         .unwrap()
