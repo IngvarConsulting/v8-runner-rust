@@ -42,6 +42,16 @@ fn assert_names_the_leaf(arguments: &[&str], leaf: &str, reported: &str) {
 /// Листья без превью: минимальный вызов, доходящий до отказа, и путь листа, который
 /// отказ обязан назвать.
 const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
+    (
+        &["analysis", "run", "--set", "main", "--out", "reports"],
+        "analysis run",
+    ),
+    (
+        &[
+            "analysis", "filter", "--input", "main=a", "--out", "reports",
+        ],
+        "analysis filter",
+    ),
     (&["version"], "version"),
     (&["init"], "init"),
     (&["config", "init"], "config init"),
@@ -92,6 +102,16 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
 
 /// Листья, которые базы не выбирают вовсе.
 const IGNORING_THE_BASE: &[(&[&str], &str)] = &[
+    (
+        &["analysis", "run", "--set", "main", "--out", "reports"],
+        "analysis run",
+    ),
+    (
+        &[
+            "analysis", "filter", "--input", "main=a", "--out", "reports",
+        ],
+        "analysis filter",
+    ),
     (&["cache", "clean"], "cache clean"),
     (&["version"], "version"),
     (

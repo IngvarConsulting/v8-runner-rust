@@ -443,6 +443,7 @@ pub fn run() -> i32 {
         | Command::Convert(_)
         | Command::Sessions(_)
         | Command::Artifacts(_)
+        | Command::Analysis(_)
         | Command::Syntax(_)
         | Command::Launch(_)
         | Command::Publish(_)
@@ -499,6 +500,9 @@ pub(crate) fn load_cli_config(
     let selector = crate::config::model::InfobaseSelector::from_flag(cli.infobase.as_deref());
     let config_path = cli.config.as_deref();
     let workdir = cli.workdir.as_deref();
+    if matches!(cli.command, Command::Analysis(_)) {
+        return crate::config::loader::load_analysis(config_path, workdir);
+    }
     if let Command::Dump(args) = &cli.command {
         if args.snapshot_only
             || args.check_merge_baseline.is_some()

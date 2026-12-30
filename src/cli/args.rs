@@ -68,6 +68,24 @@ pub struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum AnalysisCommand {
+    /// Run configured analyzers for each selected source set
+    Run {
+        #[arg(long = "set", required = true)]
+        sets: Vec<String>,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Apply project policy to saved reports without starting tools
+    Filter {
+        #[arg(long = "input", required = true, value_name = "[SET=]SARIF")]
+        inputs: Vec<String>,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum Command {
     /// Print application version
     Version,
@@ -130,6 +148,9 @@ pub enum Command {
     /// Export release artifacts via Designer batch commands
     #[command(name = "make", visible_alias = "artifacts")]
     Artifacts(ArtifactsArgs),
+    /// Run BSL analyzers or filter saved SARIF reports
+    #[command(subcommand)]
+    Analysis(AnalysisCommand),
     /// Check the configuration with Designer or EDT
     #[command(name = "check", alias = "syntax")]
     Syntax(SyntaxArgs),

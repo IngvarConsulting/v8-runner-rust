@@ -56,7 +56,7 @@ flowchart TB
 Сценарий команды — модуль [`use_cases`](../../../src/use_cases/), адаптер — функция
 `execute_*` в [`cli/execute.rs`](../../../src/cli/execute.rs). Команды `version`, `clone` и `init`
 разбирает `app.rs`. Имена в коде старше имён команд: `push` — `build_project`,
-`pull` — `dump_config`, `upload` — `load_artifact`, `check` — `check_syntax`, `make` —
+`pull` — `dump_config`, `upload` — `load_artifact`, `check` — `check_syntax`, `analysis` — `analysis`, `make` —
 `artifacts`, `clone` — `bootstrap_project`, `init` — `config_init`, `infobase create` —
 `init_project` (в `CommandName` — `Init`; копия базы `--from` — `init_project/copy.rs`), `dist`, `download`, `infobase dump` и `restore` —
 `infobase_export`, `extensions` — `configure_extensions` и `extension_inventory`, `test` —

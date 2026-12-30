@@ -402,6 +402,16 @@ const LEAVES: &[Leaf] = &[
         base: Base::Ignores,
     },
     Leaf {
+        path: "analysis run",
+        preview: Preview::Absent("it runs external analyzers"),
+        base: Base::Ignores,
+    },
+    Leaf {
+        path: "analysis filter",
+        preview: Preview::Absent("it writes filtered reports"),
+        base: Base::Ignores,
+    },
+    Leaf {
         path: "check",
         preview: Preview::Runs,
         base: Base::Resolves,

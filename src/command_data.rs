@@ -107,6 +107,7 @@ command_data_forms! {
     "convert", "convert" => crate::domain::convert::ConvertResult;
     "make", "make" => crate::cli::execute::ArtifactsJsonData<'static>;
     "make", "make-all" => crate::cli::execute::MakeAllJsonData<'static>;
+    "analysis", "analysis" => crate::use_cases::analysis::Summary;
     "check", "check" => crate::domain::syntax::SyntaxCheckResult;
     "launch", "launch" => crate::domain::launch::LaunchResult;
     "publish", "publish" => crate::domain::publish::PublishResult;

@@ -138,6 +138,23 @@ fn without_preview() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
             vec!["tools", "download", "client-mcp"],
             "tools download",
         ),
+        (
+            "analysis run",
+            vec!["analysis", "run", "--set", "main", "--out", "reports"],
+            "analysis",
+        ),
+        (
+            "analysis filter",
+            vec![
+                "analysis",
+                "filter",
+                "--input",
+                "main=raw.sarif",
+                "--out",
+                "reports",
+            ],
+            "analysis",
+        ),
         ("diff", vec!["diff"], "diff"),
     ]
 }

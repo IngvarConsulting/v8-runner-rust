@@ -867,6 +867,8 @@ struct BuildSchema {}
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ToolsSchema {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    analysis: Option<crate::config::model::AnalysisConfig>,
     /// Platform executable discovery settings.
     #[serde(
         default,
@@ -932,6 +934,8 @@ struct ToolsSchema {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PartialToolsSchema {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    analysis: Option<crate::config::model::AnalysisConfig>,
     /// Machine-local platform executable discovery settings.
     #[serde(
         default,

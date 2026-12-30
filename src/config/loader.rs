@@ -188,6 +188,18 @@ pub fn load_config_without_infobase(
     )
 }
 
+pub fn load_analysis(
+    config_path: Option<&str>,
+    workdir: Option<&str>,
+) -> Result<LoadedConfig, ConfigLoadError> {
+    load_config_with_mode(
+        config_path,
+        workdir,
+        &InfobaseSelector::Default,
+        ConfigValidationMode::Analysis,
+    )
+}
+
 /// Загрузка для команд `dbms`: нужна только объявленная база.
 pub fn load_config_for_managed_dbms(
     config_path: Option<&str>,
@@ -414,6 +426,7 @@ enum ConfigValidationMode {
     Launch,
     InfobaseRuntime,
     DebugLeaseStop,
+    Analysis,
     /// `make` и `convert`: базу проекта не выбирают (`select_no_infobase`).
     WithoutInfobase {
         operation: crate::domain::capability::Operation,
@@ -479,7 +492,9 @@ fn build_config(
     // `make` и `convert` базу проекта не выбирают: о синониме её секции им говорить нечего.
     let reads_the_base = !matches!(
         validation_mode,
-        ConfigValidationMode::WithoutInfobase { .. } | ConfigValidationMode::DebugLeaseStop
+        ConfigValidationMode::Analysis
+            | ConfigValidationMode::DebugLeaseStop
+            | ConfigValidationMode::WithoutInfobase { .. }
     );
     warnings.extend(fold_push_synonym(&mut root, ConfigFile::Project(path))?);
     warnings.extend(
@@ -514,7 +529,9 @@ fn build_config(
         .map_err(|error| ConfigLoadError::UnsupportedShape(error.to_string()))?;
     let has_selected_infobase = if matches!(
         validation_mode,
-        ConfigValidationMode::WithoutInfobase { .. } | ConfigValidationMode::DebugLeaseStop
+        ConfigValidationMode::Analysis
+            | ConfigValidationMode::DebugLeaseStop
+            | ConfigValidationMode::WithoutInfobase { .. }
     ) {
         select_no_infobase(&mut root)?;
         false
@@ -611,6 +628,7 @@ fn build_config(
             validate_infobase_export(&config, operation)?
         }
         ConfigValidationMode::PreparedTest => validate_prepared_test(&config)?,
+        ConfigValidationMode::Analysis => crate::config::validate::validate_analysis(&config)?,
         ConfigValidationMode::ToolsDownload => validate_tools_download_bootstrap(&config)?,
         ConfigValidationMode::VanessaDownload => {
             validate_vanessa_download(&config, has_selected_infobase.then_some(&config.infobase))?
