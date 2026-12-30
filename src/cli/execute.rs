@@ -906,10 +906,13 @@ fn execute_tools_download(
                     a.force,
                     a.prerelease,
                 ),
-                ToolsDownloadCommand::Project { offline } => ToolsDownloadRequest::Project {
-                    config_path: primary_config_path,
-                    offline: *offline,
-                },
+                ToolsDownloadCommand::Project { offline, update } => {
+                    ToolsDownloadRequest::Project {
+                        config_path: primary_config_path,
+                        offline: *offline,
+                        update: *update,
+                    }
+                }
             };
             let started = std::time::Instant::now();
             let (result, warnings) = tools_download::execute(&context, config, &request);

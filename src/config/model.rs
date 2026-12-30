@@ -1156,6 +1156,9 @@ pub struct ToolsConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<ToolDependency>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_root: Option<PathBuf>,
+
     #[serde(default)]
     pub postgres: PostgresToolConfig,
     #[serde(default)]

@@ -30,6 +30,9 @@ use crate::use_cases::request::{SingleToolRequest, ToolsDownloadRequest};
 use crate::use_cases::result::UseCaseError;
 
 pub(crate) mod pinned;
+// Entry point for the quality plan adapter.
+#[allow(unused_imports)]
+pub(crate) use pinned::project::check_project_tool;
 
 const LOCAL_CONFIG_SCHEMA_MODEL_LINE: &str = "# yaml-language-server: $schema=https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/v8project.local.schema.json";
 
@@ -55,8 +58,9 @@ pub fn execute(
         ToolsDownloadRequest::Project {
             config_path,
             offline,
+            update,
         } => (
-            pinned::project::execute(context, config, config_path, *offline)
+            pinned::project::execute(context, config, config_path, *offline, *update)
                 .map(DownloadResult::Project)
                 .map_err(UseCaseError::from),
             Vec::new(),

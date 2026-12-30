@@ -116,3 +116,13 @@ flowchart TB
 | [`interactive.rs`](../../../src/platform/interactive.rs), [`edt_session.rs`](../../../src/platform/edt_session.rs) | Общая сессия EDT с процессом `1cedtcli` на время одной команды CLI — [8.9](08-cross-cutting-concepts.md) |
 | [`download.rs`](../../../src/platform/download.rs), [`browser.rs`](../../../src/platform/browser.rs) | Загрузка по HTTPS, открытие адреса браузером |
 | [`secrets.rs`](../../../src/platform/secrets.rs) | Маскирование секретов в показанных командах |
+
+### Зависимости инструментов
+
+[`pinned`](../../../src/use_cases/tools_download/pinned.rs) проверяет и публикует
+записи `pinned-v1` под блокировкой ключа. При поиске по сумме сначала занимает
+точный ключ, затем ключ тега. [`project`](../../../src/use_cases/tools_download/pinned/project.rs)
+устанавливает независимые файлы под блокировкой `workPath`. Перед заменой
+метка фиксирует идентификаторы и суммы обеих версий. После прерывания
+подходит только запись для фактического файла. `check_project_tool` читает
+опубликованные записи и установленный файл без создания каталогов и блокировок.

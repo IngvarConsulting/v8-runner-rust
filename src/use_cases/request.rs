@@ -80,6 +80,7 @@ pub enum ToolsDownloadRequest {
     Project {
         config_path: std::path::PathBuf,
         offline: bool,
+        update: bool,
     },
     Single(SingleToolRequest),
 }

@@ -88,7 +88,7 @@ pub(crate) fn execute(
     context: &ExecutionContext,
     request: &PinnedToolRequest<'_>,
 ) -> Result<PinnedToolsDownloadResult, AppError> {
-    resolve(context, request).map(|(result, _)| result)
+    resolve(context, request, None, false)
 }
 
 struct VerifiedArtifact {
@@ -97,11 +97,13 @@ struct VerifiedArtifact {
     bytes: Vec<u8>,
 }
 
-// Hand the installer the exact bytes verified under the cache lock.
+// A cache hit streams directly to a private stage while the pin is locked.
 fn resolve(
     context: &ExecutionContext,
     request: &PinnedToolRequest<'_>,
-) -> Result<(PinnedToolsDownloadResult, Vec<u8>), AppError> {
+    stage: Option<&mut fs::File>,
+    inspect: bool,
+) -> Result<PinnedToolsDownloadResult, AppError> {
     validate(request)?;
     check_cancellation(context, SafePoint::Command)?;
     let digest = request.sha256.map(str::to_ascii_lowercase);
@@ -111,46 +113,52 @@ fn resolve(
             "no BSL Analyzer release asset for this platform".into(),
         ));
     }
-    let cache = cache_directory(request.workdir)?;
+    let cache = cache_directory(request.workdir, !inspect)?;
     let release = format!("release:{asset_name}");
     let key =
         |pin: &str| sha256(format!("{}\0{}\0{pin}", request.tool.as_str(), request.tag).as_bytes());
     let primary = key(digest.as_deref().unwrap_or(&release));
-    let target = cache.join(&primary);
-    let _lock = lock_pin(context, &cache.join(format!("{primary}.lock")))?;
-    let result = |dir: &Path, verified: VerifiedArtifact, reused| {
-        (
-            PinnedToolsDownloadResult {
-                mode: PinnedDownloadMode::CacheOnly,
-                tool: request.tool,
-                tag: request.tag.to_owned(),
-                asset: verified.asset,
-                artifact: PinnedToolArtifact {
-                    path: normalize_windows_verbatim_path(&dir.join(request.tool.artifact_name())),
-                    sha256: verified.sha256,
-                },
-                reused,
-            },
-            verified.bytes,
-        )
+    let mut target = cache.join(&primary);
+    // Published entries are immutable. Read-only probes never create lock files.
+    let lock = |key: &str| {
+        (!inspect)
+            .then(|| lock_pin(context, &cache.join(format!("{key}.lock"))))
+            .transpose()
+    };
+    let _lock = lock(&primary)?;
+    let result = |dir: &Path, verified: VerifiedArtifact, reused| PinnedToolsDownloadResult {
+        mode: PinnedDownloadMode::CacheOnly,
+        tool: request.tool,
+        tag: request.tag.to_owned(),
+        asset: verified.asset,
+        artifact: PinnedToolArtifact {
+            path: normalize_windows_verbatim_path(&dir.join(request.tool.artifact_name())),
+            sha256: verified.sha256,
+        },
+        reused,
     };
     if let Some(receipt) = cached_receipt(&target, &asset_name)? {
         if digest.as_deref().is_some_and(|pin| receipt.sha256 != pin) {
             return Err(invalid_cache_entry(&target.join(RECEIPT_FILE)));
         }
-        let verified = verified_cache_hit(context, request.tool, &target, receipt)?;
+        let verified = verified_cache_hit(context, request.tool, &target, receipt, stage)?;
         return Ok(result(&target, verified, true));
     }
+    let _automatic_lock;
     // Only project installs can acquire two locks, always exact pin before tag.
     if let (true, Some(pin)) = (request.project, digest.as_deref()) {
         let automatic = key(&release);
         let dir = cache.join(&automatic);
-        let _automatic_lock = lock_pin(context, &cache.join(format!("{automatic}.lock")))?;
+        _automatic_lock = lock(&automatic)?;
         if let Some(receipt) = cached_receipt(&dir, &asset_name)? {
             if receipt.sha256 == pin {
-                let verified = verified_cache_hit(context, request.tool, &dir, receipt)?;
+                let verified = verified_cache_hit(context, request.tool, &dir, receipt, stage)?;
                 return Ok(result(&dir, verified, true));
             }
+        } else {
+            // A first project download also serves tag-only consumers. Keep
+            // both locks through publication. Strict cache-only pins stay exact.
+            target = dir;
         }
     }
     if request.offline {
@@ -166,6 +174,9 @@ fn resolve(
         &asset_name,
         digest.as_deref(),
     )?;
+    if let Some(out) = stage {
+        write_artifact(out, &verified.bytes)?;
+    }
     Ok(result(&target, verified, false))
 }
 
@@ -197,26 +208,32 @@ fn validate(request: &PinnedToolRequest<'_>) -> Result<(), AppError> {
     Ok(())
 }
 
-fn cache_directory(workdir: &Path) -> Result<PathBuf, AppError> {
-    fs::create_dir_all(workdir).map_err(|error| cache_io(workdir, &error))?;
+fn cache_directory(workdir: &Path, create: bool) -> Result<PathBuf, AppError> {
+    if create {
+        fs::create_dir_all(workdir).map_err(|error| cache_io(workdir, &error))?;
+    }
     let root = workdir
         .canonicalize()
         .map_err(|error| cache_io(workdir, &error))?;
     let tools = root.join("tools");
+    checked_directory(&tools, create)?;
     let cache = tools.join("pinned-v1");
-    for directory in [&tools, &cache] {
+    checked_directory(&cache, create)?;
+    Ok(cache)
+}
+fn checked_directory(directory: &Path, create: bool) -> Result<(), AppError> {
+    if create {
         match fs::create_dir(directory) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(cache_io(directory, &error)),
         }
-        let metadata =
-            fs::symlink_metadata(directory).map_err(|error| cache_io(directory, &error))?;
-        if !metadata.is_dir() || !is_plain_filesystem_entry(&metadata) {
-            return Err(invalid_cache_entry(directory));
-        }
     }
-    Ok(cache)
+    let metadata = fs::symlink_metadata(directory).map_err(|error| cache_io(directory, &error))?;
+    if !metadata.is_dir() || !is_plain_filesystem_entry(&metadata) {
+        return Err(invalid_cache_entry(directory));
+    }
+    Ok(())
 }
 
 fn lock_pin(context: &ExecutionContext, path: &Path) -> Result<AdvisoryLockGuard, AppError> {
@@ -267,6 +284,9 @@ fn fetch_and_publish(
         &context.cancellation(),
     )
     .map_err(|error| classify_download_error(error, DownloadStage::Asset))?;
+    if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+        return Err(AppError::Runtime("tool exceeds size limit".into()));
+    }
     let actual = sha256(&bytes);
     if request.project {
         if let Some(published) = asset.digest.as_deref() {
@@ -417,18 +437,23 @@ fn verified_cache_hit(
     tool: PinnedTool,
     target: &Path,
     receipt: PinnedToolAsset,
+    stage: Option<&mut fs::File>,
 ) -> Result<VerifiedArtifact, AppError> {
     let name = &receipt.name;
     let digest = receipt.sha256.as_str();
     let artifact = target.join(tool.artifact_name());
-    let artifact_bytes = read_cache_file(&artifact, MAX_ARTIFACT_BYTES)?;
+    let mut artifact_bytes = Vec::new();
     let artifact_sha256 = match tool {
         PinnedTool::Vanessa => {
+            artifact_bytes = read_cache_file(&artifact, MAX_ARTIFACT_BYTES)?;
             let archive = read_cache_file(&target.join(VANESSA_ARCHIVE), MAX_ARTIFACT_BYTES)?;
             verify_pin(name, digest, &archive)?;
             let extracted = extract_vanessa_epf(context, &archive)?;
             if extracted != artifact_bytes {
                 return Err(invalid_cache_entry(&artifact));
+            }
+            if let Some(out) = stage {
+                write_artifact(out, &artifact_bytes)?;
             }
             sha256(&artifact_bytes)
         }
@@ -436,7 +461,7 @@ fn verified_cache_hit(
         | PinnedTool::ClientMcp
         | PinnedTool::BslAnalyzer
         | PinnedTool::BslLanguageServer => {
-            verify_pin(name, digest, &artifact_bytes)?;
+            verify_pin_digest(name, digest, &stream_file(context, &artifact, stage, true)?)?;
             digest.to_owned()
         }
     };
@@ -505,6 +530,50 @@ fn verify_pin_digest(name: &str, digest: &str, actual: &str) -> Result<(), AppEr
 
 fn check_cancellation(context: &ExecutionContext, point: SafePoint<'_>) -> Result<(), AppError> {
     SafePointCancel::noticed(context, point).map_or(Ok(()), |cancel| Err(cancel.into_error()))
+}
+
+fn write_artifact(out: &mut fs::File, bytes: &[u8]) -> Result<(), AppError> {
+    std::io::Write::write_all(out, bytes)
+        .map_err(|e| AppError::Runtime(format!("cannot stage tool: {e}")))
+}
+
+fn stream_file(
+    context: &ExecutionContext,
+    path: &Path,
+    mut stage: Option<&mut fs::File>,
+    cache: bool,
+) -> Result<String, AppError> {
+    use sha2::{Digest, Sha256};
+    let io = |e: io::Error| {
+        if cache {
+            cache_io(path, &e)
+        } else {
+            AppError::Runtime(format!("cannot read tool '{}': {e}", path.display()))
+        }
+    };
+    let mut file = open_regular_file_without_following_leaf(OpenOptions::new().read(true), path)
+        .map_err(io)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    let mut remaining = MAX_ARTIFACT_BYTES;
+    loop {
+        check_cancellation(context, SafePoint::Command)?;
+        let n = file.read(&mut buffer).map_err(io)?;
+        if n == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(n as u64).ok_or_else(|| {
+            io(io::Error::new(
+                ErrorKind::InvalidData,
+                "file exceeds size limit",
+            ))
+        })?;
+        hash.update(&buffer[..n]);
+        if let Some(out) = stage.as_deref_mut() {
+            write_artifact(out, &buffer[..n])?;
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn read_cache_file(path: &Path, limit: u64) -> Result<Vec<u8>, AppError> {

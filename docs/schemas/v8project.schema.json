@@ -1048,6 +1048,10 @@
             }
           ]
         },
+        "cache_root": {
+          "description": "Absolute root for the shared tools/pinned-v1 cache of trusted projects.",
+          "type": "string"
+        },
         "client_mcp": {
           "$ref": "#/$defs/ClientMcpToolSchema",
           "description": "onec-client-mcp tool settings."
