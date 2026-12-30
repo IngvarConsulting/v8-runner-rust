@@ -29,7 +29,8 @@ use tracing::debug;
 
 const STACK_TRACE_LIMIT: usize = 500;
 
-pub mod bsp;
+pub(super) use coordinator::validate_prepared_infobase;
+pub(super) use export::write_new;
 mod coordinator;
 mod export;
 mod helpers;
@@ -148,7 +149,7 @@ fn build_yaxunit_config(
     }
 }
 
-fn test_runs_root(config: &AppConfig, runner_id: &str) -> PathBuf {
+pub(super) fn test_runs_root(config: &AppConfig, runner_id: &str) -> PathBuf {
     config.work_path.join("temp").join(runner_id).join("runs")
 }
 
@@ -184,7 +185,7 @@ fn create_run_artifacts(config: &AppConfig, runner_id: &str) -> std::io::Result<
     Ok(artifacts)
 }
 
-fn write_json_file(path: &Path, payload: &impl Serialize) -> std::io::Result<()> {
+pub(super) fn write_json_file(path: &Path, payload: &impl Serialize) -> std::io::Result<()> {
     fs::write(path, serde_json::to_vec_pretty(payload)?)?;
     set_file_permissions(path)
 }
@@ -678,7 +679,7 @@ fn limit_excerpt(text: &str) -> String {
     }
 }
 
-fn set_dir_permissions(path: &Path) -> std::io::Result<()> {
+pub(super) fn set_dir_permissions(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

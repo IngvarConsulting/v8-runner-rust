@@ -13,9 +13,6 @@ check:
   - src/use_cases/run_tests.rs::junit_does_not_read_or_publish_a_hard_link_to_another_report
   - tests/cli_infobase_cross_platform.rs::yaxunit_reports_owned_tags_and_reruns_the_exact_case_context
   - tests/cli_infobase_cross_platform.rs::yaxunit_retains_the_native_junit_only_when_requested_on_success
-  - src/use_cases/run_tests/bsp.rs::bsp_preserves_fields_and_does_not_invent_locations
-  - src/use_cases/run_tests/bsp.rs::empty_bsp_check_has_no_sarif_results
-  - src/use_cases/run_tests/bsp.rs::malformed_bsp_reports_are_never_clean
   - src/command_data.rs::generated_command_data_schemas_are_current
   - tests/cli_test.rs::test_all_full_json_returns_report_without_loading_sources
   - tests/cli_test.rs::yaxunit_full_keeps_cases_and_suite_problems_on_a_red_run
@@ -25,10 +22,6 @@ check:
 ---
 
 # `data` команды `test`
-
-`test bsp` возвращает полный отчёт по замечаниям. Каждое замечание даёт один
-неуспешный случай с подсистемой, объектом, проверкой и описанием. Пустой отчёт
-успешен. XML и SARIF остаются в артефактах с ролями `bsp_xml` и `sarif`.
 
 **Что изменила версия 11.** У `test yaxunit` и `test va` один запуск даёт
 по запросу `--junit-dir` исходный XML и по `--allure-dir` результаты Allure из

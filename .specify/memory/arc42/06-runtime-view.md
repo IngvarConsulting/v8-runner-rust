@@ -265,14 +265,15 @@
 [неизменившееся поколение не выгружается](../../../spec/rules/use-cases/an-unchanged-generation-is-not-dumped.md),
 [токен сравнивается внутри своего инструмента](../../../spec/rules/use-cases/a-generation-token-is-compared-within-its-own-tool.md).
 
+### Проверка внедрения БСП
+
+[`check bsp`](../../../src/use_cases/check_syntax/bsp.rs) использует блокировку файловой
+базы команды `check`. Конфигуратор собирает служебную EPF, `launch_app` ждёт тонкий
+клиент. После подтверждения от EPF раннер сохраняет XML и преобразует замечания
+в объектные диагностики `check` и SARIF. Политика исключений и пороги качества
+применяются при последующей обработке отчёта.
+
 ### 6.5 `test`
-
-Для [`test bsp`](../../../src/use_cases/run_tests/bsp.rs) Конфигуратор собирает служебную EPF
-из встроенных исходников. Через `launch_app` тонкий клиент запускает EPF с путём к JSON.
-После подтверждения возврата из отчёта раннер читает XML, формирует `TestReport` и
-публикует SARIF. Каталог прогона сохраняется и при успехе.
-
-Для YAxUnit и Vanessa действуют следующие шаги.
 
 [`run_tests.rs`](../../../src/use_cases/run_tests.rs), [`run_tests/`](../../../src/use_cases/run_tests/):
 

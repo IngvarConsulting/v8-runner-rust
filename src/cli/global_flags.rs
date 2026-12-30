@@ -356,7 +356,7 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
-        path: "test bsp",
+        path: "check bsp",
         preview: Preview::Absent("the check runs an external BSP report on the selected infobase"),
         base: Base::Resolves,
     },

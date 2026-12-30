@@ -2905,34 +2905,6 @@ fn execute_test(
     presenter: &Presenter,
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
-    if let TestRunner::Bsp {
-        report,
-        sources,
-        sarif,
-    } = &args.runner
-    {
-        if args.junit_dir.is_some()
-            || args.allure_dir.is_some()
-            || args.client_mode.as_deref().is_some_and(|m| m != "thin")
-            || args.launch != Default::default()
-        {
-            return Err(render_pre_dispatch_error(presenter, CommandName::Test, UseCaseError::new(UseCaseErrorKind::Validation,"test bsp supports the thin client without extra launch keys and exports XML and SARIF only")));
-        }
-        let context = cli_context(config, CommandName::Test, cancellation);
-        return with_cli_workspace_lock(
-            config,
-            presenter,
-            CommandName::Test,
-            BaseAccess::FileLockOnly,
-            false,
-            || {
-                present_test(
-                    presenter,
-                    run_tests::bsp::execute(&context, config, report, sources, sarif),
-                )
-            },
-        );
-    }
     let request = map_test_request(config, args)
         .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Test, error))?;
     if request.source_set.is_some()
@@ -2961,45 +2933,33 @@ fn execute_test(
         BaseAccess::FileLockOnly,
         // превью у прогона тестов нет.
         false,
-        || {
-            present_test(
-                presenter,
-                run_tests::execute(&context, &effective_config, &request),
-            )
+        || match run_tests::execute(&context, &effective_config, &request) {
+            Ok(result) => {
+                if presenter.is_json() {
+                    let envelope = test_envelope(&result);
+                    presenter.print_envelope(&envelope);
+                } else {
+                    render_test_text(&result, presenter);
+                }
+                Ok(())
+            }
+            Err(failure) => {
+                let error = failure.error;
+                if presenter.is_json() {
+                    if let Some(result) = failure.payload {
+                        let envelope = with_cli_error(test_envelope(&result), &error);
+                        presenter.print_envelope(&envelope);
+                    }
+                } else {
+                    if let Some(result) = failure.payload.as_ref() {
+                        render_test_text(result, presenter);
+                    }
+                    presenter.print_error(&error.to_string());
+                }
+                Err(error)
+            }
         },
     )
-}
-
-fn present_test(
-    presenter: &Presenter,
-    result: crate::use_cases::result::UseCaseResult<TestRunResult>,
-) -> Result<(), UseCaseError> {
-    match result {
-        Ok(result) => {
-            if presenter.is_json() {
-                let envelope = test_envelope(&result);
-                presenter.print_envelope(&envelope);
-            } else {
-                render_test_text(&result, presenter);
-            }
-            Ok(())
-        }
-        Err(failure) => {
-            let error = failure.error;
-            if presenter.is_json() {
-                if let Some(result) = failure.payload {
-                    let envelope = with_cli_error(test_envelope(&result), &error);
-                    presenter.print_envelope(&envelope);
-                }
-            } else {
-                if let Some(result) = failure.payload.as_ref() {
-                    render_test_text(result, presenter);
-                }
-                presenter.print_error(&error.to_string());
-            }
-            Err(error)
-        }
-    }
 }
 
 fn execute_dist(
@@ -4849,7 +4809,6 @@ fn map_tools_download_release(args: &ToolsDownloadArgs) -> ToolReleaseChannel {
 fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, UseCaseError> {
     let client_mode = map_test_client_mode(args.client_mode.as_deref())?;
     match &args.runner {
-        TestRunner::Bsp { .. } => unreachable!("BSP has a separate report protocol"),
         TestRunner::Yaxunit(yaxunit) => {
             validate_yaxunit_options(yaxunit)?;
             let scope = match &yaxunit.scope {
@@ -5310,6 +5269,17 @@ fn map_syntax_request(
         return Err(UseCaseError::new(UseCaseErrorKind::Validation, message));
     }
     let target = match &args.target {
+        Some(SyntaxTarget::Bsp {
+            report,
+            sources,
+            source_set,
+            sarif,
+        }) => SyntaxTargetRequest::Bsp(crate::use_cases::request::BspRequest {
+            report: report.clone(),
+            sources: sources.clone(),
+            source_set: source_set.clone(),
+            sarif: sarif.clone(),
+        }),
         Some(SyntaxTarget::DesignerConfig(modes)) => {
             SyntaxTargetRequest::DesignerConfig(map_designer_config_request(modes)?)
         }
@@ -6290,13 +6260,6 @@ fn append_retained_test_artifacts(details: &mut Vec<String>, result: &TestRunRes
         return;
     };
 
-    if let Some(artifacts) = &result.execution.artifacts {
-        for role in ["bsp_xml", "sarif"] {
-            if let Some(path) = artifacts.get_by_role(role) {
-                push_unique_detail(details, format!("[artifact] {role} -> {}", path.display()));
-            }
-        }
-    }
     for (role, path) in [
         ("run_dir", paths.run_dir),
         ("report", paths.junit_xml),
@@ -6818,6 +6781,10 @@ fn render_syntax_text(result: &SyntaxCheckResult, presenter: &Presenter, request
             .as_deref()
             .map(|message| bracketed_detail("status", message)),
     );
+    if let Some(bsp) = &result.bsp {
+        details.push(format!("[artifact] XML -> {}", bsp.xml.display()));
+        details.push(format!("[artifact] SARIF -> {}", bsp.sarif.display()));
+    }
     if !result.provider_dispatched {
         details.push("provider dispatched: false".to_owned());
     }
@@ -7022,7 +6989,11 @@ fn render_issue(issue: &Issue) -> String {
             "{} {} {}",
             render_severity(&issue.severity),
             issue.object,
-            issue.message
+            if issue.message.trim().is_empty() {
+                issue.check.as_deref().unwrap_or(&issue.message)
+            } else {
+                &issue.message
+            }
         ),
         Issue::Edt(issue) => {
             let location = match (issue.line, issue.column) {

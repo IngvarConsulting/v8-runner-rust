@@ -1,8 +1,36 @@
 {
   "$defs": {
+    "BspArtifacts": {
+      "additionalProperties": false,
+      "properties": {
+        "sarif": {
+          "type": "string"
+        },
+        "source_set": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "xml": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "xml",
+        "sarif"
+      ],
+      "type": "object"
+    },
     "CheckName": {
       "description": "Чем платформа выполнила проверку. Набор закрыт: прежнее `designer-modules` исчезло\nвместе с отдельным путём `/CheckModules` — режимы проверки модулей выполняет\n`/CheckConfig`.",
       "oneOf": [
+        {
+          "enum": [
+            "bsp"
+          ],
+          "type": "string"
+        },
         {
           "const": "designer-config",
           "description": "`/CheckConfig` Конфигуратора.",
@@ -68,6 +96,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "check": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "object",
               "type": "string"
@@ -86,6 +120,12 @@
             },
             "severity": {
               "$ref": "#/$defs/IssueSeverity"
+            },
+            "subsystem": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -549,6 +589,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "bsp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BspArtifacts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "check_name": {
       "$ref": "#/$defs/CheckName"
     },

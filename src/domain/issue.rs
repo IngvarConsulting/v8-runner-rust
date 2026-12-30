@@ -20,6 +20,10 @@ pub struct ModuleIssue {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ObjectIssue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsystem: Option<String>,
     pub occurrences: Vec<Occurrence>,
     pub object: String,
     pub message: String,

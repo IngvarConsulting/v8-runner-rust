@@ -2386,6 +2386,11 @@ fn bsp_requires_a_prepared_base_and_never_replaces_sarif() {
     let sandbox = tempdir().expect("workspace");
     let root = sandbox.path();
     let config = write_config(root, &root.join("missing-platform"));
+    let yaml = fs::read_to_string(&config).unwrap().replace(
+        "source-set: []",
+        "source-set: [{name: bsp, type: CONFIGURATION, path: project}]",
+    );
+    fs::write(&config, yaml).unwrap();
     let report = root.join("test.erf");
     let destination = root.join("existing.sarif");
     fs::write(&report, "fixture").unwrap();
@@ -2395,8 +2400,9 @@ fn bsp_requires_a_prepared_base_and_never_replaces_sarif() {
         let output = Command::new(env!("CARGO_BIN_EXE_v8-runner"))
             .arg("--config")
             .arg(&config)
+            .args(["--json-message", "check"])
             .args(selection)
-            .args(["--json-message", "test", "bsp", "--report"])
+            .args(["bsp", "--report"])
             .arg(&report)
             .arg("--sources")
             .arg(root)
@@ -2407,9 +2413,17 @@ fn bsp_requires_a_prepared_base_and_never_replaces_sarif() {
         assert!(!output.status.success());
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
+    let mixed = run(&["--server"]);
+    assert!(
+        mixed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be combined"),
+        "{mixed}"
+    );
     let server = run(&["--infobase", "Srvr=localhost;Ref=test;"]);
     assert_eq!(
-        server["error"]["message"], "test bsp requires a file infobase",
+        server["error"]["message"], "check bsp requires a file infobase",
         "{server}"
     );
     assert!(!root.join("work/temp/bsp").exists());
@@ -2426,8 +2440,14 @@ fn bsp_requires_a_prepared_base_and_never_replaces_sarif() {
     assert!(!root.join("work/temp/bsp").exists());
     fs::write(&config, original).unwrap();
     let missing = run(&[]);
-    assert_eq!(
-        missing["data"]["error_kind"], "infobase_unavailable",
+    assert_eq!(missing["command"], "check");
+    assert_eq!(missing["data"]["check_name"], "bsp");
+    assert_eq!(missing["data"]["status"], "tool_failed");
+    assert!(
+        missing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("1Cv8.1CD"),
         "{missing}"
     );
     assert!(!destination.exists());

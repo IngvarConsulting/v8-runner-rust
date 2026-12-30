@@ -67,7 +67,7 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
     ),
     (
         &[
-            "test",
+            "check",
             "bsp",
             "--report",
             "bsp.erf",
@@ -76,7 +76,7 @@ const WITHOUT_PREVIEW: &[(&[&str], &str)] = &[
             "--sarif",
             "out.sarif",
         ],
-        "test bsp",
+        "check bsp",
     ),
     (&["test", "va"], "test va"),
     (&["platforms"], "platforms"),

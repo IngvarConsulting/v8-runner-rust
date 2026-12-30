@@ -448,15 +448,26 @@ impl SyntaxRequest {
     pub fn base_access(&self) -> crate::use_cases::infobase_lock::BaseAccess {
         use crate::use_cases::infobase_lock::BaseAccess;
         match self.target {
-            SyntaxTargetRequest::DesignerConfig(_) => BaseAccess::FileLockOnly,
+            SyntaxTargetRequest::DesignerConfig(_) | SyntaxTargetRequest::Bsp(_) => {
+                BaseAccess::FileLockOnly
+            }
             SyntaxTargetRequest::Edt { .. } => BaseAccess::Untouched,
         }
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BspRequest {
+    pub report: std::path::PathBuf,
+    pub sources: Option<std::path::PathBuf>,
+    pub source_set: Option<String>,
+    pub sarif: std::path::PathBuf,
+}
+
 /// Transport-neutral syntax target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyntaxTargetRequest {
+    Bsp(BspRequest),
     DesignerConfig(DesignerConfigSyntaxRequest),
     /// Runs EDT validation for selected projects or all EDT projects when empty.
     Edt {

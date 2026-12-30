@@ -60,6 +60,8 @@ fn run_syntax(config: &AppConfig, args: &SyntaxArgs) -> UseCaseResult<SyntaxChec
     execute(&context, config, args)
 }
 
+mod bsp;
+
 fn run_syntax_branch(
     context: &ExecutionContext,
     config: &AppConfig,
@@ -68,6 +70,9 @@ fn run_syntax_branch(
     let started = Instant::now();
     // Ветка выбирается раньше всего остального: иначе отказ уже отменённой проверки EDT
     // назвался бы именем проверки конфигурации. У ветки EDT своя такая же проверка.
+    if let SyntaxTarget::Bsp(request) = &args.target {
+        return bsp::execute(context, config, request, started).and_then(conclude);
+    }
     if let SyntaxTarget::Edt { projects } = &args.target {
         return check_edt_projects(context, config, projects, args.dry_run, started)
             .and_then(conclude);
@@ -87,7 +92,9 @@ fn run_syntax_branch(
     // — свой путь выше. Нормализация теперь только раскладывает режимы в argv.
     let flags = normalize_config_flags(match &args.target {
         SyntaxTarget::DesignerConfig(config_args) => config_args,
-        SyntaxTarget::Edt { .. } => unreachable!("EDT syntax is handled before normalization"),
+        SyntaxTarget::Bsp(_) | SyntaxTarget::Edt { .. } => {
+            unreachable!("EDT syntax is handled before normalization")
+        }
     });
 
     if let Some(error) = validate_designer_supported_matrix(config) {
@@ -326,6 +333,7 @@ fn preview_designer_config(
 /// Ответ превью: приговора конфигурации нет, потому что конфигурацию не смотрели.
 fn planned_result(check_name: CheckName, started: Instant) -> SyntaxCheckResult {
     SyntaxCheckResult {
+        bsp: None,
         provider: None,
         provider_dispatched: false,
         message: None,
@@ -685,6 +693,7 @@ fn check_edt_projects(
     let stderr = (!stderr_lines.is_empty()).then_some(stderr_lines.join("\n"));
     let log_read_warning = (!log_warnings.is_empty()).then_some(log_warnings.join("\n"));
     Ok(SyntaxCheckResult {
+        bsp: None,
         provider: None,
         provider_dispatched: false,
         message: None,
@@ -1239,6 +1248,7 @@ fn build_result(
     }
 
     SyntaxCheckResult {
+        bsp: None,
         provider: None,
         provider_dispatched: false,
         message: None,
@@ -1265,6 +1275,7 @@ fn failed_result(
     platform_log_path: Option<PathBuf>,
 ) -> SyntaxCheckResult {
     SyntaxCheckResult {
+        bsp: None,
         provider: None,
         provider_dispatched: false,
         message: None,
@@ -1406,6 +1417,8 @@ fn fallback_issue(
     };
 
     Issue::Object(ObjectIssue {
+        check: None,
+        subsystem: None,
         occurrences: vec![],
         object: "Designer".to_owned(),
         message,
@@ -1502,6 +1515,8 @@ mod tests {
         // EDT: findings may only tighten the answer. Recognising nothing keeps the exit code's
         // verdict; recognising something can add `IssuesFound` but never `Clean`.
         let finding = vec![Issue::Object(crate::domain::issue::ObjectIssue {
+            check: None,
+            subsystem: None,
             occurrences: vec![],
             object: "Catalogs.Items".to_owned(),
             message: "unreadable wording".to_owned(),
