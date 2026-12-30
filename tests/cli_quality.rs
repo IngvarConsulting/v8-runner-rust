@@ -420,6 +420,11 @@ fn saved_plan_preserves_analyzer_identity_and_source_lines() {
         p["results"].as_array_mut().unwrap().push(o);
     }
     p["modules"] = json!([{"revision":"abc","source_set":"C:/a","object":"C:/src/M.bsl","text":"// Описание\nСумма = А / Б;\nCookie: session=EXAMPLE\n-----BEGIN RSA PRIVATE KEY-----\nEXAMPLE\n-----END RSA PRIVATE KEY-----\nВозврат Сумма;"}]);
+    // Exercise redaction across independent chunks of a large source bundle.
+    p["modules"].as_array_mut().unwrap().push(json!({
+        "revision":"abc","source_set":"C:/b","object":"Other.bsl",
+        "text":format!("// {}\nCookie: EXAMPLE", "a".repeat(1024 * 1024))
+    }));
     run(root, &p, "gate", &[], 0);
     let original = verify(root, "gate", "pass");
     // Presentation files are not the authoritative input.
@@ -447,6 +452,10 @@ fn saved_plan_preserves_analyzer_identity_and_source_lines() {
     assert!(o.status.success(), "{o:?}");
     let text = read(root, "packet/plan.json");
     let saved: Value = serde_json::from_str(&text).unwrap();
+    assert!(saved["modules"][1]["text"]
+        .as_str()
+        .unwrap()
+        .ends_with("\n[скрыто]"));
     assert_eq!(
         saved["modules"][0]["text"],
         "// Описание\nСумма = А / Б;\n[скрыто]\n[скрыто]\n[скрыто]\n[скрыто]\nВозврат Сумма;"

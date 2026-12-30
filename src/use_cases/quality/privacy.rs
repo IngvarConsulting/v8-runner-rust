@@ -22,9 +22,11 @@ pub(super) fn sensitive(value: &str) -> bool {
     ).unwrap()
     });
     PRIVATE.is_match(value)
-        || (value.contains(['c', 'C']) || value.contains("--")) && BOUNDARY.is_match(value)
+        || (value.contains('c') || value.contains('C') || value.contains("--"))
+            && BOUNDARY.is_match(value)
         || value.contains('/') && SLASH.is_match(value)
-        || value.contains([':', '/', '\\']) && PATH.is_match(value)
+        || (value.contains(':') || value.contains('/') || value.contains('\\'))
+            && PATH.is_match(value)
 }
 
 pub(super) fn scrub(value: &mut String) {
@@ -142,7 +144,25 @@ pub(super) fn prepare(p: &mut Plan) -> Result<(), &'static str> {
     for m in &mut p.modules {
         replace(&mut m.source_set, &sets);
         replace(&mut m.object, &objects);
-        source(&mut m.text);
+    }
+    // Redact independent modules before sharing text between report and saved plan.
+    let modules = &mut p.modules;
+    if modules.len() > 1 && modules.iter().map(|m| m.text.len()).sum::<usize>() >= 1024 * 1024 {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let size = modules.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            for chunk in modules.chunks_mut(size) {
+                scope.spawn(move || {
+                    for m in chunk {
+                        source(&mut m.text);
+                    }
+                });
+            }
+        });
+    } else {
+        for m in modules {
+            source(&mut m.text);
+        }
     }
     for r in &mut p.results {
         if r.status != Status::Blocked && r.dependency.as_deref().is_some_and(|v| !identifier(v)) {
