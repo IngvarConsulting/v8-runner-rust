@@ -1472,6 +1472,20 @@ const PASSED_XML: &str =
 const MIXED_XML: &str = r#"<testsuite name="Suite"><testcase name="pass" time="0.125"/><testcase name="fail"><failure message="assertion"/></testcase></testsuite>"#;
 
 #[test]
+fn test_export_empty_va_selection_keeps_the_report() {
+    let dir = tempdir().unwrap();
+    let config = test_engines_config(dir.path(), "8.5.4.2028");
+    let data = run_report_fixture(
+        &config,
+        Some("<testsuites/>"),
+        0,
+        &["va", "--junit-dir", "xml", "--allure-dir", "results"],
+    );
+    assert_eq!(data["error_kind"], "no_tests_selected", "{data}");
+    assert_eq!(data["report"]["summary"]["total"], 0);
+}
+
+#[test]
 fn test_exports_full_reports_in_one_run_for_both_engines() {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -2379,18 +2393,4 @@ fn ibcmd_dt_transfers_refuse_windows_during_provider_selection() {
             assert_eq!(fs::read(&output).expect("output DT"), b"previous snapshot");
         }
     }
-}
-
-#[test]
-fn test_export_empty_va_selection_keeps_the_report() {
-    let dir = tempdir().unwrap();
-    let config = test_engines_config(dir.path(), "8.5.4.2028");
-    let data = run_report_fixture(
-        &config,
-        Some("<testsuites/>"),
-        0,
-        &["va", "--junit-dir", "xml", "--allure-dir", "results"],
-    );
-    assert_eq!(data["error_kind"], "no_tests_selected", "{data}");
-    assert_eq!(data["report"]["summary"]["total"], 0);
 }
