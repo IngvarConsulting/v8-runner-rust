@@ -1,3 +1,4 @@
+mod epf;
 use crate::domain::quality::*;
 use serde::Deserialize;
 use serde_json::Value;
@@ -86,6 +87,10 @@ pub(super) fn envelope(v: &Value, r: &mut Outcome) -> Option<()> {
     if data["status"] == "planned" || data["dry_run"] == true {
         return None;
     }
+    if command == "launch" && !data["external_epf_wait"].is_null() {
+        epf::apply(v, ok, r);
+        return Some(());
+    }
     if command == "check" && (ok || data["status"] == "issues_found") {
         use crate::domain::syntax::{SyntaxCheckResult, SyntaxCheckStatus};
         let check: SyntaxCheckResult = serde_json::from_value(data.clone()).ok()?;
@@ -163,6 +168,17 @@ pub(super) fn envelope(v: &Value, r: &mut Outcome) -> Option<()> {
             } else {
                 Status::Failed
             };
+        if command == "launch" {
+            r.reason = Some(
+                if r.status == Status::Cancelled {
+                    "Запуск клиента 1С отменён"
+                } else {
+                    "Ошибка запуска клиента 1С"
+                }
+                .into(),
+            );
+            return Some(());
+        }
         r.reason = Some(
             data["error_kind"]
                 .as_str()

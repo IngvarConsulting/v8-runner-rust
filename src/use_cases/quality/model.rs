@@ -106,6 +106,18 @@ pub(crate) fn collect(plan: Plan) -> Result<Report, &'static str> {
         {
             return Err("unknown, duplicate or foreign result");
         }
+        if let Some(wait) = &r.external_epf_wait {
+            // A step deadline can cancel the client wait while failing the step.
+            if r.command.as_deref() != Some("launch")
+                || !matches!(r.status, Status::Failed | Status::Cancelled)
+                || wait
+                    .diagnostic
+                    .as_ref()
+                    .is_some_and(|d| !wait.wait_status.allows(d.event))
+            {
+                return Err("inconsistent EPF wait failure");
+            }
+        }
         if r.status == Status::Blocked
             && !r
                 .dependency

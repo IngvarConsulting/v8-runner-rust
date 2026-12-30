@@ -223,7 +223,7 @@ pub(crate) fn export(
     )
     .map_err(|_| invalid("invalid saved results"))?;
     require(
-        matches!(saved.schema_version, 1 | 2),
+        matches!(saved.schema_version, 1..=3),
         "unsupported saved results version",
     )?;
     let (report, files) = core(saved.plan, sources)?;
@@ -316,7 +316,7 @@ pub(crate) fn verify(
     )?;
     let m: Manifest = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid manifest"))?;
     require(
-        matches!(m.schema_version, 1 | 2)
+        matches!(m.schema_version, 1..=3)
             && m.run_id == run
             && m.revision == revision
             && m.attempt == attempt,

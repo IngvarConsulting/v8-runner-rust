@@ -3,6 +3,7 @@ id: CTR.WIRE.QUALITY-RUN-DATA
 version: 1
 artifact: docs/schemas/command-data/quality-run.schema.json
 check:
+  - src/use_cases/quality/execution.rs::epf_step_deadline_is_distinct_from_client_timeout_and_cancellation
   - tests/cli_quality_run.rs::project_dependency_is_verified_without_installing_or_repairing
   - tests/cli_quality_run.rs::nested_refusal_does_not_print_a_second_envelope
   - tests/cli_quality_run.rs::unused_snapshot_is_not_created_and_native_results_have_identity
@@ -22,6 +23,9 @@ check:
 В режиме `--dry-run` значения `report` и `summary` равны `null`. После исполнения
 `report` указывает каталог отчёта, а `summary` содержит решение общего сборщика.
 Заблокированные шаги сохраняют идентификатор зависимости в отчёте.
+При отказе EPF шаг сохраняет причину из ответа `launch`. Таймер шага
+отличается от таймаута ожидания клиента. Нулевой код выхода не заменяет
+проверку свежего `epf_result`.
 
 ## Пример
 

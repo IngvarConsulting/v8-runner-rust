@@ -302,6 +302,8 @@ fn check_client_exit(data: &serde_json::Value) -> Result<(), String> {
         return Err(format!(
             "launch did not complete successfully (exit {})",
             wait["exit_code"]
+                .as_i64()
+                .map_or_else(|| "unknown".to_owned(), |v| v.to_string())
         ));
     }
     Ok(())
@@ -317,6 +319,76 @@ fn preparation_requires_a_successful_client_exit() {
             assert_eq!(check_client_exit(&data).is_ok(), code == 0);
         }
         assert!(check_client_exit(&json!({(kind):{"exit_code":0,"timed_out":true}})).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn epf_step_deadline_is_distinct_from_client_timeout_and_cancellation() {
+    use crate::use_cases::context::CommandName;
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = Runner {
+        config: None,
+        validate: |args| Ok(args[0] != "copy"),
+        execute: |args, _, token| {
+            let status = if args[0] == "deadline" {
+                let start = Instant::now();
+                while !token.is_cancelled() {
+                    assert!(start.elapsed() < Duration::from_secs(5));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                "cancelled"
+            } else {
+                &args[0]
+            };
+            Ok(
+                json!({"command":"launch","ok":false,"duration_ms":1,"warnings":[],"steps":[],
+                "error":{"code":"runtime"},"data":{"external_epf_wait":{"wait_status":status}}}),
+            )
+        },
+    };
+    let ctx = Context {
+        runner: &runner,
+        root: tmp.path(),
+        dir: tmp.path(),
+        context: ExecutionContext::cli(CommandName::QualityRun),
+        ready: BTreeMap::new(),
+        snapshot: Ok(None),
+    };
+    for (mode, status, reason) in [
+        ("deadline", Status::Failed, "runner step timed out"),
+        (
+            "timed_out",
+            Status::Failed,
+            "Истекло время ожидания клиента 1С",
+        ),
+        (
+            "cancelled",
+            Status::Cancelled,
+            "Ожидание клиента 1С отменено",
+        ),
+        (
+            "rejected",
+            Status::Failed,
+            "Платформа отказала в открытии внешней обработки",
+        ),
+    ] {
+        let input: Input = serde_json::from_value(json!({
+            "profile":"test","steps":[
+                {"id":"prep","group":"CI","name":"prep","required":true},
+                {"id":"copy","group":"CI","name":"copy","required":true}],
+            "actions":{"prep":{"tool":"runner","args":[mode],
+                "timeout_ms":if mode == "deadline" { 10 } else { 15000 },
+                "epf_result":{"file":"absent.txt","success":"OK"}},
+                "copy":{"tool":"runner","needs":["prep"],"args":["copy"],"timeout_ms":1000}}
+        }))
+        .unwrap();
+        let mut plan = input.manifest(&BTreeSet::new());
+        ctx.schedule(&input, &input.levels(&runner).unwrap(), &mut plan);
+        assert_eq!(plan.results[0].status, status);
+        assert_eq!(plan.results[0].reason.as_deref(), Some(reason));
+        assert_eq!(plan.results[1].status, Status::Blocked);
     }
 }
 
@@ -469,7 +541,7 @@ impl<'a> Context<'a> {
             ));
         } else if expired {
             return Err("runner step timed out".into());
-        } else if interruption_pending(&self.context) {
+        } else if interruption_pending(&self.context) && row.external_epf_wait.is_none() {
             return Err("cancelled".into());
         }
         if row.status == Status::Completed && value["command"] == "launch" {
@@ -566,7 +638,9 @@ impl<'a> Context<'a> {
         result?;
         if row.status == Status::Completed {
             if let Some(result) = &a.epf_result {
-                result.verify(self.dir)?;
+                result
+                    .verify(self.dir)
+                    .map_err(|why| format!("Обработка не подтвердила выполнение ({why})"))?;
             }
             if let Some(path) = &a.sarif {
                 let file = self.dir.join(path);

@@ -568,6 +568,153 @@ fn report_checks_command_identity_and_external_metrics() {
 }
 
 #[test]
+fn epf_wait_failures_round_trip_without_launch_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cases = [
+        ("rejected", Some("_$Access$_.AccessDenied")),
+        (
+            "rejected",
+            Some("_$Session$_.ExternalDataProcessorConnectError"),
+        ),
+        ("confirmation_required", Some("security_warning")),
+        ("timed_out", None),
+        ("cancelled", None),
+        ("wait_failed", Some("wait_failed")),
+        ("rejected", None),
+        ("exited", None),
+        ("rejected", Some("access_denied")),
+        ("rejected", Some("invalid_format")),
+    ];
+    let mut steps = vec![];
+    let mut args = vec![];
+    for (i, (status, event)) in cases.iter().enumerate() {
+        let id = format!("s{i}");
+        let mut s = step(&id);
+        s["expected_command"] = json!("launch");
+        steps.push(s);
+        let mut envelope = json!({"command":"launch","ok":false,"duration_ms":5,
+            "warnings":["PRIVATE_SAMPLE"],"steps":[],"error":{"code":"PRIVATE_SAMPLE"},
+            "data":{"error_kind":"PRIVATE_SAMPLE","external_epf_wait":{
+                "wait_status":status,"execute_path":"PRIVATE_SAMPLE","timed_out":*status=="timed_out",
+                "diagnostic":{"event":event.unwrap_or("PRIVATE_SAMPLE"),"message":"PRIVATE_SAMPLE","source":"PRIVATE_SAMPLE"},
+                "exit_code":null}}});
+        if *status == "exited" {
+            envelope["ok"] = json!(true);
+            envelope["error"] = Value::Null;
+            envelope["data"]["external_epf_wait"]["exit_code"] = json!(17);
+        }
+        fs::write(root.join(format!("{id}.json")), envelope.to_string()).unwrap();
+        args.extend(["--cli".to_owned(), format!("r1/{id}={id}.json")]);
+    }
+    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    run(root, &plan(steps, vec![]), "gate", &args, 4);
+    let r = verify(root, "gate", "incomplete");
+    let saved: Value = serde_json::from_str(&read(root, "gate/results.json")).unwrap();
+    assert_eq!(saved["schema_version"], 3);
+    for (i, (status, event)) in cases.iter().enumerate() {
+        let row = &r["steps"][i];
+        let wait = &row["external_epf_wait"];
+        assert_eq!(
+            row["status"],
+            if *status == "cancelled" {
+                "cancelled"
+            } else {
+                "failed"
+            }
+        );
+        assert_eq!(wait["wait_status"], *status);
+        assert_eq!(wait["diagnostic"]["event"].as_str(), *event);
+        assert_eq!(saved["plan"]["results"][i]["external_epf_wait"], *wait);
+    }
+    assert!(r["steps"][7]["reason"].as_str().unwrap().contains("17"));
+    assert!(read(root, "gate/summary.md").contains("Платформа отказала"));
+    let cli = |args: &[&str]| {
+        let o = v8_runner_command()
+            .current_dir(root)
+            .arg("quality")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+    };
+    cli(&[
+        "export",
+        "--report",
+        "gate",
+        "--out",
+        "pkg",
+        "--kind",
+        "diagnostics",
+        "--attempt",
+        "1",
+    ]);
+    cli(&[
+        "verify",
+        "--package",
+        "pkg",
+        "--run-id",
+        "r1",
+        "--revision",
+        "abc",
+        "--attempt",
+        "1",
+    ]);
+    for file in [
+        "gate/summary.md",
+        "gate/index.html",
+        "gate/results.json",
+        "pkg/plan.json",
+        "pkg/summary.json",
+        "pkg/manifest.json",
+    ] {
+        assert!(!read(root, file).contains("PRIVATE_SAMPLE"), "{file}");
+    }
+    let mut portable: Value = serde_json::from_str(&read(root, "pkg/plan.json")).unwrap();
+    run(root, &portable, "rebuilt", &[], 4);
+    assert_eq!(verify(root, "rebuilt", "incomplete")["steps"], r["steps"]);
+    portable["results"][0]["status"] = json!("completed");
+    run(root, &portable, "contradiction", &[], 2);
+    portable["results"][0]["status"] = json!("failed");
+    portable["results"][0]["external_epf_wait"]["diagnostic"]["event"] = json!("security_warning");
+    run(root, &portable, "mismatch", &[], 2);
+    portable["results"][0]["external_epf_wait"]["diagnostic"]["event"] = json!("PRIVATE_SAMPLE");
+    run(root, &portable, "invalid", &[], 2);
+}
+
+#[test]
+fn epf_import_handles_legacy_wait_and_rejects_untrusted_exit_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let p = plan(vec![step("launch")], vec![]);
+    for (name, wait, code) in [
+        ("legacy", json!({"timed_out":false,"exit_code":0}), 0),
+        (
+            "legacy_timeout",
+            json!({"timed_out":true,"exit_code":null}),
+            4,
+        ),
+        (
+            "malformed",
+            json!({"timed_out":false,"wait_status":"exited","exit_code":"PRIVATE_SAMPLE"}),
+            4,
+        ),
+        (
+            "unknown",
+            json!({"timed_out":false,"wait_status":"PRIVATE_SAMPLE","exit_code":0}),
+            4,
+        ),
+    ] {
+        let v = json!({"command":"launch","ok":true,"warnings":[],"steps":[],"duration_ms":1,
+            "data":{"external_epf_wait":wait}});
+        fs::write(root.join("launch.json"), v.to_string()).unwrap();
+        run(root, &p, name, &["--cli", "r1/launch=launch.json"], code);
+        let r = verify(root, name, if code == 0 { "pass" } else { "incomplete" });
+        assert!(!r.to_string().contains("PRIVATE_SAMPLE"));
+    }
+}
+
+#[test]
 fn rendering_failure_keeps_exportable_native_results() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

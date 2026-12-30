@@ -98,6 +98,64 @@ pub(crate) struct Case {
     pub status: String,
 }
 
+// Portable subset of launch diagnostics. Never persist arbitrary launch data.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EpfWaitStatus {
+    Rejected,
+    ConfirmationRequired,
+    TimedOut,
+    Cancelled,
+    WaitFailed,
+    Exited,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub(crate) enum EpfEvent {
+    #[serde(rename = "access_denied")]
+    AccessDenied,
+    #[serde(rename = "invalid_format")]
+    InvalidFormat,
+    #[serde(rename = "_$Access$_.AccessDenied")]
+    JournalAccessDenied,
+    #[serde(rename = "_$Session$_.ExternalDataProcessorConnectError")]
+    ConnectError,
+    #[serde(rename = "security_warning")]
+    SecurityWarning,
+    #[serde(rename = "wait_failed")]
+    WaitFailed,
+}
+
+impl EpfWaitStatus {
+    pub(crate) fn allows(self, event: EpfEvent) -> bool {
+        matches!(
+            (self, event),
+            (
+                Self::Rejected,
+                EpfEvent::AccessDenied
+                    | EpfEvent::InvalidFormat
+                    | EpfEvent::JournalAccessDenied
+                    | EpfEvent::ConnectError
+            ) | (Self::ConfirmationRequired, EpfEvent::SecurityWarning)
+                | (Self::WaitFailed, EpfEvent::WaitFailed)
+        )
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EpfDiagnostic {
+    pub event: EpfEvent,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EpfWait {
+    pub wait_status: EpfWaitStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<EpfDiagnostic>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Outcome {
@@ -112,6 +170,8 @@ pub(crate) struct Outcome {
     pub test_failed: bool,
     pub duration_ms: u64,
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_epf_wait: Option<EpfWait>,
     pub dependency: Option<String>,
     #[serde(default)]
     pub metrics: BTreeMap<String, u64>,
@@ -134,6 +194,7 @@ impl Outcome {
             test_failed: false,
             duration_ms: 0,
             reason: Some(reason.into()),
+            external_epf_wait: None,
             dependency: None,
             metrics: BTreeMap::new(),
             findings: None,
@@ -210,6 +271,13 @@ fn serialize_results<S: serde::Serializer>(
 
 impl Report {
     pub(crate) fn format_version(&self) -> u8 {
+        if self
+            .steps
+            .iter()
+            .any(|row| row.result.external_epf_wait.is_some())
+        {
+            return 3;
+        }
         // Version 1 wrote a misleading final SARIF even for partial analyzer groups.
         let partial = self.analyzers.iter().any(|a| {
             a.findings.is_none()
