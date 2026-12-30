@@ -4743,7 +4743,7 @@ fn map_build_request(args: &BuildArgs, dry_run: bool) -> BuildRequest {
         // `--force` включает и полную загрузку: он сильнее `--full`.
         load: if args.force {
             PushMode::Force
-        } else if args.full_rebuild || args.install {
+        } else if args.full_rebuild {
             PushMode::Full
         } else {
             PushMode::Changes

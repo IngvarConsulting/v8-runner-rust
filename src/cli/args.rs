@@ -745,8 +745,8 @@ impl SourceSetArg {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Command options")]
 pub struct BuildArgs {
-    /// Install SET and its dependencies in full, creating missing extensions (DESIGNER, file, ibcmd).
-    /// Use --force when this checkout has no confirmed generation.
+    /// Install changes to SET and its dependencies (DESIGNER, file, ibcmd).
+    /// Use --force to create missing extensions or overwrite without a confirmed generation.
     #[arg(long, conflicts_with_all = ["no_apply", "source_history_stdio"])]
     pub install: bool,
 

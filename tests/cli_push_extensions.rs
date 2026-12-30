@@ -59,10 +59,16 @@ exit 0"#,
     .unwrap();
 }
 fn run(root: &Path, sets: &[&str]) -> (bool, Value) {
+    let mut flags = vec!["--force"];
+    flags.extend_from_slice(sets);
+    push(root, &flags)
+}
+
+fn push(root: &Path, sets: &[&str]) -> (bool, Value) {
     let output = v8_runner_command()
         .arg("--config")
         .arg(root.join("v8project.yaml"))
-        .args(["--json-message", "push", "--force"])
+        .args(["--json-message", "push"])
         .args(sets)
         .output()
         .unwrap();
@@ -258,6 +264,31 @@ fn install_plans_then_creates_only_missing_dependencies_before_import() {
             .count(),
         1
     );
+}
+
+#[test]
+fn install_skips_unchanged_sources_unless_full_is_requested() {
+    let dir = temp_workspace();
+    let root = dir.path();
+    fixture(root, "SalesNative", true);
+    let calls = root.join("calls");
+    let (ok, first) = push(root, &["sales", "--install", "--force"]);
+    assert!(ok, "{first}");
+    fs::write(&calls, "").unwrap();
+
+    let (ok, repeat) = push(root, &["sales", "--install"]);
+    assert!(ok, "{repeat}");
+    assert_eq!(repeat["data"]["steps"][0]["mode"], "skipped");
+    assert!(!fs::read_to_string(&calls)
+        .unwrap()
+        .contains("config import"));
+
+    let (ok, full) = push(root, &["sales", "--install", "--full"]);
+    assert!(ok, "{full}");
+    assert_eq!(full["data"]["steps"][0]["mode"], "full");
+    assert!(fs::read_to_string(calls)
+        .unwrap()
+        .contains("config import --extension SalesNative"));
 }
 
 #[test]

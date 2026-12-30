@@ -1,6 +1,7 @@
 ---
 id: INV.USE-CASES.PUSH-UPDATES-ONLY-INSTALLED-EXTENSIONS
 check:
+  - tests/cli_push_extensions.rs::install_skips_unchanged_sources_unless_full_is_requested
   - tests/cli_push_extensions.rs::install_plans_then_creates_only_missing_dependencies_before_import
   - tests/cli_push_extensions.rs::changing_the_descriptor_during_import_cannot_redirect_apply_or_generation
   - tests/cli_push_extensions.rs::a_push_refuses_an_absent_xml_name_without_creating_or_touching_another_extension
@@ -21,8 +22,9 @@ check:
 экземпляров может совпадать. Переименование выполняют в Конфигураторе.
 
 Исключение — `push <SET> --install` для файловой базы DESIGNER через `ibcmd`.
-Раннер полностью загружает выбранный набор и его зависимости. Он проверяет
-состав базы до загрузки и создаёт отсутствующие расширения перед их импортом
+Раннер обрабатывает выбранный набор и его зависимости по изменениям.
+Полную загрузку задают `--full` или `--force`. Раннер проверяет состав базы
+перед загрузкой расширений и создаёт отсутствующие расширения перед их импортом
 только с явным `--force`. Предпросмотр показывает условное создание без запуска
 платформы. Обычные проверки поколения сохраняются.
 
