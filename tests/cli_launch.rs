@@ -3022,6 +3022,48 @@ fn a_file_web_address_keeps_the_infobase_credentials() {
     );
 }
 
+#[test]
+fn an_awaited_epf_client_receives_credentials_only_in_the_command_file() {
+    let (dir, config_path, _) = setup_standalone_project(STANDALONE_WITH_THE_DIRECT_GATE, "");
+    let epf = dir.path().join("проверка запуска.epf");
+    fs::write(&epf, "epf").unwrap();
+    fs::write(
+        dir.path().join("platform/bin/1cv8c"),
+        r#"#!/bin/sh
+set -eu
+[ "$#" = 2 ] && [ "$1" = /@ ] || exit 10
+case "$2" in /dev/fd/*) ;; *) exit 11 ;; esac
+line=$(cat < "$2")
+case "$line" in *"/N Admin /P s3cret"*) ;; *) exit 12 ;; esac
+case "$line" in *"/Execute "*"проверка запуска.epf"*) ;; *) exit 13 ;; esac
+exit 7
+"#,
+    )
+    .unwrap();
+    let reply = launch_json(
+        &config_path,
+        &[
+            "launch",
+            "thin",
+            "--execute",
+            epf.to_str().unwrap(),
+            "--output",
+            dir.path().join("epf.out").to_str().unwrap(),
+            "--stderr-output",
+            dir.path().join("epf.err").to_str().unwrap(),
+            "--wait-for-exit",
+            "--wait-timeout-ms",
+            &IDLE_WAIT_TIMEOUT_MS.to_string(),
+        ],
+    );
+    assert!(!reply.to_string().contains("s3cret"));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let wait = &reply["data"]["external_epf_wait"];
+    assert_eq!(wait["exit_code"], 7);
+    assert_eq!(wait["timed_out"], false);
+    assert_eq!(wait["execute_path"], epf.to_str().unwrap());
+}
+
 /// Двойник читает исходный argv без разбора из support::write_shell_script.
 /// Разрешаем открыть /@ только после выхода раннера.
 #[test]

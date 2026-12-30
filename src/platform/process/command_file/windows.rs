@@ -94,7 +94,9 @@ pub(super) fn prepare(
         mode,
         IoKind::Detached | IoKind::ManagedDetached | IoKind::UnicaOwnedDetached
     );
-    if detached {
+    // A batch process may also outlive a crashed runner before it reads /@.
+    // Preserve the pipe for commands that actually consume stdin.
+    if !matches!(mode, IoKind::CapturedWithInput) {
         cmd.stdin(guard.try_clone()?);
     }
     // The directory also grants LocalSystem access. The command itself only
@@ -280,6 +282,40 @@ fn opened(process: HANDLE, path: &Path) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+#[test]
+fn a_waited_client_keeps_its_command_during_a_concurrent_sweep() {
+    const CHILD: &str = "V8_RUNNER_TEST_WAITED_COMMAND";
+    if let Some(ready) = std::env::var_os(CHILD) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(super::super::wait_until(deadline, || Path::new(&ready).exists()));
+        let file = std::env::args_os().next_back().unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"fixture");
+        fs::remove_file(ready).unwrap();
+        return;
+    }
+
+    for mode in [IoKind::Captured, IoKind::ManagedWait] {
+        let root = tempfile::tempdir().unwrap();
+        let ready = root.path().join("read");
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("a_waited_client_keeps_its_command_during_a_concurrent_sweep")
+            .env(CHILD, &ready);
+        let mut file = prepare(root.path(), &mut cmd, &[], mode, b"fixture").unwrap();
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        // Simulate abrupt parent exit. Only the child retains the guard.
+        let dir = file.dir.take().unwrap().leave();
+        drop(file);
+        sweep(root.path());
+        fs::write(&ready, "").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(!ready.exists(), "the client did not read its command");
+        sweep(root.path());
+        assert!(!dir.exists());
+    }
 }
 
 #[cfg(test)]

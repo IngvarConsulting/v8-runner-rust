@@ -21,7 +21,9 @@ check:
   - src/platform/process/command_file.rs::command_file_quotes_the_address_and_encodes_c_only_once
   - src/platform/process/command_file.rs::a_private_file_failure_never_dispatches_plain_credentials
   - src/platform/process/command_file.rs::only_the_command_file_reaches_the_process
+  - src/platform/process/command_file/windows.rs::a_waited_client_keeps_its_command_during_a_concurrent_sweep
   - src/platform/process/command_file/windows.rs::sweep_retries_a_locked_command_but_skips_a_live_client
+  - tests/cli_launch.rs::an_awaited_epf_client_receives_credentials_only_in_the_command_file
   - tests/cli_launch.rs::a_detached_client_can_read_the_command_after_the_runner_exits
   - tests/cli_launch.rs::launch_failure_never_echoes_the_password_inside_the_connection_string
   - tests/cli_launch.rs::launch_dry_run_text_masks_credentials_and_says_nothing_was_dispatched
@@ -61,6 +63,8 @@ check:
 процесс удаляет файл после выхода клиента или подтверждения, что именно этот
 клиент открыл заданный журнал. При аварии помощника следующий защищённый
 запуск в том же рабочем каталоге убирает остатки после освобождения блокировки.
+При аварии раннера клиент с ожиданием и пакетный Конфигуратор также удерживают
+блокировку до закрытия унаследованного дескриптора.
 
 При запуске Конфигуратора под Windows внутреннюю кавычку в значении `/N` или `/P`
 раннер удваивает по синтаксису 1С. Агент получает оба значения как строки SSH.
