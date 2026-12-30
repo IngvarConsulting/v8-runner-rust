@@ -63,8 +63,16 @@ fn check_node(item: &Value) -> io::Result<()> {
                 .is_none_or(|a| a.iter().any(|v| !v.is_string()))
         })
         || item.get("statusDetails").is_some_and(|v| {
-            v.as_object()
-                .is_none_or(|d| d.values().any(|v| !v.is_boolean() && !v.is_string()))
+            v.as_object().is_none_or(|d| {
+                d.iter().any(|(key, v)| {
+                    if matches!(key.as_str(), "message" | "trace") {
+                        // YaXUnit 25.12 writes both fields as null on success.
+                        !v.is_string() && !v.is_null()
+                    } else {
+                        !v.is_boolean() && !v.is_string()
+                    }
+                })
+            })
         })
     {
         return Err(invalid());
@@ -132,6 +140,15 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn yaxunit_success_has_null_message_and_trace() {
+        let mut item =
+            json!({"name":"case","status":"passed","statusDetails":{"message":null,"trace":null}});
+        validate(&item, Kind::Result).unwrap();
+        item["statusDetails"]["message"] = json!([]);
+        assert!(validate(&item, Kind::Result).is_err());
     }
 
     #[test]
