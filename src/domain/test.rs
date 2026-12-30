@@ -10,6 +10,30 @@ use crate::domain::execution::{
     ExecutionError, ExecutionMetrics, ExecutionOutcome, ExecutionStatus, StepResult,
 };
 
+// Допустимые значения JSON-профиля и оси таблицы настроек Vanessa.
+pub(crate) const SMOKE_KINDS: &[&str] = &[
+    "Справочники",
+    "Документы",
+    "ЖурналыДокументов",
+    "Отчеты",
+    "Обработки",
+    "ПланыСчетов",
+    "ПланыВидовХарактеристик",
+    "ПланыВидовРасчета",
+    "РегистрыСведений",
+    "РегистрыНакопления",
+    "РегистрыБухгалтерии",
+    "РегистрыРасчета",
+];
+pub(crate) const SMOKE_ACTIONS: &[&str] = &[
+    "ФормаСписка",
+    "ФормаОбъекта",
+    "Запись",
+    "Копирование",
+    "ВводНаОсновании",
+    "Печать",
+];
+
 pub const TEST_ERROR_CODE_INFOBASE_UNAVAILABLE: &str = "infobase_unavailable";
 pub const TEST_ERROR_CODE_TEST_SETUP_FAILED: &str = "test_setup_failed";
 pub const TEST_ERROR_CODE_ENTERPRISE_SPAWN_FAILED: &str = "enterprise_spawn_failed";
@@ -193,6 +217,10 @@ impl RetainedPaths {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct TestRunResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_run: Option<Box<FirstRunResult>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<VaFileResult>,
     pub target: TestTarget,
     pub mode: TestOutputMode,
     #[serde(skip)]
@@ -202,6 +230,32 @@ pub struct TestRunResult {
     #[serde(skip)]
     pub duration_ms: u64,
     pub execution: ExecutionOutcome<TestReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstRunStatus {
+    Initialized,
+    AlreadyInitialized,
+    InitializationFailed,
+    Timeout,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct FirstRunResult {
+    pub status: FirstRunStatus,
+    pub initialization_window_closed: bool,
+    pub ui_ready: bool,
+    pub handler: Option<String>,
+    pub message: Option<String>,
+    pub confirmation_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct VaFileResult {
+    pub file: String,
+    pub status: String,
 }
 
 impl TestRunResult {
@@ -224,6 +278,8 @@ impl TestRunResult {
             warnings,
             steps,
             duration_ms,
+            first_run: None,
+            files: vec![],
             execution: outcome,
         }
     }

@@ -1,3 +1,4 @@
+pub(super) mod manager;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ pub(crate) struct VanessaTestArtifacts<'a> {
 pub(crate) fn prepare_test_launch(
     config: &AppConfig,
     profile_name: &str,
+    privacy: &mut super::run_tests::Privacy,
     artifacts: VanessaTestArtifacts<'_>,
 ) -> Result<VanessaLaunch, AppError> {
     let va = &config.tests.va;
@@ -41,9 +43,26 @@ pub(crate) fn prepare_test_launch(
     let object = payload
         .as_object_mut()
         .ok_or_else(|| AppError::Runtime("Vanessa params JSON must be an object".to_owned()))?;
+    if profile.session.is_some() && !object.is_empty() {
+        return Err(AppError::Validation(
+            "VA session requires an empty JSON object as params template".into(),
+        ));
+    }
     apply_workspace_root_overlay(object, &config.base_path);
     apply_profile_overlay(object, profile, va.fail_fast);
+    if profile.manager_infobase.is_some() || profile.session.is_some() {
+        manager::add_client(config, object)?;
+        privacy.isolate(artifacts.run_dir, object).map_err(|e| {
+            AppError::Runtime(format!("cannot isolate Vanessa temporary files: {e}"))
+        })?;
+    }
+    let dir = artifacts.run_dir;
     apply_test_overlay(object, artifacts);
+    if profile.manager_infobase.is_some() || profile.session.is_some() {
+        privacy
+            .protect(dir, &payload, config)
+            .map_err(|e| AppError::Runtime(format!("cannot protect VA parameters: {e}")))?;
+    }
     write_params_file(&runtime_params_path, &payload)
         .map_err(|error| AppError::Runtime(format!("failed to write Vanessa params: {error}")))?;
 
@@ -160,7 +179,7 @@ fn resolve_profile<'a>(
     })
 }
 
-fn validate_params_payload_path(path: &Path, command: &str) -> Result<(), AppError> {
+pub(super) fn validate_params_payload_path(path: &Path, command: &str) -> Result<(), AppError> {
     let payload_path = normalize_launch_payload_path(path);
     if payload_path.contains(';') {
         return Err(AppError::Validation(format!(
@@ -312,7 +331,7 @@ fn insert_normalized_tag_array_if_non_empty(
     );
 }
 
-fn write_params_file(path: &Path, payload: &Value) -> std::io::Result<()> {
+pub(super) fn write_params_file(path: &Path, payload: &Value) -> std::io::Result<()> {
     let payload = serde_json::to_vec_pretty(payload)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

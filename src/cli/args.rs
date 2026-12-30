@@ -1064,6 +1064,8 @@ pub struct TestYaxunitArgs {
 #[derive(Args, Debug, Default)]
 #[command(next_help_heading = "Vanessa Automation options")]
 pub struct TestVaArgs {
+    #[command(subcommand)]
+    pub command: Option<VaCommand>,
     /// Feature name from the selected Vanessa profile to run. Repeat to run multiple features.
     #[arg(long = "feature")]
     pub features_to_run: Vec<String>,
@@ -1079,6 +1081,25 @@ pub struct TestVaArgs {
     /// Scenario name filter. Repeat to pass multiple scenario filters.
     #[arg(long = "scenario-filter")]
     pub scenario_filter: Vec<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VaCommand {
+    /// Generate smoke features from metadata in the selected infobase
+    Generate {
+        /// JSON selection and exclusion rules
+        #[arg(long)]
+        profile: std::path::PathBuf,
+        /// New or empty output directory
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
+    /// Check initial filling with the bundled scenario and the target event log.
+    FirstRun {
+        /// Overall timeout in seconds, including connection.
+        #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..=2147483647))]
+        timeout: u64,
+    },
 }
 
 impl TestVaArgs {
@@ -1936,6 +1957,33 @@ mod tests {
             args.scope,
             Some(TestScope::Rerun { tests }) if tests == ["Проверка.Ошибка.Сервер", "Проверка.Другой"]
         ));
+    }
+
+    #[test]
+    fn parses_first_run_deadline() {
+        let cli = Cli::try_parse_from(["v8-runner", "test", "va", "first-run"]).unwrap();
+        let Command::Test(TestArgs {
+            runner: TestRunner::Va(va),
+            ..
+        }) = cli.command
+        else {
+            panic!("expected VA")
+        };
+        assert!(matches!(
+            va.command,
+            Some(super::VaCommand::FirstRun { timeout: 1800 })
+        ));
+        for timeout in ["0", "-1", "2147483648"] {
+            assert!(Cli::try_parse_from([
+                "v8-runner",
+                "test",
+                "va",
+                "first-run",
+                "--timeout",
+                timeout
+            ])
+            .is_err());
+        }
     }
 
     #[test]

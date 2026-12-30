@@ -363,6 +363,16 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "test va first-run",
+        preview: Preview::Absent("it opens the selected infobase to verify initial setup"),
+        base: Base::Resolves,
+    },
+    Leaf {
+        path: "test va generate",
+        preview: Preview::Absent("generation opens the selected infobase"),
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "infobase check",
         preview: Preview::Absent("it opens the selected infobase"),
         base: Base::Resolves,
@@ -572,6 +582,35 @@ mod tests {
         let mut found = Vec::new();
         leaves(&command, "", &mut found);
         found
+    }
+
+    #[test]
+    fn first_run_resolves_the_selected_infobase_on_either_side_of_the_command() {
+        for args in [
+            [
+                "v8-runner",
+                "--infobase",
+                "client",
+                "test",
+                "va",
+                "first-run",
+            ],
+            [
+                "v8-runner",
+                "test",
+                "va",
+                "first-run",
+                "--infobase",
+                "client",
+            ],
+        ] {
+            let matches = Cli::command().try_get_matches_from(args).unwrap();
+            let path = leaf_command_path(&matches);
+            assert_eq!(path, "test va first-run");
+            let base = matches.get_one::<String>("infobase").map(String::as_str);
+            assert_eq!(base, Some("client"));
+            assert!(refusal(&path, false, base).is_none());
+        }
     }
 
     #[test]

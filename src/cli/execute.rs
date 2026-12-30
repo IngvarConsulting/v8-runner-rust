@@ -147,7 +147,7 @@ pub fn execute_command(
         Command::Diff(args) => execute_diff(config, args, presenter, cancellation),
         Command::Dist(args) => execute_dist(config, args, presenter, dry_run, cancellation),
         Command::Load(args) => execute_load(config, args, presenter, dry_run, cancellation),
-        Command::Test(args) => execute_test(config, args, presenter, cancellation),
+        Command::Test(args) => dispatch_test(config, args, presenter, cancellation),
         Command::Dump(args) => {
             execute_dump(config, args, command_line, presenter, dry_run, cancellation)
         }
@@ -2899,6 +2899,89 @@ fn render_diff_text(result: &crate::domain::diff::DiffResult, presenter: &Presen
     single_timeline(presenter, TimelineStatus::Succeeded, summary, details);
 }
 
+fn dispatch_test(
+    config: &AppConfig,
+    args: &TestArgs,
+    presenter: &Presenter,
+    cancellation: CancellationToken,
+) -> Result<(), UseCaseError> {
+    if let TestRunner::Va(va) = &args.runner {
+        if let Some(crate::cli::args::VaCommand::Generate { profile, output }) = &va.command {
+            let fail = |error: UseCaseError| {
+                render_pre_dispatch_error(presenter, CommandName::Test, error)
+            };
+            if va.has_profile_overrides()
+                || args.full
+                || args.junit_dir.is_some()
+                || args.allure_dir.is_some()
+            {
+                return Err(fail(UseCaseError::new(
+                    UseCaseErrorKind::Validation,
+                    "test va generate does not run tests or accept execution filters and reports",
+                )));
+            }
+            validate_test_launch_options(&args.launch).map_err(fail)?;
+            let launch = map_test_launch_options(&args.launch).map_err(fail)?;
+            let mode = map_test_client_mode(args.client_mode.as_deref())
+                .map_err(fail)?
+                .unwrap_or(LaunchClientModeRequest::Thin);
+            if !matches!(
+                mode,
+                LaunchClientModeRequest::Thin | LaunchClientModeRequest::Thick
+            ) {
+                return Err(fail(UseCaseError::new(
+                    UseCaseErrorKind::Validation,
+                    "generation requires a thin or thick client",
+                )));
+            }
+            let context = cli_context(config, CommandName::Test, cancellation);
+            return with_cli_workspace_lock(
+                config,
+                presenter,
+                CommandName::Test,
+                BaseAccess::FileLockOnly,
+                false,
+                || {
+                    let started = Instant::now();
+                    let report = run_tests::generate::execute(
+                        &context, config, profile, output, mode, launch,
+                    )
+                    .map_err(|error| fail(error.into()))?;
+                    if presenter.is_json() {
+                        presenter.print_envelope(&Envelope::ok(
+                            CommandName::Test.as_str(),
+                            started.elapsed().as_millis() as u64,
+                            report,
+                        ));
+                    } else {
+                        let mut lines = vec![format!(
+                            "{} files, {} scenarios, {} skipped, {} excluded",
+                            report.files.len(),
+                            report.scenarios,
+                            report.skipped,
+                            report.excluded
+                        )];
+                        for (id, names) in report.matches {
+                            lines.push(format!("{id} — {}", names.join(", ")));
+                        }
+                        if !report.unmatched.is_empty() {
+                            lines
+                                .push(format!("Unmatched rules — {}", report.unmatched.join(", ")));
+                        }
+                        presenter.print_timeline(&[TimelineItem::new(
+                            TimelineStatus::Succeeded,
+                            "test va generate",
+                        )
+                        .with_detail(lines.join("\n"))]);
+                    }
+                    Ok(())
+                },
+            );
+        }
+    }
+    execute_test(config, args, presenter, cancellation)
+}
+
 fn execute_test(
     config: &AppConfig,
     args: &TestArgs,
@@ -4839,14 +4922,20 @@ fn map_test_request(config: &AppConfig, args: &TestArgs) -> Result<TestRequest, 
                 scope,
             })
         }
-        TestRunner::Va(_) => Ok(TestRequest {
-            junit_dir: args.junit_dir.clone(),
-            allure_dir: args.allure_dir.clone(),
-            execution: build_vanessa_execution(config, &args.launch, client_mode)?,
-            full: args.full,
-            source_set: None,
-            scope: TestScopeRequest::All,
-        }),
+        TestRunner::Va(va) => {
+            let mut execution = build_vanessa_execution(config, &args.launch, client_mode)?;
+            if let Some(crate::cli::args::VaCommand::FirstRun { timeout }) = va.command {
+                execution.timeouts.total_ms = Some(timeout * 1000);
+            }
+            Ok(TestRequest {
+                junit_dir: args.junit_dir.clone(),
+                allure_dir: args.allure_dir.clone(),
+                execution,
+                full: args.full,
+                source_set: None,
+                scope: TestScopeRequest::All,
+            })
+        }
     }
 }
 
@@ -4902,7 +4991,7 @@ fn apply_vanessa_cli_profile_overrides(
     config: &mut AppConfig,
     args: &TestVaArgs,
 ) -> Result<(), UseCaseError> {
-    if !args.has_profile_overrides() {
+    if args.command.is_none() && !args.has_profile_overrides() {
         return Ok(());
     }
     let profile_id = config.tests.va.profile.clone().ok_or_else(|| {
@@ -4922,6 +5011,26 @@ fn apply_vanessa_cli_profile_overrides(
                 format!("unknown Vanessa Automation profile '{profile_id}'"),
             )
         })?;
+    if profile.session.is_some() && args.has_profile_overrides() {
+        return Err(UseCaseError::new(
+            UseCaseErrorKind::Validation,
+            "ordered VA sessions cannot use scenario filters or --feature",
+        ));
+    }
+    if args.command.is_some() {
+        if profile
+            .session
+            .as_ref()
+            .and_then(|s| s.first_run.as_ref())
+            .is_none()
+        {
+            return Err(UseCaseError::new(
+                UseCaseErrorKind::Validation,
+                "test va first-run requires session.first_run",
+            ));
+        }
+        profile.first_run_only = true;
+    }
     if !args.features_to_run.is_empty() {
         profile.features_to_run.clone_from(&args.features_to_run);
     }
@@ -6909,6 +7018,12 @@ fn render_test_text(result: &TestRunResult, presenter: &Presenter) {
             .iter()
             .any(|step| !matches!(step.status, ExecutionStepStatus::Succeeded));
     let mut details = vec![format!("target: {}", render_test_target(&result.target))];
+    if let Some(first) = &result.first_run {
+        details.push(format!(
+            "First run: {:?}, UI ready: {}",
+            first.status, first.ui_ready
+        ));
+    }
     if let Some(report) = test_report(result) {
         details.push(format!(
             "summary: total={}, passed={}, failed={}, skipped={}, errors={}",

@@ -20,7 +20,7 @@ const MASKED_VALUE: &str = "***";
 
 /// Ключи командной строки, значение которых секретно целиком. Записаны без ведущих
 /// `/` и `-`; сравниваются без учёта регистра.
-const SECRET_FLAGS: &[&str] = &[
+pub(crate) const SECRET_FLAGS: &[&str] = &[
     "p",
     "pwd",
     "ppwd",
@@ -41,7 +41,7 @@ const SECRET_FLAGS: &[&str] = &[
 
 /// Ключи командной строки, значение которых называет пользователя. Это не секрет:
 /// превью показывает имя, чтобы план читался. Показ отказа его прячет.
-const IDENTITY_FLAGS: &[&str] = &[
+pub(crate) const IDENTITY_FLAGS: &[&str] = &[
     "n",
     "wsn",
     "puser",
@@ -752,6 +752,17 @@ fn render_masked(value: &str, mut ranges: Vec<Range<usize>>, secrets: &[&str]) -
         }
     }
     masked
+}
+
+/// Password values in the additional command line of a Vanessa client profile.
+pub(crate) fn va_password_arguments(args: &str) -> impl Iterator<Item = &str> {
+    use regex::Regex;
+    static PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:^|\s)[/-](?:pwd[=:]?\s*|p\s*)(?:"((?:""|[^"])*)"|([^\s"]+))"#).unwrap()
+    });
+    PATTERN
+        .captures_iter(args)
+        .filter_map(|caps| caps.get(1).or_else(|| caps.get(2)).map(|v| v.as_str()))
 }
 
 #[cfg(test)]
