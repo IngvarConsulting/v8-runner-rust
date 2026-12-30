@@ -3478,8 +3478,7 @@ pub(super) mod tests {
                 locate_client: &locate,
             }
             .start(43210, false)
-            .err()
-            .expect("cluster.key cannot authenticate debug registration");
+            .expect_err("cluster.key cannot authenticate debug registration");
             assert!(
                 refused.to_string().contains("only by sessions list"),
                 "{refused}"
