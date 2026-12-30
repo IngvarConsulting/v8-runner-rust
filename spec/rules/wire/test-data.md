@@ -3,6 +3,12 @@ id: CTR.WIRE.TEST-DATA
 version: 12
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - src/use_cases/run_tests/session.rs::fail_fast_empty_suite_is_blocked
+  - src/use_cases/run_tests/session.rs::handler_failure_survives_missing_execution_log
+  - src/use_cases/run_tests/session.rs::ordered_skips_need_junit_and_cannot_replace_first_run
+  - src/use_cases/run_tests/session.rs::interrupted_file_comes_from_the_last_started_feature
+  - src/use_cases/run_tests/session.rs::passing_suite_requires_observed_client
+  - src/use_cases/run_tests/session/journal.rs::other_error_cannot_identify_a_handler_or_confirm_success
   - src/use_cases/run_tests/session/journal.rs::first_run_requires_both_observations
   - src/use_cases/run_tests.rs::export_requires_the_original_report_even_for_allure_only
   - src/use_cases/run_tests.rs::allure_suite_problems_are_fixtures_not_extra_cases
@@ -137,3 +143,12 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 
 В упорядоченном сеансе Vanessa поле `files` содержит имена и результаты файлов в заданном порядке.
 Для встроенной проверки `first_run` передаёт исход, признаки закрытия окна заполнения и готовности интерфейса, источник подтверждения и безопасную диагностику обработчика. Без готового интерфейса предыдущий успех не подтверждает повторный запуск. В обычном режиме оба поля отсутствуют.
+
+В `files` штатный пропуск всех случаев файла по JUnit обозначается `skipped`
+и сам по себе не проваливает пакет. Обязательный `first-run` пропустить нельзя.
+Файл без свидетельства выполнения получает `blocked`. При прерывании без JUnit
+последний начатый файл получает `failed`, ранее начатые получают `unknown`.
+Подтверждённая ошибка обработчика сохраняется даже при неполном отчёте.
+Успех запущенных тестов требует подтверждения принадлежности TestClient
+и его завершения. При неподтверждённом завершении исходная ошибка или отмена
+сохраняется, а успешный запуск получает техническую ошибку.

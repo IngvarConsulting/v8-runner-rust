@@ -19,6 +19,9 @@ pub(super) struct Session {
     owner: Option<ClientOwner>,
     lock: Option<std::net::UdpSocket>,
     watch: Option<Watch>,
+    stop: Option<tokio_util::sync::CancellationToken>,
+    observed: Option<(u32, u64)>,
+    logged_connection: bool,
     deadline: Option<Instant>,
 }
 
@@ -138,7 +141,11 @@ struct ClientOwner {
 }
 impl ClientOwner {
     fn find(&self) -> Result<Option<(u32, u64)>, ()> {
+        self.inventory(None)
+    }
+    fn inventory(&self, observed: Option<(u32, u64)>) -> Result<Option<(u32, u64)>, ()> {
         use crate::platform::service;
+        let mut found = None;
         let rows = service::processes(&["1cv8c.exe", "1cv8c"]).ok_or(())?;
         for row in rows {
             let line = row.command.to_lowercase();
@@ -150,32 +157,75 @@ impl ClientOwner {
                     .windows(2)
                     .any(|p| p[0] == "-tport" && p[1] == self.port.to_string())
             {
+                if let Some((pid, started)) = observed {
+                    if pid == row.pid
+                        && service::process_facts(pid).is_none_or(|p| p.started == started)
+                    {
+                        return Err(());
+                    }
+                }
                 continue;
             }
-            let Some(facts) = service::process_facts(row.pid) else {
-                continue;
-            };
-            if matches!(facts.image.as_str(), "1cv8c.exe" | "1cv8c") {
-                return Ok(Some((row.pid, facts.started)));
+            let facts = service::process_facts(row.pid).ok_or(())?;
+            let current = (row.pid, facts.started);
+            if !matches!(facts.image.as_str(), "1cv8c.exe" | "1cv8c")
+                || observed.is_some_and(|v| v != current)
+                || found.replace(current).is_some()
+            {
+                return Err(());
             }
         }
-        Ok(None)
+        Ok(found)
     }
     fn connected(&self) -> bool {
         self.find().is_ok_and(|v| {
             v.is_some_and(|(pid, _)| crate::platform::service::listens_on(pid, self.port))
         })
     }
-    fn cleanup(&self, _context: &ExecutionContext) -> bool {
+    // Vanessa can close the client before it returns control to the runner.
+    // Observe the listener while it exists and recheck on a change of PID.
+    fn observe(
+        &self,
+        done: std::sync::mpsc::Receiver<()>,
+        identity: &mut Option<(u32, u64)>,
+    ) -> Result<(), ()> {
         use crate::platform::service;
-        let Ok(client) = self.find() else {
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            done.recv_timeout(Duration::from_millis(150))
+        {
+            let Some(pid) = service::listening_pid(self.port) else {
+                continue;
+            };
+            let Some(facts) = service::process_facts(pid) else {
+                continue;
+            };
+            let current = (pid, facts.started);
+            if let Some(previous) = *identity {
+                if previous != current {
+                    return Err(());
+                }
+            } else {
+                if !service::listens_on(pid, self.port) {
+                    continue;
+                }
+                if self.find()? != Some(current) {
+                    return Err(());
+                }
+                *identity = Some(current);
+            }
+        }
+        Ok(())
+    }
+    fn cleanup(&self, _context: &ExecutionContext, observed: Option<(u32, u64)>) -> bool {
+        use crate::platform::service;
+        let Ok(client) = self.inventory(observed) else {
             return false;
         };
         let Some((pid, started)) = client else {
             return true;
         };
         // PID may have been recycled while the first process list was read.
-        match self.find() {
+        match self.inventory(Some((pid, started))) {
             Ok(None) => return true,
             Ok(Some(identity)) if identity == (pid, started) => {}
             _ => return false,
@@ -200,7 +250,7 @@ impl ClientOwner {
         let _ = service::signal_owned_process(pid, Some(started), libc::SIGKILL);
         for _ in 0..20 {
             if service::process_facts(pid).is_none_or(|p| p.started != started) {
-                return true;
+                return matches!(self.inventory(Some((pid, started))), Ok(None));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -231,11 +281,10 @@ fn record_interruption(files: &mut [VaFileResult], stage: &Path, log: &str) {
         if index >= files.len() {
             continue;
         }
-        // Fail-fast is mandatory. Moving to the next staged file confirms
-        // that Vanessa completed the preceding file without a failure.
+        // A later start does not prove that any case in the previous suite ran.
         if let Some(previous) = active {
-            if index == previous + 1 {
-                files[previous].status = "passed".into()
+            if previous != index {
+                files[previous].status = "unknown".into();
             }
         }
         active = Some(index);
@@ -248,14 +297,14 @@ fn interrupted_file_comes_from_the_last_started_feature() {
     let mut files = vec![
         VaFileResult {
             file: String::new(),
-            status: "skipped".into()
+            status: "blocked".into()
         };
         3
     ];
     record_interruption(&mut files,Path::new("run/ordered"),"Фича: run/ordered/step000000.feature\nФича: run/ordered/step000001.feature\nФича: other/ordered/step000002.feature\n");
     assert_eq!(
         files.iter().map(|f| f.status.as_str()).collect::<Vec<_>>(),
-        ["passed", "failed", "skipped"]
+        ["unknown", "failed", "blocked"]
     );
 }
 
@@ -368,6 +417,14 @@ impl Session {
                     .first_run
                     .as_ref()
                     .ok_or_else(|| invalid("missing first_run settings"))?;
+                if index + 1 < order.len()
+                    && settings
+                        .ready_window
+                        .as_deref()
+                        .is_none_or(|v| v.trim().is_empty())
+                {
+                    return Err(invalid("dependent features require first_run.ready_window"));
+                }
                 let watch = Watch::new(
                     context,
                     config,
@@ -413,20 +470,24 @@ impl Session {
             self.titles.push(title);
             self.files.push(VaFileResult {
                 file: file.clone(),
-                status: "skipped".into(),
+                status: "blocked".into(),
             });
             names.push(name);
         }
         params["КаталогФич"] = json!(stage);
         params["СписокФичДляВыполнения"] = json!(names);
         vanessa::write_params_file(path, &params).map_err(io_error)?;
+        self.stop = Some(self.watch.as_ref().map_or_else(
+            || context.cancellation().child_token(),
+            |watch| watch.stop.clone(),
+        ));
         self.stage = Some(staging);
         Ok(())
     }
 
     pub(super) fn launch_context(&self, context: &ExecutionContext) -> ExecutionContext {
-        match &self.watch {
-            Some(w) => context.clone().with_cancellation(w.stop.clone()),
+        match &self.stop {
+            Some(stop) => context.clone().with_cancellation(stop.clone()),
             None => context.clone(),
         }
     }
@@ -441,6 +502,31 @@ impl Session {
     }
 
     pub(super) fn run<T>(&mut self, launch: impl FnOnce() -> T) -> T {
+        let (Some(owner), Some(stop)) = (self.owner.clone(), self.stop.clone()) else {
+            return launch();
+        };
+        let mut identity = None;
+        let (value, observed) = std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let saved = &mut identity;
+            let worker = scope.spawn(move || {
+                let result = owner.observe(rx, saved);
+                if result.is_err() {
+                    stop.cancel();
+                }
+                result
+            });
+            let value = self.run_watched(launch);
+            drop(tx);
+            (value, worker.join().unwrap_or(Err(())))
+        });
+        self.observed = identity;
+        if observed.is_err() && !self.handler_failed() {
+            self.technical = Some("Could not confirm TestClient ownership".into());
+        }
+        value
+    }
+    fn run_watched<T>(&mut self, launch: impl FnOnce() -> T) -> T {
         let Some(watch) = self.watch.as_mut() else {
             return launch();
         };
@@ -463,32 +549,42 @@ impl Session {
         value
     }
 
+    pub(super) fn handler_failed(&self) -> bool {
+        self.first_run
+            .as_ref()
+            .is_some_and(|r| r.status == crate::domain::test::FirstRunStatus::InitializationFailed)
+    }
+    pub(super) fn reconcile_first_run(&mut self) {
+        let failed = self.handler_failed();
+        if let Some(file) = self.files.iter_mut().find(|f| f.file == "first-run") {
+            if failed {
+                file.status = "failed".into();
+            } else if file.status == "blocked" {
+                self.first_run = None;
+                self.error
+                    .get_or_insert_with(|| "VA sequence stopped before first-run".into());
+            }
+        }
+    }
+
     // Vanessa may exit before writing JUnit on cancellation. Only mark a
     // staged file whose start was recorded by this run.
     pub(super) fn interrupted(&mut self, log: &Path) {
-        if self
-            .watch
-            .as_ref()
-            .is_some_and(|watch| !crate::use_cases::interruption::stop_requested(&watch.stop))
+        if !self.handler_failed()
+            && self
+                .watch
+                .as_ref()
+                .is_some_and(|watch| !crate::use_cases::interruption::stop_requested(&watch.stop))
         {
             self.error = None;
         }
         if self.files.is_empty() {
             return;
         }
-        let Ok(text) = fs::read_to_string(log) else {
-            return;
-        };
-        if let Some(stage) = &self.stage {
+        if let (Ok(text), Some(stage)) = (fs::read_to_string(log), &self.stage) {
             record_interruption(&mut self.files, stage.path(), &text);
-            if self
-                .files
-                .iter()
-                .any(|f| f.file == "first-run" && f.status == "skipped")
-            {
-                self.first_run = None;
-            }
         }
+        self.reconcile_first_run();
     }
 
     pub(super) fn remove_stage(&mut self) -> std::io::Result<()> {
@@ -498,7 +594,7 @@ impl Session {
         self.owner.as_ref().is_none_or(|owner| {
             // A busy host can time out the Windows process inventory.
             // Re-discover and revalidate ownership before any retry.
-            (0..2).any(|_| owner.cleanup(context))
+            (0..2).any(|_| owner.cleanup(context, self.observed))
         })
     }
     pub(super) fn check_port(&mut self, log: &Path) {
@@ -508,7 +604,8 @@ impl Session {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("ПодключениеTestClient:порт <"))
             .collect();
-        if ports.is_empty()
+        self.logged_connection = !ports.is_empty();
+        if (self.logged_connection && self.observed.is_none())
             || ports
                 .iter()
                 .any(|p| p.trim_end_matches('>') != port.to_string())
@@ -521,7 +618,18 @@ impl Session {
         if self.port.is_none() {
             return;
         }
+        if (!self.logged_connection || self.observed.is_none())
+            && report
+                .suites
+                .iter()
+                .flat_map(|s| &s.cases)
+                .any(|c| c.status == TestStatus::Passed)
+        {
+            self.error
+                .get_or_insert_with(|| "unconfirmed TestClient connection".into());
+        }
         let mut next = 0;
+        let mut stopped = false;
         for suite in &report.suites {
             let Some(i) = self.titles.iter().position(|n| n == &suite.name) else {
                 self.error
@@ -533,6 +641,10 @@ impl Session {
                     .get_or_insert_with(|| "unexpected feature order".into());
             }
             next = i + 1;
+            // On fail-fast Vanessa emits empty suites for the remaining files.
+            if stopped && suite.cases.is_empty() && suite.problems.is_empty() {
+                continue;
+            }
             let status = if !suite.problems.is_empty()
                 || suite
                     .cases
@@ -542,21 +654,122 @@ impl Session {
                 "failed"
             } else if suite.cases.iter().any(|c| c.status == TestStatus::Passed) {
                 "passed"
+            } else if suite.cases.is_empty() {
+                "unknown"
             } else {
                 "skipped"
             };
+            stopped |= status == "failed";
             self.files[i].status = status.into();
         }
+        self.reconcile_first_run();
         if self
             .files
             .iter()
-            .any(|f| f.file == "first-run" && f.status == "skipped")
+            .any(|f| f.status != "passed" && (f.status != "skipped" || f.file == "first-run"))
+            && self.error.is_none()
         {
-            self.first_run = None;
-            self.error = Some("VA sequence stopped before first-run".into());
-        }
-        if self.files.iter().any(|f| f.status != "passed") && self.error.is_none() {
             self.error = Some("incomplete VA sequence".into())
         }
     }
+}
+
+#[test]
+fn ordered_skips_need_junit_and_cannot_replace_first_run() {
+    let mut report = super::tests::sample_report();
+    for case in &mut report.suites[0].cases {
+        case.status = TestStatus::Skipped;
+    }
+    let session = || Session {
+        port: Some(49522),
+        titles: vec!["suite".into()],
+        files: vec![VaFileResult {
+            file: "smoke.feature".into(),
+            status: "blocked".into(),
+        }],
+        ..Default::default()
+    };
+    let mut ordinary = session();
+    ordinary.collect(&report);
+    assert!(ordinary.error.is_none());
+    assert_eq!(ordinary.files[0].status, "skipped");
+    let mut prepare = session();
+    prepare.files[0].file = "first-run".into();
+    prepare.collect(&report);
+    assert!(prepare.error.is_some());
+    let mut missing = session();
+    report.suites.clear();
+    missing.collect(&report);
+    assert!(missing.error.is_some());
+    assert_eq!(missing.files[0].status, "blocked");
+}
+
+#[test]
+fn passing_suite_requires_observed_client() {
+    let mut report = super::tests::sample_report();
+    report.suites[0].cases.truncate(1);
+    for connected in [false, true] {
+        let mut s = Session {
+            port: Some(49522),
+            logged_connection: true,
+            observed: connected.then_some((1, 1)),
+            titles: vec!["suite".into()],
+            files: vec![VaFileResult {
+                file: "open.feature".into(),
+                status: "blocked".into(),
+            }],
+            ..Default::default()
+        };
+        s.collect(&report);
+        assert_eq!(s.error.is_none(), connected);
+    }
+}
+
+#[test]
+fn handler_failure_survives_missing_execution_log() {
+    let mut state = Session {
+        files: vec![VaFileResult {
+            file: "first-run".into(),
+            status: "blocked".into(),
+        }],
+        first_run: Some(FirstRunResult {
+            status: crate::domain::test::FirstRunStatus::InitializationFailed,
+            initialization_window_closed: false,
+            ui_ready: false,
+            handler: Some("Module.Method".into()),
+            message: None,
+            confirmation_source: None,
+        }),
+        error: Some("handler failed".into()),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    state.interrupted(&dir.path().join("missing.log"));
+    assert!(state.handler_failed());
+    assert_eq!(state.error.as_deref(), Some("handler failed"));
+    assert_eq!(state.files[0].status, "failed");
+}
+
+#[test]
+fn fail_fast_empty_suite_is_blocked() {
+    let mut report = super::tests::sample_report();
+    let mut blocked = report.suites[0].clone();
+    blocked.name = "dependent".into();
+    blocked.cases.clear();
+    report.suites.push(blocked);
+    let mut state = Session {
+        port: Some(49522),
+        titles: vec!["suite".into(), "dependent".into()],
+        files: ["setup.feature", "dependent.feature"]
+            .map(|file| VaFileResult {
+                file: file.into(),
+                status: "blocked".into(),
+            })
+            .into(),
+        ..Default::default()
+    };
+    state.collect(&report);
+    assert_eq!(state.files[0].status, "failed");
+    assert_eq!(state.files[1].status, "blocked");
+    assert!(state.error.is_some());
 }

@@ -1717,7 +1717,7 @@ mod tests {
         }
     }
 
-    fn sample_report() -> TestReport {
+    pub(super) fn sample_report() -> TestReport {
         TestReport {
             summary: TestSummary {
                 total: 2,

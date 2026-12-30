@@ -52,15 +52,13 @@ pub(crate) fn prepare_test_launch(
     apply_profile_overlay(object, profile, va.fail_fast);
     if profile.manager_infobase.is_some() || profile.session.is_some() {
         manager::add_client(config, object)?;
-    }
-    if profile.manager_infobase.is_some() {
         privacy.isolate(artifacts.run_dir, object).map_err(|e| {
             AppError::Runtime(format!("cannot isolate Vanessa temporary files: {e}"))
         })?;
     }
     let dir = artifacts.run_dir;
     apply_test_overlay(object, artifacts);
-    if profile.manager_infobase.is_some() {
+    if profile.manager_infobase.is_some() || profile.session.is_some() {
         privacy
             .protect(dir, &payload, config)
             .map_err(|e| AppError::Runtime(format!("cannot protect VA parameters: {e}")))?;

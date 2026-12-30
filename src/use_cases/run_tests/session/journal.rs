@@ -565,6 +565,13 @@ mod tests {
         );
     }
     #[test]
+    fn other_error_cannot_identify_a_handler_or_confirm_success() {
+        let error = json!({"Level":"Error","Comment":"Классификатор недоступен"});
+        let result = classify(&[], &[error, success()], "1.2", true, true, false);
+        assert_eq!(result.status, Unknown);
+        assert!(result.handler.is_none());
+    }
+    #[test]
     fn handler_failure_beats_timeout_without_exposing_stack() {
         let failure = json!({"Level":"Error","Comment":"При вызове обработчика обновления:\n\"Модуль.Метод()\"\nсекрет"});
         let result = classify(&[], &[failure.clone(), failure], "1.2", false, false, true);
