@@ -16,6 +16,7 @@ PLATFORM = "8.3.27.2074"
 BUILD = "17.11-1.bookworm"
 PACKAGE = "postgrespro-1c-17-server"
 HOST = "127.0.0.1"
+SYSTEM_ID = "SELECT system_identifier FROM pg_control_system()"
 HASHES = {
     "client": "cc48925e415dd62f00a7564f65088ecc95c020e914c67832b4f50fd2bf3b33bd",
     "contrib": "24573706e2c0cd3aff7ecd422008dacffa6c4ee58598f01582c2036aaf0db6bc",
@@ -80,11 +81,10 @@ def preflight(cid, port, password):
         raise RuntimeError(f"{HOST}:{port} is not published by {cid} ({actual}): {bindings}")
 
     # Ignore libpq settings such as PGHOST inside an existing container.
-    query = "SELECT system_identifier FROM pg_control_system()"
     local = inside("env", "-i", "/opt/pgpro/1c-17/bin/psql",
-                   "-XAt", "-U", "postgres", "-c", query)
+                   "-XAt", "-U", "postgres", "-c", SYSTEM_ID)
     with connect(port, password) as admin:
-        remote = admin.execute(query).fetchone()[0]
+        remote = admin.execute(SYSTEM_ID).fetchone()[0]
         if str(remote) != local:
             raise RuntimeError(f"{HOST}:{port}: expected {expected} ({local}), got "
                                f"{admin.execute('SELECT version()').fetchone()[0]} ({remote})")
@@ -96,9 +96,24 @@ def preflight(cid, port, password):
         finally:
             admin.execute(f"DROP DATABASE {probe} WITH (FORCE)")
     print(f"{HOST}:{port} {expected} mchar OK", flush=True)
+    return remote
 
 
-def live(runner, bin_dir, port, password):
+@contextmanager
+def cleanup_database(port, password, server_id, name):
+    try:
+        yield
+    finally:
+        # A connection opened before cluster start can expire during the live run.
+        with connect(port, password) as admin:
+            actual = admin.execute(SYSTEM_ID).fetchone()[0]
+            if actual != server_id:
+                raise RuntimeError(f"Refusing to drop {name} at {HOST}:{port}: "
+                                   f"expected server {server_id}, got {actual}")
+            admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+
+
+def live(runner, bin_dir, port, password, server_id):
     runner = runner.resolve()
     bin_dir = bin_dir.resolve()
     if not (bin_dir / "rac.exe").is_file():
@@ -133,7 +148,7 @@ def live(runner, bin_dir, port, password):
                 raise RuntimeError(result.stdout.decode())
             return json.loads(result.stdout)["data"]
 
-        with connect(port, password) as admin:
+        with cleanup_database(port, password, server_id, name):
             try:
                 ras = cluster("start")["ras"]
                 listing = subprocess.check_output([rac, "cluster", "list", ras])
@@ -152,16 +167,13 @@ def live(runner, bin_dir, port, password):
                 with connect(port, password, name):
                     print(f"{name} OK")
             finally:
-                try:
-                    cluster("stop")
-                finally:
-                    admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+                cluster("stop")
 
 
 def run(cid, port, password, args):
-    preflight(cid, port, password)
+    server_id = preflight(cid, port, password)
     if not args.check_only:
-        live(args.runner, args.bin, port, password)
+        live(args.runner, args.bin, port, password, server_id)
 
 
 def main():
