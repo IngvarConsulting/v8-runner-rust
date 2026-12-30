@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "InstalledTool": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/PinnedToolArtifact"
+        },
+        "asset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PinnedToolAsset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/ToolSource"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ProjectTool"
+        }
+      },
+      "required": [
+        "tool",
+        "tag",
+        "source",
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "PinnedToolArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "PinnedToolAsset": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "ProjectTool": {
+      "enum": [
+        "yaxunit",
+        "vanessa",
+        "bsl-analyzer",
+        "bsl-language-server"
+      ],
+      "type": "string"
+    },
+    "ToolSource": {
+      "enum": [
+        "release",
+        "cache",
+        "local-pin"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/tools-download-project.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/InstalledTool"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tools"
+  ],
+  "title": "ProjectToolsResult",
+  "type": "object"
+}

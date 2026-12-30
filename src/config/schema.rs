@@ -892,6 +892,22 @@ struct ToolsSchema {
     )]
     #[schemars(with = "EdtCliSchema")]
     edt_cli: Option<EdtCliSchema>,
+    /// Release files or local tools for tools download project.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Vec<crate::config::model::ToolDependency>")]
+    dependencies: Option<Vec<crate::config::model::ToolDependency>>,
+    /// Absolute root for the shared tools/pinned-v1 cache of trusted projects.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    cache_root: Option<String>,
     /// Designer agent endpoint: the agent the runner launches, or one to attach to.
     #[serde(
         rename = "designer_agent",
@@ -957,6 +973,22 @@ struct PartialToolsSchema {
     )]
     #[schemars(with = "EdtCliSchema")]
     edt_cli: Option<EdtCliSchema>,
+    /// Release files or local tools for tools download project.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Vec<crate::config::model::ToolDependency>")]
+    dependencies: Option<Vec<crate::config::model::ToolDependency>>,
+    /// Absolute root for the shared tools/pinned-v1 cache of trusted projects.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    cache_root: Option<String>,
     /// Designer agent endpoint: the agent the runner launches, or one to attach to.
     #[serde(
         rename = "designer_agent",
