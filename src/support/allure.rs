@@ -54,9 +54,10 @@ pub fn validate_structure(item: &Value, kind: Kind) -> io::Result<()> {
 
 fn check_node(item: &Value) -> io::Result<()> {
     if !item.is_object()
-        || ["uuid", "historyId", "name", "status"]
-            .iter()
-            .any(|key| item.get(key).is_some_and(|v| !v.is_string()))
+        || ["uuid", "historyId", "name", "status"].iter().any(|key| {
+            item.get(key)
+                .is_some_and(|v| !v.is_null() && !v.is_string())
+        })
         || item.get("children").is_some_and(|v| {
             v.as_array()
                 .is_none_or(|a| a.iter().any(|v| !v.is_string()))
@@ -131,6 +132,13 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn optional_fields_may_be_null_in_saved_batches() {
+        validate(&json!({"name":"case","historyId":null}), Kind::Result).unwrap();
+        validate(&json!({"name":null,"children":[]}), Kind::Container).unwrap();
+        assert!(validate(&json!({"name":null}), Kind::Result).is_err());
     }
 
     #[test]
