@@ -819,6 +819,7 @@ fn live_credentials(
         connection.user.unwrap_or_default(),
         connection.password.unwrap_or_default(),
         connection.unlock_code,
+        super::cluster_admin::cluster_key(config).is_some(),
         &crate::platform::agent_keeper::salt_dir(&config.local_path),
     )
     .map_err(|error| AppError::Runtime(format!("cannot key the live agent: {error}")))

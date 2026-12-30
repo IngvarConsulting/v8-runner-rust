@@ -1,6 +1,7 @@
 ---
 id: INV.CLI.A-REFUSAL-NAMES-THE-MISSING-CREDENTIAL-LEVEL
 check:
+  - src/use_cases/managed_stand/cluster.rs::external_prepare_borrows_only_the_exact_live_managed_cluster_registration
   - tests/cli_sessions.rs::sessions_list_uses_only_the_cluster_key
   - tests/cli_sessions.rs::cluster_key_refuses_conflicts_and_other_logins_before_rac
   - src/use_cases/managed_stand/cluster.rs::recreate_never_uses_anonymous_registration_with_a_cluster_key
