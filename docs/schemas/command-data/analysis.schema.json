@@ -32,6 +32,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "logical_object": {
+          "type": "string"
+        },
         "modules": {
           "items": {
             "$ref": "#/$defs/Module"

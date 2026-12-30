@@ -48,6 +48,9 @@ struct Exclusion {
     index: usize,
     rule: Option<String>,
     reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("type" = "string"))]
+    logical_object: Option<String>,
     modules: Vec<Module>,
 }
 #[derive(Serialize, schemars::JsonSchema)]
@@ -315,6 +318,7 @@ impl Sources {
                     id: Some(rule.id.clone()),
                     rule: Some(rule.code.clone()),
                     reason: rule.reason.clone(),
+                    logical_object: super::exclusions::logical_object(finding, rule),
                     modules: vec![],
                 });
                 return false;
@@ -376,6 +380,7 @@ impl Sources {
                 index: result,
                 rule: finding["ruleId"].as_str().map(str::to_owned),
                 reason: reason.into(),
+                logical_object: None,
                 modules,
             });
             return false;

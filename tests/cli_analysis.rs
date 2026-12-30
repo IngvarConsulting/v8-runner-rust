@@ -827,3 +827,67 @@ fn support_does_not_hide_a_module_linked_outside_the_set() {
     assert_eq!(summary["sets"]["main"]["unresolved"], 1);
     assert_eq!(summary["sets"]["main"]["support_excluded"], 0);
 }
+
+#[test]
+fn project_audit_keeps_only_unambiguous_logical_objects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_source_sets(root);
+    let bsp = "ПроверкаВнедренияБСП";
+    let rules=[bsp,"X"].map(|driver|json!({"analyzer":driver,"id":driver,"source-set":"main","text":"T","code":"R","reason":"accepted"}));
+    project(root, &json!(rules).to_string());
+    let a = json!({"fullyQualifiedName":"Документ.Заказ"});
+    let b = json!({"fullyQualifiedName":"Справочник.Товары"});
+    let location = |names: Value| json!({"logicalLocations":names});
+    let finding = |places: Value| json!({"ruleId":"R","message":{"text":"T"},"locations":places,"properties":{"object":"legacy"}});
+    let modern = json!({"tool":{"driver":{"name":bsp}},"properties":{"v8SourceSet":"main"},"results":[
+        finding(json!([location(json!([a])),location(json!([a]))])),
+        finding(json!([location(json!([a,b]))])),
+        finding(json!([location(json!([a])),location(json!([b]))])),
+    ]});
+    let legacy = json!({"tool":{"driver":{"name":bsp}},"results":[
+        {"message":{"text":"T"},"properties":{"check":"R","object":"Документ.Заказ"}},
+        {"message":{"text":"T"},"properties":{"check":"R","object":"  "}}
+    ]});
+    let other = json!({"tool":{"driver":{"name":"X"}},"results":[
+        finding(json!([location(json!([b]))])),finding(json!([]))
+    ]});
+    for (file, runs) in [
+        ("modern.sarif", json!([modern])),
+        ("old.sarif", json!([legacy, other])),
+    ] {
+        fs::write(
+            root.join(file),
+            json!({"version":"2.1.0","runs":runs}).to_string(),
+        )
+        .unwrap();
+    }
+    v8_runner_command()
+        .current_dir(root)
+        .args([
+            "analysis",
+            "filter",
+            "--input",
+            "modern.sarif",
+            "--input",
+            "main=old.sarif",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .success();
+    let summary = read(root, "out/summary.json");
+    let stats = &summary["sets"]["main"];
+    assert_eq!(stats["project_excluded"], 7);
+    assert_eq!(stats["remaining"], 0);
+    let audit = stats["audit"].as_array().unwrap();
+    assert_eq!(audit.len(), 7);
+    assert!(audit.iter().all(|entry| entry["modules"] == json!([])));
+    for index in [0, 3] {
+        assert_eq!(audit[index]["logical_object"], "Документ.Заказ");
+    }
+    assert_eq!(audit[5]["logical_object"], "Справочник.Товары");
+    for index in [1, 2, 4, 6] {
+        assert!(audit[index].get("logical_object").is_none());
+    }
+}

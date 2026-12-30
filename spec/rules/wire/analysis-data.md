@@ -3,6 +3,7 @@ id: CTR.WIRE.ANALYSIS-DATA
 version: 2
 artifact: docs/schemas/command-data/analysis.schema.json
 check:
+  - tests/cli_analysis.rs::project_audit_keeps_only_unambiguous_logical_objects
   - tests/cli_analysis.rs::strict_input_failure_targets_requested_set_and_preserves_independent_runs
   - tests/cli_analysis.rs::support_does_not_hide_a_module_linked_outside_the_set
   - tests/cli_analysis.rs::late_error_restores_audit_and_allows_the_next_report
@@ -22,7 +23,10 @@ check:
 Исходное число равно сумме исключённых и оставшихся замечаний.
 Сумма project_excluded и support_excluded равна excluded.
 Сначала применяются точные исключения проекта по анализатору, коду, тексту
-и набору. Для них аудит указывает id и обоснование. Неоднозначная связь
+и набору. Для них аудит указывает id и обоснование. Если известно одно полное
+логическое имя объекта, аудит сохраняет его в `logical_object`. Разные имена
+или отсутствие имени оставляют поле незаполненным и не меняют решение фильтра.
+Для точечного исключения список физических модулей пуст. Неоднозначная связь
 со строкой кода не даёт основания для исключения. При несовпадении набора
 замечания с набором входа оба фильтра сохраняют запись. Если один источник отказал,
 команда сообщает об ошибке и сохраняет результаты остальных источников.

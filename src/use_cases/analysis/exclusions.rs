@@ -3,6 +3,32 @@ use serde_json::Value;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+pub(super) fn logical_object(finding: &Value, rule: &AnalysisExclusion) -> Option<String> {
+    let mut names = finding["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|location| {
+            location["logicalLocations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|logical| logical["fullyQualifiedName"].as_str())
+        .filter(|name| !name.trim().is_empty());
+    if let Some(first) = names.next() {
+        return names.all(|name| name == first).then(|| first.to_owned());
+    }
+    // Only the legacy BSP exporter defines properties.object as the object name.
+    if rule.uses_bsp_check() {
+        return finding["properties"]["object"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned);
+    }
+    None
+}
+
 pub(super) fn other_set(finding: &Value, set: &Value, check: bool) -> bool {
     finding["properties"]
         .get("v8SourceSet")
