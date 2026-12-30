@@ -1,6 +1,7 @@
 use super::super::privacy::{scrub, sensitive};
 use super::super::Registration;
 use super::{directory, hash, invalid, open, read, require, safe_name, Entry};
+use crate::support::allure::{self, Kind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,39 +10,6 @@ use std::{
     fs, io,
     path::Path,
 };
-
-fn result(name: &str) -> bool {
-    name.ends_with("-result.json") || name.ends_with("-container.json")
-}
-
-fn references(item: &Value, refs: &mut BTreeSet<String>) -> io::Result<()> {
-    if let Some(list) = item.get("attachments") {
-        for entry in list
-            .as_array()
-            .ok_or_else(|| invalid("invalid attachments"))?
-        {
-            let source = entry["source"]
-                .as_str()
-                .ok_or_else(|| invalid("missing attachment source"))?;
-            require(
-                safe_name(source) && !result(source),
-                "unsafe attachment name",
-            )?;
-            refs.insert(source.to_owned());
-        }
-    }
-    for key in ["steps", "befores", "afters"] {
-        if let Some(list) = item.get(key) {
-            for child in list
-                .as_array()
-                .ok_or_else(|| invalid("invalid Allure steps"))?
-            {
-                references(child, refs)?;
-            }
-        }
-    }
-    Ok(())
-}
 
 fn sanitize(v: &mut Value) {
     match v {
@@ -85,7 +53,10 @@ fn filter(item: &mut Value) -> io::Result<()> {
         }
     }
     if let Some(details) = obj.get_mut("statusDetails").and_then(Value::as_object_mut) {
-        details.retain(|k, _| matches!(k.as_str(), "message" | "flaky" | "muted" | "known"));
+        // Older package readers reject the null message emitted by YaXUnit on success.
+        details.retain(|k, v| {
+            !v.is_null() && matches!(k.as_str(), "message" | "flaky" | "muted" | "known")
+        });
     }
     for key in ["labels", "attachments"] {
         if let Some(items) = obj.get_mut(key).and_then(Value::as_array_mut) {
@@ -128,45 +99,45 @@ fn filter(item: &mut Value) -> io::Result<()> {
                         matches!(k.as_str(), "name" | "source" | "type")
                     }
                 });
-                require(
-                    row.values().all(Value::is_string),
-                    "invalid Allure entry value",
-                )?;
             }
         }
     }
-    for (key, val) in obj.iter() {
-        let valid = match key.as_str() {
-            "steps" | "befores" | "afters" | "labels" | "attachments" => val.is_array(),
-            "children" => val
-                .as_array()
-                .is_some_and(|a| a.iter().all(Value::is_string)),
-            "statusDetails" => val
-                .as_object()
-                .is_some_and(|d| d.values().all(|v| v.is_boolean() || v.is_string())),
-            _ => val.is_string() || val.is_number() || val.is_null(),
-        };
-        require(valid, "invalid Allure field")?;
+    // The shared visitor checks nested structures. A scalar field must not
+    // smuggle unfiltered objects or arrays through the publication allowlist.
+    for key in ["fullName", "testCaseId", "stage", "start", "stop"] {
+        if let Some(value) = obj.get(key) {
+            require(
+                value.is_string() || value.is_number() || value.is_null(),
+                "invalid Allure field",
+            )?;
+        }
     }
     Ok(())
 }
 
-fn record(bytes: &[u8], name: &str, refs: &mut BTreeSet<String>) -> io::Result<Vec<u8>> {
+fn record(bytes: &[u8], kind: Kind, refs: &mut BTreeSet<String>) -> io::Result<Vec<u8>> {
     let mut item: Value =
         serde_json::from_slice(bytes).map_err(|_| invalid("invalid Allure JSON"))?;
+    // Validate and collect references in one traversal. The package additionally
+    // requires stable identity, a verdict and portable file names.
+    allure::validate_structure(&item, kind)?;
+    if kind == Kind::Result {
+        require(item["status"].is_string(), "missing Allure status")?;
+    }
     require(
         item["uuid"]
             .as_str()
             .is_some_and(|v| safe_name(v) && !sensitive(v)),
         "missing or unsafe Allure UUID",
     )?;
-    if name.ends_with("-result.json") {
+    allure::visit_attachments(&item, &mut |source| {
         require(
-            item["name"].is_string() && item["status"].is_string(),
-            "invalid Allure result",
+            allure::valid_source(source) && safe_name(source),
+            "unsafe attachment name",
         )?;
-    }
-    references(&item, refs)?;
+        refs.insert(source.to_owned());
+        Ok(())
+    })?;
     filter(&mut item)?;
     sanitize(&mut item);
     Ok(serde_json::to_vec(&item)?)
@@ -257,19 +228,19 @@ fn scan(
             .file_name()
             .into_string()
             .map_err(|_| invalid("invalid Allure name"))?;
-        if !result(&name) {
+        let Some(kind) = Kind::from_name(&name) else {
             if matches!(op, Operation::Verify) {
                 other.insert(name);
             }
             continue;
-        }
+        };
         require(
             safe_name(&name) && !sensitive(&name) && names.insert(name.to_lowercase()),
             "unsafe or duplicate Allure name",
         )?;
-        found |= name.ends_with("-result.json");
+        found |= matches!(kind, Kind::Result);
         let raw = read(&e.path())?;
-        let bytes = record(&raw, &name, &mut refs)?;
+        let bytes = record(&raw, kind, &mut refs)?;
         match op {
             Operation::Register => {}
             Operation::Export { dest, .. } => fs::write(dest.join(&name), &bytes)?,

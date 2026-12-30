@@ -236,7 +236,13 @@ fn fixture(root: &Path) -> PathBuf {
             "allure" => {
                 let dir=std::path::Path::new(&args[2]);
                 std::fs::create_dir(dir).unwrap();
-                std::fs::write(dir.join("x-result.json"),r#"{"uuid":"x","name":"case","status":"passed","labels":[{"name":"token","value":"sensitive"}],"parameters":[{"name":"password","value":"sensitive"}],"steps":[{"name":"nested","attachments":[{"name":"details","source":"one.txt"}]}]}"#).unwrap();
+                std::fs::write(dir.join("x-result.json"),r#"{"uuid":"x","name":"case","status":"passed","historyId":null,"statusDetails":{"message":null,"trace":null},"labels":[{"name":"token","value":"sensitive"}],"parameters":[{"name":"password","value":"sensitive"}],"steps":[{"name":"nested","attachments":[{"name":"details","source":"one.txt"}]}]}"#).unwrap();
+                std::fs::write(dir.join("suite-container.json"),r#"{"uuid":"suite","name":null,"children":["x"],"befores":[{"steps":[{"name":"setup","attachments":[{"source":"setup.log"}]}]}],"afters":[{"attachments":[{"source":"one.txt"},{"source":"teardown.txt"}]}]}"#).unwrap();
+                std::fs::write(dir.join("setup.log"),"before").unwrap();
+                std::fs::write(dir.join("teardown.txt"),"after").unwrap();
+                if args.get(3).map(String::as_str)==Some("no-status") {
+                    std::fs::write(dir.join("x-result.json"),r#"{"uuid":"x","name":"case"}"#).unwrap();
+                }
                 if args.get(3).map(String::as_str)!=Some("missing"){
                     std::fs::write(dir.join("one.txt"),args.get(3).map(String::as_str).unwrap_or("public")).unwrap();
                 }
@@ -558,12 +564,43 @@ fn site_exports_only_registered_allure_and_detects_changes() {
     assert!(!export("denied", "site").output().unwrap().status.success());
     assert!(!root.join("denied").exists());
     let receipt = invoke(export("site", "site").arg("--include-attachments"), 0);
-    assert_eq!(receipt["data"]["files"], 4);
+    assert_eq!(receipt["data"]["files"], 7);
     let files = root.join("site/allure-results");
-    assert_eq!(fs::read_dir(&files).unwrap().count(), 2);
+    // Repeated references from a result and a fixture share one transferred file.
+    assert_eq!(fs::read_dir(&files).unwrap().count(), 5);
+    assert_eq!(
+        fs::read_to_string(files.join("setup.log")).unwrap(),
+        "before"
+    );
+    assert_eq!(
+        fs::read_to_string(files.join("teardown.txt")).unwrap(),
+        "after"
+    );
+    let container: Value =
+        serde_json::from_slice(&fs::read(files.join("suite-container.json")).unwrap()).unwrap();
+    assert_eq!(
+        container["befores"][0]["steps"][0]["attachments"][0]["source"],
+        "setup.log"
+    );
+    assert_eq!(
+        container["afters"][0]["attachments"][0]["source"],
+        "one.txt"
+    );
     assert_eq!(fs::read_to_string(files.join("one.txt")).unwrap(), "public");
     let result = fs::read_to_string(files.join("x-result.json")).unwrap();
     assert!(result.contains("nested") && !result.contains("sensitive"));
+    // Optional nulls were preserved in previously exported packages.
+    assert_eq!(container.get("name"), Some(&Value::Null));
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["statusDetails"],
+        json!({})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&result)
+            .unwrap()
+            .get("historyId"),
+        Some(&Value::Null)
+    );
     fs::write(
         Path::new(report).parent().unwrap().join("tests/one.txt"),
         "changed",
@@ -600,6 +637,9 @@ fn site_exports_only_registered_allure_and_detects_changes() {
         junction::delete(&files).unwrap();
         fs::rename(actual, &files).unwrap();
     }
+    fs::write(files.join("setup.log"), "edited").unwrap();
+    assert!(!verify.output().unwrap().status.success());
+    fs::write(files.join("setup.log"), "before").unwrap();
     fs::remove_file(files.join("one.txt")).unwrap();
     assert!(!verify.output().unwrap().status.success());
 }
@@ -613,6 +653,7 @@ fn incomplete_allure_does_not_replace_a_step_verdict() {
     p["revision"] = json!("abc");
     for (i, value) in [
         "missing",
+        "no-status",
         "Cookie: session=EXAMPLE",
         "<path>/home/build/app</path>",
         r#"{"password":"EXAMPLE"}"#,
