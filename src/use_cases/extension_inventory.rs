@@ -647,7 +647,7 @@ pub enum ExtensionChangeRequest {
 }
 
 impl ExtensionChangeRequest {
-    fn target(&self) -> &str {
+    pub(super) fn target(&self) -> &str {
         match self {
             Self::Set { name, .. }
             | Self::Create { name, .. }
@@ -702,6 +702,48 @@ pub(crate) fn create_from_set(
         purpose: Some(descriptor.purpose),
         synonym: None,
     })
+}
+
+pub(super) fn create_for_push(
+    context: &ExecutionContext,
+    config: &AppConfig,
+    binary: &std::path::Path,
+    runner: &dyn crate::platform::process::ProcessRunner,
+    request: &ExtensionChangeRequest,
+) -> Result<Vec<String>, AppError> {
+    let ExtensionChangeRequest::Create {
+        name,
+        name_prefix,
+        synonym,
+        purpose,
+        ..
+    } = request
+    else {
+        unreachable!("only create requests are prepared by push")
+    };
+    if let Some(error) =
+        interruption::pending_interruption_error(context, "before extension creation")
+    {
+        return Err(error);
+    }
+    let dsl = build_ibcmd_dsl(
+        context,
+        config,
+        binary,
+        runner,
+        InterruptionSafetyClass::CriticalNonAbortable,
+    )?;
+    collecting_deferrals(|deferrals| {
+        let result = dsl.infobase_extension_create(
+            name,
+            name_prefix,
+            synonym.as_deref(),
+            purpose.as_deref(),
+        )?;
+        deferrals.note_result("extension create", &result);
+        validate_change("create", &result)
+    })
+    .map(|(_, warnings)| warnings)
 }
 
 fn validate_name(name: &str) -> Result<(), AppError> {

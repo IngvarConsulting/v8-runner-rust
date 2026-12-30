@@ -812,6 +812,7 @@ mod tests {
         let before = fs::read(&index).expect("index");
 
         let preview = BuildRequest {
+            install: false,
             load: PushMode::Changes,
             source_set: None,
             dry_run: true,

@@ -15,6 +15,7 @@ use crate::use_cases::result::{UseCaseError, UseCaseErrorKind};
 /// Transport-neutral request for the `build` use case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
+    pub install: bool,
     /// Как грузятся выбранные наборы: по изменившемуся, целиком или с перезаписью.
     pub load: PushMode,
     /// Optional source-set selector. When absent, all configured source-sets are built.

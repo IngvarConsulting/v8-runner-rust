@@ -120,14 +120,25 @@ fn run_build_branch(
 ) -> UseCaseResult<BuildResult> {
     // Provider selection can release a managed agent. Refuse an invalid graph
     // before even picking a provider for this infobase.
-    if config
-        .source_sets
-        .iter()
-        .any(|set| !set.depends_on.is_empty())
+    if args.install
+        || config
+            .source_sets
+            .iter()
+            .any(|set| !set.depends_on.is_empty())
     {
         let inventory = SourceSetInventory::new(config);
         let sets = selected_ordered_source_sets(&inventory, args.source_set.as_deref())
             .map_err(refused_before_work)?;
+        if args.install
+            && (args.source_set.is_none()
+                || config.format != SourceFormat::Designer
+                || config.target_kind() != crate::domain::capability::TargetKind::File
+                || sets.iter().any(|set| set.purpose.is_external()))
+        {
+            return Err(refused_before_work(AppError::Validation(
+                "push --install requires a configuration or extension SET, DESIGNER and a file infobase".into(),
+            )));
+        }
         if args.apply == ApplyPolicy::Defer && sets.iter().any(|set| !set.depends_on.is_empty()) {
             return Err(refused_before_work(AppError::Validation(
                 "push --no-apply is unavailable for a plan with source-set dependencies; use push without --no-apply"
@@ -153,7 +164,7 @@ fn run_build_branch(
     // Живой агент поднимается и подключается к базе, пока идёт разбор (#574, #644), а работу
     // получает, только когда разбор её нашёл. Без памяти о базе платформа не запускается.
     let mut early = match &memory {
-        Ok(()) => agent::start_early(context, config, args),
+        Ok(()) if !args.install => agent::start_early(context, config, args),
         _ => None,
     };
     // Объём отправки выбирает исполнителя (#559), поэтому разбор изменений идёт до выбора, а
@@ -173,7 +184,16 @@ fn run_build_branch(
     // решают шаги.
     let mut utilities = PlatformUtilities::from_config(config);
     let (mut plan, reason) = config.provider_plan_sized(Operation::Build, size);
-    if loads_extension {
+    if args.install {
+        if !plan.candidates().contains(&Provider::Ibcmd) {
+            return Err(refused_before_work(AppError::Validation(
+                "push --install requires ibcmd for push".into(),
+            )));
+        }
+        if let crate::domain::capability::ProviderPlan::Default { chain } = &mut plan {
+            chain.retain(|p| *p == Provider::Ibcmd);
+        }
+    } else if loads_extension {
         config.prefer_loaded_extension_generation(&mut plan);
     }
     let fallback = plan
@@ -392,7 +412,9 @@ fn run_build_selected(
             }
         }
     };
-    append_client_mcp_extension_step(context, config, args, provider, started, &mut result)?;
+    if !args.install {
+        append_client_mcp_extension_step(context, config, args, provider, started, &mut result)?;
+    }
     Ok(result)
 }
 
@@ -1872,6 +1894,7 @@ fi
 
     fn build_args(full_rebuild: bool) -> BuildArgs {
         BuildArgs {
+            install: false,
             dry_run: false,
             load: if full_rebuild {
                 PushMode::Full
@@ -4666,6 +4689,7 @@ exit 22
         let result = run_build(
             &config,
             &BuildArgs {
+                install: false,
                 dry_run: false,
                 load: PushMode::Changes,
                 source_set: Some("ext".to_owned()),
@@ -4720,6 +4744,7 @@ exit 22
         let result = run_build(
             &config,
             &BuildArgs {
+                install: false,
                 dry_run: false,
                 load: PushMode::Changes,
                 source_set: Some("main".to_owned()),
@@ -4760,6 +4785,7 @@ exit 22
         let failure = run_build(
             &config,
             &BuildArgs {
+                install: false,
                 dry_run: false,
                 load: PushMode::Changes,
                 source_set: Some("missing".to_owned()),
