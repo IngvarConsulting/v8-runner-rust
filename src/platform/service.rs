@@ -555,6 +555,18 @@ mod process_inspection_tests {
     }
 
     #[test]
+    fn a_reaped_pid_is_not_an_inventory_failure() {
+        use std::io::Error;
+
+        for code in [libc::ENOENT, libc::ESRCH] {
+            assert!(linux_pid_disappeared(&Error::from_raw_os_error(code)));
+        }
+        for code in [libc::EACCES, libc::EPERM, libc::EIO] {
+            assert!(!linux_pid_disappeared(&Error::from_raw_os_error(code)));
+        }
+    }
+
+    #[test]
     fn inaccessible_process_inventory_is_not_an_empty_process_list() {
         let proc = tempfile::tempdir().unwrap();
         assert_eq!(
@@ -597,6 +609,13 @@ struct LinuxProcess<'a> {
 }
 
 #[cfg(target_os = "linux")]
+fn linux_pid_disappeared(error: &std::io::Error) -> bool {
+    // A procfs entry disappears with ENOENT before open, or ESRCH on a read
+    // of an already open file after the task has been reaped.
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(target_os = "linux")]
 impl LinuxProcess<'_> {
     fn still_running(&self) -> std::io::Result<bool> {
         use crate::support::machine::proc_stat_field;
@@ -605,7 +624,7 @@ impl LinuxProcess<'_> {
             Ok(stat) => Ok(!matches!(proc_stat_field(&stat, 3), Some("Z" | "X"))
                 && proc_stat_field(&stat, 22).is_some()
                 && proc_stat_field(&stat, 22) == proc_stat_field(self.stat, 22)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) if linux_pid_disappeared(&error) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -637,14 +656,14 @@ fn visit_linux_processes(
                 Err(_) => match comm_matches() {
                     Ok(true) => false,
                     Ok(false) => continue,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) if linux_pid_disappeared(&error) => continue,
                     Err(error) => return Err(error),
                 },
             },
         };
         let stat = match std::fs::read_to_string(dir.join("stat")) {
             Ok(stat) => stat,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if linux_pid_disappeared(&error) => continue,
             Err(error) if matches!(image, LinuxProcessImage::Executable) => return Err(error),
             Err(_) => continue,
         };
@@ -657,7 +676,7 @@ fn visit_linux_processes(
         let argv = match std::fs::read(dir.join("cmdline")) {
             Ok(argv) => Some(argv),
             Err(_) if matches!(image, LinuxProcessImage::Executable) => None,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if linux_pid_disappeared(&error) => continue,
             Err(error) => return Err(error),
         };
         if visit(LinuxProcess {

@@ -308,6 +308,54 @@
       ],
       "type": "string"
     },
+    "FirstRunResult": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmation_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handler": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "initialization_window_closed": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FirstRunStatus"
+        },
+        "ui_ready": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "status",
+        "initialization_window_closed",
+        "ui_ready"
+      ],
+      "type": "object"
+    },
+    "FirstRunStatus": {
+      "enum": [
+        "initialized",
+        "already_initialized",
+        "initialization_failed",
+        "timeout",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "RetainedPaths": {
       "additionalProperties": false,
       "properties": {
@@ -665,6 +713,22 @@
           "type": "object"
         }
       ]
+    },
+    "VaFileResult": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "status"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://raw.githubusercontent.com/IngvarConsulting/v8-runner-rust/master/docs/schemas/command-data/test.schema.json",
@@ -690,6 +754,22 @@
     },
     "execution": {
       "$ref": "#/$defs/ExecutionOutcome"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/VaFileResult"
+      },
+      "type": "array"
+    },
+    "first_run": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FirstRunResult"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "mode": {
       "$ref": "#/$defs/TestOutputMode"

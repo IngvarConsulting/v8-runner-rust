@@ -1,6 +1,7 @@
 ---
 id: INV.PLATFORM.RUNNER-FILES-STAY-IN-THE-WORKING-COPY
 check:
+  - src/platform/process.rs::va_manager_temp_is_only_in_the_selected_child_environment
   - tests/cli_infobase.rs::infobase_check_needs_native_login_evidence_and_leaves_no_files
   - tests/architecture_guardrails.rs::the_runner_creates_nothing_outside_the_working_copy
   - tests/architecture_guardrails.rs::the_working_copy_guard_sees_every_spelling
@@ -71,3 +72,5 @@ check:
 Собственные кэши платформы 1С (`%APPDATA%\1C`, `%LOCALAPPDATA%\1C`) — не файлы раннера, и
 правило их не касается. Раннер игнорирует реестр агентов версий 0.17.0–0.17.3
 и оставляет его файлы на месте.
+
+Для отдельного менеджера Vanessa и любого профиля с `session` раннер задаёт TEMP и TMP дочернего процесса внутри каталога прогона. Системные значения для выбора каталога не читаются.
