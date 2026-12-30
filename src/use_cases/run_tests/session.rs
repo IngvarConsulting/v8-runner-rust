@@ -618,6 +618,12 @@ impl Session {
         if self.port.is_none() {
             return;
         }
+        if report.summary.total == 0 && report.suites.iter().all(|s| s.problems.is_empty()) {
+            if self.handler_failed() {
+                self.reconcile_first_run();
+            }
+            return;
+        }
         if (!self.logged_connection || self.observed.is_none())
             && report
                 .suites
@@ -771,4 +777,29 @@ fn fail_fast_empty_suite_is_blocked() {
     assert_eq!(state.files[0].status, "failed");
     assert_eq!(state.files[1].status, "blocked");
     assert!(state.error.is_some());
+}
+
+#[test]
+fn empty_selection_and_suite_error_have_distinct_file_outcomes() {
+    let mut state = Session {
+        port: Some(49522),
+        titles: vec!["setup".into()],
+        files: vec![VaFileResult {
+            file: "setup.feature".into(),
+            status: "blocked".into(),
+        }],
+        ..Default::default()
+    };
+    for (xml, expected) in [
+        ("<testsuites/>", "blocked"),
+        (
+            "<testsuite name='setup'><error message='initialization failed'/></testsuite>",
+            "failed",
+        ),
+    ] {
+        let report = junit::parse_normalized(xml.as_bytes()).payload.unwrap();
+        state.collect(&report);
+        assert_eq!(state.files[0].status, expected);
+        assert_eq!(state.error.is_some(), expected == "failed");
+    }
 }

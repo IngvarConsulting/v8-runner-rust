@@ -541,6 +541,10 @@ pub(super) fn run_tests(
             )])
         }
     };
+    let suite_failure = junit_parse
+        .payload
+        .as_ref()
+        .is_some_and(|report| report.suites.iter().any(|suite| !suite.problems.is_empty()));
     if let Some(report) = junit_parse.payload.as_ref() {
         state.collect(report);
     }
@@ -571,17 +575,6 @@ pub(super) fn run_tests(
     } else {
         &artifacts.run_dir
     };
-    if !yaxunit
-        && junit_parse.payload.as_ref().is_some_and(|report| {
-            report.summary.total == 0 && report.suites.iter().all(|suite| suite.problems.is_empty())
-        })
-    {
-        junit_parse.payload = None;
-        junit_parse.errors.push(test_execution_error(
-            TestErrorKind::JunitEmpty,
-            "JUnit report is empty",
-        ));
-    }
     let mut report = match junit_parse.payload {
         Some(report) => {
             steps.push(
@@ -617,6 +610,9 @@ pub(super) fn run_tests(
                 .with_target(parse_target.display().to_string())
                 .with_errors(vec![error.clone()]),
             );
+            if private && va_privacy::discard_allure(&artifacts).is_err() {
+                warnings.push("VA partial Allure cleanup failed".into());
+            }
             state.reconcile_first_run();
             if state.handler_failed() {
                 error = test_execution_error(
@@ -691,14 +687,15 @@ pub(super) fn run_tests(
         )
     });
 
+    if private && export_error.is_some() && va_privacy::discard_allure(&artifacts).is_err() {
+        warnings.push("VA Allure cleanup failed".into());
+    }
     let rendered_report = match mode {
         TestOutputMode::Full => report.clone(),
         TestOutputMode::Compact => compact_report(&report),
     };
 
-    let has_test_failures = report.summary.failed > 0
-        || report.summary.errors > 0
-        || report.suites.iter().any(|suite| !suite.problems.is_empty());
+    let has_test_failures = report.summary.failed > 0 || report.summary.errors > 0 || suite_failure;
     let process_failed = platform_result.process.outcome().is_err();
     let mut diagnostics = collect_diagnostics(&platform_result, Vec::new(), config);
     if process_failed && has_test_failures {
@@ -728,7 +725,7 @@ pub(super) fn run_tests(
                 platform_result.process.exit_code
             ),
         ))
-    } else if report.summary.total == 0 && yaxunit {
+    } else if report.summary.total == 0 {
         Some((
             TestErrorKind::NoTestsSelected,
             "JUnit reported no selected tests".to_owned(),

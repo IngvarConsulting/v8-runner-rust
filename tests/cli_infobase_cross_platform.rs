@@ -2412,3 +2412,17 @@ fn ibcmd_dt_transfers_refuse_windows_during_provider_selection() {
         }
     }
 }
+
+#[test]
+fn test_export_empty_va_selection_keeps_the_report() {
+    let dir = tempdir().unwrap();
+    let config = test_engines_config(dir.path(), "8.5.4.2028");
+    let data = run_report_fixture(
+        &config,
+        Some("<testsuites/>"),
+        0,
+        &["va", "--junit-dir", "xml", "--allure-dir", "results"],
+    );
+    assert_eq!(data["error_kind"], "no_tests_selected", "{data}");
+    assert_eq!(data["report"]["summary"]["total"], 0);
+}

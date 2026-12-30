@@ -1,6 +1,9 @@
 ---
 id: INV.CLI.SECRETS-NEVER-REACH-THE-OUTPUT
 check:
+  - src/use_cases/run_tests/va_privacy.rs::va_allure_exempts_only_numeric_result_and_container_times
+  - src/use_cases/run_tests.rs::va_private_allure_checks_decoded_json_and_attachments
+  - src/use_cases/run_tests.rs::va_private_allure_keeps_safe_files_until_abort_and_refuses_links
   - src/use_cases/run_tests.rs::va_manager_protects_run_before_writing_parameters
   - src/use_cases/run_tests/va_privacy.rs::va_manager_recognizes_connection_and_pwd_switches
   - src/use_cases/run_tests/va_privacy.rs::va_manager_checks_short_passwords_only_in_content_not_junit_metrics
@@ -66,3 +69,11 @@ check:
 раннер удаляет обычные BAT в этом каталоге без обхода вложенных папок.
 Ошибку удаления раннер сообщает вызывающей стороне. Файлы по внешним
 адресам из шаблона и общий временный каталог очистке не подлежат.
+
+При отдельном менеджере или в упорядоченном сеансе Vanessa проверка до экспорта
+охватывает файлы каталога `allure` текущего прогона, включая JSON и вложения.
+Известный пароль или шаг с паролем в одном из файлов блокирует экспорт
+обоих отчётов. Раннер удаляет приватный каталог Allure при отказе экспорта,
+прерывании запуска или отсутствии пригодного JUnit. При ошибке удаления
+он сообщает о ней. Ссылки на внешние файлы не дают права читать или удалять их.
+В JSON результата и контейнера Allure проверка исключает только целочисленные метки времени `start` и `stop`. Для вложений исключений нет.

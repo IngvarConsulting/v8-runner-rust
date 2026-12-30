@@ -3,6 +3,8 @@ id: CTR.WIRE.TEST-DATA
 version: 12
 artifact: docs/schemas/command-data/test.schema.json
 check:
+  - tests/cli_infobase_cross_platform.rs::test_export_empty_va_selection_keeps_the_report
+  - src/use_cases/run_tests/session.rs::empty_selection_and_suite_error_have_distinct_file_outcomes
   - src/use_cases/run_tests/session.rs::fail_fast_empty_suite_is_blocked
   - src/use_cases/run_tests/session.rs::handler_failure_survives_missing_execution_log
   - src/use_cases/run_tests/session.rs::ordered_skips_need_junit_and_cannot_replace_first_run
@@ -73,7 +75,7 @@ enterprise_end_unconfirmed` со статусом `failed`, а не отмено
 `report.suites[]` сохраняет имя, `package`, `class_name` из атрибута JUnit `classname`,
 нативный `context`, длительность в миллисекундах, случаи и ошибки набора в `problems`. Случаи различают
 статусы `FAILED` и `ERROR`, сохраняя имя, класс, время, сообщение и трассу.
-Валидный отчёт без выбранных тестов и без ошибок набора возвращает
+Валидный отчёт Vanessa или YaXUnit без выбранных тестов и без ошибок набора возвращает
 `error_kind: no_tests_selected` при нормальном завершении клиента. Отсутствующий,
 пустой и битый отчёты сохраняют отдельные коды `junit_not_produced`, `junit_empty`
 и `junit_malformed`. Для повтора YaXUnit используйте `cases[].class_name` как
