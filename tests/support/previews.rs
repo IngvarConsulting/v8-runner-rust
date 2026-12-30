@@ -465,6 +465,17 @@ pub fn with_preview(dir: &Path) -> Vec<Previewed> {
             work.clone(),
         ),
         row(
+            &[
+                "infobase",
+                "snapshot",
+                "--output",
+                &dir.join("captured").display().to_string(),
+            ],
+            "infobase snapshot",
+            "infobase.snapshot",
+            work.clone(),
+        ),
+        row(
             &["infobase", "dump", "--output", &snapshot],
             "infobase dump",
             "infobase.dump",

@@ -27,6 +27,7 @@ pub enum CommandName {
     Dump,
     InfobaseConfigurationExport,
     InfobaseCheck,
+    InfobaseSnapshot,
     InfobaseDump,
     InfobaseRestore,
     Convert,
@@ -113,6 +114,7 @@ impl CommandName {
             | Self::Dump
             | Self::InfobaseConfigurationExport
             | Self::InfobaseCheck
+            | Self::InfobaseSnapshot
             | Self::InfobaseDump
             | Self::InfobaseRestore
             | Self::Convert
@@ -172,6 +174,7 @@ impl CommandName {
             Self::Dump => "pull",
             Self::InfobaseConfigurationExport => "download",
             Self::InfobaseCheck => "infobase.check",
+            Self::InfobaseSnapshot => "infobase.snapshot",
             Self::InfobaseDump => "infobase.dump",
             Self::InfobaseRestore => "infobase.restore",
             Self::Convert => "convert",

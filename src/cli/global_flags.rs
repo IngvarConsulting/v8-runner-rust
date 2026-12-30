@@ -378,6 +378,11 @@ const LEAVES: &[Leaf] = &[
         base: Base::Resolves,
     },
     Leaf {
+        path: "infobase snapshot",
+        preview: Preview::Runs,
+        base: Base::Resolves,
+    },
+    Leaf {
         path: "infobase dump",
         preview: Preview::Runs,
         base: Base::Resolves,

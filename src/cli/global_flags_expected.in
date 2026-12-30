@@ -92,6 +92,7 @@ const LEAVES_WITH_PREVIEW: &[&str] = &[
     "download",
     "infobase create",
     "infobase configuration export",
+    "infobase snapshot",
     "infobase dump",
     "infobase restore",
     "convert",

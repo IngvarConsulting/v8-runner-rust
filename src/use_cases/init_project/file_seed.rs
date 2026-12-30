@@ -37,6 +37,7 @@ enum Seed {
     Empty,
     Cf(PathBuf),
     Dt(PathBuf),
+    Snapshot(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,37 +47,35 @@ pub(crate) struct FileCreation {
 }
 
 impl FileCreation {
-    pub(crate) fn prepare(config: &AppConfig, input: Option<&Path>) -> Result<Self, AppError> {
+    pub(crate) fn prepare(
+        config: &AppConfig,
+        input: Option<&Path>,
+        snapshot: Option<&Path>,
+    ) -> Result<Self, AppError> {
         let target = config
             .v8_connection()
             .file_infobase_dir(&config.base_path)
             .filter(|_| config.target_kind() == TargetKind::File)
             .ok_or_else(|| {
                 AppError::Validation(
-                    "infobase create --empty and --input require a file infobase".into(),
+                    "infobase create --empty, --input and --from-snapshot require a file infobase"
+                        .into(),
                 )
             })?;
-        crate::config::validate::validate_providers(config, &[Operation::Init])
-            .map_err(|error| AppError::Validation(error.to_string()))?;
-        let target_root = resolved_path(&target)?;
-        let memory = SourceSetsService::new(config)
-            .base_memory_dir()
-            .as_deref()
-            .map(resolved_path)
-            .transpose()?;
-        let logs = resolved_path(&config.work_path.join("logs/platform"))?;
-        for directory in memory.iter().chain(std::iter::once(&logs)) {
-            if is_within(&target_root, directory) || is_within(directory, &target_root) {
-                return Err(AppError::Validation(format!(
-                    "file infobase '{}' overlaps runner state at '{}'",
-                    target.display(),
-                    directory.display()
-                )));
-            }
+        if snapshot.is_none() {
+            crate::config::validate::validate_providers(config, &[Operation::Init])
+                .map_err(|error| AppError::Validation(error.to_string()))?;
         }
-        let seed = match input {
-            None => Seed::Empty,
-            Some(path) => {
+        let target_root = resolved_path(&target)?;
+        let memory = validate_state_overlap(config, &target_root)?;
+        let seed = match (snapshot, input) {
+            (Some(source), _) => {
+                validate_state_overlap(config, &resolved_path(source)?)?;
+                super::snapshot::new_target(source, &target)?;
+                Seed::Snapshot(source.to_owned())
+            }
+            (None, None) => Seed::Empty,
+            (None, Some(path)) => {
                 let kind = path.extension().and_then(std::ffi::OsStr::to_str);
                 let cf = kind.is_some_and(|suffix| suffix.eq_ignore_ascii_case("cf"));
                 let dt = kind.is_some_and(|suffix| suffix.eq_ignore_ascii_case("dt"));
@@ -181,6 +180,16 @@ impl FileCreation {
     ) -> Result<StepOutcome, AppError> {
         // The CLI holds the workspace, memory and file-base locks here during execution.
         self.require_absent_target()?;
+        if let Seed::Snapshot(source) = &self.seed {
+            super::snapshot::materialize(source, &self.target, dry_run, context)?;
+            let message = format!("file infobase from snapshot: {}", self.target.display());
+            return Ok(if dry_run {
+                StepOutcome::planned("infobase", "create", started, message)
+            } else {
+                StepOutcome::ok("infobase", "create", started, message)
+                    .with_warnings(&record_created_metadata(config, false))
+            });
+        }
         let mut utilities = PlatformUtilities::from_config(config);
         let plan = config.provider_plan(Operation::Init);
         let (plan, mut skipped) = if matches!(self.seed, Seed::Dt(_)) {
@@ -210,6 +219,7 @@ impl FileCreation {
             windows_dt::validate_address(config)?;
         }
         let contents = match &self.seed {
+            Seed::Snapshot(_) => unreachable!("local snapshots need no platform"),
             Seed::Empty => "empty".to_owned(),
             Seed::Cf(path) => format!("with applied configuration from '{}'", path.display()),
             Seed::Dt(path) => format!("from DT '{}'", path.display()),
@@ -384,13 +394,35 @@ fn record_created_metadata(config: &AppConfig, empty: bool) -> Vec<String> {
     warnings
 }
 
-fn resolved_path(path: &Path) -> Result<PathBuf, AppError> {
+fn validate_state_overlap(
+    config: &AppConfig,
+    target_root: &Path,
+) -> Result<Option<PathBuf>, AppError> {
+    let memory = SourceSetsService::new(config)
+        .base_memory_dir()
+        .as_deref()
+        .map(resolved_path)
+        .transpose()?;
+    let logs = resolved_path(&config.work_path.join("logs/platform"))?;
+    for directory in memory.iter().chain(std::iter::once(&logs)) {
+        if is_within(target_root, directory) || is_within(directory, target_root) {
+            return Err(AppError::Validation(format!(
+                "directory '{}' overlaps runner state at '{}'",
+                target_root.display(),
+                directory.display()
+            )));
+        }
+    }
+    Ok(memory)
+}
+
+pub(super) fn resolved_path(path: &Path) -> Result<PathBuf, AppError> {
     nearest_existing_canonical_path(path).map_err(|error| {
         AppError::Validation(format!("cannot resolve '{}': {error}", path.display()))
     })
 }
 
-fn is_within(path: &Path, directory: &Path) -> bool {
+pub(super) fn is_within(path: &Path, directory: &Path) -> bool {
     let directory = stable_path_identity(directory);
     path.ancestors()
         .any(|ancestor| stable_path_identity(ancestor) == directory)

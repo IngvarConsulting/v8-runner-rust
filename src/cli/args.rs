@@ -1212,6 +1212,11 @@ pub enum InfobaseCommand {
     Check,
     /// Create the infobase and the EDT workspace declared by the project
     Create(InfobaseCreateArgs),
+    /// Capture a closed file infobase into a new directory
+    Snapshot {
+        #[arg(long, value_name = "DIR")]
+        output: std::path::PathBuf,
+    },
     /// Previous spelling of `download`; hidden for one release cycle
     #[command(hide = true)]
     Configuration(InfobaseConfigurationArgs),
@@ -1236,6 +1241,9 @@ pub struct InfobaseCreateArgs {
     /// Declared infobase to copy, with its data and configuration
     #[arg(long, value_name = "INFOBASE")]
     pub from: Option<String>,
+    /// Create a new file infobase from a verified local snapshot
+    #[arg(long, value_name="DIR", conflicts_with_all=["empty","input","from","recreate","source_set"])]
+    pub from_snapshot: Option<std::path::PathBuf>,
     /// Replace the existing infobase of this working copy: remove it, then create it anew
     #[arg(long)]
     pub recreate: bool,
@@ -1249,7 +1257,7 @@ pub struct InfobaseCreateArgs {
 
 impl InfobaseCreateArgs {
     pub(crate) fn seeds_a_new_file_base(&self) -> bool {
-        self.empty || self.input.is_some()
+        self.empty || self.input.is_some() || self.from_snapshot.is_some()
     }
 }
 

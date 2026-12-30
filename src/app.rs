@@ -330,6 +330,21 @@ pub fn run() -> i32 {
             return error.exit_code();
         }
     };
+    if matches!(
+        &cli.command,
+        Command::Infobase(InfobaseArgs {
+            command: InfobaseCommand::Snapshot { .. }
+        })
+    ) {
+        return execute::execute_command(
+            &config,
+            &cli.command,
+            &command_line_target(&cli, None, &config),
+            &presenter,
+            cli.dry_run,
+        )
+        .map_or_else(|error| error.exit_code(), |()| 0);
+    }
     if checking_infobase {
         return execute::execute_infobase_check(&config, &presenter)
             .map_or_else(|error| error.exit_code(), |()| 0);
@@ -579,7 +594,7 @@ pub(crate) fn load_cli_config(
         Command::Repo(_)
             | Command::Sessions(_)
             | Command::Infobase(InfobaseArgs {
-                command: InfobaseCommand::Check
+                command: InfobaseCommand::Check | InfobaseCommand::Snapshot { .. }
             })
     ) || matches!(
         &cli.command,

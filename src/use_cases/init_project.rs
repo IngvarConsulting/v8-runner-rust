@@ -45,6 +45,7 @@ pub(crate) mod file_seed;
 mod recreate;
 #[cfg(windows)]
 pub(crate) mod scoped_seed;
+pub(crate) mod snapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InitRequest {

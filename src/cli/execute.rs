@@ -748,7 +748,9 @@ pub fn infobase_transfer_operation(
             }) => Some(Operation::ConfigurationExport),
             InfobaseCommand::Dump(_) => Some(Operation::InfobaseDump),
             InfobaseCommand::Restore(_) => Some(Operation::InfobaseRestore),
-            InfobaseCommand::Create(_) | InfobaseCommand::Check => None,
+            InfobaseCommand::Snapshot { .. }
+            | InfobaseCommand::Create(_)
+            | InfobaseCommand::Check => None,
         },
         _ => None,
     }
@@ -1297,9 +1299,12 @@ fn execute_init(
 
     let context = cli_context(config, CommandName::Init, cancellation);
     let file_creation = if args.seeds_a_new_file_base() {
-        let creation =
-            init_project::file_seed::FileCreation::prepare(config, args.input.as_deref())
-                .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Init, error))?;
+        let creation = init_project::file_seed::FileCreation::prepare(
+            config,
+            args.input.as_deref(),
+            args.from_snapshot.as_deref(),
+        )
+        .map_err(|error| render_pre_dispatch_error(presenter, CommandName::Init, error))?;
         Some(creation)
     } else {
         None
@@ -1314,7 +1319,7 @@ fn execute_init(
             ),
         ));
     }
-    let access = if args.source_set.is_some() {
+    let access = if args.source_set.is_some() || args.from_snapshot.is_some() {
         BaseAccess::CreatesNewFile
     } else {
         BaseAccess::Writes
@@ -3248,7 +3253,7 @@ pub struct PreparedInfobaseCliCommand {
 
 pub fn validate_infobase_request(args: &InfobaseArgs) -> Result<(), AppError> {
     match &args.command {
-        InfobaseCommand::Check => Ok(()),
+        InfobaseCommand::Check | InfobaseCommand::Snapshot { .. } => Ok(()),
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create is normalised into its own command in app::run")
         }
@@ -3326,11 +3331,13 @@ pub fn render_infobase_pre_dispatch_failure(
     // Выбор исполнителя не начинался: квитанции нет, причина — в ошибке конверта.
     let selection: Option<ProviderReceipt> = None;
     match &args.command {
-        InfobaseCommand::Check => crate::cli::output::print_command_use_case_error(
-            presenter,
-            CommandName::InfobaseCheck,
-            &error,
-        ),
+        InfobaseCommand::Check | InfobaseCommand::Snapshot { .. } => {
+            crate::cli::output::print_command_use_case_error(
+                presenter,
+                infobase_command_name(args),
+                &error,
+            )
+        }
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create has no export request to render")
         }
@@ -3388,7 +3395,9 @@ pub fn prepare_infobase_command(
     dry_run: bool,
 ) -> Result<PreparedInfobaseCommand, UseCaseError> {
     match &args.command {
-        InfobaseCommand::Check => unreachable!("infobase check is dispatched before exports"),
+        InfobaseCommand::Snapshot { .. } | InfobaseCommand::Check => {
+            unreachable!("infobase check is dispatched before exports")
+        }
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create is dispatched before the export machinery")
         }
@@ -3500,6 +3509,7 @@ pub fn prepare_infobase_cli_command(
 
 fn infobase_command_name(args: &InfobaseArgs) -> CommandName {
     match &args.command {
+        InfobaseCommand::Snapshot { .. } => CommandName::InfobaseSnapshot,
         InfobaseCommand::Check => CommandName::InfobaseCheck,
         InfobaseCommand::Create(_) => {
             unreachable!("infobase create is normalised into its own command in app::run")
@@ -3586,6 +3596,36 @@ fn execute_infobase(
     cancellation: CancellationToken,
 ) -> Result<(), UseCaseError> {
     let context = cli_context(config, infobase_command_name(args), cancellation);
+    if let InfobaseCommand::Snapshot { output } = &args.command {
+        let name = CommandName::InfobaseSnapshot;
+        let start = std::time::Instant::now();
+        return with_cli_workspace_lock(
+            config,
+            presenter,
+            name,
+            BaseAccess::FileLockOnly,
+            dry_run,
+            || {
+                let result = init_project::snapshot::capture(config, output, dry_run, &context)
+                    .map_err(|error| render_pre_dispatch_error(presenter, name, error))?;
+                if presenter.is_json() {
+                    presenter.print_envelope(&Envelope::ok(
+                        name.as_str(),
+                        start.elapsed().as_millis() as u64,
+                        result,
+                    ));
+                } else {
+                    presenter.print_bare(&format!(
+                        "{}{}: {}",
+                        if dry_run { "preview " } else { "" },
+                        name.as_str(),
+                        output.display()
+                    ));
+                }
+                Ok(())
+            },
+        );
+    }
     let prepared = prepare_infobase_command(config, args, presenter, &context, dry_run)?;
     execute_prepared_infobase(config, prepared, &context, presenter)
 }
